@@ -923,6 +923,10 @@ struct Runtime::Impl {
                     aim->reset();
                 }
                 aim_frame = std::move(prepared.frame);
+                aim_frame.preferred_part =
+                    frame_weapon_session.weapon_class == weapon::WeaponClass::PISTOL
+                    ? AimFrame::PreferredPart::HEAD
+                    : AimFrame::PreferredPart::BODY;
                 if (config.team_filter.enabled) {
                     // 背景运动先使用完整检测掩码；控制过滤不污染采集预标注。
                     detections = std::move(aim_frame.detections);

@@ -118,6 +118,8 @@ struct AimBackgroundMotionX {
 };
 
 struct AimFrame {
+    // 部位偏好只影响瞄点比例，不改变目标选择、跟踪或开火许可。
+    enum class PreferredPart { BODY, HEAD };
     // 控制模型既有的最大观测帧龄；调度等待不得越过模型可解释的时间范围。
     static constexpr std::chrono::milliseconds kObservationHorizon{100};
     std::uint64_t sequence = 0;
@@ -149,6 +151,8 @@ struct AimFrame {
     // 调用方在唯一输出arbiter内复核revision后才可发送本帧命令；发生变化
     // 必须确认Aim零输出。外部事件不可再作为Aim自身command的完成回执。
     ExternalMotionWindow external_motion;
+    // 附加在末尾，保持既有聚合初始化/离线调用兼容。
+    PreferredPart preferred_part = PreferredPart::BODY;
 };
 
 struct AimCommand {

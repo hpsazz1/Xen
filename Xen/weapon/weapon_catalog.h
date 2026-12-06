@@ -4,6 +4,48 @@
 #include <string_view>
 
 namespace weapon {
+// 武器大类只用于瞄准部位策略；未知名称不猜类别。
+enum class WeaponClass {
+    UNKNOWN,
+    PISTOL,
+    SNIPER,
+    RIFLE,
+    SMG,
+    HEAVY,
+    SHOTGUN,
+    OTHER,
+};
+inline constexpr const char* weapon_class_name(WeaponClass value) noexcept {
+    switch (value) {
+    case WeaponClass::PISTOL: return "pistol";
+    case WeaponClass::SNIPER: return "sniper";
+    case WeaponClass::RIFLE: return "rifle";
+    case WeaponClass::SMG: return "smg";
+    case WeaponClass::HEAVY: return "heavy";
+    case WeaponClass::SHOTGUN: return "shotgun";
+    case WeaponClass::OTHER: return "other";
+    default: return "unknown";
+    }
+}
+inline constexpr WeaponClass weapon_class_of(std::string_view name) noexcept {
+    if (name == "cz75" || name == "glock" || name == "p2000" ||
+        name == "usp_s" || name == "p250" || name == "fiveseven" ||
+        name == "tec9" || name == "dual_berettas" || name == "deagle" ||
+        name == "revolver") return WeaponClass::PISTOL;
+    if (name == "awp" || name == "ssg08" || name == "scar20" ||
+        name == "g3sg1") return WeaponClass::SNIPER;
+    if (name == "ak47" || name == "m4a4" || name == "m4a1_s" ||
+        name == "aug" || name == "sg553" || name == "famas" ||
+        name == "galil") return WeaponClass::RIFLE;
+    if (name == "bizon" || name == "mac10" || name == "mp5sd" ||
+        name == "mp7" || name == "mp9" || name == "p90" ||
+        name == "ump45") return WeaponClass::SMG;
+    if (name == "m249" || name == "negev") return WeaponClass::HEAVY;
+    if (name == "nova" || name == "mag7" || name == "sawedoff" ||
+        name == "xm1014") return WeaponClass::SHOTGUN;
+    return WeaponClass::UNKNOWN;
+}
+
 // 名称目录与 GSI 接收器、点射参数及弹道校准解耦，供所有消费者使用同一身份。
 struct NameProfile {
     std::string_view canonical_id;

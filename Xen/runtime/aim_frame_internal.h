@@ -24,6 +24,7 @@ struct AimWeaponSessionDecision {
     std::uint64_t team_epoch = 0;
     bool team_valid = false;
     weapon::GamePhase game_phase = weapon::GamePhase::UNKNOWN;
+    weapon::WeaponClass weapon_class = weapon::WeaponClass::UNKNOWN;
 };
 
 // 仅由 pipeline 线程推进。普通武器变化撤销旧目标/命令；信任断点才撤销持键恢复资格。
@@ -65,7 +66,8 @@ public:
         weapon_id_ = weapon_id;
         team_allowed_ = team_allowed; team_epoch_ = team_epoch; team_ = team; game_phase_ = phase;
         return {ready && trusted && focused && team_allowed && !release_required_ && !exhausted_,
-            changed, generation_, team, team_epoch, team_allowed, phase};
+            changed, generation_, team, team_epoch, team_allowed, phase,
+            weapon_required ? weapon.weapon_class : weapon::WeaponClass::UNKNOWN};
     }
 private:
     bool initialized_ = false, ready_ = false, trusted_ = false, focused_ = false;

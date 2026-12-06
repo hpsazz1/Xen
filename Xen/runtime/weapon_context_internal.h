@@ -59,6 +59,7 @@ public:
         TriggerContext result{generation, true, valid};
         result.trust_generation = weapon.control_safety_epoch;
         result.session_trusted = weapon_session_trusted(weapon, now);
+        result.weapon_class = weapon.weapon_class;
         result.timing_required = true;
         result.timing_catalog_revision = catalog.revision;
         result.timing_weapon_id = selected ? selected->canonical_id : std::string_view{};

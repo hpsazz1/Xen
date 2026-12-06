@@ -17582,7 +17582,59 @@ void test_delayed_tracking_original_half_gain_conservation() {
     }
 }
 
+void test_weapon_class_head_preference() {
+    AimConfig config;
+    config.min_confirmed_hits = 1;
+    config.body_aim_height_ratio = 0.5f;
+    const auto base = std::chrono::steady_clock::now();
+    const auto make = [&](std::uint64_t sequence, AimFrame::PreferredPart part,
+                          bool with_body, bool with_head) {
+        AimFrame frame = make_frame(
+            sequence, base + std::chrono::milliseconds(sequence));
+        frame.observation_epoch = 1;
+        frame.preferred_part = part;
+        if (with_body) frame.detections.push_back(body_box(150.0f, 150.0f, 80.0f, 160.0f));
+        if (with_head) frame.detections.push_back(head(150.0f, 90.0f));
+        return frame;
+    };
+    {
+        Aim aim(config);
+        const auto result = aim.process(
+            make(1, AimFrame::PreferredPart::HEAD, true, true));
+        expect(result.status == AimStatus::SUCCESS && result.has_target,
+               "手枪头偏好双框必须产生目标");
+        expect(std::fabs(result.target.base_aim_y - 90.0f) < 4.0f,
+               "头偏好基础瞄点必须接近头中心");
+    }
+    {
+        Aim aim(config);
+        const auto result = aim.process(
+            make(1, AimFrame::PreferredPart::BODY, true, true));
+        expect(result.status == AimStatus::SUCCESS && result.has_target,
+               "身体偏好双框必须产生目标");
+        expect(std::fabs(result.target.base_aim_y - 150.0f) < 4.0f,
+               "身体偏好必须保持身体比例瞄点");
+    }
+    {
+        Aim aim(config);
+        const auto result = aim.process(
+            make(1, AimFrame::PreferredPart::HEAD, false, true));
+        expect(result.status == AimStatus::SUCCESS && result.has_target &&
+                   std::fabs(result.target.base_aim_y - 90.0f) < 4.0f,
+               "只有单个头框时也必须瞄头并产生目标");
+    }
+    {
+        Aim aim(config);
+        const auto result = aim.process(
+            make(1, AimFrame::PreferredPart::BODY, true, false));
+        expect(result.status == AimStatus::SUCCESS && result.has_target &&
+                   std::fabs(result.target.base_aim_y - 150.0f) < 4.0f,
+               "只有单个身体框时也必须产生身体瞄点");
+    }
+}
+
 int main() {
+    test_weapon_class_head_preference();
     test_delayed_tracking_original_half_gain_conservation();
     test_status_transition_logs_are_limited();
 

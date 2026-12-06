@@ -23,6 +23,14 @@ int main() {
     using namespace weapon;
     using namespace weapon::detail;
     using namespace std::chrono_literals;
+    expect(weapon_class_of("glock") == WeaponClass::PISTOL &&
+               weapon_class_of("awp") == WeaponClass::SNIPER &&
+               weapon_class_of("ak47") == WeaponClass::RIFLE &&
+               weapon_class_of("mp9") == WeaponClass::SMG &&
+               weapon_class_of("negev") == WeaponClass::HEAVY &&
+               weapon_class_of("xm1014") == WeaponClass::SHOTGUN &&
+               weapon_class_of("not_a_weapon") == WeaponClass::UNKNOWN,
+           "武器大类只按明确目录映射，未知不猜");
     GsiConfig config;
     expect(!valid_config(config), "GSI默认关闭");
     config.enabled = true;

@@ -8,6 +8,7 @@
 #include <string_view>
 #include <vector>
 #include "detector/detector.h"
+#include "weapon/weapon_catalog.h"
 
 enum class TriggerFireMode { SINGLE, AUTOMATIC };
 enum class TriggerRegion { NONE, HEAD, BODY, GENERAL };
@@ -79,6 +80,8 @@ struct TriggerContext {
     std::uint64_t team_epoch = 0;
     // 独立来源焦点信任断点，即使GSI/武器不变也撤销持续持键资格。
     std::uint64_t source_context_epoch = 0;
+    // 只影响部位偏好（手枪头/狙击身体），不改变开火资格或安全门。
+    weapon::WeaponClass weapon_class = weapon::WeaponClass::UNKNOWN;
 };
 
 struct TriggerPermit {

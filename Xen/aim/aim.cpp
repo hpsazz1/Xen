@@ -51,6 +51,7 @@ struct Observation {
     float confidence = 0.0f;
     bool head_only = false;
     bool aim_from_head = false;
+    bool head_aim = false;
 };
 
 struct HorizontalTrendHistory {
@@ -129,6 +130,7 @@ struct Track {
     bool predicted = false;
     bool head_only = false;
     bool aim_from_head = false;
+    bool head_aim = false;
     float prediction_dt = 1.0f / 240.0f;
     std::chrono::steady_clock::time_point state_at{};
     int shape_deformation_x_frames = 0;
@@ -1495,6 +1497,21 @@ struct Aim::Impl {
                 observation.confidence =
                     std::max(observation.confidence, head.confidence);
                 observation.aim_from_head = true;
+                if (frame.preferred_part == AimFrame::PreferredPart::HEAD) {
+                    // 手枪等头部偏好：把关联到的头中心换算回身体框比例，
+                    // 保持既有轨迹/选择器使用同一身体坐标系。
+                    const float body_width = body->x2 - body->x1;
+                    const float body_height = body->y2 - body->y1;
+                    const float head_x = (head.x1 + head.x2) * 0.5f;
+                    const float head_y = (head.y1 + head.y2) * 0.5f;
+                    observation.aim_ratio_x = std::clamp(
+                        (head_x - body->x1) / std::max(1.0f, body_width),
+                        0.0f, 1.0f);
+                    observation.aim_ratio_y = std::clamp(
+                        (head_y - body->y1) / std::max(1.0f, body_height),
+                        0.0f, 1.0f);
+                    observation.head_aim = true;
+                }
             }
             const auto [aim_x, aim_y] = point_from_ratio(
                 observation.x1, observation.y1,
@@ -1517,6 +1534,10 @@ struct Aim::Impl {
             observation.y2 = head.y2;
             observation.aim_ratio_x = 0.5f;
             observation.aim_ratio_y = config.body_aim_height_ratio;
+            if (frame.preferred_part == AimFrame::PreferredPart::HEAD) {
+                observation.aim_ratio_y = 0.5f;
+                observation.head_aim = true;
+            }
             observation.aim_x = head.x1 + (head.x2 - head.x1) *
                 observation.aim_ratio_x;
             observation.aim_y = head.y1 + (head.y2 - head.y1) *
@@ -2523,7 +2544,28 @@ struct Aim::Impl {
         // 身体框是头身模型的稳定坐标系。头框出现时只平滑更新框内归一化
         // 瞄点；头框连续缺失期间保留既有比例，避免在头中心和身体默认点间跳变。
         if (!observation.head_only) {
-            if (observation.aim_from_head) {
+            if (observation.head_aim) {
+                const float ratio_alpha = track.head_aim
+                    ? alpha : std::min(alpha, 0.25f);
+                track.aim_ratio_x +=
+                    (observation.aim_ratio_x - track.aim_ratio_x) * ratio_alpha;
+                track.aim_ratio_y +=
+                    (observation.aim_ratio_y - track.aim_ratio_y) * ratio_alpha;
+                track.head_aim = true;
+                track.aim_from_head = true;
+            } else if (track.head_aim) {
+                // 头框消失后回到身体默认比例；平滑回落，避免瞄点上下跳变。
+                const float ratio_alpha = std::min(alpha, 0.25f);
+                track.aim_ratio_x +=
+                    (observation.aim_ratio_x - track.aim_ratio_x) * ratio_alpha;
+                track.aim_ratio_y +=
+                    (observation.aim_ratio_y - track.aim_ratio_y) * ratio_alpha;
+                if (std::abs(track.aim_ratio_x - observation.aim_ratio_x) < 0.01f &&
+                    std::abs(track.aim_ratio_y - observation.aim_ratio_y) < 0.01f) {
+                    track.head_aim = false;
+                }
+                track.aim_from_head = false;
+            } else if (observation.aim_from_head) {
                 const float ratio_alpha = track.aim_from_head
                     ? alpha : std::min(alpha, 0.25f);
                 track.aim_ratio_x +=
@@ -2539,6 +2581,8 @@ struct Aim::Impl {
             track.aim_ratio_x = 0.5f;
             track.aim_ratio_y = 0.5f;
             track.aim_from_head = true;
+            track.head_aim =
+                frame.preferred_part == AimFrame::PreferredPart::HEAD;
         } else {
             const float observed_ratio_x = normalized_position(
                 observation.aim_x, track.x1, track.x2);
@@ -2946,8 +2990,8 @@ struct Aim::Impl {
                 observation.aim_ratio_x, observation.aim_ratio_y,
                 0.0f, 0.0f, observation.confidence,
                 1, 0, false, observation.head_only,
-                observation.aim_from_head, 1.0f / 240.0f,
-                frame.captured_at});
+                observation.aim_from_head, observation.head_aim,
+                1.0f / 240.0f, frame.captured_at});
             Track& created_track = tracks.back();
             if (!observation.head_only) {
                 append_horizontal_trend(

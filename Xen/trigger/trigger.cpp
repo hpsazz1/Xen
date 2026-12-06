@@ -23,6 +23,11 @@ TriggerRegion role(const TriggerConfig& config, int id) noexcept {
     if (has(config.general_class_ids, id)) return TriggerRegion::GENERAL;
     return TriggerRegion::NONE;
 }
+TriggerRegion preferred_region(weapon::WeaponClass value) noexcept {
+    return value == weapon::WeaponClass::PISTOL ? TriggerRegion::HEAD :
+        value == weapon::WeaponClass::SNIPER ? TriggerRegion::BODY :
+        TriggerRegion::NONE;
+}
 bool valid_box(const Detection& box, const TriggerObservation& observation, float confidence) noexcept {
     return std::isfinite(box.x1) && std::isfinite(box.y1) && std::isfinite(box.x2) && std::isfinite(box.y2) &&
         std::isfinite(box.confidence) && box.confidence >= confidence && box.confidence <= 1.0f &&
@@ -207,6 +212,9 @@ std::optional<TriggerDecision> TriggerController::check_context(const TriggerPer
 bool TriggerController::select_candidate(const TriggerObservation& observation, TriggerTime now) noexcept {
     std::size_t selected = observation.detections.size();
     float best_margin = -1.0f, best_confidence = -1.0f;
+    const TriggerRegion preferred = preferred_region(state_.context.weapon_class);
+    std::size_t preferred_selected = observation.detections.size();
+    float preferred_margin = -1.0f, preferred_confidence = -1.0f;
     for (std::size_t i = 0; i < observation.detections.size(); ++i) {
         const auto& box = observation.detections[i];
         if (!valid_box(box, observation, config_.min_confidence)) continue;
@@ -228,6 +236,15 @@ bool TriggerController::select_candidate(const TriggerObservation& observation, 
         if (margin > best_margin || (margin == best_margin && box.confidence > best_confidence)) {
             selected = i; best_margin = margin; best_confidence = box.confidence;
         }
+        if (preferred != TriggerRegion::NONE && region == preferred &&
+            (margin > preferred_margin ||
+             (margin == preferred_margin && box.confidence > preferred_confidence))) {
+            preferred_selected = i; preferred_margin = margin; preferred_confidence = box.confidence;
+        }
+    }
+    // 只改变“优先选谁”，身体/头部仍各自保留资格；只有单框时自然回退到该框。
+    if (preferred_selected != observation.detections.size()) {
+        selected = preferred_selected; best_margin = preferred_margin; best_confidence = preferred_confidence;
     }
     unsigned matches = 0;
     std::size_t matched_anchor = observation.detections.size();

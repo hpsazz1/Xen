@@ -235,6 +235,7 @@ WeaponSnapshot parse_payload(std::string_view body, const GsiConfig& config, std
             result.raw_name.clear(); return result;
         }
         result.canonical_id = canonical_weapon_id(result.raw_name);
+        result.weapon_class = weapon_class_of(result.canonical_id);
         result.state = (*selected)["state"] == "active" ? WeaponState::ACTIVE : WeaponState::RELOADING;
         result.ammo_clip = integer(*selected, "ammo_clip");
         result.ammo_clip_max = integer(*selected, "ammo_clip_max");

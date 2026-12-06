@@ -8,6 +8,8 @@
 #include <optional>
 #include <string>
 
+#include "weapon/weapon_catalog.h"
+
 namespace weapon {
 using Clock = std::chrono::steady_clock;
 enum class WeaponState { UNKNOWN, ACTIVE, RELOADING, HOLSTERED };
@@ -57,6 +59,7 @@ struct WeaponSnapshot {
     std::string player_id; // 自动从客户端身份取得，不是固定配置。
     std::string raw_name;
     std::string canonical_id;
+    WeaponClass weapon_class = WeaponClass::UNKNOWN;
     WeaponState state = WeaponState::UNKNOWN;
     std::optional<int> ammo_clip, ammo_clip_max, ammo_reserve;
     std::optional<std::uint64_t> provider_timestamp_seconds;

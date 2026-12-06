@@ -739,7 +739,54 @@ void observation_epoch_preserves_healthy_hold() {
         "UP结果未知时任何新观察epoch都不得绕过按钮债务故障");
 }
 
+void weapon_class_region_preference() {
+    auto cfg = config();
+    cfg.fire_delay_ms = 0;
+    cfg.require_stop = false;
+    cfg.head_width_percent = cfg.head_height_percent = 100.0f;
+    cfg.body_width_percent = cfg.body_height_percent = 100.0f;
+    const auto make = [](bool with_body, bool with_head) {
+        TriggerObservation observation = frame(1);
+        observation.detections.clear();
+        observation.center_x = 150.0f;
+        observation.center_y = 95.0f;
+        if (with_body) observation.detections.push_back({100, 80, 200, 200, 0.9f, 0});
+        if (with_head) observation.detections.push_back({130, 80, 170, 110, 0.9f, 1});
+        return observation;
+    };
+    const auto run = [&](weapon::WeaponClass value, bool with_body,
+                         bool with_head) {
+        TriggerController controller;
+        arm(controller, cfg);
+        auto p = permit();
+        p.context.weapon_class = value;
+        return controller.observe(make(with_body, with_head), p, at(1));
+    };
+    const auto pistol = run(weapon::WeaponClass::PISTOL, true, true);
+    expect(pistol.button_action == TriggerButtonAction::DOWN &&
+               pistol.snapshot.region == TriggerRegion::HEAD,
+           "手枪双框优先头部且仍可开火");
+    const auto sniper = run(weapon::WeaponClass::SNIPER, true, true);
+    expect(sniper.button_action == TriggerButtonAction::DOWN &&
+               sniper.snapshot.region == TriggerRegion::BODY,
+           (std::string("狙击双框优先身体且仍可开火 action=") +
+            std::to_string(static_cast<int>(sniper.button_action)) + " region=" +
+            std::to_string(static_cast<int>(sniper.snapshot.region))).c_str());
+    const auto pistol_body_only = run(weapon::WeaponClass::PISTOL, true, false);
+    expect(pistol_body_only.button_action == TriggerButtonAction::DOWN &&
+               pistol_body_only.snapshot.region == TriggerRegion::BODY,
+           (std::string("手枪只有身体单框也必须开火 action=") +
+            std::to_string(static_cast<int>(pistol_body_only.button_action)) +
+            " region=" +
+            std::to_string(static_cast<int>(pistol_body_only.snapshot.region))).c_str());
+    const auto pistol_head_only = run(weapon::WeaponClass::PISTOL, false, true);
+    expect(pistol_head_only.button_action == TriggerButtonAction::DOWN &&
+               pistol_head_only.snapshot.region == TriggerRegion::HEAD,
+           "手枪只有头部单框也必须开火");
+}
+
 int main() {
+    weapon_class_region_preference();
     team_filter_epoch_and_cleanup();
     observation_epoch_preserves_healthy_hold();
     randomized_action_timing();
