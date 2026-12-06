@@ -24,9 +24,18 @@ TriggerRegion role(const TriggerConfig& config, int id) noexcept {
     return TriggerRegion::NONE;
 }
 TriggerRegion preferred_region(weapon::WeaponClass value) noexcept {
-    return value == weapon::WeaponClass::PISTOL ? TriggerRegion::HEAD :
-        value == weapon::WeaponClass::SNIPER ? TriggerRegion::BODY :
-        TriggerRegion::NONE;
+    switch (value) {
+    case weapon::WeaponClass::PISTOL:
+    case weapon::WeaponClass::RIFLE:
+    case weapon::WeaponClass::SMG:
+    case weapon::WeaponClass::HEAVY:
+    case weapon::WeaponClass::SHOTGUN:
+        return TriggerRegion::HEAD;
+    case weapon::WeaponClass::SNIPER:
+        return TriggerRegion::BODY;
+    default:
+        return TriggerRegion::NONE;
+    }
 }
 bool valid_box(const Detection& box, const TriggerObservation& observation, float confidence) noexcept {
     return std::isfinite(box.x1) && std::isfinite(box.y1) && std::isfinite(box.x2) && std::isfinite(box.y2) &&

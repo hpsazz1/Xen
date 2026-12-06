@@ -39,10 +39,29 @@ std::string weapon_payload(const char* state, int ammo, const char* name = "weap
 }
 
 int main() {
+    using runtime::detail::aim_preferred_part;
     int failures = 0;
     const auto expect = [&](bool ok, const char* message) {
         if (!ok) { ++failures; std::cerr << "[失败] " << message << '\n'; }
     };
+    expect(aim_preferred_part(weapon::WeaponClass::PISTOL, false) ==
+               AimFrame::PreferredPart::HEAD &&
+               aim_preferred_part(weapon::WeaponClass::PISTOL, true) ==
+                   AimFrame::PreferredPart::HEAD,
+           "手枪单点始终优先头部");
+    expect(aim_preferred_part(weapon::WeaponClass::SNIPER, false) ==
+               AimFrame::PreferredPart::BODY,
+           "狙击优先身体");
+    expect(aim_preferred_part(weapon::WeaponClass::RIFLE, false) ==
+               AimFrame::PreferredPart::HEAD &&
+               aim_preferred_part(weapon::WeaponClass::RIFLE, true) ==
+                   AimFrame::PreferredPart::BODY &&
+               aim_preferred_part(weapon::WeaponClass::SMG, true) ==
+                   AimFrame::PreferredPart::BODY,
+           "步枪/冲锋枪按住扳机瞄头，按住左键压枪切身体");
+    expect(aim_preferred_part(weapon::WeaponClass::SHOTGUN, false) ==
+               AimFrame::PreferredPart::HEAD,
+           "霰弹枪单点优先头部");
     cv::Mat texture(320, 320, CV_8UC3);
     cv::RNG random(74521);
     random.fill(texture, cv::RNG::UNIFORM, 0, 255);

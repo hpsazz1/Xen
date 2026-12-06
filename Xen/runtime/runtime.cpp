@@ -923,10 +923,15 @@ struct Runtime::Impl {
                     aim->reset();
                 }
                 aim_frame = std::move(prepared.frame);
-                aim_frame.preferred_part =
-                    frame_weapon_session.weapon_class == weapon::WeaponClass::PISTOL
-                    ? AimFrame::PreferredPart::HEAD
-                    : AimFrame::PreferredPart::BODY;
+                bool physical_left_down = false;
+                if (mouse) {
+                    InputSnapshot input;
+                    if (mouse->poll_input(input)) {
+                        physical_left_down = input.virtual_keys[1];
+                    }
+                }
+                aim_frame.preferred_part = runtime::detail::aim_preferred_part(
+                    frame_weapon_session.weapon_class, physical_left_down);
                 if (config.team_filter.enabled) {
                     // 背景运动先使用完整检测掩码；控制过滤不污染采集预标注。
                     detections = std::move(aim_frame.detections);

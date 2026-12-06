@@ -769,9 +769,11 @@ void weapon_class_region_preference() {
     const auto sniper = run(weapon::WeaponClass::SNIPER, true, true);
     expect(sniper.button_action == TriggerButtonAction::DOWN &&
                sniper.snapshot.region == TriggerRegion::BODY,
-           (std::string("狙击双框优先身体且仍可开火 action=") +
-            std::to_string(static_cast<int>(sniper.button_action)) + " region=" +
-            std::to_string(static_cast<int>(sniper.snapshot.region))).c_str());
+           "狙击双框优先身体且仍可开火");
+    const auto rifle = run(weapon::WeaponClass::RIFLE, true, true);
+    expect(rifle.button_action == TriggerButtonAction::DOWN &&
+               rifle.snapshot.region == TriggerRegion::HEAD,
+           "步枪单点优先头部且仍可开火");
     const auto pistol_body_only = run(weapon::WeaponClass::PISTOL, true, false);
     expect(pistol_body_only.button_action == TriggerButtonAction::DOWN &&
                pistol_body_only.snapshot.region == TriggerRegion::BODY,

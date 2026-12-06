@@ -27,6 +27,27 @@ struct AimWeaponSessionDecision {
     weapon::WeaponClass weapon_class = weapon::WeaponClass::UNKNOWN;
 };
 
+// 步枪/冲锋枪/机枪：按住自瞄扳机（未按左键）瞄头，按住左键压枪时切身体；
+// 手枪/霰弹枪单点瞄头，狙击保持身体。该策略只影响瞄点，不改变开火许可。
+inline AimFrame::PreferredPart aim_preferred_part(
+        weapon::WeaponClass weapon_class, bool physical_left_down) noexcept {
+    switch (weapon_class) {
+    case weapon::WeaponClass::PISTOL:
+    case weapon::WeaponClass::SHOTGUN:
+        return AimFrame::PreferredPart::HEAD;
+    case weapon::WeaponClass::SNIPER:
+        return AimFrame::PreferredPart::BODY;
+    case weapon::WeaponClass::RIFLE:
+    case weapon::WeaponClass::SMG:
+    case weapon::WeaponClass::HEAVY:
+        return physical_left_down
+            ? AimFrame::PreferredPart::BODY
+            : AimFrame::PreferredPart::HEAD;
+    default:
+        return AimFrame::PreferredPart::BODY;
+    }
+}
+
 // 仅由 pipeline 线程推进。普通武器变化撤销旧目标/命令；信任断点才撤销持键恢复资格。
 class AimWeaponSessionGate final {
 public:
