@@ -224,11 +224,15 @@ bool TriggerController::select_candidate(const TriggerObservation& observation, 
     const TriggerRegion preferred = preferred_region(state_.context.weapon_class);
     std::size_t preferred_selected = observation.detections.size();
     float preferred_margin = -1.0f, preferred_confidence = -1.0f;
+    bool head_box_present = false;
     for (std::size_t i = 0; i < observation.detections.size(); ++i) {
         const auto& box = observation.detections[i];
         if (!valid_box(box, observation, config_.min_confidence)) continue;
         const auto region = role(config_, box.class_id);
         if (region == TriggerRegion::NONE) continue;
+        if (preferred == TriggerRegion::HEAD && region == TriggerRegion::HEAD) {
+            head_box_present = true;
+        }
         const float width = region == TriggerRegion::HEAD ? config_.head_width_percent :
             region == TriggerRegion::BODY ? config_.body_width_percent : config_.general_width_percent;
         const float height = region == TriggerRegion::HEAD ? config_.head_height_percent :
@@ -252,6 +256,15 @@ bool TriggerController::select_candidate(const TriggerObservation& observation, 
         }
     }
     // 只改变“优先选谁”，身体/头部仍各自保留资格；只有单框时自然回退到该框。
+    // 步枪/冲锋枪/重机枪存在头框但准星未进入头框时保持等待，不用身体顶替；
+    // 手枪/霰弹枪保留“先打身体”的降级路径。
+    const bool strict_head = state_.context.weapon_class == weapon::WeaponClass::RIFLE ||
+        state_.context.weapon_class == weapon::WeaponClass::SMG ||
+        state_.context.weapon_class == weapon::WeaponClass::HEAVY;
+    if (preferred == TriggerRegion::HEAD && strict_head && head_box_present &&
+        preferred_selected == observation.detections.size()) {
+        return false;
+    }
     if (preferred_selected != observation.detections.size()) {
         selected = preferred_selected; best_margin = preferred_margin; best_confidence = preferred_confidence;
     }

@@ -745,22 +745,22 @@ void weapon_class_region_preference() {
     cfg.require_stop = false;
     cfg.head_width_percent = cfg.head_height_percent = 100.0f;
     cfg.body_width_percent = cfg.body_height_percent = 100.0f;
-    const auto make = [](bool with_body, bool with_head) {
+    const auto make = [](bool with_body, bool with_head, float center_y) {
         TriggerObservation observation = frame(1);
         observation.detections.clear();
         observation.center_x = 150.0f;
-        observation.center_y = 95.0f;
+        observation.center_y = center_y;
         if (with_body) observation.detections.push_back({100, 80, 200, 200, 0.9f, 0});
         if (with_head) observation.detections.push_back({130, 80, 170, 110, 0.9f, 1});
         return observation;
     };
     const auto run = [&](weapon::WeaponClass value, bool with_body,
-                         bool with_head) {
+                         bool with_head, float center_y = 95.0f) {
         TriggerController controller;
         arm(controller, cfg);
         auto p = permit();
         p.context.weapon_class = value;
-        return controller.observe(make(with_body, with_head), p, at(1));
+        return controller.observe(make(with_body, with_head, center_y), p, at(1));
     };
     const auto pistol = run(weapon::WeaponClass::PISTOL, true, true);
     expect(pistol.button_action == TriggerButtonAction::DOWN &&
@@ -785,6 +785,21 @@ void weapon_class_region_preference() {
     expect(pistol_head_only.button_action == TriggerButtonAction::DOWN &&
                pistol_head_only.snapshot.region == TriggerRegion::HEAD,
            "手枪只有头部单框也必须开火");
+    const auto rifle_body_center =
+        run(weapon::WeaponClass::RIFLE, true, true, 140.0f);
+    expect(rifle_body_center.button_action == TriggerButtonAction::NONE &&
+               rifle_body_center.snapshot.reason == TriggerReason::NO_CANDIDATE,
+           "步枪存在头框但准星在身体时保持等待，不先打身体");
+    const auto pistol_body_center =
+        run(weapon::WeaponClass::PISTOL, true, true, 140.0f);
+    expect(pistol_body_center.button_action == TriggerButtonAction::DOWN &&
+               pistol_body_center.snapshot.region == TriggerRegion::BODY,
+           "手枪头部不满足时允许先打身体");
+    const auto rifle_head_only =
+        run(weapon::WeaponClass::RIFLE, false, true);
+    expect(rifle_head_only.button_action == TriggerButtonAction::DOWN &&
+               rifle_head_only.snapshot.region == TriggerRegion::HEAD,
+           "步枪只有头部单框时正常开火");
 }
 
 int main() {

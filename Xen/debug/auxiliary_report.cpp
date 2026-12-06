@@ -58,6 +58,13 @@ std::string trigger_execution_json(const RuntimeSnapshot& snapshot) {
             {"stop_not_needed",state.stop_not_needed},
             {"team_filter_required",state.context.team_filter_required},
             {"team_filter_valid",state.context.team_filter_valid}, {"team_epoch",identity(state.context.team_epoch)},
+            {"region",static_cast<int>(state.region)},
+            {"permission_block",static_cast<int>(state.permission_block)},
+            {"weapon_class",weapon::weapon_class_name(state.context.weapon_class)},
+            {"context_required",state.context.required}, {"context_valid",state.context.valid},
+            {"timing_valid",state.context.timing_valid},
+            {"trust_generation",identity(state.context.trust_generation)},
+            {"source_context_epoch",identity(state.context.source_context_epoch)},
             // strict请求身份不证明图像观察通过；当前快照没有独立的观察合格证据。
             {"stop_evidence_kind",state.estimated_stop_request_id ? "ESTIMATED" :
                 (state.stop_request_id || event.stop_request_id) ? "STRICT_REQUESTED" : "none"},
