@@ -1,6 +1,9 @@
 #include "ndi_capture_test_system.h"
 
 #include <atomic>
+#include <chrono>
+#include <mutex>
+#include <string>
 #include <thread>
 #include <iostream>
 #include <memory>
@@ -33,9 +36,18 @@ public:
     bool find_wait(NDIlib_find_instance_t f, std::uint32_t t) noexcept override { return input.find_wait(f,t); }
     const NDIlib_source_t* find_sources(NDIlib_find_instance_t f, std::uint32_t* n) noexcept override { return input.find_sources(f,n); }
     NDIlib_recv_instance_t recv_create(const NDIlib_recv_create_v3_t* s) noexcept override {
+        {
+            std::lock_guard lock(url_mutex_);
+            recorded_url_ = s && s->source_to_connect_to.p_url_address
+                ? s->source_to_connect_to.p_url_address : std::string{};
+        }
         auto receiver = input.recv_create(s);
         if (receiver) ++created;
         return receiver;
+    }
+    std::string recorded_url() {
+        std::lock_guard lock(url_mutex_);
+        return recorded_url_;
     }
     void recv_destroy(NDIlib_recv_instance_t r) noexcept override { input.recv_destroy(r); }
     int recv_connections(NDIlib_recv_instance_t) noexcept override {
@@ -60,6 +72,10 @@ public:
     void recv_queue(NDIlib_recv_instance_t r, NDIlib_recv_queue_t* q) noexcept override { input.recv_queue(r,q); }
     clock_sync::MappingResult map_source_timestamp(std::int64_t t,
             std::chrono::steady_clock::time_point n) const noexcept override { return input.map_source_timestamp(t,n); }
+
+private:
+    std::mutex url_mutex_;
+    std::string recorded_url_;
 };
 
 void test_invalid_video_cannot_extend_valid_frame_deadline(bool received_before) {
@@ -513,6 +529,56 @@ void test_required_missing_metadata_is_rejected() {
     capture->close();
 }
 
+void test_source_address_override() {
+    using capture::detail::is_ipv4_literal;
+    using capture::detail::rewrite_ndi_source_url;
+    expect(rewrite_ndi_source_url("192.168.1.3:5961", "192.168.3.10") ==
+               "192.168.3.10:5961",
+           "无 scheme 的 ip:port 必须只替换主机");
+    expect(rewrite_ndi_source_url("ndi://192.168.1.3:5961/x?y=1",
+                                  "192.168.3.10") ==
+               "ndi://192.168.3.10:5961/x?y=1",
+           "带 scheme/路径的 URL 必须保留端口与参数");
+    expect(rewrite_ndi_source_url("192.168.1.3", "192.168.3.10") ==
+               "192.168.3.10",
+           "无端口地址只替换主机");
+    expect(rewrite_ndi_source_url("", "192.168.3.10") == "192.168.3.10",
+           "空 URL 直接使用配置地址");
+    expect(is_ipv4_literal("192.168.3.10") && is_ipv4_literal("0.0.0.0") &&
+               !is_ipv4_literal("256.1.1.1") && !is_ipv4_literal("1.2.3") &&
+               !is_ipv4_literal("1.2.3.4.5") &&
+               !is_ipv4_literal("192.168.3.10 ") &&
+               !is_ipv4_literal("a.b.c.d"),
+           "IPv4 校验必须严格四段 0..255");
+
+    auto system = std::make_unique<ReconnectingSystem>();
+    auto* input = system.get();
+    auto config = ndi_test::config();
+    config.ndi_source_address = "192.168.3.10";
+    auto capture = capture::detail::create_ndi_capture(config, std::move(system));
+    if (!capture || !capture->open()) {
+        expect(false, "源地址固定 fixture 必须能打开");
+        return;
+    }
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (std::chrono::steady_clock::now() < deadline &&
+           input->created.load() == 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    expect(input->recorded_url() == "fixture://192.168.3.10",
+           "配置源地址必须替换发现 URL 的主机部分");
+    capture->close();
+
+    auto invalid = ndi_test::config();
+    invalid.ndi_source_address = "192.168.3";
+    auto rejected = capture::detail::create_ndi_capture(
+        invalid, std::make_unique<ndi_test::CaptureSystem>());
+    expect(rejected && !rejected->open() &&
+               rejected->status() == CaptureStatus::INVALID_CONFIG,
+           "非法源地址必须在打开时明确拒绝");
+}
+
 } // namespace
 
 int main() {
@@ -530,6 +596,7 @@ int main() {
     test_compatible_and_cached_metadata_are_used(false);
     test_compatible_and_cached_metadata_are_used(true);
     test_required_missing_metadata_is_rejected();
+    test_source_address_override();
     for (const bool required : {false, true}) {
         test_observed_disconnect_invalidates_metadata(required, false);
         test_observed_disconnect_invalidates_metadata(required, true);

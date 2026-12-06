@@ -29,6 +29,34 @@
 
 namespace capture::detail {
 
+std::string rewrite_ndi_source_url(std::string_view url, std::string_view address) {
+    if (url.empty()) return std::string(address);
+    std::size_t authority_start = 0;
+    if (const auto scheme = url.find("://"); scheme != std::string_view::npos) {
+        authority_start = scheme + 3;
+    }
+    std::size_t authority_end = url.find_first_of("/?", authority_start);
+    if (authority_end == std::string_view::npos) authority_end = url.size();
+    const std::string_view authority =
+        url.substr(authority_start, authority_end - authority_start);
+    std::size_t host_end = authority.size();
+    if (!authority.empty() && authority.front() == '[') {
+        if (const auto close = authority.find(']'); close != std::string_view::npos) {
+            host_end = close + 1;
+        }
+    } else if (const auto colon = authority.rfind(':');
+               colon != std::string_view::npos) {
+        host_end = colon;
+    }
+    std::string result;
+    result.reserve(url.size() + address.size());
+    result.append(url.substr(0, authority_start));
+    result.append(address);
+    result.append(authority.substr(host_end));
+    result.append(url.substr(authority_end));
+    return result;
+}
+
 namespace {
 
 bool terminal_status(CaptureStatus status) noexcept {
@@ -583,6 +611,8 @@ private:
              (source_pair || config_.ndi_require_frame_metadata));
         return config_.backend == CaptureBackend::NDI &&
             !config_.ndi_source_name.empty() &&
+            (config_.ndi_source_address.empty() ||
+             is_ipv4_literal(config_.ndi_source_address)) &&
             config_.ndi_discovery_timeout_ms > 0 &&
             config_.ndi_discovery_timeout_ms <= 60000 &&
             config_.ndi_receive_timeout_ms > 0 &&
@@ -655,10 +685,19 @@ private:
         const auto& selected = session_state_.snapshot().selected_source;
         if (!selected) return false;
 
+        std::string connect_url = selected->url;
+        if (!config_.ndi_source_address.empty()) {
+            // 只替换主机、保留端口；双机同网段 Wi-Fi 会抢在直连之前，
+            // 该配置把连接固定到显式地址。
+            connect_url = rewrite_ndi_source_url(
+                selected->url, config_.ndi_source_address);
+            LOG_INFO("capture", "NDI 源地址已固定: discovered={} connect={}",
+                     selected->url, connect_url);
+        }
         NDIlib_source_t source{};
         source.p_ndi_name = selected->name.c_str();
-        source.p_url_address = selected->url.empty()
-            ? nullptr : selected->url.c_str();
+        source.p_url_address = connect_url.empty()
+            ? nullptr : connect_url.c_str();
         NDIlib_recv_create_v3_t settings{};
         settings.source_to_connect_to = source;
         settings.color_format = NDIlib_recv_color_format_BGRX_BGRA;

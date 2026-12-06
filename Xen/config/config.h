@@ -64,6 +64,7 @@ struct AppConfig {
         // 缺配置首次启动使用本机画面，不继承任何私人双机绑定。
         value.udp_url.clear();
         value.ndi_source_name.clear();
+        value.ndi_source_address.clear();
         return value;
     }();
     AimConfig aim = [] {

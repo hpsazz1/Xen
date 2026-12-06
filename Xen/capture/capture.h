@@ -6,6 +6,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 
 #include <opencv2/core.hpp>
 
@@ -108,6 +109,10 @@ struct CaptureConfig {
     int udp_source_height = 0;
     // NDI 源名称使用 UTF-8；Auto 表示先发现后按唯一源连接。
     std::string ndi_source_name = "Auto";
+    // 可选：把发现到的源 URL 主机部分替换为该 IPv4（保留端口）。双机同时
+    // 存在直连与同网段 Wi-Fi 时，NDI 会优先同网段地址；该值用于固定直连。
+    // 空值保持 SDK 原始地址选择，不做任何改写。
+    std::string ndi_source_address;
     int ndi_discovery_timeout_ms = 5000;
     int ndi_receive_timeout_ms = 50;
     int ndi_disconnect_timeout_ms = 2000;
@@ -266,5 +271,35 @@ protected:
 };
 
 std::unique_ptr<ICapture> create_capture(const CaptureConfig& config) noexcept;
+
+namespace capture::detail {
+
+// 严格 IPv4 点分十进制（四段 0..255，无前导符号/空格），用于固定源地址配置。
+inline bool is_ipv4_literal(std::string_view text) noexcept {
+    int parts = 0;
+    std::size_t index = 0;
+    while (index < text.size()) {
+        if (parts >= 4) return false;
+        int value = 0;
+        std::size_t digits = 0;
+        while (index < text.size() && text[index] >= '0' && text[index] <= '9') {
+            value = value * 10 + (text[index] - '0');
+            ++index;
+            ++digits;
+            if (value > 255) return false;
+        }
+        if (digits == 0 || digits > 3) return false;
+        ++parts;
+        if (index == text.size()) break;
+        if (text[index] != '.') return false;
+        ++index;
+        if (index == text.size()) return false;
+    }
+    return parts == 4;
+}
+// 只替换 URL 的主机部分并保留端口、路径与参数；无 scheme 的 "ip:port" 也支持。
+std::string rewrite_ndi_source_url(std::string_view url, std::string_view address);
+
+} // namespace capture::detail
 
 #endif // CAPTURE_H

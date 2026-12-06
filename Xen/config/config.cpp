@@ -942,6 +942,9 @@ bool validate_app_config(const AppConfig& config,
         const bool ndi_invalid =
             config.capture.backend == CaptureBackend::NDI &&
             (config.capture.ndi_source_name.empty() ||
+             (!config.capture.ndi_source_address.empty() &&
+              !capture::detail::is_ipv4_literal(
+                  config.capture.ndi_source_address)) ||
              config.capture.ndi_discovery_timeout_ms <= 0 ||
              config.capture.ndi_discovery_timeout_ms > 60000 ||
              config.capture.ndi_receive_timeout_ms <= 0 ||
@@ -1416,6 +1419,9 @@ bool load_app_config(const std::string& path,
         candidate.capture.ndi_source_name = ini.GetValue(
             "capture", "ndi_source_name",
             candidate.capture.ndi_source_name.c_str());
+        candidate.capture.ndi_source_address = ini.GetValue(
+            "capture", "ndi_source_address",
+            candidate.capture.ndi_source_address.c_str());
         candidate.capture.ndi_discovery_timeout_ms = static_cast<int>(
             ini.GetLongValue("capture", "ndi_discovery_timeout_ms",
                              candidate.capture.ndi_discovery_timeout_ms));
@@ -1731,6 +1737,8 @@ ConfigWriteResult save_config_file(const std::string& path,
                          config.capture.udp_source_height);
         ini.SetValue("capture", "ndi_source_name",
                      config.capture.ndi_source_name.c_str());
+        ini.SetValue("capture", "ndi_source_address",
+                     config.capture.ndi_source_address.c_str());
         ini.SetLongValue("capture", "ndi_discovery_timeout_ms",
                          config.capture.ndi_discovery_timeout_ms);
         ini.SetLongValue("capture", "ndi_receive_timeout_ms",
