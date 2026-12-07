@@ -294,6 +294,11 @@ void test_locked_target_starts_braking_before_crosshair_entry() {
         "提前制动须先由真实Aim确认当前有效范围内的目标");
     expect(permits(selected).admission_until > frame.control_at,
         "已持Aim锁定真实目标时应在准星入框前开始制动，不能等追入框后才起计");
+    auto far_target = selected;
+    far_target.target.x1 += 100.0f;
+    far_target.target.x2 += 100.0f;
+    expect(permits(far_target).admission_until == Clock::time_point{},
+        "准星远离目标框时不得仅因目标仍在获取范围就提前制动");
     frame.lock_active = false;
     expect(permits(selected).admission_until == Clock::time_point{},
         "未持Aim键仍保留原准星入框准入，单纯看见人物不提前制动");

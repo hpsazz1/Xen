@@ -1071,9 +1071,10 @@ public:
                     continue;
                 }
                 {
-                    // 丢失窗口结束后由worker自身兜底撤销；不依赖Trigger是否仍在轮询估计资格。
+                    // 目标期限每轮处理：活跃请求的自然过期不等到下一条命令才撤销；
+                    // 明确丢失的40ms窗口仍由invalidate内部保持。
                     std::lock_guard<std::mutex> lock(mutex);
-                    if (target_lost_since != Clock::time_point{}) invalidate_tracking_locked(Clock::now());
+                    invalidate_tracking_locked(Clock::now());
                 }
                 if (normal_cancellation(true)) {
                     cancel_active(false, "tracking_target_lost");

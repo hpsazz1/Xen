@@ -122,8 +122,16 @@ inline AutoStopTargetPermits auto_stop_target_permits(
     // 持Aim键已经表达交火意图。当前真实确认目标可在追入准星前启动制动，
     // 避免先追入框、再串行等待整段急停；独立扳机仍按自己的当前几何和停稳资格开火。
     // 未锁定沿用原准星入框准入，滑行/域外/低置信轨迹不能提前接管方向键。
+    // 只允许准星已经贴近目标框时提前制动：否则横向甩枪经过范围内的无关目标
+    // 也会短暂接管方向键，表现为“瞄准别处突然停一下”。
+    const float early_margin = 0.125f * static_cast<float>(std::min(frame.roi_width, frame.roi_height));
+    const bool near_target = frame.roi_width > 0 && frame.roi_height > 0 &&
+        frame.control_center_x >= selected.target.x1 - early_margin &&
+        frame.control_center_x <= selected.target.x2 + early_margin &&
+        frame.control_center_y >= selected.target.y1 - early_margin &&
+        frame.control_center_y <= selected.target.y2 + early_margin;
     if (result.admission_until == std::chrono::steady_clock::time_point{} &&
-        frame.lock_active && selected.range_allows_control &&
+        frame.lock_active && selected.range_allows_control && near_target &&
         selected.target.state == TrackState::CONFIRMED && !selected.target.predicted &&
         std::isfinite(selected.target.confidence) && selected.target.confidence >= config.high_confidence) {
         result.admission_until = result.tracking_until;
