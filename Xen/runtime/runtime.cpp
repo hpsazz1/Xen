@@ -71,7 +71,6 @@ struct Runtime::Impl {
     std::atomic<std::shared_ptr<input_training::Session>> training;
     std::shared_ptr<IMouseController> training_device;
     std::shared_ptr<MotionLedger> motion_ledger;
-    runtime::detail::AimTransferHold aim_transfer_hold;
     std::unordered_map<std::string, std::shared_ptr<const RecoilProfile>> recoil_profiles;
     // 只在启动时写入，并受snapshot_mutex保护；就绪提示按当前武器查询。
     std::unordered_map<std::string, std::string> recoil_profile_statuses;
@@ -995,11 +994,6 @@ struct Runtime::Impl {
                 }
                 aim_frame.recoil_y_owned = output_arbiter && output_arbiter->recoil_y_owned();
                 aim_result = aim->process(aim_frame);
-                // 持续开火中目标切换（扫射转移）后短暂抑制Aim输出：压枪继续补偿，
-                // 玩家完成转移后Aim在新目标恢复追踪，避免转移瞬间两条X互相拉扯。
-                const bool transfer_hold = aim_transfer_hold.update(
-                    physical_left_down && config.recoil.enabled, aim_result.has_target,
-                    aim_result.target.track_id, std::chrono::steady_clock::now());
                 profile.aim = aim_result.profile;
                 if (auto stop = auto_stop_worker.load()) {
                     // 同帧选中目标决定准入和保持；不以原始集合中的任意残留框延续旧接管。
@@ -1021,7 +1015,7 @@ struct Runtime::Impl {
                     if (dispatch_weapon_session.reset_aim) aim_reset_requested.store(true, std::memory_order_release);
                     bool dispatch_allowed = runtime::detail::aim_frame_dispatch_allowed(
                         aim_frame, safety_gate.can_dispatch(), frame_weapon_session, dispatch_weapon_session) &&
-                        (!config.recoil.enabled || config.recoil.mixed_aim) && !transfer_hold;
+                        (!config.recoil.enabled || config.recoil.mixed_aim);
                     if (output_arbiter) dispatch_allowed = dispatch_allowed && output_slot.guard.owns_lock() &&
                         aim_frame.recoil_y_owned == output_arbiter->recoil_y_owned();
                     if (dispatch_allowed && config.recoil.enabled) {
@@ -1031,12 +1025,20 @@ struct Runtime::Impl {
                     auto mouse_backend_completed =
                         std::chrono::steady_clock::now();
                     MouseMoveReceipt mouse_receipt;
-                    if (dispatch_allowed && !runtime::detail::aim_output_fresh_before_send(
+                    // 压枪占Y期间把追踪X交给压枪线程，与下一条压枪命令合并为单一X输出；
+                    // 追踪位移由Aim自身记账，外部位移账本只记录压枪配方。
+                    const auto recoil_target = recoil_worker.load();
+                    const bool fuse_tracking_x = dispatch_allowed && config.recoil.enabled && config.recoil.mixed_aim &&
+                        aim_frame.recoil_y_owned && recoil_target != nullptr && command.dx_counts != 0;
+                    if (dispatch_allowed && !fuse_tracking_x && !runtime::detail::aim_output_fresh_before_send(
                             aim_frame, safety_gate, output_slot, mouse_backend_completed)) {
                         dispatch_allowed = false;
                         record_aim_rejection(output_slot, frame->timing.source_time_timing_valid);
                     }
-                    if (dispatch_allowed) {
+                    if (fuse_tracking_x) {
+                        recoil_target->submit_tracking_x(command.dx_counts);
+                        mouse_sent = true;
+                    } else if (dispatch_allowed) {
                         const auto mouse_started = mouse_backend_completed;
                         mouse_receipt = mouse->move(command);
                         mouse_sent = mouse_receipt.succeeded;

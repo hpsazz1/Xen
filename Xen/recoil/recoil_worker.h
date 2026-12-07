@@ -73,6 +73,8 @@ public:
         bool automated_debug_firing = false) noexcept;
     void cancel() noexcept;
     void stop() noexcept;
+    // 混合模式下由Runtime把追踪X增量交给压枪线程，与下一条压枪命令合并为单一X输出。
+    void submit_tracking_x(int dx_counts) noexcept;
     RecoilSnapshot snapshot() const noexcept;
     // 冷快照；最多2048条，dropped_count非零表示此前会话证据已不完整。
     RecoilExecutionLog execution_log() const;

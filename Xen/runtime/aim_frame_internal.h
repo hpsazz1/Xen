@@ -75,31 +75,6 @@ inline AimFrame::PreferredPart aim_preferred_part(
     return AimFrame::PreferredPart::BODY;
 }
 
-// 扫射转移窗口：持续开火时选中目标发生变化后，短暂抑制Aim输出，
-// 让压枪继续补偿且玩家完成转移；窗口结束后Aim在新目标上恢复追踪。
-// 只在转移瞬间生效，不是整段压枪期间停掉追踪。
-class AimTransferHold final {
-public:
-    bool update(bool firing, bool has_target, std::uint64_t target_id,
-                std::chrono::steady_clock::time_point now,
-                std::chrono::milliseconds hold = std::chrono::milliseconds(80)) noexcept {
-        if (!firing) {
-            target_id_ = 0;
-            until_ = {};
-            return false;
-        }
-        if (has_target) {
-            if (target_id_ != 0 && target_id != target_id_) until_ = now + hold;
-            target_id_ = target_id;
-        }
-        return now < until_;
-    }
-    std::uint64_t target_id() const noexcept { return target_id_; }
-private:
-    std::uint64_t target_id_ = 0;
-    std::chrono::steady_clock::time_point until_{};
-};
-
 // 仅由 pipeline 线程推进。普通武器变化撤销旧目标/命令；信任断点才撤销持键恢复资格。
 class AimWeaponSessionGate final {
 public:

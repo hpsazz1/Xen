@@ -13,6 +13,18 @@ public:
     std::shared_ptr<IMouseController> mouse;
     std::shared_ptr<AutoStopOutputArbiter> arbiter;
     std::shared_ptr<MotionLedger> ledger;
+    // 混合模式融合X：Runtime提交追踪增量，压枪线程合并进实际命令。
+    std::mutex tracking_mutex;
+    int tracking_x = 0;
+    void submit_tracking_x(int dx) noexcept {
+        if (dx == 0) return;
+        { std::lock_guard<std::mutex> lock(tracking_mutex); tracking_x += dx; }
+        wake.notify_one();
+    }
+    int take_tracking_x() noexcept {
+        std::lock_guard<std::mutex> lock(tracking_mutex);
+        return std::exchange(tracking_x, 0);
+    }
     std::function<RecoilInput()> context;
     std::function<TriggerFiringSignal()> firing;
     RecoilConfig config;
@@ -271,7 +283,12 @@ public:
                             ordinary_block = current;
                         const auto now = RecoilClock::now();
                         context_checked_at = now;
-                        const MouseMoveCommand command{intent.dx_counts, intent.dy_counts};
+                        // 混合X融合：追踪增量并入本次压枪命令；外部账本只记压枪配方，
+                        // 追踪位移由Aim自身记账，避免重复补偿。
+                        const int tracking_x = config.mixed_aim ? take_tracking_x() : 0;
+                        const MouseMoveCommand command{
+                            std::clamp(intent.dx_counts + tracking_x, -32767, 32767), intent.dy_counts};
+                        const MouseMoveCommand recipe{intent.dx_counts, intent.dy_counts};
                         const bool same = current.profile == before.profile && current.weapon_generation == before.weapon_generation &&
                             current.device_epoch == before.device_epoch && current.weapon_trust_generation == before.weapon_trust_generation &&
                             current.source_context_epoch == before.source_context_epoch &&
@@ -302,7 +319,7 @@ public:
                             // 未知不能视作零后重试；同owner后续输出也失去可信账本。
                             // planned_at是离散曲线的计划P，可因仲裁/ACK等待迟到；
                             // 库存预计作用必须从本次真实后端提交C计时，不能回溯到P。
-                            const bool recorded=ledger->record(command, output, true, backend_called_at);
+                            const bool recorded=ledger->record(recipe, output, true, backend_called_at);
                             receipt.status = output.succeeded&&recorded ? RecoilReceiptStatus::ACKNOWLEDGED : RecoilReceiptStatus::UNKNOWN;
                             receipt.completed_at = output.backend_completed_at;
                             if (receipt.status==RecoilReceiptStatus::UNKNOWN) arbiter->latch_output_fault();
@@ -325,6 +342,17 @@ public:
                     if (rejection == RecoilDispatchRejection::STOPPING)
                         end_batch(RecoilBatchEndReason::STOPPED);
                     else finish_if_ended();
+                }
+                // 压枪占Y期间若没有待发配方，也要把已提交的追踪X增量尽快单独发出，
+                // 保证融合后追踪不被压枪事件表延迟。
+                if (config.mixed_aim && arbiter->recoil_y_owned()) {
+                    const int pending = take_tracking_x();
+                    if (pending != 0) {
+                        const MouseMoveCommand fused{std::clamp(pending, -32767, 32767), 0};
+                        const auto output = mouse->move(fused);
+                        if (!output.succeeded || output.backend_completed_at == RecoilTime{})
+                            arbiter->latch_output_fault();
+                    }
                 }
                 const auto settled = controller.snapshot();
                 arbiter->set_recoil_y_owned(!calibration_budget &&
@@ -392,6 +420,10 @@ bool RecoilWorker::start_calibration(const RecoilConfig& config,std::shared_ptr<
     }catch(...){return false;}
 }
 void RecoilWorker::cancel() noexcept { impl_->canceled.store(true); impl_->wake.notify_one(); }
+void RecoilWorker::submit_tracking_x(int dx_counts) noexcept {
+    if (!impl_ || dx_counts == 0) return;
+    impl_->submit_tracking_x(dx_counts);
+}
 void RecoilWorker::stop() noexcept {
     impl_->stopping.store(true); impl_->wake.notify_one(); if (impl_->thread.joinable()) impl_->thread.join();
     // 输出线程已结束；在同一提交锁内归还Y，不能使在算的Aim帧跨过交接。
