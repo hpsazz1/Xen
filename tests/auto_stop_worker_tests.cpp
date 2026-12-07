@@ -697,6 +697,51 @@ void target_loss_releases_hold(bool hud_reference = false) {
     }
 }
 
+void tracking_target_loss_hold() {
+    using namespace std::chrono_literals;
+    for (const bool hud_reference : {false, true}) {
+        auto fake = std::make_shared<Fake>();
+        std::atomic<std::uint64_t> id{0};
+        AutoStopWorker worker(fake, std::make_shared<AutoStopOutputArbiter>(), [] { return true; },
+            [&] { return ++id; }, [] { return true; });
+        AutoStopConfig config{true, 5}; config.cycle_enabled = true;
+        config.experimental_hud_model = hud_reference;
+        worker.set_diagnostics_enabled(true);
+        require(worker.start(config), "目标丢失有界保持启动失败");
+        ready(worker, fake);
+        publish_present_target(worker, Clock::now() + 2s);
+        wait_for([&] { return worker.estimated_completion_id() != 0; });
+        const auto first_id = worker.estimated_completion_id();
+        const auto reports_before = fake->reports();
+        // 单帧闪烁：丢失期间资格归零，但短窗口内恢复目标沿用同一制动。
+        worker.publish_tracking_target({});
+        require(worker.estimated_completion_id() == 0, "目标丢失期间不得继续提供估计开火资格");
+        std::this_thread::sleep_for(10ms);
+        publish_present_target(worker, Clock::now() + 2s);
+        require(worker.estimated_completion_id() == first_id && !fake->has_cleanup() &&
+            fake->reports() == reports_before && worker.snapshot().requests == 1 && worker.snapshot().canceled == 0,
+            "短窗口内恢复目标必须沿用同一制动，不取消、不重建、不归还方向");
+        // 真正丢失超过有界窗口：窗口内仍保持制动，窗口结束才撤销并归还。
+        worker.publish_tracking_target({});
+        require(worker.estimated_completion_id() == 0, "目标丢失后估计资格必须立即归零");
+        std::this_thread::sleep_for(20ms);
+        require(!fake->released(), "有界窗口内必须保持制动和方向接管");
+        wait_for([&] { return fake->released() && worker.estimated_completion_id() == 0; });
+        require(worker.snapshot().requests == 1 && worker.snapshot().canceled == 1,
+            "目标丢失有界保持结束只取消原请求，不分配新请求");
+        bool lost_reason = false;
+        for (const auto& event : worker.execution_log().events)
+            lost_reason |= event.kind == AutoStopExecutionKind::CANCELED && event.request_id == first_id &&
+                std::string_view(event.reason) == "tracking_target_lost";
+        require(lost_reason, "有界保持结束必须记录tracking_target_lost取消原因");
+        // 恢复目标后重新准入并分配新请求。
+        publish_present_target(worker, Clock::now() + 2s);
+        wait_for([&] { return worker.estimated_completion_id() > first_id; });
+        require(fake->reports().size() > reports_before.size(), "恢复目标后必须重新制动");
+        worker.stop();
+    }
+}
+
 void trigger_idle_contracts() {
     auto fake = std::make_shared<Fake>();
     std::atomic<std::uint64_t> id{0};
@@ -1969,6 +2014,8 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--cleanup-report") return 0;
         automatic_recovery_contracts(false);
         cycle_cleanup_direction_contracts(false);
+        tracking_target_loss_hold();
+        if (argc == 2 && std::string_view(argv[1]) == "--tracking-hold") return 0;
         target_loss_releases_hold();
         if (argc == 2 && std::string_view(argv[1]) == "--target-loss") return 0;
         weapon_session_recovery_contracts();

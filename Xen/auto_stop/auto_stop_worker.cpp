@@ -16,6 +16,9 @@ std::uint8_t held_wasd(const InputSnapshot& input) noexcept {
     return static_cast<std::uint8_t>((input.virtual_keys['W'] ? 1 : 0) |
         (input.virtual_keys['A'] ? 2 : 0) | (input.virtual_keys['S'] ? 4 : 0) | (input.virtual_keys['D'] ? 8 : 0));
 }
+// 检测线程明确报告目标丢失后，已接管的制动在短窗口内保持，避免单帧闪烁反复取消/重启。
+// 只延迟取消和方向归还；目标期限本身不续期，因此不授予估计完成编号或开火资格。
+constexpr auto kTrackingTargetHold = std::chrono::milliseconds(40);
 }
 
 const char* AutoStopExecutionKindName(AutoStopExecutionKind kind) noexcept {
@@ -257,7 +260,7 @@ public:
             normal_weapon_generation = trusted ? generation : 0;
             estimated_id = 0; pending_id = 0;
             trigger_idle = false; ++trigger_idle_generation;
-            target_until = {}; tracking_target_until = {};
+            target_until = {}; tracking_target_until = {}; target_lost_since = {};
         }
         if ((changed && !trusted) || (incoming.required && !incoming.valid && !incoming.session_trusted))
             state.recovery_pending = true;
@@ -291,7 +294,7 @@ public:
             cancel_generation.fetch_add(1, std::memory_order_acq_rel);
             pending_id = estimated_id = resume_id = 0;
             normal_weapon_generation = normal_target_generation = tracked_request_id = 0;
-            target_until = {}; tracking_target_until = {};
+            target_until = {}; tracking_target_until = {}; target_lost_since = {};
             state.target_available = false;
             trigger_idle = false; ++trigger_idle_generation;
         }
@@ -310,14 +313,19 @@ public:
                 !release_key_held(input) && !input.virtual_keys[0x23] && !movement_blocked() && !paused.load() && !stopping.load();
         } catch (...) { return false; }
     }
-    // 调用方持有mutex；在发布/读取两端保留期限断点，新帧不能复活旧请求。
+    // 调用方持有mutex；在发布/读取两端保留期限断点，已撤销的旧请求不能被新帧复活。
+    // 明确丢失后的短窗口内仍保留当前未撤销的请求；窗口结束才撤销并归还。
     void invalidate_tracking_locked(Clock::time_point now) noexcept {
         if (!allocate_request || tracked_request_id == 0 || tracked_request_id != state.request_id || tracking_target_until > now ||
             (state.status != AutoStopStatus::BRAKING && state.status != AutoStopStatus::ESTIMATED &&
              state.status != AutoStopStatus::MASKED) || submitted_generation != cancel_generation.load()) return;
+        // 目标丢失的短窗口只由publish_tracking_target显式开启；期限自然过期和人工保持仍立即撤销。
+        const bool automatic = manual_fire_id.load() == 0 && !state.recovery_pending;
+        if (automatic && target_lost_since != Clock::time_point{} && now < target_lost_since + kTrackingTargetHold) return;
         const auto generation = cancel_generation.fetch_add(1, std::memory_order_acq_rel) + 1;
-        normal_target_generation = manual_fire_id.load() == 0 && !state.recovery_pending ? generation : 0;
+        normal_target_generation = automatic ? generation : 0;
         estimated_id = 0;
+        target_lost_since = {};
         trigger_idle = false; ++trigger_idle_generation;
     }
     bool session_permission(bool require_target) noexcept {
@@ -541,6 +549,13 @@ public:
                 !fresh.virtual_keys[0x23] && !release_key_held(fresh) && allowed && allowed() && source_permission() &&
                 !movement_blocked() && !paused.load() && !stopping.load() && !arbiter->faulted_.load();
         };
+        // 归一窗口内的明确目标丢失；清理期间同样按正常目标/方向过渡处理，不锁存恢复待办。
+        const auto tracking_loss_hold = [&] {
+            std::lock_guard<std::mutex> lock(mutex);
+            return target_lost_since != Clock::time_point{} &&
+                Clock::now() < target_lost_since + kTrackingTargetHold &&
+                manual_fire_id.load() == 0 && !state.recovery_pending && !fault;
+        };
         auto cancel_active = [&](bool force_fault, const char* reason, bool normal_activation_release = false,
                                  bool cycle_resume = false, bool manual_finished = false, bool ordinary_transition = false,
                                  bool direction_transition = false, bool rescue_input = false) {
@@ -615,7 +630,7 @@ public:
                 // 武器可能在清理ACK期间变化；先刷新，再统一判定普通过渡，不能在分流后才读取。
                 const bool cleanup_permission = (cycle_resume || direction_transition) && permission(after_cleanup);
                 const bool session_valid = (can_resume || ordinary_transition) && session_permission(false);
-                const bool known_transition = track_cleanup && normal_cancellation();
+                const bool known_transition = track_cleanup && (normal_cancellation() || tracking_loss_hold());
                 if (known_transition) {
                     ordinary_transition = true;
                     cycle_resume = false;
@@ -691,6 +706,7 @@ public:
             else state.status = paused.load() ? AutoStopStatus::PAUSED : AutoStopStatus::CANCELED;
             active_id = 0;
             tracked_request_id = 0;
+            target_lost_since = {};
             manual_release = false;
             release_armed_mask = 0;
             independent = false;
@@ -715,7 +731,7 @@ public:
                     {
                         std::unique_lock lock(mutex);
                         pending_id = estimated_id = resume_id = 0;
-                        target_until = {}; tracking_target_until = {}; tracked_request_id = 0;
+                        target_until = {}; tracking_target_until = {}; target_lost_since = {}; tracked_request_id = 0;
                         state.target_available = false; state.cycle_moving = false;
                         trigger_idle = false; ++trigger_idle_generation;
                         const bool quiescent = !active_id && !debt && !fault && !state.cleanup_unknown &&
@@ -834,7 +850,7 @@ public:
                         std::lock_guard<std::mutex> lock(mutex);
                         pending_id = 0;
                         if (!normal_switch) state.recovery_pending = true;
-                        target_until = {}; tracking_target_until = {};
+                        target_until = {}; tracking_target_until = {}; target_lost_since = {};
                         state.block_reason = AutoStopBlockReason::RECOVERY_PENDING;
                         ++state.rescue_attempts;
                     }
@@ -889,7 +905,7 @@ public:
                         cancel_generation.fetch_add(1, std::memory_order_acq_rel);
                         pending_id = estimated_id = resume_id = 0;
                         normal_weapon_generation = normal_target_generation = tracked_request_id = 0;
-                        target_until = {}; tracking_target_until = {};
+                        target_until = {}; tracking_target_until = {}; target_lost_since = {};
                         state.target_available = false;
                         trigger_idle = false; ++trigger_idle_generation;
                         target_consumed = false; released_axes = release_armed_mask = 0;
@@ -1067,6 +1083,11 @@ public:
                     target_consumed = false;
                     continue;
                 }
+                {
+                    // 丢失窗口结束后由worker自身兜底撤销；不依赖Trigger是否仍在轮询估计资格。
+                    std::lock_guard<std::mutex> lock(mutex);
+                    if (target_lost_since != Clock::time_point{}) invalidate_tracking_locked(Clock::now());
+                }
                 if (normal_cancellation(true)) {
                     cancel_active(false, "tracking_target_lost");
                     target_consumed = false;
@@ -1074,7 +1095,8 @@ public:
                     wake.wait_for(lock, std::chrono::milliseconds(1));
                     continue;
                 }
-                if (active_id && independent && !session_ready)
+                // 目标丢失窗口内保留活跃请求；来源撤销或恢复待办仍走原撤销路径。
+                if (active_id && independent && !session_ready && !tracking_loss_hold())
                     cancel_active(false, "source_or_target_revoked");
                 std::uint64_t requested_resume = 0, requested_resume_generation = 0;
                 Clock::time_point requested_not_before;
@@ -1255,7 +1277,7 @@ public:
                                             held_wasd(input) == intent.held_mask && active_generation == cancel_generation.load();
                                         if (retry_allowed) {
                                             cancel_active(false, "direction_changed_during_acquisition", false, false, false, false, true);
-                                            { std::lock_guard<std::mutex> lock(mutex); target_until = {}; tracking_target_until = {}; }
+                                            { std::lock_guard<std::mutex> lock(mutex); target_until = {}; tracking_target_until = {}; target_lost_since = {}; }
                                             target_consumed = false;
                                         } else cancel_active(false, "permission_changed_during_acquisition");
                                     }
@@ -1416,12 +1438,15 @@ void AutoStopWorker::publish_tracking_target(Clock::time_point valid_until, Auto
     try {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         const auto now = Clock::now();
+        const bool had_tracking_target = impl_->tracking_target_until != Clock::time_point{};
         // 旧期限与新空检测都能撤销旧持有，新帧到达也必须先完成旧请求清理。
         impl_->invalidate_tracking_locked(now);
         if (impl_->movement_blocked()) return;
         impl_->tracking_target_until = valid_until;
         impl_->tracking_target_evidence = evidence;
         if (valid_until > now) impl_->target_lost_since = {};
+        else if (had_tracking_target && impl_->target_lost_since == Clock::time_point{})
+            impl_->target_lost_since = now;
         impl_->invalidate_tracking_locked(now);
         impl_->wake.notify_all();
     } catch (...) {}
@@ -1444,6 +1469,7 @@ bool AutoStopWorker::start(const AutoStopConfig& config, int command_timeout_ms)
         impl_->resume_id = 0;
         impl_->manual_fire_id = 0;
         impl_->tracking_target_until = {};
+        impl_->target_lost_since = {};
         impl_->normal_target_generation = 0;
         impl_->tracked_request_id = 0;
         impl_->movement_not_before = {};
@@ -1609,7 +1635,7 @@ void AutoStopWorker::cancel(std::uint64_t request_id) noexcept {
             // owner撤销连同旧准入快照失效；保留物理输入历史不能让旧目标立即重入。
             // 后续新帧仍可重新发布目标，已撤销的普通武器/目标过渡保持原恢复分支。
             impl_->estimated_id = 0;
-            impl_->target_until = {}; impl_->tracking_target_until = {};
+            impl_->target_until = {}; impl_->tracking_target_until = {}; impl_->target_lost_since = {};
             impl_->state.target_available = false;
         }
         impl_->wake.notify_all();
@@ -1627,7 +1653,7 @@ void AutoStopWorker::set_movement_suspended(bool suspended) noexcept {
         impl_->movement_ready = false;
         impl_->cancel_generation.fetch_add(1, std::memory_order_acq_rel);
         impl_->pending_id = impl_->estimated_id = impl_->resume_id = 0;
-        impl_->target_until = {}; impl_->tracking_target_until = {};
+        impl_->target_until = {}; impl_->tracking_target_until = {}; impl_->target_lost_since = {};
         impl_->state.target_available = false;
         impl_->wake.notify_all();
     } catch (...) {}
