@@ -44,8 +44,7 @@ public:
         std::function<std::uint64_t()> estimated_stop = {},
         std::function<void(std::uint64_t, TriggerTime)> resume_movement = {},
         std::function<bool(std::uint64_t)> retain_manual_stop = {},
-        std::function<bool(const InputSnapshot&)> stop_idle = {},
-        std::function<void(bool)> cycle_pause = {});
+        std::function<bool(const InputSnapshot&)> stop_idle = {});
     ~TriggerWorker();
     // 停止清理的锁准入预算；已在途设备调用另受后端command timeout约束。
     bool start(const TriggerConfig& config, int cleanup_budget_ms = 1000) noexcept;

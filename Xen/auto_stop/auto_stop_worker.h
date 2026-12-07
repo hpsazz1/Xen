@@ -131,8 +131,6 @@ public:
     void cancel() noexcept;
     void cancel(std::uint64_t request_id) noexcept;
     void set_paused(bool paused) noexcept;
-    // 扳机冷却/无目标时暂停制动请求；与用户暂停分离。
-    void set_cycle_paused(bool paused) noexcept;
     void set_movement_suspended(bool suspended) noexcept;
     bool movement_suspension_ready() const noexcept;
     AutoStopSnapshot snapshot() const noexcept;

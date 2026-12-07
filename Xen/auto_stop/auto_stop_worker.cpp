@@ -173,7 +173,7 @@ public:
     mutable std::mutex mutex;
     std::condition_variable wake;
     std::thread thread;
-    std::atomic<bool> stopping{false}, paused{false}, cycle_paused{false};
+    std::atomic<bool> stopping{false}, paused{false};
     std::atomic<bool> movement_suspended{false}, movement_transition{false};
     std::uint64_t movement_generation = 0;
     bool movement_ready = false, movement_prior_recovery_pending = false;
@@ -746,34 +746,6 @@ public:
                         }
                         wake.wait_for(lock, std::chrono::milliseconds(1));
                     }
-                    continue;
-                }
-                if (cycle_paused.load(std::memory_order_acquire)) {
-                    if (active_id || debt) cancel_active(false, "trigger_cycle_pause");
-                    release_reservation();
-                    target_consumed = false;
-                    // 暂停期间仍消费真实WASD事件：设备环形历史容量有限，长时间不读会溢出，
-                    // 溢出的全松边沿无法重建历史，解除暂停后将永远等不到连续输入。
-                    WasdEventBatch paused_events;
-                    const bool paused_events_ok = mouse->read_wasd_events(cursor, paused_events) &&
-                        paused_events.subscribed && !paused_events.gap;
-                    if (!paused_events_ok) {
-                        history.reset(); intent = {};
-                    } else {
-                        for (std::size_t i = 0; i < paused_events.count; ++i) {
-                            const auto& event = paused_events.events[i];
-                            if (!event.state_valid) { history.reset(); intent = {}; break; }
-                            intent = history.observe(event.held_mask, event.epoch, event.sequence,
-                                event.received_at_steady_ns, event.state_valid);
-                        }
-                    }
-                    {
-                        std::lock_guard<std::mutex> lock(mutex);
-                        state.target_available = false; state.cycle_moving = false;
-                        if (!paused.load() && state.status != AutoStopStatus::FAULT) state.status = AutoStopStatus::READY;
-                    }
-                    std::unique_lock<std::mutex> lock(mutex);
-                    wake.wait_for(lock, std::chrono::milliseconds(1));
                     continue;
                 }
                 bool hud_followup_ready = false;
@@ -1680,12 +1652,6 @@ bool AutoStopWorker::movement_suspension_ready() const noexcept {
         return impl_->running && !impl_->stopping.load() && impl_->movement_suspended.load() &&
             impl_->movement_ready && !impl_->fault && !impl_->state.cleanup_unknown && !impl_->arbiter->faulted_.load();
     } catch (...) { return false; }
-}
-void AutoStopWorker::set_cycle_paused(bool paused) noexcept {
-    if (!impl_) return;
-    impl_->cycle_paused.store(paused, std::memory_order_release);
-    if (paused) impl_->cancel_generation.fetch_add(1, std::memory_order_acq_rel);
-    impl_->wake.notify_all();
 }
 void AutoStopWorker::set_paused(bool paused) noexcept {
     if (!impl_) return;
