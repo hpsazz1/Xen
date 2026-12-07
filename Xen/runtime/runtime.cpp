@@ -1017,7 +1017,9 @@ struct Runtime::Impl {
                         aim_frame, safety_gate.can_dispatch(), frame_weapon_session, dispatch_weapon_session) &&
                         (!config.recoil.enabled || config.recoil.mixed_aim);
                     if (output_arbiter) dispatch_allowed = dispatch_allowed && output_slot.guard.owns_lock() &&
-                        aim_frame.recoil_y_owned == output_arbiter->recoil_y_owned();
+                        // 压枪占用Y期间由压枪单一持有X/Y输出：追踪X不再单独下发，
+                        // 避免扫射转移时两条X指令互相拉扯造成抖动；压枪结束立即恢复瞄准输出。
+                        !output_arbiter->recoil_y_owned();
                     if (dispatch_allowed && config.recoil.enabled) {
                         dispatch_allowed = motion_ledger->revision() == aim_frame.external_motion.revision &&
                             motion_ledger->permits(command, RecoilClock::now());
