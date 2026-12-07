@@ -237,10 +237,18 @@ bool TriggerController::select_candidate(const TriggerObservation& observation, 
             region == TriggerRegion::BODY ? config_.body_width_percent : config_.general_width_percent;
         const float height = region == TriggerRegion::HEAD ? config_.head_height_percent :
             region == TriggerRegion::BODY ? config_.body_height_percent : config_.general_height_percent;
+        // 狙击枪的“身体”是上半身瞄准点，不是整条身体框；否则准星落在腿脚
+        // 也会被当作有效身体而开火。0.16 与 Aim 的身体瞄点默认比例一致。
+        const double body_center_y =
+            region == TriggerRegion::BODY &&
+                    state_.context.weapon_class == weapon::WeaponClass::SNIPER
+                ? static_cast<double>(box.y1) +
+                      (static_cast<double>(box.y2) - box.y1) * 0.16
+                : (static_cast<double>(box.y1) + box.y2) / 2.0;
         const double scale = config_.range_percent / 100.0;
         const double dx = (observation.center_x - (static_cast<double>(box.x1) + box.x2) / 2.0) /
             ((static_cast<double>(box.x2) - box.x1) * width * scale / 200.0);
-        const double dy = (observation.center_y - (static_cast<double>(box.y1) + box.y2) / 2.0) /
+        const double dy = (observation.center_y - body_center_y) /
             ((static_cast<double>(box.y2) - box.y1) * height * scale / 200.0);
         // 围绕检测框中心等比缩小；100%沿用完整矩形，不扩大到框外。
         const double distance = std::max(std::abs(dx), std::abs(dy));

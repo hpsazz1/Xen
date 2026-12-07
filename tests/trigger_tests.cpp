@@ -770,6 +770,16 @@ void weapon_class_region_preference() {
     expect(sniper.button_action == TriggerButtonAction::DOWN &&
                sniper.snapshot.region == TriggerRegion::BODY,
            "狙击双框优先身体且仍可开火");
+    const auto sniper_chest =
+        run(weapon::WeaponClass::SNIPER, true, false, 99.0f);
+    expect(sniper_chest.button_action == TriggerButtonAction::DOWN &&
+               sniper_chest.snapshot.region == TriggerRegion::BODY,
+           "狙击准星在上半身时正常开火");
+    const auto sniper_legs =
+        run(weapon::WeaponClass::SNIPER, true, false, 190.0f);
+    expect(sniper_legs.button_action == TriggerButtonAction::NONE &&
+               sniper_legs.snapshot.reason == TriggerReason::NO_CANDIDATE,
+           "狙击准星落在腿脚时不触发");
     const auto rifle = run(weapon::WeaponClass::RIFLE, true, true);
     expect(rifle.button_action == TriggerButtonAction::DOWN &&
                rifle.snapshot.region == TriggerRegion::HEAD,
