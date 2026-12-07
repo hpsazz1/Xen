@@ -331,10 +331,10 @@ public:
                         const bool manual_retained = retain_manual_stop && fresh.enabled && fresh.healthy &&
                             fresh.armed && fresh.focused && fresh.physical_left_down && same_context &&
                             !stopping.load() && !canceled.load() && !controller.snapshot().faulted && retain_manual_stop(id);
-                        // 自动武器（步枪/冲锋枪等短间隔）连发时保留同一急停并按武器间隔复用，
-                        // 不每发归还方向再重新制动；慢速半自动仍按原路径归还。
+                        // 自动武器（步枪/冲锋枪/快速手枪，武器间隔300～400ms）连发时保留同一急停，
+                        // 按武器间隔复用，不每发归还方向再重新制动；慢速半自动与霰弹枪仍按原路径归还。
                         const bool burst_retain = firing_context.timing_required &&
-                            firing_context.fire_interval_ms > 0 && firing_context.fire_interval_ms <= 250;
+                            firing_context.fire_interval_ms > 0 && firing_context.fire_interval_ms <= 400;
                         if (manual_retained) manual_stop_id = id;
                         else if (burst_retain && session_safe && fresh.held && !fresh.physical_left_down &&
                             fresh.estimated_stop_request_id == id) {

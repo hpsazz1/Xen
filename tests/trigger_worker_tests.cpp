@@ -290,7 +290,7 @@ void automatic_weapon_reuses_held_stop() {
             context.timing_required = true;
             context.timing_valid = true;
             context.shot_hold_ms = 20;
-            context.fire_interval_ms = 100;
+            context.fire_interval_ms = 300;
             return context;
         }, [] { return std::uint64_t{7}; },
         [&](std::uint64_t, TriggerTime) { ++resumed; });
@@ -313,6 +313,35 @@ void automatic_weapon_reuses_held_stop() {
     }
     expect(mouse->count(true) >= 2, "步枪等短间隔武器应在同一急停保持下按武器间隔连续开火");
     expect(resumed == 0 && canceled == 0, "连发期间不得归还方向或取消急停");
+    worker.stop();
+}
+
+void shotgun_timing_keeps_per_shot_return() {
+    auto mouse = std::make_shared<Mouse>();
+    std::atomic<unsigned> resumed{0}, canceled{0};
+    TriggerWorker worker(mouse, std::make_shared<AutoStopOutputArbiter>(), [] { return true; }, [] { return true; },
+        [] { return std::uint64_t{9}; }, [](std::uint64_t) { return true; },
+        [&](std::uint64_t) { ++canceled; }, [&] {
+            TriggerContext context;
+            context.generation = 1;
+            context.timing_required = true;
+            context.timing_valid = true;
+            context.shot_hold_ms = 20;
+            context.fire_interval_ms = 500;
+            return context;
+        }, [] { return std::uint64_t{7}; },
+        [&](std::uint64_t, TriggerTime) { ++resumed; });
+    TriggerConfig config;
+    config.enabled = config.require_stop = config.allow_estimated_stop = true;
+    config.hold_virtual_key = 5; config.fire_delay_ms = 0;
+    config.press_duration_ms = 20; config.shot_interval_ms = 120; config.max_observation_age_ms = 1000;
+    expect(worker.start(config), "霰弹枪归还回归启动");
+    expect(until([&] { return worker.snapshot().reason == TriggerReason::RELEASED; }), "霰弹枪先取得释放边沿");
+    mouse->held = true; worker.publish(observation());
+    expect(until([&] { return mouse->count(true) == 1 && worker.firing_signal().confirmed_down; }),
+        "霰弹枪首DOWN确认");
+    expect(until([&] { return resumed == 1; }, 500ms), "500ms霰弹枪每发UP后应归还方向，不套用连发复用");
+    expect(canceled == 0, "霰弹枪正常UP不得取消急停");
     worker.stop();
 }
 
@@ -1077,6 +1106,7 @@ int main() {
     cycle_resume_after_safe_up();
     physical_left_takes_over_until_trigger_rearmed();
     automatic_weapon_reuses_held_stop();
+    shotgun_timing_keeps_per_shot_return();
     rejected_manual_takeover_preserves_held_stop();
     observation_release_preserves_independent_stop();
     target_change_up_revalidates_safety();
