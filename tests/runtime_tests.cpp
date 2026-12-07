@@ -704,8 +704,18 @@ void test_recoil_weapon_permission() {
     expect(recoil_weapon_block(current, true, now) == RecoilWeaponBlock::UNTRUSTED,
            "缺少health不是确认死亡");
     current.player_health = 0; current.player_playing = false;
-    expect(recoil_weapon_block(current, true, now) == RecoilWeaponBlock::UNTRUSTED,
-           "非playing状态不得冒充普通死亡恢复");
+    expect(recoil_weapon_block(current, true, now) == RecoilWeaponBlock::ORDINARY_UNAVAILABLE,
+           "明确生命为0按普通死亡恢复，不再要求player_playing");
+    // 训练服/本地服务器可能缺少player_playing/health；有效武器与弹序仍应允许压枪。
+    auto training = current;
+    training.valid = training.identity_match = true;
+    training.status = weapon::Status::READY;
+    training.state = weapon::WeaponState::ACTIVE;
+    training.ammo_clip = 30;
+    training.player_playing = false;
+    training.player_health.reset();
+    expect(recoil_weapon_block(training, true, now) == RecoilWeaponBlock::NONE,
+           "缺少玩家状态但武器有效Ready且有弹时允许压枪");
 }
 
 void test_bounded_sample_ring() {

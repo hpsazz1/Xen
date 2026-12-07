@@ -26,14 +26,16 @@ namespace runtime::detail {
 
 inline RecoilWeaponBlock recoil_weapon_block(const weapon::WeaponSnapshot& current,
         bool has_profile, weapon::Clock::time_point now) noexcept {
-    if (!current.identity_match || current.valid_until <= now || current.received_at > now ||
-        !current.player_playing || !current.player_health)
+    // 用户明确不要死亡/观战状态门：压枪只依赖有效武器事实与弹序状态，
+    // 不因训练服/本地服务器缺少player_playing/health而阻断；明确生命为0仍按普通死亡处理。
+    if (!current.identity_match || current.valid_until <= now || current.received_at > now)
         return RecoilWeaponBlock::UNTRUSTED;
-    if (current.status == weapon::Status::PLAYER_INACTIVE && *current.player_health == 0)
+    if (current.status == weapon::Status::PLAYER_INACTIVE &&
+        current.player_health && *current.player_health == 0)
         return RecoilWeaponBlock::ORDINARY_UNAVAILABLE;
     if ((current.status == weapon::Status::RELOADING || current.status == weapon::Status::EMPTY) &&
         !current.canonical_id.empty()) return RecoilWeaponBlock::ORDINARY_UNAVAILABLE;
-    if (current.valid && current.status == weapon::Status::READY && *current.player_health > 0 &&
+    if (current.valid && current.status == weapon::Status::READY &&
         current.state == weapon::WeaponState::ACTIVE && current.ammo_clip && *current.ammo_clip > 0 &&
         !current.canonical_id.empty())
         return has_profile ? RecoilWeaponBlock::NONE : RecoilWeaponBlock::ORDINARY_UNAVAILABLE;

@@ -496,6 +496,7 @@ struct Runtime::Impl {
             }
             auto worker = std::make_shared<RecoilWorker>(mouse, output_arbiter, motion_ledger,
                 [this, previous_weapon = std::string{}, last_unmatched_profile = std::string{},
+                    last_blocked_weapon = std::string{},
                     previous_epoch = std::uint64_t{0}, generation = std::uint64_t{1},
                     focus_session = std::uint64_t{0}]() mutable {
                     RecoilInput input;
@@ -515,6 +516,13 @@ struct Runtime::Impl {
                         LOG_WARN("recoil", "武器{}无匹配压枪曲线，压枪与混合X不会启动", weapon.canonical_id);
                     }
                     input.weapon_block = runtime::detail::recoil_weapon_block(weapon, input.profile != nullptr, RecoilClock::now());
+                    if (input.profile && input.weapon_block != RecoilWeaponBlock::NONE &&
+                        !weapon.canonical_id.empty() && weapon.canonical_id != last_blocked_weapon) {
+                        // 只记录一次，避免每帧刷屏；用于区分压枪未启动的具体武器阻断。
+                        last_blocked_weapon = weapon.canonical_id;
+                        LOG_WARN("recoil", "压枪被阻断：武器{}，原因码{}", weapon.canonical_id,
+                            static_cast<int>(input.weapon_block));
+                    }
                     input.profile_conditions_match = input.weapon_block == RecoilWeaponBlock::NONE;
                     input.focused = focus.available && focus.focused && focus.session_id == focus_session;
                     focus_session = focus.available && focus.focused ? focus.session_id : 0;
