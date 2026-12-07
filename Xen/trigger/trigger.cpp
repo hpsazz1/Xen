@@ -378,6 +378,15 @@ std::optional<TriggerDecision> TriggerController::check_permission(const Trigger
     return std::nullopt;
 }
 
+void TriggerController::note_wait_stop(TriggerTime now) noexcept {
+    if (state_.phase != TriggerPhase::WAIT_STOP) stop_wait_started_ = now;
+    state_.phase = TriggerPhase::WAIT_STOP;
+    state_.reason = TriggerReason::STOP_UNVERIFIED;
+    state_.stop_wait_started_at = stop_wait_started_;
+    state_.stop_wait_ms = stop_wait_started_ == TriggerTime{} ? -1 :
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - stop_wait_started_).count();
+}
+
 TriggerDecision TriggerController::tick(const TriggerPermit& permit, TriggerTime now) noexcept {
     if (now < last_now_) return cancel(TriggerReason::INVALID_OBSERVATION, last_now_);
     last_now_ = now;
@@ -427,11 +436,11 @@ TriggerDecision TriggerController::tick(const TriggerPermit& permit, TriggerTime
     }
     if (config_.require_stop && !config_.allow_estimated_stop && state_.stop_request_id == 0) {
         if (permit.next_stop_request_id == 0 || permit.next_stop_request_id <= last_stop_id_) {
-            state_.phase = TriggerPhase::WAIT_STOP; state_.reason = TriggerReason::STOP_UNVERIFIED; return result(now);
+            note_wait_stop(now); return result(now);
         }
         state_.stop_request_id = permit.next_stop_request_id;
         last_stop_id_ = state_.stop_request_id;
-        state_.phase = TriggerPhase::WAIT_STOP; state_.reason = TriggerReason::STOP_UNVERIFIED;
+        note_wait_stop(now);
         auto decision = result(now);
         decision.stop_action = TriggerStopAction::REQUEST;
         decision.stop_request_id = state_.stop_request_id;
@@ -445,7 +454,7 @@ TriggerDecision TriggerController::tick(const TriggerPermit& permit, TriggerTime
         (permit.stop_observed_qualified && permit.stop_request_id == state_.stop_request_id &&
             permit.stop_observation_epoch == state_.observation_epoch && permit.stop_expires_at > now && permit.stop_release_deadline > now);
     if (config_.require_stop && !stop_qualified) {
-        state_.phase = TriggerPhase::WAIT_STOP; state_.reason = TriggerReason::STOP_UNVERIFIED; return result(now);
+        note_wait_stop(now); return result(now);
     }
     if (now < cooldown_until_) { state_.phase = TriggerPhase::COOLDOWN; state_.reason = TriggerReason::COOLDOWN; return result(now); }
     if (state_.observation_epoch == last_down_epoch_ && state_.observation_sequence <= last_down_sequence_) {
@@ -473,6 +482,10 @@ TriggerDecision TriggerController::tick(const TriggerPermit& permit, TriggerTime
     pending_at_ = now;
     state_.command_id = ++next_command_id_;
     state_.button_may_be_down = true;
+    state_.stop_wait_started_at = stop_wait_started_;
+    state_.stop_wait_ms = stop_wait_started_ == TriggerTime{} ? -1 :
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - stop_wait_started_).count();
+    stop_wait_started_ = {};
     state_.phase = TriggerPhase::DOWN_PENDING;
     state_.reason = TriggerReason::NONE;
     last_down_epoch_ = state_.observation_epoch; last_down_sequence_ = state_.observation_sequence;

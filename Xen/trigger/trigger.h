@@ -109,6 +109,9 @@ struct TriggerSnapshot {
     TriggerRegion region = TriggerRegion::NONE;
     std::uint64_t candidate_id = 0, observation_epoch = 0, observation_sequence = 0;
     std::uint64_t command_id = 0, stop_request_id = 0;
+    // 仅诊断：本次 WAIT_STOP 起点与到 DOWN 的等待；不参与开火判定。
+    TriggerTime stop_wait_started_at{};
+    std::int64_t stop_wait_ms = -1;
     std::uint64_t estimated_stop_request_id = 0;
     float normalized_margin = 0.0f;
     bool button_may_be_down = false, faulted = false;
@@ -156,6 +159,7 @@ public:
 private:
     TriggerDecision result(TriggerTime now) const noexcept;
     TriggerDecision release(TriggerReason reason, TriggerTime now) noexcept;
+    void note_wait_stop(TriggerTime now) noexcept;
     std::optional<TriggerDecision> check_context(const TriggerPermit& permit, TriggerTime now) noexcept;
     std::optional<TriggerDecision> check_permission(const TriggerPermit& permit, TriggerTime now) noexcept;
     bool select_candidate(const TriggerObservation& observation, TriggerTime now) noexcept;
@@ -164,7 +168,7 @@ private:
     Detection anchor_;
     TriggerRegion anchor_region_ = TriggerRegion::NONE;
     TriggerTime qualified_at_{}, observation_expires_{}, held_until_{}, cooldown_until_{}, pending_at_{}, last_now_{};
-    TriggerTime stop_expires_{}, stop_release_deadline_{};
+    TriggerTime stop_expires_{}, stop_release_deadline_{}, stop_wait_started_{};
     std::uint64_t next_command_id_ = 0, next_candidate_id_ = 0, last_stop_id_ = 0;
     std::uint64_t last_down_epoch_ = 0, last_down_sequence_ = 0;
     TriggerButtonAction pending_ = TriggerButtonAction::NONE;

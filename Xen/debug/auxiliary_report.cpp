@@ -55,6 +55,8 @@ std::string trigger_execution_json(const RuntimeSnapshot& snapshot) {
             {"observation_sequence",identity(state.observation_sequence)}, {"stop_request_id",identity(event.stop_request_id)},
             {"active_stop_request_id",identity(state.stop_request_id)},
             {"estimated_stop_request_id",identity(state.estimated_stop_request_id)},
+            {"stop_wait_started_at_steady_ns",stamp(state.stop_wait_started_at)},
+            {"stop_wait_ms",state.stop_wait_ms},
             {"stop_not_needed",state.stop_not_needed},
             {"team_filter_required",state.context.team_filter_required},
             {"team_filter_valid",state.context.team_filter_valid}, {"team_epoch",identity(state.context.team_epoch)},
