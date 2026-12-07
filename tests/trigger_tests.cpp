@@ -704,8 +704,13 @@ void observation_epoch_preserves_healthy_hold() {
         if (invalidation == 4) unsafe.enabled = false;
         safety.tick(unsafe, at(2));
         rebuilt = frame(3, 2); rebuilt.epoch = 2;
-        expect(safety.observe(rebuilt, permit(), at(3)).snapshot.reason == TriggerReason::WAIT_RELEASE,
-            "真实输入/焦点/武装/人工接管/停用取消不能借新观察epoch恢复");
+        const auto reason = safety.observe(rebuilt, permit(), at(3)).snapshot.reason;
+        if (invalidation == 3)
+            expect(reason != TriggerReason::WAIT_RELEASE,
+                "人工左键松开且允许键仍按住时应自动重新武装，不要求松开再按");
+        else
+            expect(reason == TriggerReason::WAIT_RELEASE,
+                "真实输入/焦点/武装/停用取消不能借新观察epoch恢复");
     }
     TriggerController trust;
     expect(trust.configure(config()), "信任反例配置");

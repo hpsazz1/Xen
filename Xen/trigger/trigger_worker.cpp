@@ -331,7 +331,17 @@ public:
                         const bool manual_retained = retain_manual_stop && fresh.enabled && fresh.healthy &&
                             fresh.armed && fresh.focused && fresh.physical_left_down && same_context &&
                             !stopping.load() && !canceled.load() && !controller.snapshot().faulted && retain_manual_stop(id);
+                        // 自动武器（步枪/冲锋枪等短间隔）连发时保留同一急停并按武器间隔复用，
+                        // 不每发归还方向再重新制动；慢速半自动仍按原路径归还。
+                        const bool burst_retain = firing_context.timing_required &&
+                            firing_context.fire_interval_ms > 0 && firing_context.fire_interval_ms <= 250;
                         if (manual_retained) manual_stop_id = id;
+                        else if (burst_retain && session_safe && fresh.held && !fresh.physical_left_down &&
+                            fresh.estimated_stop_request_id == id) {
+                            consumed_cycle_stop_id = 0;
+                            LOG_INFO("trigger", "请求{}软件UP已确认，自动武器复用同一急停，间隔={}ms",
+                                id, firing_context.fire_interval_ms);
+                        }
                         else if (recoverable && fresh.enabled && fresh.healthy &&
                             fresh.armed && fresh.held && fresh.focused && !fresh.physical_left_down && same_context &&
                             !stopping.load() && !canceled.load() && !controller.snapshot().faulted)
@@ -401,6 +411,11 @@ public:
                 }
                 auto observation = latest.load();
                 const auto p = permit(true);
+                if (manual_stop_id && p.healthy && !p.physical_left_down) {
+                    // 人工点按结束：交还自动扳机并允许复用当前保持急停，不再要求松开允许键。
+                    manual_stop_id = 0;
+                    consumed_cycle_stop_id = 0;
+                }
                 if (retain_manual_stop && config.require_stop && config.allow_estimated_stop &&
                     p.healthy && p.armed && p.focused && p.physical_left_down &&
                     (!p.context.required || p.context.valid)) {

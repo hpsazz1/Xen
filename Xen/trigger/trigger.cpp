@@ -373,6 +373,8 @@ std::optional<TriggerDecision> TriggerController::check_permission(const Trigger
         state_.permission_block = !permit.healthy ? TriggerPermissionBlock::INPUT_UNHEALTHY :
             !permit.focused ? TriggerPermissionBlock::NOT_FOCUSED :
             !permit.armed ? TriggerPermissionBlock::NOT_ARMED : TriggerPermissionBlock::MANUAL_FIRE;
+        // 只有人工左键这一项阻断时，松开左键即可重新武装；其他许可失效仍要求真实释放。
+        manual_left_rearm_ = permit.healthy && permit.focused && permit.armed && permit.physical_left_down;
         return cancel(TriggerReason::PERMISSION, now);
     }
     return std::nullopt;
@@ -393,8 +395,14 @@ TriggerDecision TriggerController::tick(const TriggerPermit& permit, TriggerTime
     if (const auto canceled = check_permission(permit, now)) return *canceled;
     if (const auto canceled = check_context(permit, now)) return *canceled;
     if (!permit.held) {
+        manual_left_rearm_ = false;
         release_seen_ = true;
         return release(TriggerReason::RELEASED, now);
+    }
+    // 人工左键松开：允许键仍按住也视为重新武装，避免点按一次后扳机永久停摆。
+    if (manual_left_rearm_) {
+        manual_left_rearm_ = false;
+        release_seen_ = true;
     }
     if (state_.faulted) return result(now);
     if (!release_seen_) return release(TriggerReason::WAIT_RELEASE, now);

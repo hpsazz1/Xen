@@ -272,18 +272,50 @@ void physical_left_takes_over_until_trigger_rearmed() {
         "人工持续左键期间不发新DOWN、不重复UP且不归还移动");
     mouse->physical_left = false;
     worker.publish(observation(sequence++));
-    expect(until([&] { return worker.snapshot().reason == TriggerReason::WAIT_RELEASE; }),
-        "人工左键释放但扳机键仍按住时等待扳机键重新武装");
-    expect(mouse->count(true) == 1 && mouse->count(false) == 1 && resumed == 0,
-        "人工接管结束不会自动恢复旧点射或移动周期");
-    mouse->held = false;
-    expect(until([&] { return worker.snapshot().reason == TriggerReason::RELEASED; }),
-        "重新释放扳机键建立新许可边沿");
-    mouse->held = true; worker.publish(observation(sequence++));
     expect(until([&] { return mouse->count(true) == 2 && worker.firing_signal().confirmed_down; }),
-        "扳机键重新按下后才可开始新的自动点射");
+        "人工左键释放后允许键仍按住时应自动重新武装并恢复自动开火");
+    expect(mouse->count(false) == 1 && resumed == 0 && canceled == 0,
+        "人工点按结束直接复用保持急停，不归还移动也不取消急停");
     worker.stop();
 }
+void automatic_weapon_reuses_held_stop() {
+    auto mouse = std::make_shared<Mouse>();
+    auto arbiter = std::make_shared<AutoStopOutputArbiter>();
+    std::atomic<unsigned> resumed{0}, canceled{0};
+    TriggerWorker worker(mouse, arbiter, [] { return true; }, [] { return true; },
+        [] { return std::uint64_t{9}; }, [](std::uint64_t) { return true; },
+        [&](std::uint64_t) { ++canceled; }, [&] {
+            TriggerContext context;
+            context.generation = 1;
+            context.timing_required = true;
+            context.timing_valid = true;
+            context.shot_hold_ms = 20;
+            context.fire_interval_ms = 100;
+            return context;
+        }, [] { return std::uint64_t{7}; },
+        [&](std::uint64_t, TriggerTime) { ++resumed; });
+    TriggerConfig config;
+    config.enabled = config.require_stop = config.allow_estimated_stop = true;
+    config.hold_virtual_key = 5; config.fire_delay_ms = 0;
+    config.press_duration_ms = 20; config.shot_interval_ms = 100; config.max_observation_age_ms = 1000;
+    expect(worker.start(config), "自动武器连发回归启动");
+    expect(until([&] { return worker.snapshot().reason == TriggerReason::RELEASED; }), "自动武器先取得释放边沿");
+    mouse->held = true;
+    std::uint64_t sequence = 1;
+    worker.publish(observation(sequence++));
+    expect(until([&] { return mouse->count(true) == 1 && worker.firing_signal().confirmed_down; }),
+        "自动武器首DOWN确认");
+    // 持续更新有效目标；短间隔武器应复用同一保持急停连续开火，而不是每发归还再制动。
+    const auto deadline = TriggerClock::now() + 700ms;
+    while (TriggerClock::now() < deadline && mouse->count(true) < 2) {
+        worker.publish(observation(sequence++));
+        std::this_thread::sleep_for(2ms);
+    }
+    expect(mouse->count(true) >= 2, "步枪等短间隔武器应在同一急停保持下按武器间隔连续开火");
+    expect(resumed == 0 && canceled == 0, "连发期间不得归还方向或取消急停");
+    worker.stop();
+}
+
 void rejected_manual_takeover_preserves_held_stop() {
     for (const bool lose_focus : {false, true}) {
         auto mouse = std::make_shared<Mouse>();
@@ -1044,6 +1076,7 @@ int main() {
     stationary_stop_bypass_and_revalidation();
     cycle_resume_after_safe_up();
     physical_left_takes_over_until_trigger_rearmed();
+    automatic_weapon_reuses_held_stop();
     rejected_manual_takeover_preserves_held_stop();
     observation_release_preserves_independent_stop();
     target_change_up_revalidates_safety();
