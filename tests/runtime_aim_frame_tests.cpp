@@ -84,6 +84,17 @@ int main() {
                    AimFrame::PreferredPart::BODY,
                "持续按住左键压枪时即使靠近头框也瞄身体");
     }
+    {
+        using Clock = std::chrono::steady_clock;
+        using namespace std::chrono_literals;
+        runtime::detail::AimTransferHold hold;
+        const auto start = Clock::time_point{1s};
+        expect(!hold.update(true, true, 5, start), "首个目标不触发转移窗口");
+        expect(hold.update(true, true, 7, start + 10ms), "开火中目标变化应进入转移窗口");
+        expect(hold.update(true, true, 7, start + 80ms), "转移窗口内持续抑制Aim输出");
+        expect(!hold.update(true, true, 7, start + 91ms), "窗口结束后Aim在新目标恢复追踪");
+        expect(!hold.update(false, true, 7, start + 92ms), "松开开火立即清除转移窗口");
+    }
     cv::Mat texture(320, 320, CV_8UC3);
     cv::RNG random(74521);
     random.fill(texture, cv::RNG::UNIFORM, 0, 255);
