@@ -12,6 +12,8 @@ public:
     std::shared_ptr<IMouseController> mouse;
     std::shared_ptr<AutoStopOutputArbiter> arbiter;
     std::function<bool()> permission, focused;
+    // 与瞄准输出共用按住门；未注入时回退到扳机自己的 hold_virtual_key。
+    std::function<bool()> hold_active;
     std::function<std::uint64_t()> next_id;
     std::function<bool(std::uint64_t)> request_stop;
     std::function<void(std::uint64_t)> cancel_stop;
@@ -85,7 +87,8 @@ public:
         const bool polled = mouse->poll_input(input);
         p.enabled = config.enabled && !stopping.load();
         p.healthy = polled && input.state_valid && input.status == InputMonitorStatus::READY;
-        p.held = config.hold_virtual_key > 0 && input.virtual_keys[config.hold_virtual_key];
+        p.held = hold_active ? hold_active() :
+            (config.hold_virtual_key > 0 && input.virtual_keys[config.hold_virtual_key]);
         p.physical_left_down = input.virtual_keys[1];
         p.armed = permission() && !stopping.load();
         p.focused = focused();
@@ -459,7 +462,8 @@ TriggerWorker::TriggerWorker(std::shared_ptr<IMouseController> mouse,
     std::function<TriggerContext()> context, std::function<std::uint64_t()> estimated_stop,
     std::function<void(std::uint64_t, TriggerTime)> resume_movement,
     std::function<bool(std::uint64_t)> retain_manual_stop,
-    std::function<bool(const InputSnapshot&)> stop_idle)
+    std::function<bool(const InputSnapshot&)> stop_idle,
+    std::function<bool()> hold_active)
     : impl_(std::make_unique<Impl>()) {
     impl_->mouse = std::move(mouse); impl_->arbiter = std::move(arbiter);
     impl_->permission = std::move(permission); impl_->focused = std::move(focused);
@@ -470,6 +474,7 @@ TriggerWorker::TriggerWorker(std::shared_ptr<IMouseController> mouse,
     impl_->resume_movement = std::move(resume_movement);
     impl_->retain_manual_stop = std::move(retain_manual_stop);
     impl_->stop_idle = std::move(stop_idle);
+    impl_->hold_active = std::move(hold_active);
 }
 TriggerWorker::~TriggerWorker() { stop(); }
 bool TriggerWorker::start(const TriggerConfig& config, int cleanup_budget_ms) noexcept {
