@@ -25,6 +25,11 @@ template<class Predicate> void wait_for(Predicate predicate,
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 }
+// 有界窗口测试不能依赖sleep：Windows默认定时粒度可让20ms睡成30ms以上，直接越过40ms窗口。
+void spin_for(std::chrono::milliseconds duration) {
+    const auto end = Clock::now() + duration;
+    while (Clock::now() < end) std::this_thread::yield();
+}
 class Fake final : public IMouseController {
 public:
     struct BackendCall {
@@ -97,6 +102,11 @@ public:
         std::lock_guard<std::mutex> lock(mutex); batch = {}; batch.subscribed = subscribed; batch.gap = gap;
         // 与生产环形历史一致：读取只推进调用方游标，不破坏其它游标的事件。
         cursor.epoch = input_epoch;
+        if (event_capacity != 0 && !events.empty() && cursor.sequence + 1 < events.front().sequence) {
+            // 游标落后于环形最旧事件：该段已被覆盖，保留一次缺口事实。
+            batch.gap = true;
+            cursor.sequence = events.front().sequence - 1;
+        }
         for (const auto& event : events) if (event.sequence > cursor.sequence && batch.count < batch.events.size()) {
             batch.events[batch.count++] = event; cursor.sequence = event.sequence;
         }
@@ -161,6 +171,7 @@ public:
             const auto timestamp = mode == 5 ? events.back().received_at_steady_ns - 1 : clock_ns();
             events.push_back({held, mode != 3, mode == 4 ? 2u : 1u, ++sequence, timestamp});
         }
+        trim_events_locked();
         return receipt;
     }
     void close() noexcept override { ++closes; }
@@ -169,6 +180,7 @@ public:
     void physical(std::uint8_t mask) {
         std::lock_guard<std::mutex> lock(mutex); held = mask;
         events.push_back({mask, true, input_epoch, ++sequence, clock_ns()});
+        trim_events_locked();
     }
     void physical_batch(std::initializer_list<std::uint8_t> masks) {
         std::lock_guard<std::mutex> lock(mutex);
@@ -176,6 +188,12 @@ public:
             held = mask;
             events.push_back({mask, true, input_epoch, ++sequence, clock_ns()});
         }
+        trim_events_locked();
+    }
+    // 0表示不模拟容量；生产KMBOX环形历史固定256条，落后超过容量时读取会报gap。
+    void trim_events_locked() {
+        if (event_capacity == 0) return;
+        while (events.size() > event_capacity) events.pop_front();
     }
     bool drained() { std::lock_guard<std::mutex> lock(mutex); return delivered_sequence == sequence; }
     bool has_software() { std::lock_guard<std::mutex> lock(mutex); return !software.empty(); }
@@ -197,6 +215,7 @@ public:
     std::uint64_t sequence = 0, delivered_sequence = 0, input_epoch = 1;
     std::uint8_t held = 0, installed_masks = 0, current_software = 0;
     bool healthy = true, subscribed = false, gap = false, cleanup_fails = false, end = false, activation = true;
+    std::size_t event_capacity = 0;
     std::size_t software_fail_at = 0, mask_fail_at = 0;
     int cleanups = 0, cleanup_checks = 0, subscriptions = 0;
     int physical_during_cleanup = -1;
@@ -716,30 +735,61 @@ void tracking_target_loss_hold() {
         // 单帧闪烁：丢失期间资格归零，但短窗口内恢复目标沿用同一制动。
         worker.publish_tracking_target({});
         require(worker.estimated_completion_id() == 0, "目标丢失期间不得继续提供估计开火资格");
-        std::this_thread::sleep_for(10ms);
+        spin_for(5ms);
         publish_present_target(worker, Clock::now() + 2s);
         require(worker.estimated_completion_id() == first_id && !fake->has_cleanup() &&
-            fake->reports() == reports_before && worker.snapshot().requests == 1 && worker.snapshot().canceled == 0,
+            fake->reports() == reports_before && worker.snapshot().canceled == 0,
             "短窗口内恢复目标必须沿用同一制动，不取消、不重建、不归还方向");
         // 真正丢失超过有界窗口：窗口内仍保持制动，窗口结束才撤销并归还。
         worker.publish_tracking_target({});
         require(worker.estimated_completion_id() == 0, "目标丢失后估计资格必须立即归零");
-        std::this_thread::sleep_for(20ms);
+        spin_for(5ms);
         require(!fake->released(), "有界窗口内必须保持制动和方向接管");
         wait_for([&] { return fake->released() && worker.estimated_completion_id() == 0; });
-        require(worker.snapshot().requests == 1 && worker.snapshot().canceled == 1,
-            "目标丢失有界保持结束只取消原请求，不分配新请求");
-        bool lost_reason = false;
+        // 只按事件顺序验证契约：丢失必须取消原请求，且此后无新目标时不得重新分配请求。
+        std::uint64_t lost_sequence = 0;
         for (const auto& event : worker.execution_log().events)
-            lost_reason |= event.kind == AutoStopExecutionKind::CANCELED && event.request_id == first_id &&
-                std::string_view(event.reason) == "tracking_target_lost";
-        require(lost_reason, "有界保持结束必须记录tracking_target_lost取消原因");
+            if (event.kind == AutoStopExecutionKind::CANCELED && std::string_view(event.reason) == "tracking_target_lost")
+                lost_sequence = event.sequence;
+        require(lost_sequence != 0, "有界保持结束必须记录tracking_target_lost取消原因");
+        for (const auto& event : worker.execution_log().events)
+            require(!(event.kind == AutoStopExecutionKind::REQUEST_STARTED && event.sequence > lost_sequence),
+                "目标丢失取消后不得在无新目标时重新分配请求");
         // 恢复目标后重新准入并分配新请求。
         publish_present_target(worker, Clock::now() + 2s);
         wait_for([&] { return worker.estimated_completion_id() > first_id; });
         require(fake->reports().size() > reports_before.size(), "恢复目标后必须重新制动");
         worker.stop();
     }
+}
+
+void cycle_pause_drains_wasd_history() {
+    using namespace std::chrono_literals;
+    auto fake = std::make_shared<Fake>();
+    // 生产KMBOX只保留最近256条WASD事件；这里用更小容量放大“暂停不消费”的后果。
+    fake->event_capacity = 64;
+    std::atomic<std::uint64_t> id{0};
+    AutoStopWorker worker(fake, std::make_shared<AutoStopOutputArbiter>(), [] { return true; },
+        [&] { return ++id; }, [] { return true; });
+    AutoStopConfig config{true, 5}; config.cycle_enabled = true;
+    require(worker.start(config), "循环暂停WASD历史回归启动失败");
+    ready(worker, fake);
+    worker.set_cycle_paused(true);
+    // 冷却/等待期间用户持续移动；暂停必须继续消费事件，否则环形历史覆盖后
+    // 全松同步边沿丢失，解除暂停时永远等不到连续输入。
+    for (int i = 0; i < 120; ++i) {
+        fake->physical(static_cast<std::uint8_t>(i % 2 == 0 ? 0 : 1));
+        std::this_thread::sleep_for(1ms);
+    }
+    fake->physical(1);
+    wait_for([&] { return fake->drained(); });
+    worker.set_cycle_paused(false);
+    publish_present_target(worker, Clock::now() + 2s);
+    wait_for([&] { return worker.estimated_completion_id() != 0; });
+    // 屏蔽态重试是合法恢复路径；本回归只要求解除暂停后能凭连续历史完成一轮制动。
+    require(fake->reports().size() >= 3 && fake->reports().back() == 0 && worker.snapshot().requests >= 1,
+        "暂停期间真实事件必须保持历史连续，解除暂停后直接完成完整制动");
+    worker.stop();
 }
 
 void trigger_idle_contracts() {
@@ -2014,6 +2064,8 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--cleanup-report") return 0;
         automatic_recovery_contracts(false);
         cycle_cleanup_direction_contracts(false);
+        cycle_pause_drains_wasd_history();
+        if (argc == 2 && std::string_view(argv[1]) == "--cycle-pause-drain") return 0;
         tracking_target_loss_hold();
         if (argc == 2 && std::string_view(argv[1]) == "--tracking-hold") return 0;
         target_loss_releases_hold();

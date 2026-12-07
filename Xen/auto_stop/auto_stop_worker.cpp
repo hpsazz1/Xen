@@ -752,6 +752,21 @@ public:
                     if (active_id || debt) cancel_active(false, "trigger_cycle_pause");
                     release_reservation();
                     target_consumed = false;
+                    // 暂停期间仍消费真实WASD事件：设备环形历史容量有限，长时间不读会溢出，
+                    // 溢出的全松边沿无法重建历史，解除暂停后将永远等不到连续输入。
+                    WasdEventBatch paused_events;
+                    const bool paused_events_ok = mouse->read_wasd_events(cursor, paused_events) &&
+                        paused_events.subscribed && !paused_events.gap;
+                    if (!paused_events_ok) {
+                        history.reset(); intent = {};
+                    } else {
+                        for (std::size_t i = 0; i < paused_events.count; ++i) {
+                            const auto& event = paused_events.events[i];
+                            if (!event.state_valid) { history.reset(); intent = {}; break; }
+                            intent = history.observe(event.held_mask, event.epoch, event.sequence,
+                                event.received_at_steady_ns, event.state_valid);
+                        }
+                    }
                     {
                         std::lock_guard<std::mutex> lock(mutex);
                         state.target_available = false; state.cycle_moving = false;
