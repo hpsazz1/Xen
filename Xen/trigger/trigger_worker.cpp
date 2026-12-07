@@ -18,6 +18,8 @@ public:
     std::function<TriggerContext()> context;
     std::function<std::uint64_t()> estimated_stop;
     std::function<bool(const InputSnapshot&)> stop_idle;
+    std::function<void(bool)> cycle_pause;
+    bool cycle_pause_sent = false, cycle_pause_need = false;
     // 只在本次LEFT UP确认后通知键盘owner归还；绝不由扳机线程直接操作WASD。
     std::function<void(std::uint64_t, TriggerTime)> resume_movement;
     std::function<bool(std::uint64_t)> retain_manual_stop;
@@ -436,6 +438,16 @@ public:
                     retry.snapshot = current;
                     execute(retry);
                 }
+                if (cycle_pause) {
+                    const auto phase = current.phase;
+                    const bool need = phase == TriggerPhase::QUALIFYING || phase == TriggerPhase::WAIT_STOP ||
+                        phase == TriggerPhase::DOWN_PENDING || phase == TriggerPhase::HELD ||
+                        phase == TriggerPhase::UP_PENDING;
+                    if (need != cycle_pause_need || !cycle_pause_sent) {
+                        cycle_pause(!need);
+                        cycle_pause_need = need; cycle_pause_sent = true;
+                    }
+                }
                 std::unique_lock lock(mutex);
                 wake.wait_for(lock, std::chrono::milliseconds(2));
             }
@@ -459,7 +471,8 @@ TriggerWorker::TriggerWorker(std::shared_ptr<IMouseController> mouse,
     std::function<TriggerContext()> context, std::function<std::uint64_t()> estimated_stop,
     std::function<void(std::uint64_t, TriggerTime)> resume_movement,
     std::function<bool(std::uint64_t)> retain_manual_stop,
-    std::function<bool(const InputSnapshot&)> stop_idle)
+    std::function<bool(const InputSnapshot&)> stop_idle,
+    std::function<void(bool)> cycle_pause)
     : impl_(std::make_unique<Impl>()) {
     impl_->mouse = std::move(mouse); impl_->arbiter = std::move(arbiter);
     impl_->permission = std::move(permission); impl_->focused = std::move(focused);
@@ -470,6 +483,7 @@ TriggerWorker::TriggerWorker(std::shared_ptr<IMouseController> mouse,
     impl_->resume_movement = std::move(resume_movement);
     impl_->retain_manual_stop = std::move(retain_manual_stop);
     impl_->stop_idle = std::move(stop_idle);
+    impl_->cycle_pause = std::move(cycle_pause);
 }
 TriggerWorker::~TriggerWorker() { stop(); }
 bool TriggerWorker::start(const TriggerConfig& config, int cleanup_budget_ms) noexcept {
@@ -502,6 +516,7 @@ void TriggerWorker::cancel() noexcept {
     impl_->wake.notify_one();
 }
 void TriggerWorker::stop() noexcept {
+    if (impl_->cycle_pause) { impl_->cycle_pause(false); impl_->cycle_pause_sent = false; }
     impl_->stopping.store(true); impl_->wake.notify_one();
     if (impl_->thread.joinable()) impl_->thread.join();
 }
@@ -529,3 +544,4 @@ TriggerExecutionLog TriggerWorker::execution_log(std::uint64_t after_sequence) c
     }
     return result;
 }
+
