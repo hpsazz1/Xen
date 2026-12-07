@@ -495,7 +495,8 @@ struct Runtime::Impl {
                 current_snapshot.recoil_profile_status = "尚无弹道，请先导入并校准";
             }
             auto worker = std::make_shared<RecoilWorker>(mouse, output_arbiter, motion_ledger,
-                [this, previous_weapon = std::string{}, previous_epoch = std::uint64_t{0}, generation = std::uint64_t{1},
+                [this, previous_weapon = std::string{}, last_unmatched_profile = std::string{},
+                    previous_epoch = std::uint64_t{0}, generation = std::uint64_t{1},
                     focus_session = std::uint64_t{0}]() mutable {
                     RecoilInput input;
                     const auto weapon = gsi_receiver->snapshot();
@@ -508,6 +509,11 @@ struct Runtime::Impl {
                     input.source_context_epoch = focus.control_safety_epoch;
                     const auto found = recoil_profiles.find(weapon.canonical_id);
                     if (found != recoil_profiles.end()) input.profile = found->second;
+                    else if (!weapon.canonical_id.empty() && weapon.canonical_id != last_unmatched_profile) {
+                        // 只记录一次，便于区分“压枪没生效”是缺曲线而不是融合/时序问题。
+                        last_unmatched_profile = weapon.canonical_id;
+                        LOG_WARN("recoil", "武器{}无匹配压枪曲线，压枪与混合X不会启动", weapon.canonical_id);
+                    }
                     input.weapon_block = runtime::detail::recoil_weapon_block(weapon, input.profile != nullptr, RecoilClock::now());
                     input.profile_conditions_match = input.weapon_block == RecoilWeaponBlock::NONE;
                     input.focused = focus.available && focus.focused && focus.session_id == focus_session;
