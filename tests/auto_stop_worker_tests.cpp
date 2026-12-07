@@ -749,6 +749,41 @@ void tracking_target_loss_hold() {
     }
 }
 
+void weapon_without_stop_skips_braking() {
+    using namespace std::chrono_literals;
+    auto fake = std::make_shared<Fake>();
+    std::atomic<std::uint64_t> id{0};
+    std::atomic<bool> stop_required{false};
+    AutoStopWorker worker(fake, std::make_shared<AutoStopOutputArbiter>(), [] { return true; },
+        [&] { return ++id; }, [] { return true; }, [&] {
+            AutoStopWeaponContext context;
+            context.required = true;
+            context.valid = true;
+            context.generation = 1;
+            context.canonical_id = "weapon_smg";
+            context.trust_generation = 1;
+            context.session_trusted = true;
+            context.stop_required = stop_required.load();
+            return context;
+        });
+    AutoStopConfig config{true, 5}; config.cycle_enabled = true;
+    require(worker.start(config), "跑打武器跳过急停回归启动");
+    ready(worker, fake);
+    fake->physical(2);
+    wait_for([&] { return fake->drained(); });
+    publish_present_target(worker, Clock::now() + 2s);
+    std::this_thread::sleep_for(80ms);
+    require(worker.snapshot().requests == 0 && !fake->has_masks() && !fake->has_cleanup() && fake->released(),
+        "冲锋枪/霰弹枪目标存在时不得建立急停或屏蔽方向键");
+    // 切回步枪类：急停恢复，目标合格时重新建立完整制动。
+    stop_required = true;
+    wait_for([&] { return worker.snapshot().weapon_context.stop_required; });
+    publish_present_target(worker, Clock::now() + 2s);
+    wait_for([&] { return worker.estimated_completion_id() != 0; });
+    require(worker.snapshot().requests >= 1, "切回步枪类后应恢复急停");
+    worker.stop();
+}
+
 void trigger_idle_contracts() {
     auto fake = std::make_shared<Fake>();
     std::atomic<std::uint64_t> id{0};
@@ -2021,6 +2056,8 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--cleanup-report") return 0;
         automatic_recovery_contracts(false);
         cycle_cleanup_direction_contracts(false);
+        weapon_without_stop_skips_braking();
+        if (argc == 2 && std::string_view(argv[1]) == "--weapon-no-stop") return 0;
         tracking_target_loss_hold();
         if (argc == 2 && std::string_view(argv[1]) == "--tracking-hold") return 0;
         target_loss_releases_hold();

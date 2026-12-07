@@ -930,14 +930,17 @@ struct Runtime::Impl {
                         physical_left_down = input.virtual_keys[1];
                     }
                 }
-                aim_frame.preferred_part = runtime::detail::aim_preferred_part(
-                    frame_weapon_session.weapon_class, physical_left_down);
                 if (config.team_filter.enabled) {
                     // 背景运动先使用完整检测掩码；控制过滤不污染采集预标注。
                     detections = std::move(aim_frame.detections);
                     aim_frame.detections = runtime::detail::enemy_detections(detections, config.team_filter,
                         frame_weapon_session.team, frame_weapon_session.game_phase, frame_weapon_session.team_valid);
                 }
+                // 部位偏好使用过滤后的检测：步枪/霰弹枪按准星到头框距离动态选头或身体。
+                aim_frame.preferred_part = runtime::detail::aim_preferred_part(
+                    frame_weapon_session.weapon_class, physical_left_down,
+                    aim_frame.detections, aim_frame.control_center_x, aim_frame.control_center_y,
+                    config.aim, aim_frame.roi_width, aim_frame.roi_height);
                 profile.background_motion_ms = prepared.background_motion_ms;
                 if (auto trigger = trigger_worker.load()) {
                     auto observation = std::make_shared<TriggerObservation>();

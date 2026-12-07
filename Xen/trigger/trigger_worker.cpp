@@ -96,9 +96,13 @@ public:
             p.stop_estimated_qualified = p.estimated_stop_request_id != 0 &&
                 (!resume_movement || p.estimated_stop_request_id != consumed_cycle_stop_id);
             // 原地无需独立急停编号；由键盘owner确认松键事实已消费且制动/清理均结束。
-            p.stop_not_needed = p.healthy && !input.virtual_keys['W'] && !input.virtual_keys['A'] &&
-                !input.virtual_keys['S'] && !input.virtual_keys['D'] &&
-                p.estimated_stop_request_id == 0 && stop_idle && stop_idle(input);
+            // 冲锋枪/霰弹枪/机枪跑打：目标有效即可直接开火，不等待急停。
+            const bool run_and_gun = p.context.weapon_class == weapon::WeaponClass::SMG ||
+                p.context.weapon_class == weapon::WeaponClass::SHOTGUN ||
+                p.context.weapon_class == weapon::WeaponClass::HEAVY;
+            p.stop_not_needed = p.healthy && p.estimated_stop_request_id == 0 &&
+                (run_and_gun || ((!input.virtual_keys['W'] && !input.virtual_keys['A'] &&
+                    !input.virtual_keys['S'] && !input.virtual_keys['D']) && stop_idle && stop_idle(input)));
         }
         if (allocate_stop_id && config.require_stop && !config.allow_estimated_stop && current.region != TriggerRegion::NONE &&
             current.stop_request_id == 0 && reserved_stop_id == 0 && p.enabled && p.healthy &&

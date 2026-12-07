@@ -251,7 +251,8 @@ public:
         const bool changed = weapon_context_seen && (previous.required || incoming.required) &&
             (previous.required != incoming.required || previous.valid != incoming.valid ||
                 previous.generation != incoming.generation || previous.canonical_id != incoming.canonical_id ||
-                previous.trust_generation != incoming.trust_generation || previous.session_trusted != incoming.session_trusted);
+                previous.trust_generation != incoming.trust_generation || previous.session_trusted != incoming.session_trusted ||
+                previous.stop_required != incoming.stop_required);
         const bool trusted = previous.required && incoming.required && previous.session_trusted &&
             incoming.session_trusted && incoming.trust_generation != 0 &&
             previous.trust_generation == incoming.trust_generation;
@@ -307,8 +308,14 @@ public:
     bool manual_permission(const InputSnapshot& input) noexcept {
         try {
             // 自动恢复只阻断目标循环；人工松键仍独立核验输入和安全许可。
-            return config.use_counterpulse_timing && allocate_request && source_permission() &&
-                weapon_permission() && allowed && allowed() && !arbiter->faulted_.load() &&
+            if (!config.use_counterpulse_timing || !allocate_request || !source_permission() || !weapon_permission())
+                return false;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                // 冲锋枪/霰弹枪/机枪跑打不接管方向键，不做人工松键反向轻点。
+                if (!state.weapon_context.stop_required) return false;
+            }
+            return allowed && allowed() && !arbiter->faulted_.load() &&
                 input.state_valid && input.status == InputMonitorStatus::READY &&
                 !release_key_held(input) && !input.virtual_keys[0x23] && !movement_blocked() && !paused.load() && !stopping.load();
         } catch (...) { return false; }
@@ -748,6 +755,40 @@ public:
                     }
                     continue;
                 }
+                // 冲锋枪/霰弹枪/机枪跑打：不接管方向键，也不做人工松键反向轻点。
+                {
+                    // 每轮先刷新武器类别，避免武器切换后的第一轮仍按旧类别建立制动。
+                    weapon_permission();
+                    bool stop_required = true;
+                    { std::lock_guard<std::mutex> lock(mutex); stop_required = state.weapon_context.stop_required; }
+                    if (!stop_required) {
+                        if (active_id || debt) cancel_active(false, "weapon_without_stop");
+                        release_reservation();
+                        target_consumed = false;
+                        // 跑打期间仍消费真实WASD事件：保持环形历史连续，切回步枪/手枪时可直接恢复急停。
+                        WasdEventBatch skipped_events;
+                        const bool skipped_ok = mouse->read_wasd_events(cursor, skipped_events) &&
+                            skipped_events.subscribed && !skipped_events.gap;
+                        if (!skipped_ok) {
+                            history.reset(); intent = {};
+                        } else {
+                            for (std::size_t i = 0; i < skipped_events.count; ++i) {
+                                const auto& event = skipped_events.events[i];
+                                if (!event.state_valid) { history.reset(); intent = {}; break; }
+                                intent = history.observe(event.held_mask, event.epoch, event.sequence,
+                                    event.received_at_steady_ns, event.state_valid);
+                            }
+                        }
+                        {
+                            std::lock_guard<std::mutex> lock(mutex);
+                            state.target_available = false; state.cycle_moving = false;
+                            if (!paused.load() && state.status != AutoStopStatus::FAULT) state.status = AutoStopStatus::READY;
+                        }
+                        std::unique_lock<std::mutex> lock(mutex);
+                        wake.wait_for(lock, std::chrono::milliseconds(1));
+                        continue;
+                    }
+                }
                 bool hud_followup_ready = false;
                 bool input_ok = mouse->poll_input(input) && input.state_valid && input.status == InputMonitorStatus::READY;
                 trace_input();
@@ -905,8 +946,10 @@ public:
                     }
                     recovery_pending = state.recovery_pending;
                 }
-                const bool request_eligible = session_ready && !recovery_pending && input_ok && permission(input) &&
-                    Clock::now() >= movement_not_before;
+                bool request_stop_required = true;
+                { std::lock_guard<std::mutex> lock(mutex); request_stop_required = state.weapon_context.stop_required; }
+                const bool request_eligible = request_stop_required && session_ready && !recovery_pending &&
+                    input_ok && permission(input) && Clock::now() >= movement_not_before;
                 if (!request_eligible) target_consumed = false;
                 // 松键制动与快捷键制动共享active_id和软件键盘债务，不能同时拥有输出。
                 bool queued_request = false;

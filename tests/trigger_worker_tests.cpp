@@ -345,6 +345,36 @@ void shotgun_timing_keeps_per_shot_return() {
     worker.stop();
 }
 
+void run_and_gun_weapon_fires_without_stop() {
+    auto mouse = std::make_shared<Mouse>();
+    std::atomic<unsigned> requests{0}, canceled{0};
+    TriggerWorker worker(mouse, std::make_shared<AutoStopOutputArbiter>(), [] { return true; }, [] { return true; },
+        [] { return std::uint64_t{9}; }, [&](std::uint64_t) { ++requests; return true; },
+        [&](std::uint64_t) { ++canceled; }, [] {
+            TriggerContext context;
+            context.generation = 1;
+            context.timing_required = true;
+            context.timing_valid = true;
+            context.shot_hold_ms = 60;
+            context.fire_interval_ms = 300;
+            context.weapon_class = weapon::WeaponClass::SMG;
+            return context;
+        }, [] { return std::uint64_t{0}; }, {}, {}, [](const InputSnapshot&) { return false; });
+    TriggerConfig config;
+    config.enabled = config.require_stop = config.allow_estimated_stop = true;
+    config.hold_virtual_key = 5; config.fire_delay_ms = 0;
+    config.press_duration_ms = 20; config.shot_interval_ms = 120; config.max_observation_age_ms = 1000;
+    expect(worker.start(config), "跑打武器回归启动");
+    expect(until([&] { return worker.snapshot().reason == TriggerReason::RELEASED; }), "跑打武器先取得释放边沿");
+    mouse->held = true;
+    mouse->moving = true;  // 按住 W 跑动，同时没有任何急停编号。
+    worker.publish(observation());
+    expect(until([&] { return mouse->count(true) == 1 && worker.firing_signal().confirmed_down; }),
+        "冲锋枪/霰弹枪按住自动扳机时目标有效即可直接开火，不等待急停");
+    expect(requests == 0 && canceled == 0, "跑打武器不需要申请急停");
+    worker.stop();
+}
+
 void rejected_manual_takeover_preserves_held_stop() {
     for (const bool lose_focus : {false, true}) {
         auto mouse = std::make_shared<Mouse>();
@@ -1107,6 +1137,7 @@ int main() {
     physical_left_takes_over_until_trigger_rearmed();
     automatic_weapon_reuses_held_stop();
     shotgun_timing_keeps_per_shot_return();
+    run_and_gun_weapon_fires_without_stop();
     rejected_manual_takeover_preserves_held_stop();
     observation_release_preserves_independent_stop();
     target_change_up_revalidates_safety();

@@ -30,7 +30,13 @@ inline AutoStopWeaponContext auto_stop_weapon_context(const weapon::WeaponSnapsh
     const auto id = weapon::normalize_weapon_id(current.canonical_id);
     const auto* timing = catalog ? weapon::find_timing(*catalog, id) : nullptr;
     const bool valid = weapon_ready(current, now) && (!cycle || (timing && timing->enabled));
-    return {true, valid, current.source_epoch, id, current.control_safety_epoch, weapon_session_trusted(current, now)};
+    // 未知武器保持原有急停语义；只有明确的跑打类别才跳过急停。
+    const bool stop_required = current.weapon_class == weapon::WeaponClass::UNKNOWN ||
+        current.weapon_class == weapon::WeaponClass::RIFLE ||
+        current.weapon_class == weapon::WeaponClass::PISTOL ||
+        current.weapon_class == weapon::WeaponClass::SNIPER;
+    return {true, valid, current.source_epoch, id, current.control_safety_epoch,
+        weapon_session_trusted(current, now), stop_required};
 }
 
 // Runtime与生产GSI组合回归共用适配器，避免测试手写许可。

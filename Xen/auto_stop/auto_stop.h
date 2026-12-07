@@ -68,6 +68,8 @@ struct AutoStopWeaponContext {
     // 普通武器暂停只在同一可信来源代际内恢复；默认保持旧提供方保守语义。
     std::uint64_t trust_generation = 0;
     bool session_trusted = false;
+    // 仅步枪/手枪/狙击需要急停；冲锋枪、霰弹枪和机枪跑打时不接管方向键。
+    bool stop_required = true;
 };
 
 struct AutoStopSnapshot {
