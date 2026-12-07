@@ -122,7 +122,6 @@ struct Fixture {
     std::function<void()> context_hook;
     std::function<void()> estimated_hook;
     std::atomic<bool> stop_idle{false};
-    std::atomic<bool> external_hold{false}, external_hold_enabled{false};
     std::function<void()> idle_hook;
     TriggerWorker worker{mouse, arbiter, [&] { return permitted.load(); }, [&] {
         if (focus_hook) focus_hook(); return focused.load();
@@ -134,12 +133,11 @@ struct Fixture {
                 0, {}, trust_generation.load(), session_trusted.load(),
                 team_filter_required.load(), team_filter_valid.load(), team_epoch.load()};
         }, [&] { if (estimated_hook) estimated_hook(); return estimated_id.load(); }, {}, {},
-        [&](const InputSnapshot&) { if (idle_hook) idle_hook(); return stop_idle.load(); },
-        [&] { return external_hold_enabled.load() ? external_hold.load() : mouse->held.load(); }};
+        [&](const InputSnapshot&) { if (idle_hook) idle_hook(); return stop_idle.load(); }};
     bool start(bool stop=false, int age=50, int cleanup_budget_ms=1000, int press_ms=10, bool fire_enabled=true,
         bool estimated=false) {
         TriggerConfig cfg;
-        cfg.enabled=true; cfg.hold_virtual_key=external_hold_enabled.load() ? 0 : 5; cfg.fire_delay_ms=0;
+        cfg.enabled=true; cfg.hold_virtual_key=5; cfg.fire_delay_ms=0;
         cfg.fire_enabled = fire_enabled;
         cfg.max_observation_age_ms=age; cfg.require_stop=stop;
         cfg.allow_estimated_stop = estimated;
@@ -150,18 +148,6 @@ struct Fixture {
     }
     void fire() { mouse->held=true; worker.publish(observation()); }
 };
-
-void aim_hold_opens_trigger() {
-    Fixture f;
-    f.external_hold_enabled = true;
-    expect(f.start(false, 200, 1000, 100), "瞄准按住门测试启动");
-    f.external_hold = true;
-    f.fire();
-    expect(until([&] { return f.mouse->count(true) >= 1; }),
-        "瞄准按住门直接放行扳机DOWN");
-    f.worker.stop();
-    expect(!f.mouse->dirty, "瞄准按住门测试收尾必须释放按钮");
-}
 void measurement_epoch_keeps_held_permission() {
     Fixture f;
     expect(f.start(false, 200, 1000, 100), "观察重建Worker回归启动");
@@ -1053,7 +1039,6 @@ void exception_uses_bounded_cleanup() {
 int main() {
     team_change_at_down_revalidation();
     measurement_epoch_keeps_held_permission();
-    aim_hold_opens_trigger();
     deferred_down_revalidates_and_cancels();
     withdraw_unsent_rejects_backend_debt();
     stationary_stop_bypass_and_revalidation();
@@ -1072,4 +1057,3 @@ int main() {
     shared_debt_and_shutdown_contention();
     return failures ? 1 : 0;
 }
-

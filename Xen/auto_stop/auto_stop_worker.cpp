@@ -265,16 +265,6 @@ public:
         weapon_context_seen = true;
         return !incoming.required || incoming.valid;
     }
-    bool activation_held(const InputSnapshot& input) const noexcept {
-        const int key = config.activation_virtual_key;
-        if (key <= 0 || key >= 256) return false;
-        if (input.virtual_keys[key]) return true;
-        // 兼容以右键瞄准的按住门：配置为鼠标侧键5时，右键同样启用急停。
-        return key == 5 && input.virtual_keys[2];
-    }
-    bool activation_bound() const noexcept {
-        return config.activation_virtual_key > 0 && config.activation_virtual_key < 256;
-    }
     bool permission(const InputSnapshot& input) noexcept {
         try {
             if (!weapon_permission()) return false;
@@ -282,8 +272,9 @@ public:
             return allowed && allowed() && !arbiter->faulted_.load(std::memory_order_acquire) &&
                 input.state_valid && input.status == InputMonitorStatus::READY &&
                 !release_key_held(input) &&
-                !input.virtual_keys[0x23] && activation_bound() &&
-                (activation_held(input) || manual_fire_id.load() != 0) &&
+                !input.virtual_keys[0x23] && config.activation_virtual_key > 0 &&
+                config.activation_virtual_key < 256 &&
+                (input.virtual_keys[config.activation_virtual_key] || manual_fire_id.load() != 0) &&
                 !movement_blocked() && !paused.load(std::memory_order_acquire) && !stopping.load(std::memory_order_acquire);
         } catch (...) { return false; }
     }
@@ -385,7 +376,8 @@ public:
             event.event_valid = intent.input_continuous; event.input_continuous = intent.input_continuous;
             event.history_valid = intent.history_valid; event.input_status = input.status;
             event.left_button_held = input.virtual_keys[1]; event.end_held = input.virtual_keys[0x23];
-            event.activation_held = activation_held(input);
+            event.activation_held = config.activation_virtual_key > 0 && config.activation_virtual_key < 256 &&
+                input.virtual_keys[config.activation_virtual_key];
             event.release_held = release_key_held(input);
             event.independent = independent; event.manual_release = manual_release;
             return event;
@@ -644,7 +636,7 @@ public:
                 if (ordinary_transition) {
                     const bool direction_permitted = !direction_transition ||
                         ((cleanup_permission && session_valid && active_generation == cancel_generation.load()) ||
-                         (known_transition && activation_held(after_cleanup) &&
+                         (known_transition && after_cleanup.virtual_keys[config.activation_virtual_key] &&
                           !release_key_held(after_cleanup)));
                     if (continuous && direction_permitted &&
                         allowed && allowed() && source_permission() &&
@@ -661,7 +653,7 @@ public:
                         std::lock_guard<std::mutex> lock(mutex);
                         state.recovery_pending = true;
                     }
-                } else if (continuous && (cycle_resume ? cleanup_permission : !activation_held(after_cleanup)) &&
+                } else if (continuous && (cycle_resume ? cleanup_permission : !after_cleanup.virtual_keys[config.activation_virtual_key]) &&
                     !after_cleanup.virtual_keys[0x23] && !release_key_held(after_cleanup) && allowed && allowed() &&
                     !movement_blocked() && !paused.load() && !stopping.load() && !arbiter->faulted_.load() &&
                     active_generation == cancel_generation.load() && session_valid)
@@ -1029,8 +1021,8 @@ public:
                 {
                     std::lock_guard<std::mutex> lock(mutex);
                     if (latched_fault || !weapon_ready || recovery_pending || !input_ok || !events_ok ||
-                        movement_blocked() || paused.load() || !activation_bound() ||
-                        !activation_held(input) ||
+                        movement_blocked() || paused.load() || config.activation_virtual_key <= 0 || config.activation_virtual_key >= 256 ||
+                        !input.virtual_keys[config.activation_virtual_key] ||
                         !state.source_focused || !allowed || !allowed()) state.cycle_moving = false;
                     state.block_reason = latched_fault ? AutoStopBlockReason::OUTPUT_FAULT :
                         allocate_request && !state.source_focused ? AutoStopBlockReason::SOURCE_FOCUS :
@@ -1039,8 +1031,8 @@ public:
                         !input_ok ? AutoStopBlockReason::INPUT_UNAVAILABLE :
                         !events_ok || (allocate_request ? !intent.input_continuous : !intent.history_valid) ? AutoStopBlockReason::INPUT_HISTORY :
                         paused.load() ? AutoStopBlockReason::PAUSED :
-                        !activation_bound() ||
-                            !activation_held(input) ? AutoStopBlockReason::ACTIVATION_NOT_HELD :
+                        config.activation_virtual_key <= 0 || config.activation_virtual_key >= 256 ||
+                            !input.virtual_keys[config.activation_virtual_key] ? AutoStopBlockReason::ACTIVATION_NOT_HELD :
                         !allowed || !allowed() || input.virtual_keys[0x23] ? AutoStopBlockReason::SAFETY_PERMISSION :
                         active_id && independent_acquired ? AutoStopBlockReason::NONE :
                         allocate_request && !state.target_available ?
@@ -1109,7 +1101,7 @@ public:
                     ((!independent || (!estimated && !masked_hold) || software_mask != 0) && Clock::now() >= lease_end))) {
                     const bool normal_release = manual_fire_id.load() == 0 && independent && (estimated || masked_hold) && input_ok && events_ok &&
                         intent.input_continuous && intent.epoch == active_input_epoch &&
-                        !activation_held(input) && !input.virtual_keys[0x23] &&
+                        !input.virtual_keys[config.activation_virtual_key] && !input.virtual_keys[0x23] &&
                         !release_key_held(input) && !movement_blocked() && !paused.load() && !stopping.load() &&
                         active_generation == cancel_generation.load() && allowed && allowed() &&
                         !recovery_pending && session_permission(false);
@@ -1263,7 +1255,7 @@ public:
                             }
                         }
                     } else if (!fault) {
-                        publish(!activation_bound() ? AutoStopStatus::UNBOUND : paused.load() ? AutoStopStatus::PAUSED :
+                        publish(config.activation_virtual_key == 0 ? AutoStopStatus::UNBOUND : paused.load() ? AutoStopStatus::PAUSED :
                             (input_ok && events_ok && (allocate_request ? intent.input_continuous : intent.history_valid) ? AutoStopStatus::READY : AutoStopStatus::WAITING_INPUT));
                     }
                 }
@@ -1496,8 +1488,7 @@ bool AutoStopWorker::start(const AutoStopConfig& config, int command_timeout_ms)
         impl_->command_timeout_ms = command_timeout_ms;
         impl_->stopping.store(false);
         impl_->paused.store(false);
-        impl_->state.status = (config.activation_virtual_key <= 0 || config.activation_virtual_key >= 256) ?
-            AutoStopStatus::UNBOUND : AutoStopStatus::WAITING_INPUT;
+        impl_->state.status = config.activation_virtual_key == 0 ? AutoStopStatus::UNBOUND : AutoStopStatus::WAITING_INPUT;
         impl_->state.device_protocol_available = true;
         impl_->state.telemetry_available = true;
         impl_->running = true;
