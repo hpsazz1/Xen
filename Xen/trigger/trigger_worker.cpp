@@ -22,7 +22,7 @@ public:
     std::function<void(std::uint64_t, TriggerTime)> resume_movement;
     std::function<bool(std::uint64_t)> retain_manual_stop;
     std::uint64_t manual_stop_id = 0;
-    std::uint64_t cycle_stop_id = 0, consumed_cycle_stop_id = 0, reuse_stop_id = 0;
+    std::uint64_t cycle_stop_id = 0, consumed_cycle_stop_id = 0;
     TriggerTime cycle_next_down{};
     TriggerConfig config;
     TriggerController controller;
@@ -331,15 +331,7 @@ public:
                         const bool manual_retained = retain_manual_stop && fresh.enabled && fresh.healthy &&
                             fresh.armed && fresh.focused && fresh.physical_left_down && same_context &&
                             !stopping.load() && !canceled.load() && !controller.snapshot().faulted && retain_manual_stop(id);
-                        const bool slow_held = fresh.held && fresh.context.timing_required &&
-                            fresh.context.fire_interval_ms >= 500;
                         if (manual_retained) manual_stop_id = id;
-                        else if (slow_held && session_safe) {
-                            // 按住半自动/狙击时保留同一急停跨过冷却，避免每发重新制动。
-                            reuse_stop_id = id;
-                            consumed_cycle_stop_id = 0;
-                            LOG_INFO("trigger", "请求{}软件UP已确认，保留同一急停等待下一发", id);
-                        }
                         else if (recoverable && fresh.enabled && fresh.healthy &&
                             fresh.armed && fresh.held && fresh.focused && !fresh.physical_left_down && same_context &&
                             !stopping.load() && !canceled.load() && !controller.snapshot().faulted)
@@ -404,18 +396,11 @@ public:
             while (!stopping.load()) {
                 if (canceled.exchange(false)) {
                     if (manual_stop_id) { cancel_stop(manual_stop_id); manual_stop_id = 0; }
-                    if (reuse_stop_id) { cancel_stop(reuse_stop_id); reuse_stop_id = 0; consumed_cycle_stop_id = 0; }
                     reserved_stop_id = 0;
                     execute(controller.cancel(TriggerReason::CANCELED, TriggerClock::now()));
                 }
                 auto observation = latest.load();
                 const auto p = permit(true);
-                if (reuse_stop_id && !(p.enabled && p.healthy && p.armed && p.focused && p.held &&
-                        !p.physical_left_down)) {
-                    if (resume_movement) resume_movement(reuse_stop_id, TriggerClock::now());
-                    else cancel_stop(reuse_stop_id);
-                    reuse_stop_id = 0; consumed_cycle_stop_id = 0;
-                }
                 if (retain_manual_stop && config.require_stop && config.allow_estimated_stop &&
                     p.healthy && p.armed && p.focused && p.physical_left_down &&
                     (!p.context.required || p.context.valid)) {
@@ -502,7 +487,7 @@ bool TriggerWorker::start(const TriggerConfig& config, int cleanup_budget_ms) no
         impl_->latest.store({}); impl_->canceled.store(false);
         impl_->evaluated_observation.reset();
         impl_->reserved_stop_id = 0; impl_->cleanup_attempts = 0;
-        impl_->cycle_stop_id = impl_->consumed_cycle_stop_id = impl_->reuse_stop_id = 0; impl_->cycle_next_down = {};
+        impl_->cycle_stop_id = impl_->consumed_cycle_stop_id = 0; impl_->cycle_next_down = {};
         impl_->cleanup_active = false; impl_->cleanup_exhausted = false;
         impl_->thread = std::thread([this] { impl_->run(); });
         return true;
@@ -544,4 +529,3 @@ TriggerExecutionLog TriggerWorker::execution_log(std::uint64_t after_sequence) c
     }
     return result;
 }
-
