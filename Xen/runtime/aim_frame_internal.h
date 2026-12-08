@@ -51,16 +51,22 @@ inline AimFrame::PreferredPart aim_preferred_part(
 }
 
 // 步枪/冲锋枪/机枪/霰弹枪按准星是否真正压在头部选部位：准星落在头框
-// 上半部才瞄头，否则瞄身体。身体瞄点在头框下缘/颈部时不会再被拉成爆头，
-// 从而把爆头决定权交还给玩家的准星位置；手枪/狙击沿用固定策略。
+// 上半部（顶部 35%）才进入瞄头；一旦进入，允许保持到 85% 头高，只有
+// 离开头框或降到 85% 以下才回到身体。身体瞄点在头框下缘/颈部时不会再
+// 被拉成爆头，也避免身体/头部逐帧翻转导致目标点和急停许可抖动。
+// 手枪/狙击沿用固定策略。
+inline bool aim_part_is_dynamic(weapon::WeaponClass value) noexcept {
+    return value == weapon::WeaponClass::RIFLE ||
+        value == weapon::WeaponClass::SMG ||
+        value == weapon::WeaponClass::HEAVY ||
+        value == weapon::WeaponClass::SHOTGUN;
+}
+
 inline AimFrame::PreferredPart aim_preferred_part(
         weapon::WeaponClass weapon_class, bool physical_left_down,
         std::span<const Detection> detections, float center_x, float center_y,
         const AimConfig& config, int roi_width, int roi_height) noexcept {
-    if (weapon_class != weapon::WeaponClass::RIFLE &&
-        weapon_class != weapon::WeaponClass::SMG &&
-        weapon_class != weapon::WeaponClass::HEAVY &&
-        weapon_class != weapon::WeaponClass::SHOTGUN) {
+    if (!aim_part_is_dynamic(weapon_class)) {
         return aim_preferred_part(weapon_class, physical_left_down);
     }
     // 持续压枪时统一瞄身体，避免自动扳机在扫射中追头造成抖动。
@@ -71,8 +77,7 @@ inline AimFrame::PreferredPart aim_preferred_part(
             config.head_class_ids.end();
         if (!head || !(detection.x2 > detection.x1) || !(detection.y2 > detection.y1)) continue;
         const float head_height = detection.y2 - detection.y1;
-        // 头框上半部（中心线以上）：真正瞄脸才切头；颈部/下缘仍按身体。
-        const float upper_bound = detection.y1 + 0.5f * head_height;
+        const float upper_bound = detection.y1 + 0.35f * head_height;
         if (center_x >= detection.x1 && center_x <= detection.x2 &&
             center_y >= detection.y1 && center_y <= upper_bound) {
             return AimFrame::PreferredPart::HEAD;
@@ -80,6 +85,50 @@ inline AimFrame::PreferredPart aim_preferred_part(
     }
     return AimFrame::PreferredPart::BODY;
 }
+
+// 生产用部位门：在纯函数之上加滞回，避免头/身逐帧翻转。
+class AimPartGate final {
+public:
+    AimFrame::PreferredPart update(weapon::WeaponClass weapon_class, bool physical_left_down,
+            std::span<const Detection> detections, float center_x, float center_y,
+            const AimConfig& config, int roi_width, int roi_height) noexcept {
+        if (weapon_class != weapon_) {
+            weapon_ = weapon_class;
+            part_ = AimFrame::PreferredPart::BODY;
+        }
+        if (!aim_part_is_dynamic(weapon_class)) {
+            return aim_preferred_part(weapon_class, physical_left_down);
+        }
+        if (physical_left_down) {
+            part_ = AimFrame::PreferredPart::BODY;
+            return part_;
+        }
+        if (roi_width <= 0 || roi_height <= 0) {
+            part_ = AimFrame::PreferredPart::BODY;
+            return part_;
+        }
+        // 进入头部的阈值更严；已瞄头时允许保持到 85% 头高，滞回消除边缘抖动。
+        const float upper_ratio = part_ == AimFrame::PreferredPart::HEAD ? 0.85f : 0.35f;
+        bool inside = false;
+        for (const auto& detection : detections) {
+            const bool head = std::find(config.head_class_ids.begin(), config.head_class_ids.end(), detection.class_id) !=
+                config.head_class_ids.end();
+            if (!head || !(detection.x2 > detection.x1) || !(detection.y2 > detection.y1)) continue;
+            const float head_height = detection.y2 - detection.y1;
+            if (center_x >= detection.x1 && center_x <= detection.x2 &&
+                center_y >= detection.y1 && center_y <= detection.y1 + upper_ratio * head_height) {
+                inside = true;
+                break;
+            }
+        }
+        part_ = inside ? AimFrame::PreferredPart::HEAD : AimFrame::PreferredPart::BODY;
+        return part_;
+    }
+
+private:
+    AimFrame::PreferredPart part_ = AimFrame::PreferredPart::BODY;
+    weapon::WeaponClass weapon_ = weapon::WeaponClass::UNKNOWN;
+};
 
 // 仅由 pipeline 线程推进。普通武器变化撤销旧目标/命令；信任断点才撤销持键恢复资格。
 class AimWeaponSessionGate final {

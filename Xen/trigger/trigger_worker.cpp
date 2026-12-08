@@ -143,6 +143,12 @@ public:
             event.button_action = decision.button_action;
             event.stop_action = decision.stop_action;
             event.stop_request_id = decision.stop_request_id;
+            // 诊断采样：执行时刻的许可键与公共许可，不参与任何决策。
+            const auto diagnostic_permit = permit();
+            event.activation_held = diagnostic_permit.held;
+            event.permit_healthy = diagnostic_permit.healthy;
+            event.permit_armed = diagnostic_permit.armed;
+            event.permit_focused = diagnostic_permit.focused;
             event.planned_at = TriggerClock::now();
             if (evaluated_observation) event.source_observed_at = evaluated_observation->observed_at;
             if (decision.stop_action == TriggerStopAction::REQUEST) {

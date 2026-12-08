@@ -843,6 +843,7 @@ struct Runtime::Impl {
         runtime::detail::CameraMotionEstimator camera_motion;
         runtime::detail::CollectionFrameGate collection_frame_gate;
         runtime::detail::AimWeaponSessionGate aim_weapon_session;
+        runtime::detail::AimPartGate aim_part_gate;
         const auto sample_aim_weapon_session = [this, &aim_weapon_session] {
             // 函数实参不保证从左到右求值；必须先读状态，再取用于有效期检查的时间。
             const auto current_weapon = config.gsi.enabled ? gsi_receiver->snapshot() : weapon::WeaponSnapshot{};
@@ -951,7 +952,7 @@ struct Runtime::Impl {
                         frame_weapon_session.team, frame_weapon_session.game_phase, frame_weapon_session.team_valid);
                 }
                 // 部位偏好使用过滤后的检测：步枪/霰弹枪按准星到头框距离动态选头或身体。
-                aim_frame.preferred_part = runtime::detail::aim_preferred_part(
+                aim_frame.preferred_part = aim_part_gate.update(
                     frame_weapon_session.weapon_class, physical_left_down,
                     aim_frame.detections, aim_frame.control_center_x, aim_frame.control_center_y,
                     config.aim, aim_frame.roi_width, aim_frame.roi_height);

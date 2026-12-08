@@ -21,6 +21,11 @@ struct TriggerExecutionEvent {
     std::uint64_t stop_request_id = 0;
     TriggerReceiptStatus receipt_status = TriggerReceiptStatus::NOT_SENT;
     bool backend_called = false;
+    // 执行时采样到的许可键/健康/武装/焦点状态；用于区分“没按键”与“等急停”。
+    bool activation_held = false;
+    bool permit_healthy = false;
+    bool permit_armed = false;
+    bool permit_focused = false;
     const char* rejection_reason = "none";
     // planned_at是决策消费时刻，不是控制器预定唤醒时间；不能据此声称调度迟到。
     TriggerTime planned_at{}, call_started_at{}, backend_completed_at{}, protocol_ack_received_at{}, observed_at{}, source_observed_at{};

@@ -71,34 +71,47 @@ int main() {
     {
         AimConfig pref_config;
         pref_config.head_class_ids = {1};
-        const std::vector<Detection> head_centered = {{150, 150, 170, 170, .9f, 1}};
+        const std::vector<Detection> head_box = {{150, 150, 170, 170, .9f, 1}};
         const std::vector<Detection> neck_level = {{150, 140, 170, 170, .9f, 1}};
         const std::vector<Detection> far_head = {{150, 100, 170, 120, .9f, 1}};
-        const std::span<const Detection> centered_span(head_centered),
-            neck_span(neck_level), far_span(far_head);
-        expect(aim_preferred_part(weapon::WeaponClass::RIFLE, false, centered_span, 160, 160, pref_config, 320, 320) ==
+        const std::span<const Detection> head_span(head_box), neck_span(neck_level),
+            far_span(far_head);
+        expect(aim_preferred_part(weapon::WeaponClass::RIFLE, false, head_span, 160, 155, pref_config, 320, 320) ==
                    AimFrame::PreferredPart::HEAD &&
+                   aim_preferred_part(weapon::WeaponClass::RIFLE, false, head_span, 160, 160, pref_config, 320, 320) ==
+                       AimFrame::PreferredPart::BODY &&
                    aim_preferred_part(weapon::WeaponClass::RIFLE, false, neck_span, 160, 160, pref_config, 320, 320) ==
                        AimFrame::PreferredPart::BODY &&
                    aim_preferred_part(weapon::WeaponClass::RIFLE, false, far_span, 160, 160, pref_config, 320, 320) ==
                        AimFrame::PreferredPart::BODY,
-               "步枪只有准星压在头框上半部才瞄头，颈部/下方一律身体");
-        expect(aim_preferred_part(weapon::WeaponClass::SMG, false, centered_span, 160, 160, pref_config, 320, 320) ==
+               "步枪只有准星压在头框顶部才瞄头，颈部/下方/远处一律身体");
+        expect(aim_preferred_part(weapon::WeaponClass::SMG, false, head_span, 160, 155, pref_config, 320, 320) ==
                    AimFrame::PreferredPart::HEAD &&
-                   aim_preferred_part(weapon::WeaponClass::SMG, false, neck_span, 160, 160, pref_config, 320, 320) ==
+                   aim_preferred_part(weapon::WeaponClass::SMG, false, head_span, 160, 160, pref_config, 320, 320) ==
                        AimFrame::PreferredPart::BODY,
                "冲锋枪与步枪共用准星压头的动态部位策略");
-        expect(aim_preferred_part(weapon::WeaponClass::SHOTGUN, false, centered_span, 160, 160, pref_config, 320, 320) ==
+        expect(aim_preferred_part(weapon::WeaponClass::SHOTGUN, false, head_span, 160, 155, pref_config, 320, 320) ==
                    AimFrame::PreferredPart::HEAD &&
-                   aim_preferred_part(weapon::WeaponClass::SHOTGUN, false, neck_span, 160, 160, pref_config, 320, 320) ==
+                   aim_preferred_part(weapon::WeaponClass::SHOTGUN, false, head_span, 160, 160, pref_config, 320, 320) ==
                        AimFrame::PreferredPart::BODY,
                "霰弹枪只在准星压头时爆头，瞄低压身体");
-        expect(aim_preferred_part(weapon::WeaponClass::RIFLE, true, centered_span, 160, 160, pref_config, 320, 320) ==
+        expect(aim_preferred_part(weapon::WeaponClass::RIFLE, true, head_span, 160, 155, pref_config, 320, 320) ==
                    AimFrame::PreferredPart::BODY,
                "持续按住左键压枪时即使准星压头也瞄身体");
         expect(aim_preferred_part(weapon::WeaponClass::PISTOL, false, neck_span, 160, 160, pref_config, 320, 320) ==
                    AimFrame::PreferredPart::HEAD,
                "手枪爆头策略保持不变");
+        // 生产门的滞回：进入 35%，保持 85%，避免头/身逐帧翻转。
+        runtime::detail::AimPartGate gate;
+        const auto part_at = [&](float y) {
+            return gate.update(weapon::WeaponClass::RIFLE, false, head_span, 160, y, pref_config, 320, 320);
+        };
+        expect(part_at(160) == AimFrame::PreferredPart::BODY &&
+                   part_at(155) == AimFrame::PreferredPart::HEAD &&
+                   part_at(160) == AimFrame::PreferredPart::HEAD &&
+                   part_at(168) == AimFrame::PreferredPart::BODY &&
+                   part_at(160) == AimFrame::PreferredPart::BODY,
+               "部位门必须先压到头部顶部才进入，进入后保持到 85% 才退出");
     }
     cv::Mat texture(320, 320, CV_8UC3);
     cv::RNG random(74521);
