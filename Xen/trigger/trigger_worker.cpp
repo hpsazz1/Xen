@@ -36,9 +36,6 @@ public:
     TriggerSnapshot state;
     TriggerFiringSignal firing;
     std::uint64_t reserved_stop_id = 0, deferred_cancel_id = 0;
-    // 估计急停饥饿兜底：WAIT_STOP长期没有估计编号时显式请求一次急停。
-    std::uint64_t fallback_stop_id = 0;
-    TriggerTime fallback_requested_at{}, fallback_retry_after{};
     unsigned cleanup_attempts = 0;
     TriggerTime cleanup_due{}, cleanup_deadline{};
     bool cleanup_active = false, cleanup_exhausted = false;
@@ -413,7 +410,6 @@ public:
             while (!stopping.load()) {
                 if (canceled.exchange(false)) {
                     if (manual_stop_id) { cancel_stop(manual_stop_id); manual_stop_id = 0; }
-                    if (fallback_stop_id) { cancel_stop(fallback_stop_id); fallback_stop_id = 0; }
                     reserved_stop_id = 0;
                     execute(controller.cancel(TriggerReason::CANCELED, TriggerClock::now()));
                 }
@@ -450,30 +446,6 @@ public:
                     }
                 }
                 const auto current = controller.snapshot();
-                // 估计急停饥饿兜底：WAIT_STOP持续拿不到编号时显式请求一次急停，
-                // 完成后仍走原估计路径开火；条件失效立即撤销，每个候选只申请一次。
-                if (fallback_stop_id) {
-                    const bool still_waiting = current.phase == TriggerPhase::WAIT_STOP &&
-                        current.region != TriggerRegion::NONE && p.enabled && p.healthy && p.held &&
-                        p.armed && p.focused && !p.physical_left_down && !current.faulted;
-                    if (p.estimated_stop_request_id == fallback_stop_id) fallback_stop_id = 0;
-                    else if (!still_waiting) { cancel_stop(fallback_stop_id); fallback_stop_id = 0; }
-                }
-                if (!fallback_stop_id && config.require_stop && config.allow_estimated_stop &&
-                    current.phase == TriggerPhase::WAIT_STOP && current.region != TriggerRegion::NONE &&
-                    p.estimated_stop_request_id == 0 && p.enabled && p.healthy && p.held && p.armed &&
-                    p.focused && !p.physical_left_down && !p.stop_not_needed && !current.faulted &&
-                    TriggerClock::now() >= fallback_retry_after) {
-                    if (fallback_requested_at == TriggerTime{}) fallback_requested_at = TriggerClock::now();
-                    else if (TriggerClock::now() - fallback_requested_at >= std::chrono::milliseconds(40)) {
-                        const auto id = next_id();
-                        if (id != 0 && request_stop(id)) fallback_stop_id = id;
-                        else fallback_retry_after = TriggerClock::now() + std::chrono::milliseconds(300);
-                        fallback_requested_at = {};
-                    }
-                } else if (!fallback_stop_id && fallback_requested_at != TriggerTime{}) {
-                    fallback_requested_at = {};
-                }
                 check_cleanup_budget(TriggerClock::now());
                 if (current.faulted && current.button_may_be_down && !cleanup_exhausted &&
                     TriggerClock::now() >= cleanup_due) {
@@ -534,7 +506,6 @@ bool TriggerWorker::start(const TriggerConfig& config, int cleanup_budget_ms) no
         impl_->latest.store({}); impl_->canceled.store(false);
         impl_->evaluated_observation.reset();
         impl_->reserved_stop_id = 0; impl_->cleanup_attempts = 0;
-        impl_->fallback_stop_id = 0; impl_->fallback_requested_at = {}; impl_->fallback_retry_after = {};
         impl_->cycle_stop_id = impl_->consumed_cycle_stop_id = 0; impl_->cycle_next_down = {};
         impl_->cleanup_active = false; impl_->cleanup_exhausted = false;
         impl_->thread = std::thread([this] { impl_->run(); });
