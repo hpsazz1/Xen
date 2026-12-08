@@ -456,6 +456,74 @@ void test_command_limit_and_reset() {
            "reset 后不得复用旧目标或旧命令状态");
 }
 
+void test_output_slew_limits_command_growth_in_time_domain() {
+    const auto make_config = [](float slew) {
+        AimConfig config;
+        config.min_confirmed_hits = 1;
+        config.deadzone_pixels = 0.0f;
+        config.smoothing = 0.475f;
+        config.counts_per_pixel_x = 1.0f;
+        config.counts_per_pixel_y = 1.0f;
+        config.max_counts_per_frame = 12.0f;
+        config.acquisition_range_percent = 150.0f;
+        config.body_aim_height_ratio = 0.5f;
+        config.body_aim_range_percent = 100.0f;
+        config.soft_zone_radius_percent = 0.0f;
+        config.enable_delay_compensation = false;
+        config.enable_prediction = false;
+        config.output_slew_counts_per_second = slew;
+        return config;
+    };
+    const auto run_sequence = [&](float slew, std::vector<float> target_xs) {
+        Aim aim(make_config(slew));
+        const auto start =
+            std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        std::vector<int> commands;
+        for (std::size_t i = 0; i < target_xs.size(); ++i) {
+            const auto at = start + std::chrono::microseconds(
+                static_cast<std::int64_t>(i) * 4167);
+            AimFrame frame = make_frame(i + 1, at);
+            frame.control_at = at + std::chrono::milliseconds(1);
+            frame.lock_active = true;
+            frame.detections = {body(target_xs[i], 160.0f)};
+            const AimResult result = aim.process(frame);
+            commands.push_back(result.command.dx_counts);
+        }
+        return commands;
+    };
+
+    // 关闭斜坡：首帧即可到二维上限，保持既有契约。
+    const auto disabled = run_sequence(0.0f, std::vector<float>(16, 200.0f));
+    expect(!disabled.empty() && std::abs(disabled.front()) == 12,
+           "斜坡关闭时首帧仍必须直接到 12 counts 二维上限");
+
+    // 开启 240 counts/s：4.167ms 控制步每帧最多增长 1 count，约 12 帧到满幅。
+    const auto enabled = run_sequence(240.0f, std::vector<float>(20, 200.0f));
+    expect(enabled.size() == 20 && std::abs(enabled[0]) <= 2 && std::abs(enabled[0]) >= 1,
+           "斜坡开启后首帧不得直接到满幅，应只按 dt 增长 1 count 左右");
+    expect(std::abs(enabled[2]) <= 4, "前三帧命令增长必须受 240 counts/s 限制");
+    expect(std::abs(enabled[19]) == 12, "持续同向误差最终必须回到二维上限");
+
+    // 减速/归零不受斜坡限制：误差缩小后命令必须立即下降，不能延迟制动。
+    const std::vector<float> brake_targets{
+        200.0f, 200.0f, 200.0f, 200.0f, 200.0f, 200.0f, 200.0f,
+        200.0f, 200.0f, 200.0f, 200.0f, 200.0f, 170.0f};
+    const auto brake = run_sequence(240.0f, brake_targets);
+    const auto brake_disabled = run_sequence(0.0f, brake_targets);
+    expect(brake.size() == 13 && std::abs(brake[11]) == 12 &&
+               brake[12] == brake_disabled[12] && brake[12] < brake[11],
+           "斜坡只限制增长，误差缩小时的减速必须立即生效");
+
+    // 换向必须先归零，不得在同一帧从 +12 跳到负值。
+    const auto reverse = run_sequence(
+        240.0f, std::vector<float>{200.0f, 200.0f, 200.0f, 200.0f, 200.0f,
+                                   200.0f, 200.0f, 200.0f, 200.0f, 200.0f,
+                                   200.0f, 200.0f, 120.0f, 120.0f, 120.0f});
+    expect(reverse.size() == 15 && reverse[11] == 12 && reverse[12] == 0 &&
+               reverse[13] < 0,
+           "换向帧必须先归零，再按斜坡反向加速");
+}
+
 void test_tracking_deadzone_keeps_x_independent_of_y_error() {
     AimConfig config;
     config.min_confirmed_hits = 1;
@@ -17654,6 +17722,7 @@ int main() {
     test_head_only_uses_parameterized_aim_region();
     test_short_loss_keeps_track_id();
     test_command_limit_and_reset();
+    test_output_slew_limits_command_growth_in_time_domain();
     test_tracking_deadzone_keeps_x_independent_of_y_error();
     test_tracking_vector_limit_preserves_y_when_x_saturates();
     test_tracking_vector_limit_respects_continuous_and_integer_boundary();

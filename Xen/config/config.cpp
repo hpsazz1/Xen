@@ -677,6 +677,7 @@ bool validate_typed_config_values(const CSimpleIniA& ini,
         {"aim", "counts_per_pixel_x"},
         {"aim", "counts_per_pixel_y"},
         {"aim", "max_counts_per_frame"},
+        {"aim", "output_slew_counts_per_second"},
         {"aim", "control_delay_ms"},
         {"aim", "max_delay_compensation_ms"},
         {"aim", "max_delay_compensation_percent"},
@@ -1503,6 +1504,10 @@ bool load_app_config(const std::string& path,
         XEN_READ_AIM_FLOAT(counts_per_pixel_x);
         XEN_READ_AIM_FLOAT(counts_per_pixel_y);
         XEN_READ_AIM_FLOAT(max_counts_per_frame);
+        // 旧配置缺键时保持关闭，不继承上次加载的斜坡设置。
+        candidate.aim.output_slew_counts_per_second = static_cast<float>(ini.GetDoubleValue(
+            "aim", "output_slew_counts_per_second",
+            AimConfig{}.output_slew_counts_per_second));
         candidate.aim.enable_delay_compensation = ini.GetBoolValue(
             "aim", "enable_delay_compensation",
             candidate.aim.enable_delay_compensation);
@@ -1796,6 +1801,7 @@ ConfigWriteResult save_config_file(const std::string& path,
         XEN_WRITE_AIM_FLOAT(counts_per_pixel_x);
         XEN_WRITE_AIM_FLOAT(counts_per_pixel_y);
         XEN_WRITE_AIM_FLOAT(max_counts_per_frame);
+        XEN_WRITE_AIM_FLOAT(output_slew_counts_per_second);
         ini.SetBoolValue("aim", "enable_delay_compensation",
                          config.aim.enable_delay_compensation);
         XEN_WRITE_AIM_FLOAT(control_delay_ms);

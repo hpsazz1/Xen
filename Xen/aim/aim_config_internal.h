@@ -47,6 +47,9 @@ inline bool valid_aim_config(const AimConfig& config) noexcept {
            config.counts_per_pixel_y > 0.0f &&
            std::isfinite(config.max_counts_per_frame) &&
            config.max_counts_per_frame > 0.0f &&
+           std::isfinite(config.output_slew_counts_per_second) &&
+           config.output_slew_counts_per_second >= 0.0f &&
+           config.output_slew_counts_per_second <= 5000.0f &&
            std::isfinite(config.control_delay_ms) &&
            config.control_delay_ms >= 0.0f &&
            config.control_delay_ms <= 100.0f &&

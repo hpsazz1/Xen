@@ -171,6 +171,7 @@ void test_current_code_defaults() {
                config.recoil.mixed_aim && config.trigger.random_timing_enabled &&
                config.trigger.require_stop && config.trigger.allow_estimated_stop &&
                config.aim.max_counts_per_frame == 14.0f &&
+               config.aim.output_slew_counts_per_second == 0.0f &&
                config.aim.enable_delay_compensation &&
                config.aim.control_delay_ms == 15.0f &&
                config.aim.max_delay_compensation_ms == 44.0f &&
@@ -312,6 +313,7 @@ void test_round_trip() {
     source.aim.max_delay_compensation_percent = 12.0f;
     source.aim.max_prediction_lead_percent = 18.0f;
     source.aim.predicted_gain = 0.73f;
+    source.aim.output_slew_counts_per_second = 240.0f;
     source.mouse.backend = MouseBackend::KMBOX_NET;
     source.mouse.allow_send_input = true;
     source.mouse.kmbox_ip = "127.0.0.1";
@@ -390,6 +392,7 @@ void test_round_trip() {
            loaded.aim.max_delay_compensation_percent == 12.0f &&
            loaded.aim.max_prediction_lead_percent == 18.0f &&
            loaded.aim.predicted_gain == 0.73f &&
+           loaded.aim.output_slew_counts_per_second == 240.0f &&
            loaded.mouse.backend == MouseBackend::KMBOX_NET &&
            loaded.mouse.allow_send_input &&
            loaded.mouse.kmbox_ip == "127.0.0.1" &&
@@ -1206,6 +1209,15 @@ void test_complete_aim_config_validation() {
     config = AimConfig{};
     config.max_counts_per_frame = nan;
     expect_invalid(config, "Aim 单帧限幅为 NaN 时必须拒绝");
+    config = AimConfig{};
+    config.output_slew_counts_per_second = -0.01f;
+    expect_invalid(config, "Aim 输出斜坡速率为负数时必须拒绝");
+    config = AimConfig{};
+    config.output_slew_counts_per_second = nan;
+    expect_invalid(config, "Aim 输出斜坡速率为 NaN 时必须拒绝");
+    config = AimConfig{};
+    config.output_slew_counts_per_second = 5000.01f;
+    expect_invalid(config, "Aim 输出斜坡速率越界时必须拒绝");
     config = AimConfig{};
     config.predicted_gain = 1.01f;
     expect_invalid(config, "Aim 预测增益越界时必须拒绝");

@@ -69,6 +69,10 @@ struct AimConfig {
     float counts_per_pixel_x = 0.50f;
     float counts_per_pixel_y = 0.50f;
     float max_counts_per_frame = 50.0f;
+    // 输出命令幅值的增长上限（counts/s），按真实控制时间归一；0 表示关闭并
+    // 保持原“单帧内可到满幅”的行为。只限制增长，减速/归零立即生效，避免
+    // 延迟制动造成过冲。用于把换目标、头身切换等大跳变摊成斜坡。
+    float output_slew_counts_per_second = 0.0f;
     // 控制目标运动的延迟提前，可与 prediction 同时开启；不改变检测框或轨迹关联。
     // 关闭时基础控制仍按 control_delay_ms 核算已发命令的预计作用，不重复追赶旧画面。
     // 命令完成记录不是物理生效证明，基础记账仍依赖配置延迟与响应模型。

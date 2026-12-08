@@ -481,9 +481,6 @@ constexpr auto kPredictionLeadRearmCenteredDuration =
 // 正确方向的提前量也不能在观察器刚建立时整段跳入。按真实 dt 在约 33 ms
 // 内线性渐入，避免 prediction 状态变化绕过物理命令阶跃门禁。
 constexpr float kPredictionLeadRampPerSecond = 30.0f;
-// 命令整形使用时间速率而不是固定帧步：240 Hz 下每帧最多变化 1 count，
-// 120/60 Hz 下分别为 2/4 counts，保持不同采集刷新率下的加减速时间一致。
-constexpr float kControllerMaximumSlewCountsPerSecond = 240.0f;
 bool finite_box(const Detection& detection) noexcept {
     return std::isfinite(detection.x1) && std::isfinite(detection.y1) &&
            std::isfinite(detection.x2) && std::isfinite(detection.y2) &&
@@ -5335,6 +5332,11 @@ struct Aim::Impl {
         // 不清空源观测、预测、控制时间及已完成命令库存。
         const bool taking_control = frame.lock_active && !controller_lock_active &&
             controller_has_history;
+        // 接管时输出斜坡也从零起步，避免把松键期间预计算的命令直接当已执行量。
+        if (taking_control && config.output_slew_counts_per_second > 0.0f) {
+            previous_command_x = 0.0f;
+            previous_command_y = 0.0f;
+        }
         const bool initialize_filter = !controller_initialized || taking_control;
         // 无前序控制样本的冷启动保留原契约；这里处理已有预计算/旧目标
         // 到当前目标的接管，不改变从中途开始的离线冷启动闭环。
@@ -5802,6 +5804,41 @@ struct Aim::Impl {
         if (y_filter_update == FilterUpdate::Reset) {
             residual_y = 0.0f;
         }
+        // 输出时间域斜坡（设计文档“相邻帧向量变化”约束的实现）：只限制
+        // 命令幅值的增长，减速、归零和换向仍立即生效，避免延迟制动造成过冲。
+        // 增长上限按真实 dt 归一，不随采集率变化；0 表示关闭并保持原行为。
+        const bool output_slew_enabled =
+            config.output_slew_counts_per_second > 0.0f;
+        const float output_slew_step = output_slew_enabled
+            ? config.output_slew_counts_per_second * controller_dt : 0.0f;
+        const auto ramp_output_axis = [&](float requested, float previous) {
+            if (!output_slew_enabled || requested == previous) return requested;
+            if (requested == 0.0f) return 0.0f;
+            // 换向先归零再加速，不在同一帧跨过零点。
+            if (previous != 0.0f && (requested > 0.0f) != (previous > 0.0f)) {
+                return 0.0f;
+            }
+            if (std::fabs(requested) <= std::fabs(previous)) return requested;
+            const float step = std::clamp(
+                requested - previous, -output_slew_step, output_slew_step);
+            return previous + step;
+        };
+        const float ramped_x = ramp_output_axis(shaped_x, previous_command_x);
+        const float ramped_y = ramp_output_axis(shaped_y, previous_command_y);
+        // 被斜坡拒绝的同向请求按既有 back-calculation 回写积分，避免饱和蓄积。
+        if (!residual_role && ramped_x != shaped_x) {
+            feedforward_x = std::clamp(feedforward_x +
+                (ramped_x - shaped_x) * anti_windup_alpha,
+                -config.max_counts_per_frame, config.max_counts_per_frame);
+        }
+        if (ramped_y != shaped_y) {
+            feedforward_y = std::clamp(feedforward_y +
+                (ramped_y - shaped_y) * anti_windup_alpha,
+                -kTrackingVerticalIntegralMaximumCounts,
+                kTrackingVerticalIntegralMaximumCounts);
+        }
+        shaped_x = ramped_x;
+        shaped_y = ramped_y;
         diagnostics.desired_x_counts = shaped_x;
         diagnostics.filtered_x_counts = reported_filtered_x;
         diagnostics.shaped_x_counts = shaped_x;
