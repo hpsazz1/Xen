@@ -18,7 +18,9 @@ std::uint8_t held_wasd(const InputSnapshot& input) noexcept {
 }
 // 检测线程明确报告目标丢失后，已接管的制动在短窗口内保持，避免单帧闪烁反复取消/重启。
 // 只延迟取消和方向归还；目标期限本身不续期，因此不授予估计完成编号或开火资格。
-constexpr auto kTrackingTargetHold = std::chrono::milliseconds(40);
+// 80ms 覆盖检测器实际短时丢框（实测 LOST 段 p90 29ms、max 31ms），避免制动被
+// 反复撤销后再请求，造成“反复急停/不开枪”。代价是真丢失时多保持约 40ms。
+constexpr auto kTrackingTargetHold = std::chrono::milliseconds(80);
 }
 
 const char* AutoStopExecutionKindName(AutoStopExecutionKind kind) noexcept {
