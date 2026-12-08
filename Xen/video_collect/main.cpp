@@ -105,6 +105,7 @@ int main(int argc, char** argv) {
     int stride = 6, max_samples = 2000, device = 0;
     float confidence = 0.10f;
     double start_seconds = 0.0;
+    double end_seconds = -1.0;
     bool require_detections = false;
     for (int index = 1; index < argc; ++index) {
         const std::string option = argv[index];
@@ -121,6 +122,7 @@ int main(int argc, char** argv) {
         else if (option == "--max-samples") max_samples = std::max(1, std::stoi(value("--max-samples")));
         else if (option == "--conf") confidence = std::stof(value("--conf"));
         else if (option == "--start-seconds") start_seconds = std::stod(value("--start-seconds"));
+        else if (option == "--end-seconds") end_seconds = std::stod(value("--end-seconds"));
         else if (option == "--session-id") session_id = value("--session-id");
         else if (option == "--device") device = std::stoi(value("--device"));
         else if (option == "--require-detections") require_detections = true;
@@ -192,6 +194,8 @@ int main(int argc, char** argv) {
                 break;
             }
             if (index % stride != 0) { ++index; continue; }
+            const double seconds = fps > 1.0 ? static_cast<double>(index) / fps : 0.0;
+            if (end_seconds > 0.0 && seconds > end_seconds) break;
             if (frame.cols < input_width || frame.rows < input_height) {
                 std::cerr << "视频小于模型输入，跳过: " << path.string() << "\n";
                 break;
@@ -217,7 +221,6 @@ int main(int argc, char** argv) {
                 boxes.push_back({{"class_id", box.class_id}, {"x1", box.x1}, {"y1", box.y1},
                                  {"x2", box.x2}, {"y2", box.y2}, {"confidence", box.confidence}});
             }
-            const double seconds = fps > 1.0 ? static_cast<double>(index) / fps : 0.0;
             const auto steady_ns = static_cast<std::int64_t>(seconds * 1e9);
             const auto source_timestamp = static_cast<std::int64_t>(seconds * 1000.0);
             Json record = {
@@ -258,7 +261,8 @@ int main(int argc, char** argv) {
         {"runtime_generation", 0}, {"detector_generation", 0},
         {"policy", {{"version", 3}, {"mode", "offline_video"}, {"stride", stride},
                     {"max_samples", max_samples}, {"confidence", confidence},
-                    {"require_detections", require_detections}, {"start_seconds", start_seconds}}}};
+                    {"require_detections", require_detections}, {"start_seconds", start_seconds},
+                    {"end_seconds", end_seconds}}}};
     const auto text = header.dump(2);
     if (!write_file(session / "session.json", text.data(), text.size())) {
         std::cerr << "写入 session.json 失败\n";
