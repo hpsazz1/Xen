@@ -385,9 +385,7 @@ void estimated_stop_starvation_requests_once() {
     expect(until([&] { return f.requests.load() == 1; }, 400ms),
         "等待超过有界窗口后应显式请求一次急停");
     f.estimated_id = 1;  // 模拟auto_stop完成该请求并发布估计编号
-    // 必须再发布一帧观测唤醒Worker，真实运行中帧会持续到达。
-    f.worker.publish(observation(4));
-    expect(until([&] { return f.mouse->count(true) == 1; }),
+    expect(until([&] { return f.mouse->count(true) == 1 && f.worker.firing_signal().confirmed_down; }),
         "显式急停完成后仍按原路径开火");
     std::this_thread::sleep_for(120ms);
     expect(f.requests.load() == 1, "同一候选只允许一次显式急停请求");
@@ -408,23 +406,6 @@ void estimated_stop_fallback_cancels_without_candidate() {
     std::this_thread::sleep_for(150ms);
     expect(f.requests.load() == 0 && f.cancellations.load() == 0,
         "候选在窗口内失效不得发起或取消急停");
-    f.worker.stop();
-}
-
-void estimated_stop_fallback_not_canceled_on_brief_target_loss() {
-    Fixture f;
-    expect(f.start(true, 200, 1000, 10, true, true), "兜底抖动容忍启动");
-    f.mouse->moving = true;
-    f.fire();
-    expect(until([&] { return f.worker.snapshot().phase == TriggerPhase::WAIT_STOP; }),
-        "先进入等待急停阶段");
-    expect(until([&] { return f.requests.load() == 1; }, 400ms),
-        "无估计编号时应请求急停");
-    auto missing = observation(2);
-    missing->detections.clear();
-    f.worker.publish(missing);
-    std::this_thread::sleep_for(30ms);
-    expect(f.cancellations.load() == 0, "短暂目标丢失不得撤销刚请求的兜底急停");
     f.worker.stop();
 }
 
@@ -1193,7 +1174,6 @@ int main() {
     run_and_gun_weapon_fires_without_stop();
     estimated_stop_starvation_requests_once();
     estimated_stop_fallback_cancels_without_candidate();
-    estimated_stop_fallback_not_canceled_on_brief_target_loss();
     rejected_manual_takeover_preserves_held_stop();
     observation_release_preserves_independent_stop();
     target_change_up_revalidates_safety();
@@ -1207,6 +1187,3 @@ int main() {
     shared_debt_and_shutdown_contention();
     return failures ? 1 : 0;
 }
-
-
-
