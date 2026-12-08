@@ -701,6 +701,15 @@ endif()
 add_executable(xen_mouse_benchmark
     Xen/mouse_benchmark/main.cpp)
 
+# 离线视频采集：把已录制视频按中心 ROI 送检，写出 data_collection 同构 session，
+# 复用 model_workspace 的 prelabel/review/export/train，不需要再打一局。
+add_executable(xen_video_collect Xen/video_collect/main.cpp)
+target_include_directories(xen_video_collect PRIVATE ${PROJECT_SOURCE_DIR}/Xen)
+target_link_libraries(xen_video_collect PRIVATE detector nlohmann_json::nlohmann_json bcrypt)
+if(WIN32)
+    xen_deploy_runtime_dlls(xen_video_collect OPENCV)
+endif()
+
 # 有界 WASD 设备试验独立于生产 Runtime；真实运行须显式确认。
 add_executable(auto_stop_probe Xen/auto_stop_probe/main.cpp)
 target_include_directories(auto_stop_probe PRIVATE ${PROJECT_SOURCE_DIR}/Xen)
