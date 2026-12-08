@@ -58,31 +58,47 @@ int main() {
                AimFrame::PreferredPart::BODY &&
                aim_preferred_part(weapon::WeaponClass::RIFLE, true) ==
                    AimFrame::PreferredPart::BODY &&
+               aim_preferred_part(weapon::WeaponClass::SMG, false) ==
+                   AimFrame::PreferredPart::BODY &&
                aim_preferred_part(weapon::WeaponClass::SMG, true) ==
+                   AimFrame::PreferredPart::BODY &&
+               aim_preferred_part(weapon::WeaponClass::HEAVY, false) ==
                    AimFrame::PreferredPart::BODY,
-           "自动步枪统一身体优先以降低爆头率；冲锋枪按住左键切身体");
+           "步枪/冲锋枪/机枪默认身体优先以降低爆头率，按住左键仍切身体");
     expect(aim_preferred_part(weapon::WeaponClass::SHOTGUN, false) ==
                AimFrame::PreferredPart::BODY,
            "霰弹枪身体优先，头部容错过低");
     {
         AimConfig pref_config;
         pref_config.head_class_ids = {1};
-        const std::vector<Detection> near_head = {{150, 140, 170, 160, .9f, 1}};
+        const std::vector<Detection> head_centered = {{150, 150, 170, 170, .9f, 1}};
+        const std::vector<Detection> neck_level = {{150, 140, 170, 170, .9f, 1}};
         const std::vector<Detection> far_head = {{150, 100, 170, 120, .9f, 1}};
-        const std::span<const Detection> near_span(near_head), far_span(far_head);
-        expect(aim_preferred_part(weapon::WeaponClass::RIFLE, false, near_span, 160, 160, pref_config, 320, 320) ==
+        const std::span<const Detection> centered_span(head_centered),
+            neck_span(neck_level), far_span(far_head);
+        expect(aim_preferred_part(weapon::WeaponClass::RIFLE, false, centered_span, 160, 160, pref_config, 320, 320) ==
                    AimFrame::PreferredPart::HEAD &&
+                   aim_preferred_part(weapon::WeaponClass::RIFLE, false, neck_span, 160, 160, pref_config, 320, 320) ==
+                       AimFrame::PreferredPart::BODY &&
                    aim_preferred_part(weapon::WeaponClass::RIFLE, false, far_span, 160, 160, pref_config, 320, 320) ==
                        AimFrame::PreferredPart::BODY,
-               "步枪按准星到头框距离动态选头或身体");
-        expect(aim_preferred_part(weapon::WeaponClass::SHOTGUN, false, near_span, 160, 160, pref_config, 320, 320) ==
+               "步枪只有准星压在头框上半部才瞄头，颈部/下方一律身体");
+        expect(aim_preferred_part(weapon::WeaponClass::SMG, false, centered_span, 160, 160, pref_config, 320, 320) ==
                    AimFrame::PreferredPart::HEAD &&
-                   aim_preferred_part(weapon::WeaponClass::SHOTGUN, false, far_span, 160, 160, pref_config, 320, 320) ==
+                   aim_preferred_part(weapon::WeaponClass::SMG, false, neck_span, 160, 160, pref_config, 320, 320) ==
                        AimFrame::PreferredPart::BODY,
-               "霰弹枪瞄高靠近头部时爆头，瞄低时压身体");
-        expect(aim_preferred_part(weapon::WeaponClass::RIFLE, true, near_span, 160, 160, pref_config, 320, 320) ==
+               "冲锋枪与步枪共用准星压头的动态部位策略");
+        expect(aim_preferred_part(weapon::WeaponClass::SHOTGUN, false, centered_span, 160, 160, pref_config, 320, 320) ==
+                   AimFrame::PreferredPart::HEAD &&
+                   aim_preferred_part(weapon::WeaponClass::SHOTGUN, false, neck_span, 160, 160, pref_config, 320, 320) ==
+                       AimFrame::PreferredPart::BODY,
+               "霰弹枪只在准星压头时爆头，瞄低压身体");
+        expect(aim_preferred_part(weapon::WeaponClass::RIFLE, true, centered_span, 160, 160, pref_config, 320, 320) ==
                    AimFrame::PreferredPart::BODY,
-               "持续按住左键压枪时即使靠近头框也瞄身体");
+               "持续按住左键压枪时即使准星压头也瞄身体");
+        expect(aim_preferred_part(weapon::WeaponClass::PISTOL, false, neck_span, 160, 160, pref_config, 320, 320) ==
+                   AimFrame::PreferredPart::HEAD,
+               "手枪爆头策略保持不变");
     }
     cv::Mat texture(320, 320, CV_8UC3);
     cv::RNG random(74521);

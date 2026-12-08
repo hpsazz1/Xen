@@ -28,8 +28,9 @@ struct AimWeaponSessionDecision {
 };
 
 // 持续按住左键压枪时所有武器瞄点切身体，保证有效射击；其余情况：
-// 步枪/霰弹枪按准星到头框距离动态选头或身体，手枪优先头，狙击保持身体，
-// 冲锋枪/机枪未压枪时优先头。该策略只影响瞄点，不改变开火许可。
+// 手枪始终优先头，狙击保持身体；步枪/冲锋枪/机枪/霰弹枪默认身体，
+// 只有准星已落在头框上半部（真正瞄脸）时才切头。该策略只影响瞄点，
+// 不改变开火许可；手枪不受影响。
 inline AimFrame::PreferredPart aim_preferred_part(
         weapon::WeaponClass weapon_class, bool physical_left_down) noexcept {
     if (physical_left_down) return AimFrame::PreferredPart::BODY;
@@ -41,23 +42,27 @@ inline AimFrame::PreferredPart aim_preferred_part(
     case weapon::WeaponClass::SNIPER:
         return AimFrame::PreferredPart::BODY;
     case weapon::WeaponClass::RIFLE:
-        return AimFrame::PreferredPart::BODY;
     case weapon::WeaponClass::SMG:
     case weapon::WeaponClass::HEAVY:
-        return AimFrame::PreferredPart::HEAD;
+        return AimFrame::PreferredPart::BODY;
     default:
         return AimFrame::PreferredPart::BODY;
     }
 }
 
-// 步枪/霰弹枪按准星到头框的距离动态选部位：准星贴近头框（约一个头框高度内）才瞄头，
-// 否则瞄身体。这样玩家瞄低时压身体、瞄高靠近头部时才爆头；其他武器沿用固定策略。
+// 步枪/冲锋枪/机枪/霰弹枪按准星是否真正压在头部选部位：准星落在头框
+// 上半部才瞄头，否则瞄身体。身体瞄点在头框下缘/颈部时不会再被拉成爆头，
+// 从而把爆头决定权交还给玩家的准星位置；手枪/狙击沿用固定策略。
 inline AimFrame::PreferredPart aim_preferred_part(
         weapon::WeaponClass weapon_class, bool physical_left_down,
         std::span<const Detection> detections, float center_x, float center_y,
         const AimConfig& config, int roi_width, int roi_height) noexcept {
-    if (weapon_class != weapon::WeaponClass::RIFLE && weapon_class != weapon::WeaponClass::SHOTGUN)
+    if (weapon_class != weapon::WeaponClass::RIFLE &&
+        weapon_class != weapon::WeaponClass::SMG &&
+        weapon_class != weapon::WeaponClass::HEAVY &&
+        weapon_class != weapon::WeaponClass::SHOTGUN) {
         return aim_preferred_part(weapon_class, physical_left_down);
+    }
     // 持续压枪时统一瞄身体，避免自动扳机在扫射中追头造成抖动。
     if (physical_left_down) return AimFrame::PreferredPart::BODY;
     if (roi_width <= 0 || roi_height <= 0) return AimFrame::PreferredPart::BODY;
@@ -66,11 +71,12 @@ inline AimFrame::PreferredPart aim_preferred_part(
             config.head_class_ids.end();
         if (!head || !(detection.x2 > detection.x1) || !(detection.y2 > detection.y1)) continue;
         const float head_height = detection.y2 - detection.y1;
-        // 允许一个头框高度加少量水平余量；瞄低到胸口以下时回到身体。
-        const float margin = std::max(head_height, 4.0f);
-        const float dx = std::max({detection.x1 - center_x, 0.0f, center_x - detection.x2});
-        const float dy = std::max({detection.y1 - center_y, 0.0f, center_y - detection.y2});
-        if (dx <= margin * 1.5f && dy <= margin) return AimFrame::PreferredPart::HEAD;
+        // 头框上半部（中心线以上）：真正瞄脸才切头；颈部/下缘仍按身体。
+        const float upper_bound = detection.y1 + 0.5f * head_height;
+        if (center_x >= detection.x1 && center_x <= detection.x2 &&
+            center_y >= detection.y1 && center_y <= upper_bound) {
+            return AimFrame::PreferredPart::HEAD;
+        }
     }
     return AimFrame::PreferredPart::BODY;
 }

@@ -802,9 +802,19 @@ void weapon_class_region_preference() {
            "手枪只有头部单框也必须开火");
     const auto rifle_body_center =
         run(weapon::WeaponClass::RIFLE, true, true, 140.0f);
-    expect(rifle_body_center.button_action == TriggerButtonAction::NONE &&
-               rifle_body_center.snapshot.reason == TriggerReason::NO_CANDIDATE,
-           "步枪存在头框但准星在身体时保持等待，不先打身体");
+    expect(rifle_body_center.button_action == TriggerButtonAction::DOWN &&
+               rifle_body_center.snapshot.region == TriggerRegion::BODY,
+           "步枪准星在身体时允许打身体，不再强制等头（降低爆头率）");
+    const auto smg_body_center =
+        run(weapon::WeaponClass::SMG, true, true, 140.0f);
+    expect(smg_body_center.button_action == TriggerButtonAction::DOWN &&
+               smg_body_center.snapshot.region == TriggerRegion::BODY,
+           "冲锋枪准星在身体时允许打身体");
+    const auto heavy_body_center =
+        run(weapon::WeaponClass::HEAVY, true, true, 140.0f);
+    expect(heavy_body_center.button_action == TriggerButtonAction::DOWN &&
+               heavy_body_center.snapshot.region == TriggerRegion::BODY,
+           "机枪准星在身体时允许打身体");
     const auto pistol_body_center =
         run(weapon::WeaponClass::PISTOL, true, true, 140.0f);
     expect(pistol_body_center.button_action == TriggerButtonAction::DOWN &&
