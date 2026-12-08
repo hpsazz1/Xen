@@ -5740,7 +5740,13 @@ struct Aim::Impl {
             const float progress = std::min(position_x / reference_x, shaped_y / reference_y);
             const auto axis_weight = [&](float error) {
                 if (config.deadzone_pixels <= 0.0f) return 1.0f;
-                const float t = std::clamp(std::fabs(error) / config.deadzone_pixels - 1.0f, 0.0f, 1.0f);
+                // 近目标的一轴不再主导另一轴的进度：只有两轴都还有明显
+                // 余量时才做同步。否则 Y 只剩几像素时会把 X 压到接近 0，
+                // 表现为准星跟不上框/延迟后突然追。
+                const float t = std::clamp(
+                    (std::fabs(error) - 2.0f * config.deadzone_pixels) /
+                        (6.0f * config.deadzone_pixels),
+                    0.0f, 1.0f);
                 return t * t * (3.0f - 2.0f * t);
             };
             const float weight = std::min(axis_weight(error_x), axis_weight(error_y));
