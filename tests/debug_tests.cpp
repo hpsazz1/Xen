@@ -410,6 +410,9 @@ RuntimePipelineSample make_sample(
     sample.detection_count_by_class[1] = 2;
     sample.max_confidence_by_class[0] = 0.864f;
     sample.max_confidence_by_class[1] = 0.871f;
+    sample.detection_sample_count = 2;
+    sample.detection_samples[0] = {0, 10.0f, 20.0f, 30.0f, 60.0f, 0.864f};
+    sample.detection_samples[1] = {1, 180.0f, 100.0f, 200.0f, 120.0f, 0.871f};
     return sample;
 }
 
@@ -555,6 +558,12 @@ void test_report_summary_and_atomic_files() {
     expect(std::count(sample_header.begin(), sample_header.end(), ',') ==
                std::count(sample_row.begin(), sample_row.end(), ','),
            "schema 20 CSV 样本头与数据行必须保持完全相同的列数");
+    expect(sample_header.find("detection_count_by_class,max_confidence_by_class,detections,") !=
+               std::string::npos &&
+               sample_row.find("\"0:0.864") != std::string::npos &&
+               sample_row.find(";1:0.870") != std::string::npos &&
+               sample_row.find(":10:20:30:60") != std::string::npos,
+           "CSV 必须输出逐帧检测框（类别:置信度:x1:y1:x2:y2）供离线核对误识别");
     expect(csv_text.find("Xen Runtime Debug Report v20") !=
                    std::string::npos &&
                csv_text.find("sequence,capture_ms") != std::string::npos &&
@@ -739,6 +748,8 @@ void test_report_summary_and_atomic_files() {
                json_text.find("\"max_head_confidence\":") !=
                    std::string::npos &&
                json_text.find("\"detection_count_by_class\": [1, 2, 0") !=
+                   std::string::npos &&
+               json_text.find("\"detections\": [{\"class_id\": 0, \"confidence\": 0.864") !=
                    std::string::npos &&
                json_text.find("\"performance_probes_enabled\": true") !=
                    std::string::npos &&

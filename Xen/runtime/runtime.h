@@ -166,6 +166,18 @@ struct RuntimeFrameGeometry {
 
 inline constexpr std::size_t kRuntimeReportedClassCount = 16;
 
+// 每帧诊断固定保留的检测框数量；超出只计入类别统计，不复制进报告环。
+// 坐标是 ROI 像素，与 Aim 的检测输入同一坐标系，便于离线核对误识别/乱锁。
+inline constexpr std::size_t kRuntimeReportedDetectionCount = 8;
+struct RuntimeDetectionSample {
+    int class_id = -1;
+    float x1 = 0.0f;
+    float y1 = 0.0f;
+    float x2 = 0.0f;
+    float y2 = 0.0f;
+    float confidence = 0.0f;
+};
+
 // 原始源标识与单调时刻绑定实际处理帧，不从异步更新的最新捕获快照补齐。
 // 原始时间码/时间戳沿用Capture单位；steady_ns只在当前Runtime会话内比较，
 // 不代表曝光、游戏采样或鼠标实际生效。无效值不得补作本地sequence或零时延。
@@ -283,6 +295,11 @@ struct RuntimePipelineSample {
     std::array<std::uint32_t, kRuntimeReportedClassCount>
         detection_count_by_class{};
     std::array<float, kRuntimeReportedClassCount> max_confidence_by_class{};
+    // 检测框本体（ROI 像素）只保留前 kRuntimeReportedDetectionCount 个，
+    // 供离线核对误识别、重复框和乱锁；不改变 Aim 使用的检测集合。
+    std::uint32_t detection_sample_count = 0;
+    std::array<RuntimeDetectionSample, kRuntimeReportedDetectionCount>
+        detection_samples{};
 };
 
 inline constexpr int kRuntimePreviewMaxDimension = 512;

@@ -210,6 +210,16 @@ inline void summarize_detections(
         RuntimePipelineSample& sample) noexcept {
     for (const Detection& detection : detections) {
         const float confidence = std::clamp(detection.confidence, 0.0f, 1.0f);
+        if (sample.detection_sample_count < sample.detection_samples.size()) {
+            RuntimeDetectionSample& entry =
+                sample.detection_samples[sample.detection_sample_count++];
+            entry.class_id = detection.class_id;
+            entry.x1 = detection.x1;
+            entry.y1 = detection.y1;
+            entry.x2 = detection.x2;
+            entry.y2 = detection.y2;
+            entry.confidence = confidence;
+        }
         if (detection.class_id >= 0 &&
             static_cast<std::size_t>(detection.class_id) <
                 kRuntimeReportedClassCount) {

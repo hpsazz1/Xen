@@ -1567,7 +1567,7 @@ bool DebugReport::finalize(const RuntimeSnapshot& final_snapshot,
                 "aim_quantization_zero_x,"
                 "person_detection_count,head_detection_count,"
                "max_person_confidence,max_head_confidence,"
-               "detection_count_by_class,max_confidence_by_class,"
+               "detection_count_by_class,max_confidence_by_class,detections,"
                "explicit_device_copy,gpu_preprocess,d3d11_cuda_interop,"
                "d3d11_directml_interop,"
                "input_upload_bytes,input_device_copy_bytes,"
@@ -1826,6 +1826,15 @@ bool DebugReport::finalize(const RuntimeSnapshot& final_snapshot,
                  index < sample.max_confidence_by_class.size(); ++index) {
                 if (index != 0) csv << ';';
                 csv << sample.max_confidence_by_class[index];
+            }
+            csv << "\",\"";
+            for (std::size_t index = 0; index < sample.detection_sample_count; ++index) {
+                if (index != 0) csv << ';';
+                const RuntimeDetectionSample& detection =
+                    sample.detection_samples[index];
+                csv << detection.class_id << ':' << detection.confidence << ':'
+                    << detection.x1 << ':' << detection.y1 << ':'
+                    << detection.x2 << ':' << detection.y2;
             }
             csv << "\"," << bool_name(
                     sample.profile.detector.explicit_device_copy) << ','
@@ -2404,6 +2413,18 @@ bool DebugReport::finalize(const RuntimeSnapshot& final_snapshot,
                  ++class_index) {
                 if (class_index != 0) json << ", ";
                 json << sample.max_confidence_by_class[class_index];
+            }
+            json << "], \"detections\": [";
+            for (std::size_t index = 0; index < sample.detection_sample_count; ++index) {
+                if (index != 0) json << ", ";
+                const RuntimeDetectionSample& detection =
+                    sample.detection_samples[index];
+                json << "{\"class_id\": " << detection.class_id
+                     << ", \"confidence\": " << detection.confidence
+                     << ", \"x1\": " << detection.x1
+                     << ", \"y1\": " << detection.y1
+                     << ", \"x2\": " << detection.x2
+                     << ", \"y2\": " << detection.y2 << '}';
             }
             json << ']'
                  << ", \"explicit_device_copy\": "
