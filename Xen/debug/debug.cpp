@@ -573,6 +573,7 @@ std::string aim_config_json(const AimConfig& config) {
     field("counts_per_pixel_x", config.counts_per_pixel_x);
     field("counts_per_pixel_y", config.counts_per_pixel_y);
     field("max_counts_per_frame", config.max_counts_per_frame);
+    field("output_slew_counts_per_second", config.output_slew_counts_per_second);
     field("enable_delay_compensation", config.enable_delay_compensation);
     field("control_delay_ms", config.control_delay_ms);
     field("max_delay_compensation_ms", config.max_delay_compensation_ms);
