@@ -6,6 +6,10 @@
 #include <limits>
 
 namespace {
+constexpr double kInvSqrt2 = 0.7071067811865475244;
+// 预留制动停止裕度（远低于 CS2 0.34 精准移速阈值），避免 ACK 锚点+唤醒过冲导致越零反向移动；
+// 残余 0.08 移速会在松键后 18ms SETTLING 窗口内随自然摩擦继续衰减归零。
+constexpr double kBrakeStopMargin = 0.08;
 std::array<int, 2> axes(std::uint8_t mask) noexcept {
     return {int(bool(mask & 1)) - int(bool(mask & 4)),
             int(bool(mask & 8)) - int(bool(mask & 2))};
@@ -79,6 +83,15 @@ bool HudStopController::advance(std::int64_t now) noexcept {
         const double dt = double(now - time_ns_) / 1e9;
         for (unsigned axis = 0; axis < 2; ++axis)
             xen::reference_assessment::detail::advance_axis(telemetry_.velocity[axis], target[axis], dt);
+        // 对应 Source/CS2 WalkMove 单位方向向量约束：斜向双轴同时输入时总速度幅值不超过 1.0（单轴约 1/sqrt(2)），
+        // 避免斜向急停按每轴 1.0 满速多拉约 21ms。
+        if (!output_started_ && target[0] != 0 && target[1] != 0) {
+            const double norm = std::hypot(telemetry_.velocity[0], telemetry_.velocity[1]);
+            if (norm > 1.0) {
+                telemetry_.velocity[0] /= norm;
+                telemetry_.velocity[1] /= norm;
+            }
+        }
     }
     time_ns_ = now;
     return true;
@@ -119,8 +132,10 @@ AutoStopDecision HudStopController::observe(const WasdMotionIntent& intent, std:
 }
 std::uint8_t HudStopController::reverse_mask() const noexcept {
     std::uint8_t mask = 0;
-    if (telemetry_.velocity[0] > 0) mask |= 4; else if (telemetry_.velocity[0] < 0) mask |= 1;
-    if (telemetry_.velocity[1] > 0) mask |= 2; else if (telemetry_.velocity[1] < 0) mask |= 8;
+    if (telemetry_.velocity[0] > kBrakeStopMargin) mask |= 4;
+    else if (telemetry_.velocity[0] < -kBrakeStopMargin) mask |= 1;
+    if (telemetry_.velocity[1] > kBrakeStopMargin) mask |= 2;
+    else if (telemetry_.velocity[1] < -kBrakeStopMargin) mask |= 8;
     return mask;
 }
 AutoStopDecision HudStopController::request(std::uint64_t id, std::int64_t now) noexcept {
@@ -182,9 +197,8 @@ AutoStopDecision HudStopController::acknowledge(std::uint64_t id, std::uint64_t 
         const auto axis_bits = axis == 0 ? 5U : 10U;
         if ((previous_mask & axis_bits) == (mask & axis_bits) && deadlines_[axis]) continue;
         const auto speed = std::abs(telemetry_.velocity[axis]);
-        // 上游 tiny 分支不是14：abs(v)<=.001的反向仍以5.5推进至零。
-        const double rate = speed > .001 && target[axis] * telemetry_.velocity[axis] < 0 ? 14.0 : 5.5;
-        const double seconds = target[axis] * telemetry_.velocity[axis] < 0 ? speed / rate : 0;
+        const double excess = std::max(0.0, speed - kBrakeStopMargin);
+        const double seconds = (target[axis] * telemetry_.velocity[axis] < 0 && excess > 0.0) ? excess / 14.0 : 0.0;
         const auto duration = std::int64_t(std::ceil(seconds * 1e9));
         telemetry_.planned_ms[axis] = seconds * 1000.0;
         if (now > std::numeric_limits<std::int64_t>::max() - duration) { invalidate(); return decision_; }
@@ -215,9 +229,10 @@ bool HudStopController::restart_after_cleanup(const WasdMotionIntent& intent, st
     if (!advance(cleanup)) return false;
     if (!trusted) {
         const auto direction = axes(intent.held_mask);
-        // 明确的实验适配：历史已失信但清理ACK及当前方向连续时按逐轴上界重建。
+        // 明确的实验适配：历史已失信但清理ACK及当前方向连续时按上界重建（斜向同样遵循单位圆 1/sqrt(2)）。
         // 这是保守估计，不是旧完成的继承，也不是实际停稳证据。
-        telemetry_.velocity = {double(direction[0]), double(direction[1])};
+        const double scale = (direction[0] != 0 && direction[1] != 0) ? kInvSqrt2 : 1.0;
+        telemetry_.velocity = {double(direction[0]) * scale, double(direction[1]) * scale};
         telemetry_.seeded = intent.held_mask != 0;
     }
     remember(intent); input_ = intent;

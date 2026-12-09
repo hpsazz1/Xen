@@ -225,6 +225,21 @@ public:
                 auto before = input(false, &provisional);
                 // 停机可能在采样期间到达；不要把它折成普通DISABLED并提前关闭批次。
                 if (stopping.load()) break;
+                // 空闲且无在途压枪/释放/校准事务时无需每毫秒争用全局输出仲裁锁，避免拖慢 Trigger/Aim 输出。
+                const auto pre_phase = controller.snapshot().phase;
+                const bool needs_arbiter = before.held || provisional || manual_restart_pending ||
+                    active_batch.has_value() || calibration_budget != nullptr ||
+                    pre_phase == RecoilPhase::FIRING || pre_phase == RecoilPhase::PENDING ||
+                    arbiter->recoil_y_owned() || arbiter->output_faulted();
+                if (!needs_arbiter) {
+                    controller.advance(before, RecoilClock::now());
+                    finish_if_ended();
+                    const auto settled = controller.snapshot();
+                    std::unique_lock state_lock(mutex);
+                    state = settled;
+                    wake.wait_for(state_lock, std::chrono::milliseconds(1), [&] { return stopping.load() || canceled.load(); });
+                    continue;
+                }
                 // 同一输出锁覆盖FIRING交接、规划和提交，Aim不会带着交接前的Y穿过此边界。
                 const auto arbitration_at = RecoilClock::now();
                 OutputArbiterRejection arbitration_rejection{};

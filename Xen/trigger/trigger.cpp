@@ -176,6 +176,7 @@ TriggerDecision TriggerController::release(TriggerReason reason, TriggerTime now
 
 TriggerDecision TriggerController::cancel(TriggerReason reason, TriggerTime now) noexcept {
     release_seen_ = false;
+    released_before_context_ = false;
     last_now_ = std::max(last_now_, now);
     return release(reason, now);
 }
@@ -211,10 +212,22 @@ std::optional<TriggerDecision> TriggerController::check_context(const TriggerPer
     const bool ordinary = team_only || (previous.required && permit.context.required && previous.session_trusted &&
         permit.context.session_trusted && previous.trust_generation != 0 && !trust_changed);
     const auto reason = available ? TriggerReason::CONTEXT_CHANGED : TriggerReason::CONTEXT_UNAVAILABLE;
+    const bool healthy_permit = permit.enabled && permit.healthy && permit.focused && permit.armed && !permit.physical_left_down;
+    const bool prior_released = released_before_context_;
     auto decision = ordinary ? release(reason, now) : cancel(reason, now);
-    // 变化当次已观察到健康释放时可作为新边沿起点；失效期间的释放不能武装恢复后的上下文。
-    if (available && permit.enabled && permit.healthy && permit.focused && permit.armed &&
-        !permit.physical_left_down && !permit.held) release_seen_ = true;
+    if (!available) {
+        // 仅在失效期间全程健康且未按允许键时记录边沿起点；若失效期间按住允许键，则仍要求恢复后真实松键。
+        released_before_context_ = healthy_permit && !permit.held;
+    } else if (healthy_permit && !permit.held) {
+        release_seen_ = true;
+        released_before_context_ = true;
+    } else if (healthy_permit && !ordinary && prior_released) {
+        // 失效前/失效期已观察到健康未按键，恢复当帧才首次按下允许键：视为合法新边沿，避免死锁 WAIT_RELEASE。
+        release_seen_ = true;
+        released_before_context_ = false;
+    } else {
+        released_before_context_ = false;
+    }
     return decision;
 }
 
@@ -386,8 +399,10 @@ TriggerDecision TriggerController::tick(const TriggerPermit& permit, TriggerTime
     if (!permit.held) {
         manual_left_rearm_ = false;
         release_seen_ = true;
+        released_before_context_ = true;
         return release(TriggerReason::RELEASED, now);
     }
+    released_before_context_ = false;
     // 人工左键松开：允许键仍按住也视为重新武装，避免点按一次后扳机永久停摆。
     if (manual_left_rearm_) {
         manual_left_rearm_ = false;

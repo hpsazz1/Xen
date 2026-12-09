@@ -827,7 +827,38 @@ void weapon_class_region_preference() {
            "步枪只有头部单框时正常开火");
 }
 
+void context_outage_while_released_rearms_on_fresh_press() {
+    auto cfg = config(); cfg.fire_delay_ms = 0;
+    TriggerController c; expect(c.configure(cfg), "上下文恢复边沿配置");
+    auto idle = context_permit(1, true, false);
+    idle.context.session_trusted = true; idle.context.trust_generation = 7;
+    c.tick(idle, at(1));
+    // 未按允许键期间发生短暂上下文不可用（换枪/GSI切换）
+    auto unavailable = idle; unavailable.context.valid = false; unavailable.context.session_trusted = false;
+    c.tick(unavailable, at(2));
+    // 上下文恢复当帧玩家首次按下允许键，不得死锁在 WAIT_RELEASE
+    auto recovered_press = idle; recovered_press.held = true; recovered_press.context.generation = 2;
+    recovered_press.context.trust_generation = 8;
+    c.tick(recovered_press, at(3));
+    const auto fired = c.observe(frame(4), recovered_press, at(4));
+    expect(fired.snapshot.reason != TriggerReason::WAIT_RELEASE && fired.button_action == TriggerButtonAction::DOWN,
+        "未按键期间上下文短暂失效后，恢复当帧首次按键必须正常开火而非卡死WAIT_RELEASE");
+
+    // 对照安全边界：若失效期间全程按住允许键，恢复后仍必须要求真实松键（WAIT_RELEASE）
+    TriggerController held_outage; expect(held_outage.configure(cfg), "按住失效对照配置");
+    held_outage.tick(idle, at(1));
+    auto held_ok = idle; held_ok.held = true;
+    held_outage.tick(held_ok, at(2));
+    auto held_bad = unavailable; held_bad.held = true;
+    held_outage.tick(held_bad, at(3));
+    held_outage.tick(recovered_press, at(4));
+    const auto blocked = held_outage.observe(frame(5), recovered_press, at(5));
+    expect(blocked.snapshot.reason == TriggerReason::WAIT_RELEASE && blocked.button_action == TriggerButtonAction::NONE,
+        "失效期间持续按住允许键恢复后仍须WAIT_RELEASE");
+}
+
 int main() {
+    context_outage_while_released_rearms_on_fresh_press();
     weapon_class_region_preference();
     team_filter_epoch_and_cleanup();
     observation_epoch_preserves_healthy_hold();

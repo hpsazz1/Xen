@@ -176,6 +176,8 @@ private:
     bool config_valid_ = true, candidate_valid_ = false, release_seen_ = false, unconfirmed_down_ = false;
     // 人工左键触发的许可阻断；松开后视为新的武装边沿，不要求松开再按允许键。
     bool manual_left_rearm_ = false;
+    // 上一次健康上下文/失效瞬间已明确观察到未按住允许键；用于避免未按允许键期间短暂换枪/GSI切换恢复瞬间按下时死锁在 WAIT_RELEASE。
+    bool released_before_context_ = false;
     float center_x_ = 0.0f, center_y_ = 0.0f;
     int roi_width_ = 0, roi_height_ = 0;
     // 当前 DOWN 的不可变快照，直到其 UP 清理结束仍用于保守冷却。

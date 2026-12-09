@@ -244,13 +244,15 @@ int main(int argc, char** argv) try {
     expect(!settings.schema_model_sha256.empty() && settings.class_names == "person,head" &&
            !settings.class_schema_confirmed, "metadata回填但不代替用户确认");
     settings.class_schema_confirmed = true;
+    for (auto& ch : settings.schema_model_sha256)
+        if (ch >= 'a' && ch <= 'f') ch = static_cast<char>(ch - 'a' + 'A');
     expect(!workspace.execute(Action::START_COLLECTION, settings, true, false, utf8(model)) &&
            !collector->snapshot().active, "缺少生命周期提交入口不能只凭快照开始采集");
     const auto standalone_collection = [&](const data_collection::Config& config, std::string& message) {
         return collector->start(config, message);
     };
     expect(workspace.execute(Action::START_COLLECTION, settings, true, false, utf8(model), standalone_collection),
-           "已确认相同模型身份可创建采集会话，不启动Runtime");
+           "大写哈希与已确认相同模型身份也可创建采集会话，不启动Runtime");
     expect(collector->snapshot().active &&
            workspace.execute(Action::OPEN_REVIEW, settings, true, false, "") &&
            collector->snapshot().active,

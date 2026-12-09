@@ -78,6 +78,7 @@ public:
     // 撤销本owner既有按钮债务不受普通发送门禁阻挡。
     std::unique_lock<std::timed_mutex> try_enter_cleanup() noexcept;
     void latch_output_fault() noexcept;
+    bool output_faulted() const noexcept { return faulted_.load(std::memory_order_acquire); }
     // 调用者必须持本arbiter返回的输出锁；所有权与Aim计算/提交在同一边界切换。
     void set_recoil_y_owned(bool owned) noexcept { recoil_y_owned_.store(owned, std::memory_order_release); }
     bool recoil_y_owned() const noexcept { return recoil_y_owned_.load(std::memory_order_acquire); }

@@ -145,6 +145,12 @@ std::wstring quote(const std::wstring& argument) {
     return result;
 }
 
+std::string ascii_lower(std::string value) {
+    for (auto& ch : value)
+        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    return value;
+}
+
 std::string sha256(const fs::path& path) {
     checked_path(path);
     std::ifstream stream(windows_io_path(path), std::ios::binary);
@@ -553,8 +559,8 @@ Snapshot Workspace::poll(Settings* settings) noexcept {
                     }
                     settings->model_path = result.value("candidate", settings->model_path);
                     if (impl_->view.job_operation == "inspect" && result.contains("model_sha256")) {
-                        const auto inspected_hash = result.at("model_sha256").get<std::string>();
-                        if (inspected_hash != settings->schema_model_sha256)
+                        const auto inspected_hash = ascii_lower(result.at("model_sha256").get<std::string>());
+                        if (inspected_hash != ascii_lower(settings->schema_model_sha256))
                             settings->class_schema_confirmed = false;
                         settings->schema_model_path = result.at("model").get<std::string>();
                         settings->schema_model_sha256 = inspected_hash;
@@ -698,12 +704,13 @@ bool Workspace::execute(Action action, Settings& settings,
             config.root_directory = checked_path(path_from(settings.root_directory));
             config.class_names = names_from(settings);
             config.model_path = active_model_path;
-            config.expected_model_sha256 = settings.schema_model_sha256;
-            check(!settings.schema_model_path.empty() && !settings.schema_model_sha256.empty(),
+            const auto normalized_schema_hash = ascii_lower(settings.schema_model_sha256);
+            config.expected_model_sha256 = normalized_schema_hash;
+            check(!settings.schema_model_path.empty() && !normalized_schema_hash.empty(),
                   "请先在训练页检查当前ONNX，再核对类别并开始采集");
             check(fs::equivalent(checked_path(path_from(settings.schema_model_path)),
                                  checked_path(path_from(active_model_path))) &&
-                  sha256(path_from(active_model_path)) == settings.schema_model_sha256,
+                  ascii_lower(sha256(path_from(active_model_path))) == normalized_schema_hash,
                   "当前模型与类别确认身份不同，请重新检查ONNX并确认类别");
             config.interval_ms = settings.interval_ms;
             config.exploration_interval_ms = settings.exploration_interval_ms;

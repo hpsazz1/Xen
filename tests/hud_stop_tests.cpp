@@ -68,7 +68,7 @@ void trigger_idle_model_contracts() {
         f.core.tick(d.completion_ready_ns);
         const auto zero=f.history.observe(0,1,++f.sequence,d.completion_ready_ns);
         expect(f.core.resume_after_masked_hold(zero,d.completion_ready_ns) &&
-            f.core.idle_for_trigger(d.completion_ready_ns), "已完成制动并清理的真零不额外叠加固定等待");
+            f.core.idle_for_trigger(d.completion_ready_ns + 15 * ms), "已完成制动并清理后残余裕度迅速自然归零");
     }
     {
         Fixture f;f.start();auto invalid=f.input;invalid.sequence+=2;
@@ -86,14 +86,17 @@ void trigger_idle_model_contracts() {
 }
 int main() {
     trigger_idle_model_contracts();
-    for (const int hold : {10, 50, 250}) {
+    constexpr double kMargin = 0.08;
+    constexpr double kInvSqrt2 = 0.7071067811865475244;
+    for (const int hold : {30, 50, 250}) {
         Fixture f; f.start();
         auto d = f.brake(base + (1 + hold) * ms);
         const double speed = std::min(1.0, hold * .0055);
-        const auto duration = std::int64_t(std::ceil(speed / 14 * 1e9));
+        const double excess = std::max(0.0, speed - kMargin);
+        const auto duration = std::int64_t(std::ceil(excess / 14 * 1e9));
         expect(d.phase == AutoStopPhase::BRAKING && d.desired_mask == 2, "反向来自模型，零ACK之后才制动");
-        expect(std::abs(d.axis_deadline_ns[1] - (base + (1 + hold) * ms + duration)) <= 1, "短长按零交叉不同");
-        expect(std::abs(f.core.telemetry().planned_ms[1] - speed / 14 * 1000) < 1e-8, "遥测计划不等于固定H40");
+        expect(std::abs(d.axis_deadline_ns[1] - (base + (1 + hold) * ms + duration)) <= 1, "短长按留裕度制动时长不同");
+        expect(std::abs(f.core.telemetry().planned_ms[1] - excess / 14 * 1000) < 1e-8, "遥测计划留出反拉裕度且不等于固定H40");
         auto wrong = f.core.acknowledge(999, d.command_id, 0, base + 500 * ms);
         expect(wrong.phase == d.phase, "错误ACK不推进模型");
         f.core.tick(d.axis_deadline_ns[1]);
@@ -190,17 +193,31 @@ int main() {
         expect(f.core.restart_after_cleanup(f.input, base + 54 * ms), "取消后清理持续键可恢复");
     }
     {
-        Fixture f; f.start(); auto d = f.brake(base + ms + 100000);
-        expect(d.axis_deadline_ns[1] == base + ms + 200000, "tiny残差使用上游5.5分支零交叉");
+        // 斜向满速归一与防反拉回归：W+D 满速应归一到 1/sqrt(2)，双轴制动约 44.8ms 而非 71.4ms
+        Fixture f; f.start(9); auto d = f.brake(base + 251 * ms);
+        const double expected_ms = (kInvSqrt2 - kMargin) / 14.0 * 1000.0;
+        expect(d.phase == AutoStopPhase::BRAKING && d.desired_mask == 6, "斜向W+D应给S+A反向");
+        expect(std::abs(f.core.telemetry().planned_ms[0] - expected_ms) < 0.05 &&
+            std::abs(f.core.telemetry().planned_ms[1] - expected_ms) < 0.05,
+            "斜向满速按1/sqrt(2)归一并留裕度，避免多拉21ms反移");
+        // 单轴满速叠加2ms释放过冲时不得越零反向移动
+        Fixture ov; ov.start(8); auto od = ov.brake(base + 251 * ms);
+        ov.core.tick(od.axis_deadline_ns[1]);
+        ov.ack(od.axis_deadline_ns[1] + 2 * ms);
+        expect(ov.core.telemetry().velocity[1] >= 0.0, "2ms释放过冲不应越零反向加速");
+        // 极小速度(<=0.08，如10ms轻点)不再发出多余反向脉冲
+        Fixture tiny; tiny.start(8);
+        expect(tiny.core.request(1, base + 11 * ms).phase == AutoStopPhase::INVALID,
+            "低于制动裕度的极微移速不发反向脉冲");
         AutoStopController h40;
         WasdInputHistory history;
         h40.observe(history.observe(0, 1, 1, base), base);
         h40.observe(history.observe(8, 1, 2, base + ms), base + ms);
-        auto fixed = h40.request(1, base + ms + 100000);
-        fixed = h40.acknowledge(1, fixed.command_id, 0, base + ms + 100000);
-        fixed = h40.acknowledge(1, fixed.command_id, fixed.desired_mask, base + ms + 100000);
-        expect(fixed.axis_deadline_ns[1] - (base + ms + 100000) == 40 * ms &&
-            fixed.axis_deadline_ns[1] != d.axis_deadline_ns[1], "参考控制与生产H40为两个不同模型");
+        auto fixed = h40.request(1, base + 251 * ms);
+        fixed = h40.acknowledge(1, fixed.command_id, 0, base + 251 * ms);
+        fixed = h40.acknowledge(1, fixed.command_id, fixed.desired_mask, base + 251 * ms);
+        expect(fixed.axis_deadline_ns[1] - (base + 251 * ms) == 40 * ms &&
+            fixed.axis_deadline_ns[1] != od.axis_deadline_ns[1], "参考控制与生产H40为两个不同模型");
     }
     {
         Fixture f; f.start(); auto d = f.brake(base + 51 * ms);
@@ -211,8 +228,8 @@ int main() {
         current.sequence += 5; current.received_at_ns = d.completion_ready_ns;
         expect(f.core.resume_after_masked_hold(current, d.completion_ready_ns),
             "worker已逐事件验证后的cleanup快照允许跨序号");
-        expect(std::abs(f.core.telemetry().velocity[1]) < 1e-6 && !f.core.telemetry().seeded,
-            "正常屏蔽持键期间只按已ACK零输出积分");
+        expect(f.core.telemetry().velocity[1] >= 0.0 && f.core.telemetry().velocity[1] <= kMargin && !f.core.telemetry().seeded,
+            "正常屏蔽持键期间只按已ACK零输出积分，保留正裕度且不反向");
         current.sequence -= 1;
         expect(!f.core.restart_after_cleanup(current, d.completion_ready_ns + ms), "cleanup拒绝旧序号");
     }

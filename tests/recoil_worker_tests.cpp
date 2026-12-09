@@ -722,6 +722,13 @@ int main() {
                 "异常结束不能伪造正常停止");
         }
         {
+            Fixture f; f.ready();
+            const auto acquired_before = f.arbiter->snapshot().sources[2].acquired;
+            std::this_thread::sleep_for(35ms);
+            const auto acquired_after = f.arbiter->snapshot().sources[2].acquired;
+            check(acquired_after == acquired_before, "空闲未开枪时RecoilWorker不得持续争用全局输出仲裁锁");
+        }
+        {
             Fixture f; f.ready(); f.mouse->held = true;
             check(until([&]{return f.mouse->moves.load() > 0;}), "换枪前先执行");
             ++f.generation;
