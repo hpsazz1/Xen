@@ -225,9 +225,12 @@ public:
                 auto before = input(false, &provisional);
                 // 停机可能在采样期间到达；不要把它折成普通DISABLED并提前关闭批次。
                 if (stopping.load()) break;
-                // 空闲且无在途压枪/释放/校准事务时无需每毫秒争用全局输出仲裁锁，避免拖慢 Trigger/Aim 输出。
+                // 空闲且无在途压枪/释放/校准事务时无需每毫秒争用全局输出仲裁锁，避免拖慢 Trigger/Aim 输出；
+                // 未武装、失焦或当前武器无匹配曲线时，仅按住物理左键也不进入仲裁锁。
                 const auto pre_phase = controller.snapshot().phase;
-                const bool needs_arbiter = before.held || provisional || manual_restart_pending ||
+                const bool can_start_recoil = (before.held || provisional) && before.enabled && before.healthy &&
+                    before.permission && before.focused && before.profile_conditions_match;
+                const bool needs_arbiter = can_start_recoil || manual_restart_pending ||
                     active_batch.has_value() || calibration_budget != nullptr ||
                     pre_phase == RecoilPhase::FIRING || pre_phase == RecoilPhase::PENDING ||
                     arbiter->recoil_y_owned() || arbiter->output_faulted();

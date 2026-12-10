@@ -146,6 +146,9 @@ TriggerDecision TriggerController::result(TriggerTime now) const noexcept {
 
 TriggerDecision TriggerController::release(TriggerReason reason, TriggerTime now) noexcept {
     candidate_valid_ = false;
+    stop_wait_started_ = {};
+    state_.stop_wait_started_at = {};
+    state_.stop_wait_ms = -1;
     state_.region = TriggerRegion::NONE;
     state_.estimated_stop_request_id = 0;
     state_.stop_not_needed = false;

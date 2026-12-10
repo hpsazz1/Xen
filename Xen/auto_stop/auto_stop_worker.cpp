@@ -83,9 +83,9 @@ std::unique_lock<std::timed_mutex> AutoStopOutputArbiter::try_enter_aim(OutputAr
 }
 
 std::unique_lock<std::timed_mutex> AutoStopOutputArbiter::enter_aim_until(Clock::time_point deadline,
-    OutputArbiterRejection* rejection) noexcept {
+    OutputArbiterRejection* rejection, OutputArbiterSource source) noexcept {
     std::unique_lock<std::timed_mutex> lock(mutex_, std::defer_lock);
-    auto& counts = counters_[static_cast<std::size_t>(OutputArbiterSource::AIM)];
+    auto& counts = counters_[static_cast<std::size_t>(source)];
     OutputArbiterRejection reason = OutputArbiterRejection::LOCK_BUSY;
     for (;;) {
         if (faulted_.load(std::memory_order_acquire)) { reason = OutputArbiterRejection::OUTPUT_FAULT; break; }
@@ -116,7 +116,7 @@ std::unique_lock<std::timed_mutex> AutoStopOutputArbiter::enter_aim_until(Clock:
     else {
         if (reason == OutputArbiterRejection::OUTPUT_FAULT) counts.output_fault.fetch_add(1, std::memory_order_relaxed);
         else counts.lock_busy.fetch_add(1, std::memory_order_relaxed);
-        aim_skips_.fetch_add(1, std::memory_order_relaxed);
+        if (source == OutputArbiterSource::AIM) aim_skips_.fetch_add(1, std::memory_order_relaxed);
     }
     return lock;
 }

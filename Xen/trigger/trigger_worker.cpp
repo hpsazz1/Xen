@@ -180,7 +180,12 @@ public:
                 if (cleanup_exhausted || event.planned_at < cleanup_due) break;
             }
             OutputArbiterRejection rejection = OutputArbiterRejection::NONE;
-            auto lock = down ? arbiter->try_enter_aim(OutputArbiterSource::TRIGGER, &rejection) : arbiter->try_enter_cleanup();
+            // DOWN 有限等待正在发送的短 Aim 事务（典型 <1ms），避免 0ms 撞锁退入 deferred_down 延迟或被新帧撤单；
+            // 若在途有辅助键盘动作（auxiliary_pending），enter_aim_until 会让位并在超时后按原逻辑处理。
+            auto lock = down
+                ? arbiter->enter_aim_until(event.planned_at + std::chrono::milliseconds(3),
+                    &rejection, OutputArbiterSource::TRIGGER)
+                : arbiter->try_enter_cleanup();
             if (down && !lock.owns_lock() && (rejection == OutputArbiterRejection::LOCK_BUSY ||
                 rejection == OutputArbiterRejection::AUXILIARY_PENDING)) {
                 if (!deferred_down) {
