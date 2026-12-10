@@ -290,6 +290,7 @@ struct Detector::Impl {
                  config.model_path, BackendName(config.backend));
 
         if (!session.init_env(config) ||
+            !session.prepare_model(config.model_path) ||
             !session.setup_options(config) ||
             !session.load(config.model_path)) {
             return false;

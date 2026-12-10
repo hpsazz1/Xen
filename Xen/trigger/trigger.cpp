@@ -1,4 +1,5 @@
 #include "trigger/trigger.h"
+#include "detector/head_geometry_guard_internal.h"
 
 #include <algorithm>
 #include <cmath>
@@ -84,13 +85,15 @@ bool valid_trigger_config(const TriggerConfig& c) noexcept {
         c.max_observation_age_ms < 1 || c.max_observation_age_ms > 5000 ||
         (c.fire_mode != TriggerFireMode::SINGLE && c.fire_mode != TriggerFireMode::AUTOMATIC) ||
         (c.fire_mode == TriggerFireMode::SINGLE && c.shot_interval_ms < c.press_duration_ms)) return false;
-    for (const auto* ids : {&c.person_class_ids, &c.head_class_ids, &c.general_class_ids}) {
+    for (const auto* ids : {&c.person_class_ids, &c.head_class_ids, &c.general_class_ids,
+            &c.ct_class_ids, &c.t_class_ids}) {
         for (std::size_t i = 0; i < ids->size(); ++i) {
             if ((*ids)[i] < 0 || std::find(ids->begin(), ids->begin() + i, (*ids)[i]) != ids->begin() + i) return false;
         }
     }
     for (int id : c.person_class_ids) if (has(c.head_class_ids, id) || has(c.general_class_ids, id)) return false;
     for (int id : c.head_class_ids) if (has(c.general_class_ids, id)) return false;
+    for (int id : c.ct_class_ids) if (has(c.t_class_ids, id)) return false;
     return true;
 }
 
@@ -123,6 +126,7 @@ bool TriggerController::configure(const TriggerConfig& config) noexcept {
     observation_failure_ = TriggerReason::NONE;
     state_.sampled_fire_delay_ms = config.fire_delay_ms;
     state_.sampled_release_interval_ms = 0;
+    state_.filtered_giant_head_count = 0;
     state_.phase = config.enabled ? TriggerPhase::WAITING : TriggerPhase::DISABLED;
     state_.reason = config.enabled ? TriggerReason::WAIT_RELEASE : TriggerReason::DISABLED;
     return true;
@@ -240,11 +244,22 @@ bool TriggerController::select_candidate(const TriggerObservation& observation, 
     const TriggerRegion preferred = preferred_region(state_.context.weapon_class);
     std::size_t preferred_selected = observation.detections.size();
     float preferred_margin = -1.0f, preferred_confidence = -1.0f;
+    const auto phantom_head_at = [&](std::size_t index) noexcept {
+        return detector::detail::is_giant_phantom_head(
+            observation.detections[index], index, observation.detections,
+            config_.person_class_ids, config_.head_class_ids,
+            config_.ct_class_ids, config_.t_class_ids,
+            observation.roi_width, observation.roi_height, config_.min_confidence);
+    };
     for (std::size_t i = 0; i < observation.detections.size(); ++i) {
         const auto& box = observation.detections[i];
         if (!valid_box(box, observation, config_.min_confidence)) continue;
         const auto region = role(config_, box.class_id);
         if (region == TriggerRegion::NONE) continue;
+        if (region == TriggerRegion::HEAD && phantom_head_at(i)) {
+            ++state_.filtered_giant_head_count;
+            continue;
+        }
         const float width = region == TriggerRegion::HEAD ? config_.head_width_percent :
             region == TriggerRegion::BODY ? config_.body_width_percent : config_.general_width_percent;
         const float height = region == TriggerRegion::HEAD ? config_.head_height_percent :
@@ -287,7 +302,9 @@ bool TriggerController::select_candidate(const TriggerObservation& observation, 
     if (candidate_valid_) {
         for (std::size_t i = 0; i < observation.detections.size(); ++i) {
             const auto& box = observation.detections[i];
-            if (!valid_box(box, observation, config_.min_confidence) || anchor_index(config_, observation, i) != i) continue;
+            if (!valid_box(box, observation, config_.min_confidence) ||
+                (role(config_, box.class_id) == TriggerRegion::HEAD && phantom_head_at(i)) ||
+                anchor_index(config_, observation, i) != i) continue;
             if (role(config_, box.class_id) == anchor_region_ && iou(anchor_, box) > 0.5f) {
                 ++matches;
                 matched_anchor = i;

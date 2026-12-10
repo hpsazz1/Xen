@@ -820,6 +820,27 @@ bool validate_typed_config_values(const CSimpleIniA& ini,
 
 } // namespace
 
+static bool valid_disjoint_team_factions(const TeamFilterConfig& team_filter) {
+    const auto valid_ids = [](const std::vector<int>& ids) {
+        for (std::size_t i = 0; i < ids.size(); ++i) {
+            if (ids[i] < 0 ||
+                std::find(ids.begin(), ids.begin() + i, ids[i]) != ids.begin() + i) {
+                return false;
+            }
+        }
+        return true;
+    };
+    return valid_ids(team_filter.ct_class_ids) &&
+           valid_ids(team_filter.t_class_ids) &&
+           std::none_of(team_filter.ct_class_ids.begin(),
+                        team_filter.ct_class_ids.end(),
+                        [&](int id) {
+                            return std::find(team_filter.t_class_ids.begin(),
+                                             team_filter.t_class_ids.end(),
+                                             id) != team_filter.t_class_ids.end();
+                        });
+}
+
 bool validate_app_config(const AppConfig& config,
                          std::string& error) noexcept {
     try {
@@ -1052,6 +1073,10 @@ bool validate_app_config(const AppConfig& config,
         auto trigger_config = config.trigger;
         trigger_config.person_class_ids = config.aim.person_class_ids;
         trigger_config.head_class_ids = config.aim.head_class_ids;
+        if (config.team_filter.enabled || valid_disjoint_team_factions(config.team_filter)) {
+            trigger_config.ct_class_ids = config.team_filter.ct_class_ids;
+            trigger_config.t_class_ids = config.team_filter.t_class_ids;
+        }
         if (config.trigger.enabled && (!valid_trigger_config(trigger_config) ||
             config.mouse.backend != MouseBackend::KMBOX_NET || !config.gsi.enabled ||
             (config.trigger.require_stop && !config.auto_stop.enabled))) {
@@ -1103,17 +1128,7 @@ bool validate_app_config(const AppConfig& config,
             error = "GSI绑定地址、来源限制或接收参数非法"; return false;
         }
         const auto& team_filter = config.team_filter;
-        const auto valid_team_ids = [](const std::vector<int>& ids) {
-            for (std::size_t i = 0; i < ids.size(); ++i) {
-                if (ids[i] < 0 || std::find(ids.begin(), ids.begin() + i, ids[i]) != ids.begin() + i)
-                    return false;
-            }
-            return true;
-        };
-        if (team_filter.enabled && (!valid_team_ids(team_filter.ct_class_ids) || !valid_team_ids(team_filter.t_class_ids) ||
-            std::any_of(team_filter.ct_class_ids.begin(), team_filter.ct_class_ids.end(), [&](int id) {
-                return std::find(team_filter.t_class_ids.begin(), team_filter.t_class_ids.end(), id) != team_filter.t_class_ids.end();
-            }))) {
+        if (team_filter.enabled && !valid_disjoint_team_factions(team_filter)) {
             error = "敌我筛选类别必须非负、无重复，CT与T不能重叠"; return false;
         }
         if (team_filter.enabled && (!config.gsi.enabled || team_filter.ct_class_ids.empty() || team_filter.t_class_ids.empty())) {

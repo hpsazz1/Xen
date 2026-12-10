@@ -419,6 +419,7 @@ struct RuntimeSnapshot {
     bool source_timestamp_valid = false;
     std::uint64_t overwritten_frames = 0;
     std::uint64_t mouse_commands = 0;
+    std::uint64_t filtered_phantom_head_count = 0;
     std::uint64_t debug_samples_dropped = 0;
     bool preview_enabled = false;
     bool d3d11_cuda_interop = false;

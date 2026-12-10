@@ -421,6 +421,8 @@ struct Runtime::Impl {
             if (trigger_config.require_stop) trigger_config.allow_estimated_stop = true;
             trigger_config.person_class_ids = config.aim.person_class_ids;
             trigger_config.head_class_ids = config.aim.head_class_ids;
+            trigger_config.ct_class_ids = config.team_filter.ct_class_ids;
+            trigger_config.t_class_ids = config.team_filter.t_class_ids;
             std::function<void(std::uint64_t, TriggerTime)> resume_movement;
             if (config.auto_stop.cycle_enabled) {
                 resume_movement = [this](std::uint64_t id, TriggerTime next_down) {
@@ -665,7 +667,8 @@ struct Runtime::Impl {
                                   float aim_control_center_y,
                                   MouseStatus mouse_status,
                                   bool mouse_sent,
-                                  bool aim_lock_active) {
+                                  bool aim_lock_active,
+                                  std::uint32_t filtered_phantom_heads) {
         SnapshotUpdateResult result;
         const bool probes_enabled = config.runtime.enable_performance_probes;
         const auto snapshot_started = probes_enabled
@@ -697,6 +700,7 @@ struct Runtime::Impl {
             ++current_snapshot.failed_frames;
         }
         if (mouse_sent) ++current_snapshot.mouse_commands;
+        current_snapshot.filtered_phantom_head_count += filtered_phantom_heads;
         current_snapshot.output_armed = safety_gate.output_armed();
         current_snapshot.visual_output_blocked = safety_gate.visual_output_blocked();
         current_snapshot.input_healthy = safety_gate.input_healthy();
@@ -868,6 +872,7 @@ struct Runtime::Impl {
                 safety_gate.hold_active(), weapon::Clock::now(), config.team_filter.enabled);
         };
         const bool probes_enabled = config.runtime.enable_performance_probes;
+        std::chrono::steady_clock::time_point last_phantom_head_log_at{};
         while (!stop_requested.load(std::memory_order_acquire)) {
             std::uint64_t overwritten_frames_at_consume = 0;
             const auto frame = frame_queue.wait_latest(
@@ -938,6 +943,7 @@ struct Runtime::Impl {
             AimFrame aim_frame;
             bool mouse_sent = false;
             double mouse_elapsed_ms = 0.0;
+            std::uint32_t filtered_phantom_heads = 0;
             if (profile.detector.status == DetectionStatus::SUCCESS) {
                 // WARMING→VALID 会从辅机 frame-ready 切到更早的 NDI
                 // submission 时刻；source session 重启或拟合更新也可能让
@@ -965,6 +971,19 @@ struct Runtime::Impl {
                     detections = std::move(aim_frame.detections);
                     aim_frame.detections = runtime::detail::enemy_detections(detections, config.team_filter,
                         frame_weapon_session.team, frame_weapon_session.game_phase, frame_weapon_session.team_valid);
+                }
+                filtered_phantom_heads = runtime::detail::filter_giant_phantom_heads(
+                    aim_frame.detections, config.aim, config.team_filter,
+                    aim_frame.roi_width, aim_frame.roi_height,
+                    !config.team_filter.enabled ? &detections : nullptr);
+                if (filtered_phantom_heads > 0) {
+                    const auto log_now = std::chrono::steady_clock::now();
+                    if (last_phantom_head_log_at == std::chrono::steady_clock::time_point{} ||
+                        log_now - last_phantom_head_log_at >= std::chrono::seconds(1)) {
+                        LOG_INFO("runtime", "巨型幻影头框已过滤: count={}, roi={}x{}",
+                                 filtered_phantom_heads, aim_frame.roi_width, aim_frame.roi_height);
+                        last_phantom_head_log_at = log_now;
+                    }
                 }
                 // 部位偏好使用过滤后的检测：步枪/霰弹枪按准星到头框距离动态选头或身体。
                 aim_frame.preferred_part = aim_part_gate.update(
@@ -1188,7 +1207,8 @@ struct Runtime::Impl {
             profile.total_ms = std::chrono::duration<double, std::milli>(
                 finished - frame->timing.captured_at).count();
             const std::span<const Detection> preview_detections =
-                profile.detector.status == DetectionStatus::SUCCESS && !config.team_filter.enabled
+                profile.detector.status == DetectionStatus::SUCCESS && detections.empty() &&
+                    !config.team_filter.enabled
                     ? std::span<const Detection>(aim_frame.detections)
                     : std::span<const Detection>(detections);
             // 本帧输出已经完成，采集只复制被选中的同帧像素，不等待编码/磁盘。
@@ -1244,7 +1264,8 @@ struct Runtime::Impl {
                 *frame, frame_detector_generation, profile, service, overwritten_frames_at_consume,
                 aim_result, preview_detections, aim_frame,
                 aim_frame.control_center_x, aim_frame.control_center_y,
-                mouse->status(), mouse_sent, aim_frame.lock_active);
+                mouse->status(), mouse_sent, aim_frame.lock_active,
+                filtered_phantom_heads);
             if (probes_enabled) {
                 const auto tail_finished = std::chrono::steady_clock::now();
                 service.valid = true;
@@ -1373,6 +1394,8 @@ struct Runtime::Impl {
             if (trigger_config.require_stop) trigger_config.allow_estimated_stop = true;
             trigger_config.person_class_ids = config.aim.person_class_ids;
             trigger_config.head_class_ids = config.aim.head_class_ids;
+            trigger_config.ct_class_ids = config.team_filter.ct_class_ids;
+            trigger_config.t_class_ids = config.team_filter.t_class_ids;
             ready = worker->start(trigger_config) && ready;
         }
         if (auto worker = recoil_worker.load()) ready = worker->start(config.recoil) && ready;

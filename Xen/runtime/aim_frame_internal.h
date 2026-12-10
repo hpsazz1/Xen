@@ -3,6 +3,7 @@
 
 #include <limits>
 #include "auto_stop/auto_stop_worker.h"
+#include "detector/head_geometry_guard_internal.h"
 #include "runtime/camera_motion_internal.h"
 #include "runtime/runtime_internal.h"
 #include "runtime/weapon_context_internal.h"
@@ -15,6 +16,19 @@ struct PreparedAimFrame {
     bool reset_aim = false;
     double background_motion_ms = 0.0;
 };
+
+inline std::uint32_t filter_giant_phantom_heads(
+        std::vector<Detection>& detections,
+        const AimConfig& aim_config,
+        const TeamFilterConfig& team_filter,
+        int roi_width,
+        int roi_height,
+        std::vector<Detection>* raw_detections_out = nullptr) {
+    return detector::detail::filter_giant_phantom_heads_in_place(
+        detections, aim_config.person_class_ids, aim_config.head_class_ids,
+        team_filter.ct_class_ids, team_filter.t_class_ids,
+        roi_width, roi_height, 0.0f, raw_detections_out);
+}
 
 struct AimWeaponSessionDecision {
     bool allowed = false;

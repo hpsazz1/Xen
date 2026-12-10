@@ -440,6 +440,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         // Runtime 的扳机使用启动时 Aim 类别映射；保存有效值，不保存 UI 后续编辑值。
         debug_trigger_config->person_class_ids = runtime_config.aim.person_class_ids;
         debug_trigger_config->head_class_ids = runtime_config.aim.head_class_ids;
+        debug_trigger_config->ct_class_ids = runtime_config.team_filter.ct_class_ids;
+        debug_trigger_config->t_class_ids = runtime_config.team_filter.t_class_ids;
         debug_segment = 0;
         archive_drain_failed = false;
         report_resume.cancel();

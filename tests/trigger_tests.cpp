@@ -857,7 +857,58 @@ void context_outage_while_released_rearms_on_fresh_press() {
         "失效期间持续按住允许键恢复后仍须WAIT_RELEASE");
 }
 
+void giant_phantom_head_guard() {
+    auto cfg = config();
+    cfg.fire_delay_ms = 0;
+    cfg.person_class_ids = {0, 2};
+    cfg.head_class_ids = {1, 3};
+    cfg.ct_class_ids = {0, 1};
+    cfg.t_class_ids = {2, 3};
+
+    // 孤立巨型幻影头框不得开火，同时记录过滤计数遥测。
+    TriggerController isolated;
+    arm(isolated, cfg);
+    TriggerObservation o = frame(1);
+    o.roi_width = o.roi_height = 320;
+    o.center_x = o.center_y = 160;
+    o.detections = {{10.0f, 10.0f, 290.0f, 290.0f, 0.95f, 1}};
+    const auto blocked = isolated.observe(o, permit(), at(1));
+    expect(blocked.button_action == TriggerButtonAction::NONE &&
+           blocked.snapshot.reason == TriggerReason::NO_CANDIDATE &&
+           blocked.snapshot.filtered_giant_head_count == 1,
+           "扳机路径必须拦截孤立巨型幻影头框并递增遥测计数");
+
+    // 异阵营巨大身体包容同位置的敌对头框仍视为巨型幻影框并放行真正的身躯候选。
+    TriggerController fallback_body;
+    arm(fallback_body, cfg);
+    TriggerObservation mixed = frame(1);
+    mixed.roi_width = mixed.roi_height = 320;
+    mixed.center_x = mixed.center_y = 160;
+    mixed.detections = {{20.0f, 20.0f, 300.0f, 300.0f, 0.90f, 2},
+                        {40.0f, 40.0f, 210.0f, 210.0f, 0.88f, 1}};
+    const auto down_body = fallback_body.observe(mixed, permit(), at(1));
+    expect(down_body.button_action == TriggerButtonAction::DOWN &&
+           down_body.snapshot.region == TriggerRegion::BODY &&
+           down_body.snapshot.filtered_giant_head_count == 1,
+           "扳机拦截异阵营巨型幻影头框后应继续评估其余合法身体候选");
+
+    // 极近距离被更大同阵营身体包容的超大真实头框仍正常按头区触发。
+    TriggerController close_real;
+    arm(close_real, cfg);
+    TriggerObservation real_close = frame(1);
+    real_close.roi_width = real_close.roi_height = 320;
+    real_close.center_x = 160;
+    real_close.center_y = 110;
+    real_close.detections = {{20.0f, 10.0f, 300.0f, 310.0f, 0.96f, 0},
+                             {80.0f, 30.0f, 240.0f, 190.0f, 0.92f, 1}};
+    const auto down_head = close_real.observe(real_close, permit(), at(1));
+    expect(down_head.button_action == TriggerButtonAction::DOWN &&
+           down_head.snapshot.filtered_giant_head_count == 0,
+           "被更大同阵营身体包容的近距超大真实头框不应被扳机误过滤");
+}
+
 int main() {
+    giant_phantom_head_guard();
     context_outage_while_released_rearms_on_fresh_press();
     weapon_class_region_preference();
     team_filter_epoch_and_cleanup();

@@ -45,6 +45,7 @@ struct TriggerConfig {
     bool allow_estimated_stop = false;
     TriggerFireMode fire_mode = TriggerFireMode::SINGLE;
     std::vector<int> person_class_ids{0}, head_class_ids{1}, general_class_ids;
+    std::vector<int> ct_class_ids, t_class_ids;
 };
 
 bool valid_trigger_config(const TriggerConfig& config) noexcept;
@@ -115,6 +116,7 @@ struct TriggerSnapshot {
     std::uint64_t estimated_stop_request_id = 0;
     float normalized_margin = 0.0f;
     bool button_may_be_down = false, faulted = false;
+    std::uint64_t filtered_giant_head_count = 0;
     TriggerContext context;
     // DOWN决策锁存，后续上下文变化导致UP时仍可追溯原发参数。
     TriggerContext firing_context;

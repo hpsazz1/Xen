@@ -37,6 +37,7 @@ public:
     Session& operator=(Session&&);
 
     bool init_env(const DetectorConfig& cfg);
+    bool prepare_model(const std::string& path);
     bool setup_options(const DetectorConfig& cfg);
     bool load(const std::string& path);
     const std::string& model_sha256() const noexcept;

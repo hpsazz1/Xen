@@ -2,6 +2,7 @@
 
 #include "detector/session.h"
 #include "detector/model_file_snapshot_internal.h"
+#include "detector/trt_cache_internal.h"
 
 #include "log/log.h"
 #include <onnxruntime_session_options_config_keys.h>
@@ -103,6 +104,8 @@ struct Session::Impl {
     std::unique_ptr<Ort::Env> env;
     std::unique_ptr<Ort::Session> session;
     std::string model_sha256;
+    std::filesystem::path prepared_model_path;
+    std::unique_ptr<detector::detail::ModelFileSnapshot> prepared_model_snapshot;
     std::unique_ptr<Ort::MemoryInfo> memory;
     Ort::SessionOptions opts;
     Ort::RunOptions run_opts;
@@ -153,6 +156,7 @@ struct Session::Impl {
     ~Impl() noexcept {
         // Provider 持有 user_compute_stream 指针直到 Session 销毁。必须先释放
         // I/O Binding、设备张量和 Session，最后才能销毁 CUDA stream。
+        clear_prepared_model();
         clear_execution_buffers();
         if (session && profiling_enabled && !profiling_ended) {
             try {
@@ -180,6 +184,11 @@ struct Session::Impl {
             compute_stream = nullptr;
         }
 #endif
+    }
+
+    void clear_prepared_model() noexcept {
+        prepared_model_snapshot.reset();
+        prepared_model_path.clear();
     }
 
     void clear_execution_buffers() noexcept {
@@ -232,6 +241,37 @@ bool Session::init_env(const DetectorConfig& cfg) {
     } catch (...) {
         LOG_ERROR("detector", "ORT 环境初始化失败: 未知异常");
         impl_->env.reset();
+        return false;
+    }
+}
+
+bool Session::prepare_model(const std::string& path) {
+    if (!impl_->env || path.empty()) return false;
+    try {
+        impl_->clear_prepared_model();
+        impl_->model_sha256.clear();
+        const auto model_path =
+            std::filesystem::absolute(std::filesystem::u8path(path));
+        if (!std::filesystem::is_regular_file(model_path)) {
+            LOG_ERROR("detector", "模型文件不存在: {}", path);
+            return false;
+        }
+        auto snapshot = std::make_unique<ModelFileSnapshot>(model_path);
+        impl_->model_sha256 = snapshot->sha256();
+        impl_->prepared_model_path = model_path;
+        impl_->prepared_model_snapshot = std::move(snapshot);
+        LOG_INFO("detector", "模型 SHA-256 前缀: {}",
+                 detector::detail::sha256_prefix(impl_->model_sha256));
+        return true;
+    } catch (const std::exception& e) {
+        impl_->clear_prepared_model();
+        impl_->model_sha256.clear();
+        LOG_ERROR("detector", "模型快照准备失败: {}", e.what());
+        return false;
+    } catch (...) {
+        impl_->clear_prepared_model();
+        impl_->model_sha256.clear();
+        LOG_ERROR("detector", "模型快照准备失败: 未知异常");
         return false;
     }
 }
@@ -374,8 +414,26 @@ bool Session::setup_options(const DetectorConfig& cfg) {
                         requested_path).string();
                 }
 
+                std::string engine_cache_prefix;
+                if (cfg.enable_trt_engine_cache) {
+                    if (impl_->model_sha256.empty() && !cfg.model_path.empty()) {
+                        if (!prepare_model(cfg.model_path)) {
+                            return false;
+                        }
+                    }
+                    engine_cache_prefix =
+                        detector::detail::trt_engine_cache_prefix_from_sha256(
+                            impl_->model_sha256);
+                    if (engine_cache_prefix.empty()) {
+                        LOG_ERROR("detector",
+                                  "TensorRT 引擎缓存已启用，但模型 SHA-256 不可用或格式非法");
+                        impl_->clear_prepared_model();
+                        return false;
+                    }
+                }
+
                 const std::string device_id = std::to_string(cfg.device_id);
-                const char* keys[] = {
+                std::vector<const char*> keys = {
                     "device_id",
                     "trt_fp16_enable",
                     "trt_engine_cache_enable",
@@ -384,7 +442,7 @@ bool Session::setup_options(const DetectorConfig& cfg) {
                     "trt_timing_cache_path",
                     "trt_cuda_graph_enable",
                 };
-                const char* values[] = {
+                std::vector<const char*> values = {
                     device_id.c_str(),
                     cfg.enable_fp16 ? "1" : "0",
                     cfg.enable_trt_engine_cache ? "1" : "0",
@@ -393,9 +451,13 @@ bool Session::setup_options(const DetectorConfig& cfg) {
                     cache_path.c_str(),
                     cfg.enable_trt_cuda_graph ? "1" : "0",
                 };
+                if (cfg.enable_trt_engine_cache) {
+                    keys.push_back("trt_engine_cache_prefix");
+                    values.push_back(engine_cache_prefix.c_str());
+                }
                 Ort::ThrowOnError(Ort::GetApi().UpdateTensorRTProviderOptions(
-                    tensorrt_options.get(), keys, values,
-                    sizeof(keys) / sizeof(keys[0])));
+                    tensorrt_options.get(), keys.data(), values.data(),
+                    keys.size()));
 #if XEN_HAS_CUDA_RUNTIME
                 if (impl_->compute_stream) {
                     Ort::ThrowOnError(
@@ -409,7 +471,9 @@ bool Session::setup_options(const DetectorConfig& cfg) {
                 impl_->device_id = cfg.device_id;
                 impl_->use_cuda_graph = cfg.enable_trt_cuda_graph;
                 if (!cache_path.empty()) {
-                    LOG_INFO("detector", "TensorRT 缓存目录: {}", cache_path);
+                    LOG_INFO("detector", "TensorRT 缓存目录: {}, 引擎缓存前缀: {}",
+                             cache_path,
+                             engine_cache_prefix.empty() ? "未启用" : engine_cache_prefix);
                 }
                 LOG_INFO("detector", "TensorRT CUDA Graph: {}",
                          cfg.enable_trt_cuda_graph ? "启用" : "关闭");
@@ -550,9 +614,11 @@ bool Session::setup_options(const DetectorConfig& cfg) {
         impl_->active_provider = "CPUExecutionProvider";
         return true;
     } catch (const std::exception& e) {
+        impl_->clear_prepared_model();
         LOG_ERROR("detector", "ORT EP 配置失败: {}", e.what());
         return false;
     } catch (...) {
+        impl_->clear_prepared_model();
         LOG_ERROR("detector", "ORT EP 配置失败: 未知异常");
         return false;
     }
@@ -565,25 +631,35 @@ const std::string& Session::model_sha256() const noexcept {
 bool Session::load(const std::string& path) {
     if (!impl_->env || path.empty()) return false;
 
+    auto staged_snapshot = std::move(impl_->prepared_model_snapshot);
+    const auto staged_path = std::move(impl_->prepared_model_path);
+    impl_->clear_prepared_model();
+
     try {
         impl_->clear_execution_buffers();
         impl_->session.reset();
         impl_->model_sha256.clear();
         const auto model_path = std::filesystem::absolute(std::filesystem::u8path(path));
-        if (!std::filesystem::is_regular_file(model_path)) {
-            LOG_ERROR("detector", "模型文件不存在: {}", path);
-            return false;
+        std::unique_ptr<ModelFileSnapshot> model;
+        if (staged_snapshot && staged_path == model_path) {
+            model = std::move(staged_snapshot);
+        } else {
+            staged_snapshot.reset();
+            if (!std::filesystem::is_regular_file(model_path)) {
+                LOG_ERROR("detector", "模型文件不存在: {}", path);
+                return false;
+            }
+            model = std::make_unique<ModelFileSnapshot>(model_path);
         }
 
         {
-            ModelFileSnapshot model(model_path);
             const auto directory = xen::filesystem_detail::path_utf8(model_path.parent_path());
             impl_->opts.AddConfigEntry(
                 kOrtSessionOptionsModelExternalInitializersFileFolderPath, directory.c_str());
             const ScopedModelLoadLocale locale;
             impl_->session = std::make_unique<Ort::Session>(
-                *impl_->env, model.data(), model.size(), impl_->opts);
-            impl_->model_sha256 = model.sha256();
+                *impl_->env, model->data(), model->size(), impl_->opts);
+            impl_->model_sha256 = model->sha256();
         }
 
         const size_t input_count = impl_->session->GetInputCount();

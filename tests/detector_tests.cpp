@@ -1,5 +1,6 @@
 #include "detector/postprocess.h"
 #include "detector/preprocess.h"
+#include "detector/trt_cache_internal.h"
 
 #include <cmath>
 #include <cstddef>
@@ -730,6 +731,31 @@ void test_tensorrt_cache_defaults() {
            "启用 TensorRT 缓存时默认目录不能为空");
 }
 
+void test_trt_engine_cache_prefix_isolation() {
+    const std::string v12_sha =
+        "88112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    const std::string v14_sha =
+        "377a670a99887766554433221100ffeeddccbbaa99887766554433221100ffee";
+    const std::string v14_upper =
+        "377A670A99887766554433221100FFEEDDCCBBAA99887766554433221100FFEE";
+
+    const std::string p12 = detector::detail::trt_engine_cache_prefix_from_sha256(v12_sha);
+    const std::string p14 = detector::detail::trt_engine_cache_prefix_from_sha256(v14_sha);
+    const std::string p14_upper = detector::detail::trt_engine_cache_prefix_from_sha256(v14_upper);
+
+    expect(p12 == "8811223344556677_", "TRT 引擎缓存前缀必须取 SHA-256 前 16 位十六进制并拼接下划线");
+    expect(p14 == "377a670a99887766_", "TRT 引擎缓存前缀必须区分 v14 模型哈希");
+    expect(p14_upper == p14, "TRT 引擎缓存前缀必须统一规范为小写十六进制");
+    expect(p12 != p14, "同图拓扑的不同模型必须生成不同的 TRT 引擎缓存前缀");
+    expect(detector::detail::trt_engine_cache_prefix_from_sha256("").empty(),
+           "空 SHA-256 不得生成 TRT 引擎缓存前缀");
+    expect(detector::detail::trt_engine_cache_prefix_from_sha256("377a670a9988776").empty(),
+           "不足 16 位的 SHA-256 必须拒绝生成前缀");
+    expect(detector::detail::trt_engine_cache_prefix_from_sha256(
+               "377a670a9988776z0000000000000000").empty(),
+           "含非十六进制字符的 SHA-256 必须拒绝生成前缀");
+}
+
 void test_bgr_letterbox_preserves_previous_input() {
     cv::Mat full_frame(4, 4, CV_8UC3, cv::Scalar(11, 22, 33));
     full_frame.at<cv::Vec3b>(3, 3) = cv::Vec3b(44, 55, 66);
@@ -834,6 +860,7 @@ int main() {
     test_preprocess_contract();
     test_bgr_letterbox_preserves_previous_input();
     test_tensorrt_cache_defaults();
+    test_trt_engine_cache_prefix_isolation();
     test_detection_status_names();
 
     if (failures != 0) {

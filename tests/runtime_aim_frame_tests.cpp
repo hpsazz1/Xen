@@ -872,6 +872,44 @@ int main() {
                    freeze_enemies.size() == 2 && freeze_enemies[0].class_id == 2 && freeze_enemies[1].class_id == 3,
                "正式局 freezetime 下 CT 方必须过滤己方队友检测框，仅保留 T 方目标");
     }
+    {
+        AimConfig aim_cfg;
+        aim_cfg.person_class_ids = {0, 2};
+        aim_cfg.head_class_ids = {1, 3};
+        TeamFilterConfig factions;
+        factions.ct_class_ids = {0, 1};
+        factions.t_class_ids = {2, 3};
+
+        // 1) 孤立巨型幻影头框（宽 > 0.45*ROI / 高 > 0.45*ROI / 面积 > 0.20*ROI^2）应被过滤且保留原始快照。
+        std::vector<Detection> isolated{{10.0f, 10.0f, 170.0f, 150.0f, 0.85f, 1},
+                                        {200.0f, 200.0f, 224.0f, 224.0f, 0.90f, 3}};
+        std::vector<Detection> raw_copy;
+        const auto filtered = runtime::detail::filter_giant_phantom_heads(
+            isolated, aim_cfg, factions, 320, 320, &raw_copy);
+        expect(filtered == 1 && isolated.size() == 1 && isolated[0].class_id == 3 && raw_copy.size() == 2,
+               "孤立巨型幻影头框必须被过滤并保留原始检测用于诊断与采集");
+
+        // 2) 高或面积超标但无更大同阵营身体框包容：小身体或异阵营身体均不能放行。
+        std::vector<Detection> wrong_faction{{20.0f, 20.0f, 300.0f, 300.0f, 0.92f, 2},
+                                             {40.0f, 40.0f, 190.0f, 190.0f, 0.78f, 1}};
+        expect(runtime::detail::filter_giant_phantom_heads(wrong_faction, aim_cfg, factions, 320, 320) == 1 &&
+                   wrong_faction.size() == 1 && wrong_faction[0].class_id == 2,
+               "异阵营巨大身体框不得保护巨型幻影头框");
+
+        // 3) 极近距离被更大同阵营身体框包容的真实大头框必须保留。
+        std::vector<Detection> close_enemy{{20.0f, 10.0f, 300.0f, 310.0f, 0.96f, 0},
+                                           {70.0f, 20.0f, 230.0f, 180.0f, 0.91f, 1}};
+        std::vector<Detection> normal_raw;
+        expect(runtime::detail::filter_giant_phantom_heads(close_enemy, aim_cfg, factions, 320, 320, &normal_raw) == 0 &&
+                   close_enemy.size() == 2 && normal_raw.empty(),
+               "被更大同阵营身体框包容的超大头框不应误杀，且无过滤时不复制原始容器");
+
+        // 4) 仅面积超标 (>0.20*ROI^2，宽=0.45 / 高=0.45 不超线但 0.45*0.45=0.2025 > 0.20) 同样过滤。
+        std::vector<Detection> area_only{{10.0f, 10.0f, 154.0f, 154.0f, 0.80f, 1}};
+        expect(runtime::detail::filter_giant_phantom_heads(area_only, aim_cfg, factions, 320, 320) == 1 &&
+                   area_only.empty(),
+               "面积超过 0.20*ROI^2 的孤立头框即使边长接近 0.45*ROI 也必须过滤");
+    }
     expect(failures == 0, "Runtime/Aim 组装合同失败");
     return failures ? 1 : 0;
 }
