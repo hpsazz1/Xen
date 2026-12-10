@@ -195,11 +195,15 @@ void clock_rollback() {
     const auto after = state.snapshot(now + 1ms);
     require(after.control_safety_epoch > before.control_safety_epoch && after.recoil_safety_epoch > before.recoil_safety_epoch &&
             after.valid_until == before.valid_until, "回退断点持久化且同秒恢复不刷新TTL");
-    require(state.ingest(payload(stamp + 100, 27).dump(), config, now + 2ms, stamp * 1000) == weapon::Status::CLOCK_REJECTED,
-            "未来墙钟包不获准");
+    require(state.ingest(payload(0, 27).dump(), config, now + 2ms, stamp * 1000) == weapon::Status::CLOCK_REJECTED,
+            "非正源时间戳不获准");
     require(state.ingest(payload(stamp, 26).dump(), config, now + 3ms, stamp * 1000) == weapon::Status::READY,
-            "不可信未来时间戳不能污染高水位阻断健康恢复");
-    std::cout << "单调回退和未来墙钟拒绝及恢复通过\n";
+            "非法时间戳不能污染高水位阻断健康恢复");
+    require(state.ingest(payload(stamp + 15, 25).dump(), config, now + 4ms, stamp * 1000) == weapon::Status::READY &&
+            state.snapshot(now + 4ms).valid &&
+            state.snapshot(now + 4ms + std::chrono::milliseconds(config.ttl_ms)).status == weapon::Status::EXPIRED,
+            "跨机UTC时钟偏移不再硬拒，按接收端单调时间与ttl_ms过期");
+    std::cout << "单调回退、非法时间戳拒绝与跨机UTC偏移容忍通过\n";
 }
 }
 

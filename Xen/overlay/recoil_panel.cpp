@@ -1247,7 +1247,6 @@ struct RecoilPanel::Impl {
         };
         require(config.mouse.backend == MouseBackend::KMBOX_NET, "KMBOX NET 后端（设置）");
         require(config.gsi.enabled, "启用 GSI（设置 / GSI自动武器识别配置）");
-        require(config.source_context.enabled, "启用源端焦点（设置）");
         require(std::isfinite(c.sensitivity) && c.sensitivity > 0, "游戏灵敏度");
         require(!c.profile_directory.empty(), "曲线目录");
         if (!missing.empty()) ImGui::TextWrapped("配置缺项：%s。弹道参数见调试 / 弹道工具；连接设置见括号位置。", missing.c_str());

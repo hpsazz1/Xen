@@ -90,7 +90,7 @@ struct AppConfig {
     AutoStopConfig auto_stop{.experimental_hud_model = true};
     TriggerConfig trigger = [] {
         TriggerConfig value;
-        value.fire_enabled = false;
+        value.fire_enabled = true;
         value.random_timing_enabled = true;
         value.require_stop = true;
         value.allow_estimated_stop = true;

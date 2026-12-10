@@ -171,9 +171,8 @@ WeaponSnapshot parse_payload(std::string_view body, const GsiConfig& config, std
         if (timestamp <= 0 || timestamp > std::numeric_limits<std::int64_t>::max() / 1000 || local_utc_ms < 0) {
             result.status = Status::CLOCK_REJECTED; return result;
         }
-        const auto source_ms = timestamp * 1000;
-        const auto difference = source_ms > local_utc_ms ? source_ms - local_utc_ms : local_utc_ms - source_ms;
-        if (difference > config.max_clock_skew_ms) { result.status = Status::CLOCK_REJECTED; return result; }
+        // 不再按双机绝对 UTC 时钟差硬拒：改由接收端单调时间与 ttl_ms 判定新鲜度，
+        // 避免两台 Windows 时钟存在几秒偏移时导致 GSI 全部失效。
         result.provider_timestamp_seconds = static_cast<std::uint64_t>(timestamp);
         // 在武器死亡/非 playing 分支之前读取地图，二者不共享有效性。
         if (map) {
@@ -211,8 +210,8 @@ WeaponSnapshot parse_payload(std::string_view body, const GsiConfig& config, std
                 else if (map["phase"] == "live" && json.contains("round") && json["round"].is_object()) {
                     const auto& round = json["round"];
                     if (round.contains("phase") && round["phase"].is_string()) {
-                        if (round["phase"] == "freezetime") result.game_phase = GamePhase::PREPARATION;
-                        else if (round["phase"] == "live" || round["phase"] == "over") result.game_phase = GamePhase::ACTIVE;
+                        if (round["phase"] == "freezetime" || round["phase"] == "live" || round["phase"] == "over")
+                            result.game_phase = GamePhase::ACTIVE;
                     }
                 }
             }

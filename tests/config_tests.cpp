@@ -183,8 +183,9 @@ void test_current_code_defaults() {
                !config.mouse.allow_send_input &&
                config.mouse.kmbox_ip.empty() &&
                config.mouse.kmbox_port == 0 &&
-               config.mouse.kmbox_uuid.empty() && !config.trigger.fire_enabled,
-           "代码 Mouse 默认值不绑定设备且保持物理输出禁用");
+               config.mouse.kmbox_uuid.empty() && config.trigger.fire_enabled &&
+               !config.source_context.enabled,
+           "代码 Mouse 默认值不绑定设备且保持物理输出禁用，扳机默认允许开枪且源焦点默认关闭");
     expect(config.log.global_level == LogLevel::INFO &&
                !config.ui.open_detached_preview_on_start,
            "代码 Log/UI 默认值应匹配当前配置");

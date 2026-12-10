@@ -1017,8 +1017,8 @@ int main() {
     {
         AutoStopConfig stop{true, 5};
         source_context::SourceContextConfig source;
-        expect(runtime::detail::auto_stop_startup_error(stop, source) != nullptr,
-            "启用急停但没有源焦点桥接必须在生产启动入口明确拒绝");
+        expect(runtime::detail::auto_stop_startup_error(stop, source) == nullptr,
+            "源焦点桥接改为纯可选后，关闭source_context时仍允许启用自动急停");
         stop.enabled = false;
         expect(runtime::detail::auto_stop_startup_error(stop, source) == nullptr,
             "未启用急停不额外要求桥接");
@@ -1076,7 +1076,15 @@ int main() {
         timing.source_clock_uncertainty_ms = 50;
         expect(valid() == std::chrono::steady_clock::time_point{}, "不确定度占满期限不可触发");
         timing.source_clock_uncertainty_ms = 0; timing.source_time_timing_valid = false;
-        expect(valid() == std::chrono::steady_clock::time_point{}, "无源时钟有效事实不可触发");
+        timing.captured_at = {};
+        expect(valid() == std::chrono::steady_clock::time_point{}, "无源时钟且无本地接收时间不可触发");
+        timing.captured_at = now - std::chrono::milliseconds(10);
+        expect(valid() == now + std::chrono::milliseconds(40),
+            "源时钟失效时自动回退到本地接收时间戳，不确定度记0");
+        timing.captured_at = now - std::chrono::milliseconds(50);
+        expect(valid() == std::chrono::steady_clock::time_point{}, "回退本地时间后仍保留50ms新鲜度校验");
+        timing.captured_at = now + std::chrono::milliseconds(1);
+        expect(valid() == std::chrono::steady_clock::time_point{}, "未来的本地接收时间不可触发");
     }
     {
         AimConfig config;
@@ -1132,8 +1140,18 @@ int main() {
         }
         timing.source_clock_uncertainty_ms = 0;
         timing.source_time_timing_valid = false;
+        timing.captured_at = {};
         expect(deadline() == std::chrono::steady_clock::time_point{} && reason == AutoStopBlockReason::SOURCE_TIMING_INVALID,
-            "缺少可信源时间不可维持人工保持");
+            "源时钟与本地接收时间均缺失时不可维持人工保持");
+        timing.captured_at = now - std::chrono::milliseconds(10);
+        expect(deadline() == now + std::chrono::milliseconds(40) && reason == AutoStopBlockReason::NONE,
+            "缺少源时钟时自动回退本地接收时间，不确定度记0");
+        timing.captured_at = now - std::chrono::milliseconds(50);
+        expect(deadline() == std::chrono::steady_clock::time_point{} && reason == AutoStopBlockReason::TARGET_STALE,
+            "回退本地时间后超50ms仍判过期");
+        timing.captured_at = now + std::chrono::milliseconds(1);
+        expect(deadline() == std::chrono::steady_clock::time_point{} && reason == AutoStopBlockReason::SOURCE_TIMING_INVALID,
+            "未来本地接收时间不可维持人工保持");
     }
     test_successful_latency_window_survives_failures();
     test_latency_window_matches_full_sort();

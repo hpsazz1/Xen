@@ -1092,7 +1092,6 @@ bool validate_app_config(const AppConfig& config,
             };
             require(config.mouse.backend == MouseBackend::KMBOX_NET, "KMBOX NET后端");
             require(config.gsi.enabled, "启用GSI");
-            require(config.source_context.enabled, "启用源焦点");
             require(recoil.sensitivity > 0, "游戏灵敏度");
             require(!recoil.profile_directory.empty(), "曲线目录");
             if (!missing.empty()) {

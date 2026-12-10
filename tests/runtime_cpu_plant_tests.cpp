@@ -206,10 +206,19 @@ int main(int argc, char** argv) {
                 !snapshot.last_profile.mouse_protocol_ack_timing_valid, "内存回执被误报成协议或物理证据");
             return plant->calls;
         };
-        require(frame() == 0, "未武装仍派发");
+        require(frame() == 0 && !runtime->snapshot().output_armed, "未收到输入健康前不得武装或派发");
+        require(runtime->post_intent({RuntimeIntentType::INPUT_HEALTH_CHANGED, true}),
+            "输入健康意图投递失败");
+        require(runtime->snapshot().output_armed,
+            "allow_send_input=true 启动后收到首个 input_healthy=true 应自动武装");
+        // 用户点击“解除”后，本会话即便继续收到 INPUT_HEALTH_CHANGED(true) 也不得重新自动武装。
+        require(runtime->post_intent({RuntimeIntentType::DISARM_OUTPUT, false}) &&
+            !runtime->snapshot().output_armed, "手动解除武装失败");
         require(runtime->post_intent({RuntimeIntentType::INPUT_HEALTH_CHANGED, true}) &&
-            runtime->post_intent({RuntimeIntentType::ARM_OUTPUT}) &&
-            runtime->post_intent({RuntimeIntentType::AIM_HOLD_CHANGED, true}), "内存输出许可设置失败");
+            !runtime->snapshot().output_armed, "手动解除后重复输入健康不得自动重新武装");
+        require(runtime->post_intent({RuntimeIntentType::ARM_OUTPUT}) &&
+            runtime->snapshot().output_armed &&
+            runtime->post_intent({RuntimeIntentType::AIM_HOLD_CHANGED, true}), "手动重新武装与保持键失败");
         for (int i = 0; i < 12; ++i) frame();
         { std::lock_guard lock(plant->mutex);
           require(plant->nonzero > 0 && plant->camera > 0 && plant->last_expected_center < 24,
@@ -251,10 +260,9 @@ int main(int argc, char** argv) {
         require(runtime->snapshot().state == RuntimeState::STOPPED, "Runtime未完整停止");
         require(runtime->start(config, mouse), "同实例CPU重新启动失败");
         focus.focus(true);
-        require(frame() == stopped && !runtime->snapshot().output_armed, "新会话自动恢复旧武装");
-        require(runtime->post_intent({RuntimeIntentType::INPUT_HEALTH_CHANGED, true}) &&
-            runtime->post_intent({RuntimeIntentType::ARM_OUTPUT}) &&
-            runtime->post_intent({RuntimeIntentType::AIM_HOLD_CHANGED, true}), "重启后显式武装失败");
+        require(frame() == stopped && runtime->snapshot().output_armed && !runtime->snapshot().aim_hold_active,
+            "输入健康已就绪且允许输出时，重启 Runtime 应自动武装但不得继承按住键或误派发");
+        require(runtime->post_intent({RuntimeIntentType::AIM_HOLD_CHANGED, true}), "重启后设置保持键失败");
         { std::lock_guard lock(plant->mutex); plant->camera = 0; plant->fail_next_move = true; }
         for (int i = 0; i < 4; ++i) frame();
         { std::lock_guard lock(plant->mutex);
@@ -305,7 +313,10 @@ int main(int argc, char** argv) {
             "归还借用意外恢复End撤销的旧许可");
         runtime->post_intent({RuntimeIntentType::AIM_HOLD_CHANGED, false});
         require(runtime->post_intent({RuntimeIntentType::RESET_EMERGENCY}) &&
-            runtime->post_intent({RuntimeIntentType::ARM_OUTPUT}), "显式恢复输入许可失败");
+            !runtime->snapshot().output_armed, "复位急停后应保持未武装");
+        require(runtime->post_intent({RuntimeIntentType::INPUT_HEALTH_CHANGED, true}) &&
+            !runtime->snapshot().output_armed, "急停复位后收到输入健康不得自动重武装");
+        require(runtime->post_intent({RuntimeIntentType::ARM_OUTPUT}), "显式恢复输入许可失败");
         auto stopped_control = runtime->acquire_grenade_control(canceled, reason);
         require(stopped_control && stopped_control->valid(), "停止交错测试借用失败");
         runtime->stop();

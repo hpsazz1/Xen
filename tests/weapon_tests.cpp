@@ -68,7 +68,8 @@ int main() {
     phases["round"]["phase"] = "over";
     expect(parse_payload(phases.dump(), config, utc).game_phase == GamePhase::ACTIVE, "回合结束仍维持敌方过滤");
     phases["round"]["phase"] = "freezetime";
-    expect(parse_payload(phases.dump(), config, utc).game_phase == GamePhase::PREPARATION, "正式地图冻结时间为准备阶段");
+    expect(parse_payload(phases.dump(), config, utc).game_phase == GamePhase::ACTIVE,
+           "正式地图冻结时间归为敌方过滤阶段，避免开局误伤队友");
     phases["map"]["phase"] = "warmup"; phases.erase("round");
     parsed = parse_payload(phases.dump(), config, utc);
     expect(parsed.game_phase == GamePhase::PREPARATION && parsed.team == Team::UNKNOWN && parsed.valid,
@@ -124,9 +125,14 @@ int main() {
     expect(parse_payload(bad.dump(), config, utc).status == Status::RELOADING, "换弹保留事实但不补偿");
     bad = full; bad["player"]["weapons"]["weapon_1"] = bad["player"]["weapons"]["weapon_0"];
     expect(!parse_payload(bad.dump(), config, utc).valid, "多活动武器拒绝歧义");
-    expect(parse_payload(full.dump(), config, utc + 10000).status == Status::CLOCK_REJECTED, "粗墙钟超容差拒绝");
+    expect(parse_payload(full.dump(), config, utc + 10000).status == Status::READY &&
+           parse_payload(full.dump(), config, utc - 60000).status == Status::READY,
+           "跨机绝对UTC时钟偏移不再硬拒GSI");
+    bad = full; bad["provider"]["timestamp"] = 0;
+    expect(parse_payload(bad.dump(), config, utc).status == Status::CLOCK_REJECTED, "非正源时间戳拒绝");
     bad = full; bad["provider"]["timestamp"] = UINT64_MAX;
-    expect(!parse_payload(bad.dump(), config, utc).valid, "源时间溢出拒绝");
+    expect(!parse_payload(bad.dump(), config, utc).valid &&
+           parse_payload(bad.dump(), config, utc).status == Status::CLOCK_REJECTED, "源时间溢出拒绝");
     std::string deep(25, '['); deep += '0'; deep += std::string(25, ']');
     expect(!parse_payload(deep, config, utc).valid, "JSON深度有界");
 
@@ -169,14 +175,19 @@ int main() {
     expect(phase_state.snapshot(start + 4s).game_phase == GamePhase::UNKNOWN,
            "过期准备态不可继续放行全类别");
     GsiState phase_only;
-    auto same_team = full; same_team["player"]["team"] = "CT"; same_team["round"]["phase"] = "freezetime";
+    auto same_team = full; same_team["player"]["team"] = "CT"; same_team["map"]["phase"] = "warmup";
     phase_only.ingest(same_team.dump(), config, start, utc);
-    const auto freezing = phase_only.snapshot(start);
-    same_team["round"]["phase"] = "live";
+    const auto warming = phase_only.snapshot(start);
+    expect(warming.game_phase == GamePhase::PREPARATION, "热身阶段保持准备态");
+    same_team["map"]["phase"] = "live"; same_team["round"]["phase"] = "freezetime";
     expect(phase_only.ingest(same_team.dump(), config, start + 1ms, utc + 1) == Status::READY &&
            phase_only.snapshot(start + 1ms).game_phase == GamePhase::ACTIVE &&
-           phase_only.snapshot(start + 1ms).team_epoch > freezing.team_epoch,
-           "只改变回合阶段的同秒快照不会被去重吞掉");
+           phase_only.snapshot(start + 1ms).team_epoch > warming.team_epoch,
+           "同秒从热身切入正式冻结期不会被去重吞掉且立即开启敌方过滤");
+    same_team["round"]["phase"] = "live";
+    expect(phase_only.snapshot(start + 1ms).game_phase == GamePhase::ACTIVE &&
+           parse_payload(same_team.dump(), config, utc + 2).game_phase == GamePhase::ACTIVE,
+           "正式冻结期与正式回合统一保持敌方过滤阶段");
     GsiState teams;
     auto ct = full; ct["player"]["team"] = "CT";
     auto t = full; t["player"]["team"] = "T";
@@ -418,9 +429,9 @@ int main() {
     silent_expiry.ingest(map_payload.dump(), config, start + 4s, utc + 9000);
     expect(silent_expiry.map_snapshot(start + 4s).context_epoch > before_silent_expiry.context_epoch,
            "未读取过期帧也不能复用过期前地图上下文");
-    map_payload["provider"]["timestamp"] = 1700000001;
+    map_payload["provider"]["timestamp"] = 0;
     silent_expiry.ingest(map_payload.dump(), config, start + 4001ms, utc + 9001);
-    expect(!silent_expiry.map_snapshot(start + 4001ms).valid, "墙钟拒绝同时撤销地图");
+    expect(!silent_expiry.map_snapshot(start + 4001ms).valid, "非法源时间戳拒绝同时撤销地图");
 
     // 手机展示阵营与控制阵营分离；不以死亡或所持武器推断当前阵营。
     GsiState display;
@@ -510,10 +521,11 @@ int main() {
         expect(invalid_display.map_snapshot(start).local_team == Team::CT, "失效用例先建立有效展示阵营");
         auto invalid_payload = display_payload;
         if (std::string_view(failure) == "identity") invalid_payload["player"]["steamid"] = "76561198000000001";
+        if (std::string_view(failure) == "clock") invalid_payload["provider"]["timestamp"] = 0;
         if (std::string_view(failure) == "map") invalid_payload.erase("map");
         if (std::string_view(failure) == "reset") invalid_display.reset();
         else invalid_display.ingest(std::string_view(failure) == "json" ? "{" : invalid_payload.dump(), config, start + 1ms,
-                                    utc + (std::string_view(failure) == "clock" ? 12000 : 2001));
+                                    utc + 2001);
         const auto invalidated = invalid_display.map_snapshot(start + 1ms);
         expect(!invalidated.valid && invalidated.local_team == Team::UNKNOWN,
                "身份不符、时钟拒绝、地图缺失、坏JSON和停止均清除展示阵营");

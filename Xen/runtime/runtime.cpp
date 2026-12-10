@@ -92,6 +92,7 @@ struct Runtime::Impl {
     std::atomic<bool> stop_requested{false};
     std::atomic<bool> aim_reset_requested{false};
     std::atomic<bool> detector_reload_running{false};
+    std::atomic<bool> auto_arm_pending_{false};
     std::atomic<std::uint64_t> grenade_cancel_epoch{0};
     std::atomic<std::uint64_t> grenade_active_id{0};
     std::uint64_t grenade_next_id = 0;
@@ -168,6 +169,7 @@ struct Runtime::Impl {
         // 故障后旧图像不再代表实时状态。递增预览代际可同时阻止已经在锁外
         // 执行颜色转换的旧帧重新发布，但保留用户开关和已分配的大缓冲。
         const auto preview_stats = preview_channel.finish_session();
+        auto_arm_pending_.store(false, std::memory_order_release);
         safety_gate.emergency_stop();
         if (auto worker = auto_stop_worker.load()) worker->cancel();
         if (auto trigger = trigger_worker.load()) trigger->cancel();
@@ -213,8 +215,9 @@ struct Runtime::Impl {
         stop_requested.store(false, std::memory_order_release);
         aim_reset_requested.store(false, std::memory_order_release);
         // 新会话清除上次武装/按住/急停，但保留 App 持续投递的独立
-        // input-health；未验证输入时可以运行计算链，仍不能武装。
+        // input-health；配置允许输出时随输入健康自动武装。
         safety_gate.reset_session();
+        auto_arm_pending_.store(config.mouse.allow_send_input, std::memory_order_release);
 
         detector = std::make_unique<Detector>(config.detector);
         if (!detector->load()) {
@@ -358,7 +361,12 @@ struct Runtime::Impl {
                         while (!stop_request_watermark.compare_exchange_weak(previous, previous + 1));
                         return previous + 1;
                     },
-                    runtime::detail::auto_stop_source_reader([this] { return source_context_client.snapshot(); }),
+                    runtime::detail::auto_stop_source_reader([this] {
+                        if (!config.source_context.enabled) {
+                            return source_context::SourceContextSnapshot{true, true, 1, 0, -1, 1};
+                        }
+                        return source_context_client.snapshot();
+                    }),
                     [this, timing_catalog] {
                         if (!config.gsi.enabled) return AutoStopWeaponContext{};
                         // 可被急停及扳机线程同时读取；使用不可变快照，不维护可变闭包。
@@ -373,7 +381,7 @@ struct Runtime::Impl {
                 }
                 auto_stop_worker.store(std::move(worker));
             }
-            LOG_INFO("auto_stop", "自动急停支持人工松方向键反向轻点，以及允许键与人物范围触发；共用键盘所有者，要求源机焦点");
+            LOG_INFO("auto_stop", "自动急停支持人工松方向键反向轻点，以及允许键与人物范围触发；共用键盘所有者，源机焦点可选");
         }
         if (config.source_context.enabled) {
                 auto context_config = config.source_context;
@@ -428,6 +436,7 @@ struct Runtime::Impl {
             auto worker = std::make_shared<TriggerWorker>(mouse, output_arbiter,
                 [this] { return config.mouse.allow_send_input && !stop_requested.load() && safety_gate.can_dispatch_auxiliary(); },
                 [this, previous_session = std::uint64_t{0} ]() mutable {
+                    if (!config.source_context.enabled) return true;
                     const auto source = source_context_client.snapshot();
                     if (!source.available || !source.focused) { previous_session = 0; return false; }
                     if (source.session_id != previous_session) { previous_session = source.session_id; return false; }
@@ -446,7 +455,8 @@ struct Runtime::Impl {
                     const auto current = gsi_receiver->snapshot();
                     const auto now = TriggerClock::now();
                     auto result = context.update(current, *timing_catalog, now);
-                    result.source_context_epoch = source_context_client.snapshot().control_safety_epoch;
+                    result.source_context_epoch = config.source_context.enabled
+                        ? source_context_client.snapshot().control_safety_epoch : 0;
                     result.team_filter_required = config.team_filter.enabled;
                     result.team_filter_valid = runtime::detail::team_context_valid(current, now);
                     result.team_epoch = current.team_epoch;
@@ -501,13 +511,14 @@ struct Runtime::Impl {
                     focus_session = std::uint64_t{0}]() mutable {
                     RecoilInput input;
                     const auto weapon = gsi_receiver->snapshot();
-                    const auto focus = source_context_client.snapshot();
+                    const auto focus = config.source_context.enabled
+                        ? source_context_client.snapshot() : source_context::SourceContextSnapshot{};
                     if (weapon.canonical_id != previous_weapon || weapon.source_epoch != previous_epoch) {
                         previous_weapon = weapon.canonical_id; previous_epoch = weapon.source_epoch; ++generation;
                     }
                     input.device_epoch = 1; input.weapon_generation = generation;
                     input.weapon_trust_generation = weapon.recoil_safety_epoch;
-                    input.source_context_epoch = focus.control_safety_epoch;
+                    input.source_context_epoch = config.source_context.enabled ? focus.control_safety_epoch : 0;
                     const auto found = recoil_profiles.find(weapon.canonical_id);
                     if (found != recoil_profiles.end()) input.profile = found->second;
                     else if (!weapon.canonical_id.empty() && weapon.canonical_id != last_unmatched_profile) {
@@ -524,8 +535,12 @@ struct Runtime::Impl {
                             static_cast<int>(input.weapon_block));
                     }
                     input.profile_conditions_match = input.weapon_block == RecoilWeaponBlock::NONE;
-                    input.focused = focus.available && focus.focused && focus.session_id == focus_session;
-                    focus_session = focus.available && focus.focused ? focus.session_id : 0;
+                    if (!config.source_context.enabled) {
+                        input.focused = true;
+                    } else {
+                        input.focused = focus.available && focus.focused && focus.session_id == focus_session;
+                        focus_session = focus.available && focus.focused ? focus.session_id : 0;
+                    }
                     input.permission = config.mouse.allow_send_input && !stop_requested.load() && safety_gate.can_dispatch_recoil();
                     return input;
                 },
@@ -967,12 +982,20 @@ struct Runtime::Impl {
                     observation->epoch = aim_frame.observation_epoch;
                     observation->team_epoch = frame_weapon_session.team_epoch;
                     observation->sequence = aim_frame.sequence;
-                    observation->observed_at = frame->timing.source_time_at;
-                    observation->timing_valid = frame->timing.source_time_timing_valid &&
-                        std::isfinite(frame->timing.source_clock_uncertainty_ms) && frame->timing.source_clock_uncertainty_ms >= 0.0 &&
-                        frame->timing.source_clock_uncertainty_ms <= config.trigger.max_observation_age_ms;
-                    if (observation->timing_valid) observation->uncertainty = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                        std::chrono::duration<double, std::milli>(frame->timing.source_clock_uncertainty_ms));
+                    const bool use_source_time = frame->timing.source_time_timing_valid &&
+                        (config.capture.backend != CaptureBackend::NDI || !config.capture.ndi_clock_sync_url.empty());
+                    if (use_source_time) {
+                        observation->observed_at = frame->timing.source_time_at;
+                        observation->timing_valid = std::isfinite(frame->timing.source_clock_uncertainty_ms) &&
+                            frame->timing.source_clock_uncertainty_ms >= 0.0 &&
+                            frame->timing.source_clock_uncertainty_ms <= config.trigger.max_observation_age_ms;
+                        if (observation->timing_valid) observation->uncertainty = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::duration<double, std::milli>(frame->timing.source_clock_uncertainty_ms));
+                    } else {
+                        observation->observed_at = frame->timing.captured_at;
+                        observation->uncertainty = std::chrono::nanoseconds::zero();
+                        observation->timing_valid = frame->timing.captured_at != std::chrono::steady_clock::time_point{};
+                    }
                     observation->valid = true;
                     trigger->publish(std::move(observation));
                 }
@@ -1014,9 +1037,11 @@ struct Runtime::Impl {
                     // 同帧选中目标决定准入和保持；不以原始集合中的任意残留框延续旧接管。
                     const auto permits = runtime::detail::auto_stop_target_permits(
                         aim_frame, aim_result, config.aim, frame->timing, std::chrono::steady_clock::now());
+                    const auto stop_observed_at = frame->timing.source_time_timing_valid
+                        ? frame->timing.source_time_at : frame->timing.captured_at;
                     const AutoStopTargetEvidence stop_evidence{aim_frame.observation_epoch, aim_frame.sequence,
-                        frame->timing.source_time_timing_valid ? std::chrono::duration_cast<std::chrono::nanoseconds>(
-                            frame->timing.source_time_at.time_since_epoch()).count() : 0};
+                        stop_observed_at != std::chrono::steady_clock::time_point{}
+                            ? std::chrono::duration_cast<std::chrono::nanoseconds>(stop_observed_at.time_since_epoch()).count() : 0};
                     stop->publish_target(permits.admission_until, permits.reason, stop_evidence);
                     stop->publish_tracking_target(permits.tracking_until, stop_evidence);
                 }
@@ -1576,7 +1601,14 @@ std::shared_ptr<RuntimeGrenadeControl> Runtime::acquire_grenade_control(
                     last_sequence = latest->timing.sequence;
                     return CaptureStatus::FRAME;
                 },
-                [weak] { const auto value = weak.lock(); return value ? value->source_context_client.snapshot() : source_context::SourceContextSnapshot{}; },
+                [weak] {
+                    const auto value = weak.lock();
+                    if (!value) return source_context::SourceContextSnapshot{};
+                    if (!value->config.source_context.enabled) {
+                        return source_context::SourceContextSnapshot{true, true, 1, 0, -1, 1};
+                    }
+                    return value->source_context_client.snapshot();
+                },
                 [weak,id,generation](bool known) { if (const auto value = weak.lock()) value->finish_grenade_control(id,generation,known); }));
             reason.clear();
             return result;
@@ -1700,6 +1732,16 @@ bool Runtime::start(const AppConfig& config,
             if (impl_->current_snapshot.state == RuntimeState::STARTING &&
                 !impl_->stop_requested.load(std::memory_order_acquire)) {
                 impl_->current_snapshot.state = RuntimeState::RUNNING;
+                if (impl_->config.mouse.allow_send_input &&
+                    impl_->auto_arm_pending_.load(std::memory_order_acquire) &&
+                    !impl_->detector_reload_running.load(std::memory_order_acquire) &&
+                    !impl_->safety_gate.emergency_stopped() &&
+                    impl_->safety_gate.input_healthy()) {
+                    if (impl_->safety_gate.arm()) {
+                        impl_->auto_arm_pending_.store(false, std::memory_order_release);
+                    }
+                }
+                impl_->current_snapshot.output_armed = impl_->safety_gate.output_armed();
                 running_published = true;
             }
         }
@@ -1729,6 +1771,7 @@ void Runtime::stop() noexcept {
     if (!impl_) return;
     ++impl_->grenade_cancel_epoch;
     std::lock_guard<std::mutex> lifecycle_lock(impl_->lifecycle_mutex);
+    impl_->auto_arm_pending_.store(false, std::memory_order_release);
     impl_->safety_gate.emergency_stop();
     if (auto worker = impl_->auto_stop_worker.load()) worker->cancel();
             if (auto trigger = impl_->trigger_worker.load()) trigger->cancel();
@@ -1965,9 +2008,11 @@ bool Runtime::post_intent(const RuntimeIntent& intent) noexcept {
                 !impl_->safety_gate.arm()) {
                 return false;
             }
+            impl_->auto_arm_pending_.store(false, std::memory_order_release);
             break;
         case RuntimeIntentType::DISARM_OUTPUT:
             ++impl_->grenade_cancel_epoch;
+            impl_->auto_arm_pending_.store(false, std::memory_order_release);
             impl_->safety_gate.disarm();
             if (auto worker = impl_->auto_stop_worker.load()) worker->cancel();
             if (auto trigger = impl_->trigger_worker.load()) trigger->cancel();
@@ -1989,6 +2034,7 @@ bool Runtime::post_intent(const RuntimeIntent& intent) noexcept {
             break;
         case RuntimeIntentType::EMERGENCY_STOP:
             ++impl_->grenade_cancel_epoch;
+            impl_->auto_arm_pending_.store(false, std::memory_order_release);
             impl_->safety_gate.emergency_stop();
             if (auto worker = impl_->auto_stop_worker.load()) worker->cancel();
             if (auto trigger = impl_->trigger_worker.load()) trigger->cancel();
@@ -2011,6 +2057,19 @@ bool Runtime::post_intent(const RuntimeIntent& intent) noexcept {
     }
     try {
         std::lock_guard<std::mutex> lock(impl_->snapshot_mutex);
+        if (intent.type == RuntimeIntentType::INPUT_HEALTH_CHANGED &&
+            intent.active &&
+            impl_->current_snapshot.state == RuntimeState::RUNNING &&
+            impl_->config.mouse.allow_send_input &&
+            impl_->auto_arm_pending_.load(std::memory_order_acquire) &&
+            !impl_->stop_requested.load(std::memory_order_acquire) &&
+            !impl_->detector_reload_running.load(std::memory_order_acquire) &&
+            !impl_->safety_gate.emergency_stopped() &&
+            !impl_->safety_gate.visual_output_blocked()) {
+            if (impl_->safety_gate.arm()) {
+                impl_->auto_arm_pending_.store(false, std::memory_order_release);
+            }
+        }
         impl_->current_snapshot.output_armed =
             impl_->safety_gate.output_armed();
         impl_->current_snapshot.visual_output_blocked = impl_->safety_gate.visual_output_blocked();

@@ -301,17 +301,21 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
                     }
                 }
             }
-            const auto source = dependencies.source();
-            if (!source.available || !source.focused || source.session_id==0)
-                throw std::runtime_error("源端游戏未聚焦或焦点状态已失效");
-            if (initial_source.session_id == 0) initial_source=source;
-            if (source.session_id != initial_source.session_id ||
-                source.control_safety_epoch != initial_source.control_safety_epoch)
-                throw std::runtime_error("源端焦点会话已变化，对齐已停止");
+            if (config.source_context.enabled) {
+                const auto source = dependencies.source();
+                if (!source.available || !source.focused || source.session_id==0)
+                    throw std::runtime_error("源端游戏未聚焦或焦点状态已失效");
+                if (initial_source.session_id == 0) initial_source=source;
+                if (source.session_id != initial_source.session_id ||
+                    source.control_safety_epoch != initial_source.control_safety_epoch)
+                    throw std::runtime_error("源端焦点会话已变化，对齐已停止");
+            }
         };
-        // 焦点旁路连接可异步建立；只在尚未采图输出的起点短时等候。
-        while (!dependencies.source().available && dependencies.now() < started+500ms && !canceled.load())
-            dependencies.sleep(5ms);
+        // 焦点旁路连接可异步建立；只在显式启用 source_context 时于起点短时等候。
+        if (config.source_context.enabled) {
+            while (!dependencies.source().available && dependencies.now() < started+500ms && !canceled.load())
+                dependencies.sleep(5ms);
+        }
         check_permission();
         auto capture_config=config.capture;
         if (capture_config.enable_d3d11_cuda_interop || capture_config.enable_d3d11_directml_interop)
@@ -328,7 +332,7 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
         std::int64_t last_source_timestamp=0;
         auto last_source_time=Clock::time_point{}, last_fresh=dependencies.now(), stable_since=Clock::time_point{};
         auto initial_frame_wait=Clock::time_point{};
-        bool clock_recovering=false;
+        bool using_source_clock=false;
         auto observe_after=started;
         double previous_error=std::numeric_limits<double>::infinity();
         double best_error=std::numeric_limits<double>::infinity();
@@ -363,54 +367,34 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
             if (network && source_session && timing.source_clock_session_id &&
                 source_session!=timing.source_clock_session_id)
                 throw std::runtime_error("画面源时钟会话已变化");
-            if (network && (!timing.source_time_timing_valid || timing.source_clock_status!=SourceClockStatus::VALID ||
-                !timing.source_timestamp_valid || timing.source_clock_session_id==0 ||
-                !std::isfinite(timing.source_clock_uncertainty_ms) || timing.source_clock_uncertainty_ms<0 ||
-                timing.source_clock_uncertainty_ms>50)) {
-                ++clock_rejections;
-                result.evidence["last_clock_rejection"]={
-                    {"sequence",timing.sequence},{"receiver_generation",timing.receiver_generation},
-                    {"source_clock_status",static_cast<int>(timing.source_clock_status)},
-                    {"source_clock_status_name",SourceClockStatusName(timing.source_clock_status)},
-                    {"source_time_timing_valid",timing.source_time_timing_valid},
-                    {"source_timestamp_valid",timing.source_timestamp_valid},{"source_timestamp",timing.source_timestamp},
-                    {"source_clock_session_id",timing.source_clock_session_id},
-                    {"source_clock_mapping_age_ms",timing.source_clock_mapping_age_ms},
-                    {"source_clock_uncertainty_ms",timing.source_clock_uncertainty_ms},
-                    {"source_clock_round_trip_ms",timing.source_clock_round_trip_ms},
-                    {"source_clock_rate",timing.source_clock_rate},{"source_clock_sample_count",timing.source_clock_sample_count},
-                    {"observed_steady_ns",std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count()},
-                    {"source_time_steady_ns",std::chrono::duration_cast<std::chrono::nanoseconds>(timing.source_time_at.time_since_epoch()).count()}};
+            const bool source_clock_valid = network && !config.capture.ndi_clock_sync_url.empty() &&
+                timing.source_time_timing_valid && timing.source_clock_status==SourceClockStatus::VALID &&
+                timing.source_timestamp_valid && timing.source_clock_session_id!=0 &&
+                std::isfinite(timing.source_clock_uncertainty_ms) && timing.source_clock_uncertainty_ms>=0 &&
+                timing.source_clock_uncertainty_ms<=50;
+            // 未配置源时钟或源时钟当前无效时，统一与 Aim/CameraMotion 对齐回退到本地接收时间戳。
+            if (frames && source_clock_valid != using_source_clock) {
                 stable_frames=0;stable_since={};
                 settling_frames=0;settling_since={};
-                // 首次暖机仍由整次期限约束；接受有效帧后不重新暖机。
-                if (!frames && !clock_recovering && !config.capture.ndi_clock_sync_url.empty() &&
-                    (timing.source_clock_status==SourceClockStatus::WARMING ||
-                     timing.source_clock_status==SourceClockStatus::UNSYNCHRONIZED)) {
-                    initial_frame_wait=now;dependencies.sleep(5ms);continue;
-                }
-                clock_recovering=true;
-                // 坏帧不刷新有效源时间或输出观察边界，只等原350ms预算内的新可信帧。
-                if (now-(frames?last_fresh:initial_frame_wait)>kNoFrameDuration)
-                    throw std::runtime_error("网络画面时间信息持续无效，本次对齐已停止");
-                dependencies.sleep(2ms);continue;
+                last_source_time={};
+                last_source_timestamp=0;
             }
-            if (clock_recovering && now-(frames?last_fresh:initial_frame_wait)>kNoFrameDuration)
-                throw std::runtime_error("网络画面时间信息持续无效，本次对齐已停止");
-            const auto observed_at=network?timing.source_time_at:timing.captured_at;
-            const auto uncertainty=network?std::chrono::duration_cast<Clock::duration>(
+            using_source_clock=source_clock_valid;
+            const auto observed_at=source_clock_valid?timing.source_time_at:timing.captured_at;
+            const auto uncertainty=source_clock_valid?std::chrono::duration_cast<Clock::duration>(
                 std::chrono::duration<double,std::milli>(timing.source_clock_uncertainty_ms)):Clock::duration::zero();
             if (timing.captured_at==Clock::time_point{} || timing.captured_at>now || now-timing.captured_at>kFrameAge ||
                 observed_at==Clock::time_point{} || observed_at>now || now-observed_at+uncertainty>kFrameAge)
                 throw std::runtime_error("道具画面已陈旧，不能用于鼠标输出");
-            source_session=timing.source_clock_session_id;
+            if (source_clock_valid) source_session=timing.source_clock_session_id;
             if (observed_at<=last_source_time || observed_at-uncertainty<=observe_after ||
-                (network && timing.source_timestamp<=last_source_timestamp)) {
+                (source_clock_valid && timing.source_timestamp<=last_source_timestamp)) {
                 if (now-last_fresh>kNoFrameDuration) throw std::runtime_error("源画面没有推进，对齐已停止");
                 dependencies.sleep(2ms);continue;
             }
-            last_source_time=observed_at;last_source_timestamp=timing.source_timestamp;last_fresh=now;++frames;
-            clock_recovering=false;
+            last_source_time=observed_at;
+            if (source_clock_valid) last_source_timestamp=timing.source_timestamp;
+            last_fresh=now;++frames;
             Match measured;
             try { measured=match(reference_gray,frame.bgr,center,reference.target-center); }
             catch (const cv::Exception&) {
@@ -512,28 +496,32 @@ Result run(const Reference& reference, const AppConfig& config,
            bool verify_only,std::function<bool()> permitted,SharedStream stream) noexcept {
     try {
         Log::register_module("grenade_alignment",LogLevel::INFO);
-        if (stream.grab && stream.source) {
+        if (stream.grab && (stream.source || !config.source_context.enabled)) {
             detail::Dependencies dependencies{
                 [&](const CaptureConfig&){return std::make_unique<SharedCapture>(stream.grab);},
                 []{return Clock::now();},
                 [](std::chrono::milliseconds duration){std::this_thread::sleep_for(duration);},
-                stream.source,stream.settle_before_alignment};
+                stream.source ? stream.source : []{return source_context::SourceContextSnapshot{};},
+                stream.settle_before_alignment};
             return detail::run_with_dependencies(reference,config,std::move(device),canceled,
                 verify_only,std::move(permitted),dependencies);
         }
         source_context::SourceContextClient source;
-        auto source_config=config.source_context;
-        char* token=nullptr;std::size_t length=0;
-        if (_dupenv_s(&token,&length,"XEN_SOURCE_CONTEXT_TOKEN")==0 && token) {
-            source_config.token=token;std::free(token);
+        if (config.source_context.enabled) {
+            auto source_config=config.source_context;
+            char* token=nullptr;std::size_t length=0;
+            if (_dupenv_s(&token,&length,"XEN_SOURCE_CONTEXT_TOKEN")==0 && token) {
+                source_config.token=token;std::free(token);
+            }
+            if (!source.start(source_config))
+                return {false,false,"源端游戏焦点接收器未配置或启动失败",nlohmann::json::object()};
         }
-        if (!source_config.enabled || !source.start(source_config))
-            return {false,false,"源端游戏焦点接收器未配置或启动失败",nlohmann::json::object()};
         detail::Dependencies dependencies{
             [](const CaptureConfig& value){return create_capture(value);},
             []{return Clock::now();},
             [](std::chrono::milliseconds duration){std::this_thread::sleep_for(duration);},
-            [&]{return source.snapshot();},stream.settle_before_alignment};
+            [&]{return config.source_context.enabled ? source.snapshot() : source_context::SourceContextSnapshot{};},
+            stream.settle_before_alignment};
         auto result=detail::run_with_dependencies(reference,config,std::move(device),canceled,
             verify_only,std::move(permitted),dependencies);
         LOG_INFO("grenade_alignment","道具对齐结束 aligned={} canceled={} verify_only={}",

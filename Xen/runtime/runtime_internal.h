@@ -42,14 +42,14 @@ inline RecoilWeaponBlock recoil_weapon_block(const weapon::WeaponSnapshot& curre
     return RecoilWeaponBlock::UNTRUSTED;
 }
 
-inline const char* auto_stop_startup_error(const AutoStopConfig& stop,
-        const source_context::SourceContextConfig& source) noexcept {
-    return stop.enabled && !source.enabled
-        ? "自动急停需要源程序焦点桥接；请启用source_context并配置源机游戏进程，避免切出后接管键盘"
-        : nullptr;
+inline const char* auto_stop_startup_error(const AutoStopConfig&,
+        const source_context::SourceContextConfig&) noexcept {
+    // 源焦点桥接现为纯可选能力；自动急停不再在启动期强制要求启用 source_context。
+    return nullptr;
 }
 
-// 首次急停与人工保持共用检测有效性和源时间期限，只有首次准入要求准星在框内。
+// 首次急停与人工保持共用检测有效性和观测期限，只有首次准入要求准星在框内。
+// 当源时钟不可用时自动回退到本地接收时间戳 captured_at（不确定度记 0），保留 50ms 新鲜度校验。
 inline std::chrono::steady_clock::time_point target_deadline(
         std::span<const Detection> detections, const AimConfig& config,
         const FrameTiming& timing, std::chrono::steady_clock::time_point now,
@@ -60,12 +60,14 @@ inline std::chrono::steady_clock::time_point target_deadline(
         return std::chrono::steady_clock::time_point{};
     };
     constexpr double kObservationAgeMs = 50.0;
-    const double uncertainty = timing.source_clock_uncertainty_ms;
-    if (!timing.source_time_timing_valid || timing.source_time_at > now)
+    const bool use_source_time = timing.source_time_timing_valid;
+    const auto observed_at = use_source_time ? timing.source_time_at : timing.captured_at;
+    const double uncertainty = use_source_time ? timing.source_clock_uncertainty_ms : 0.0;
+    if (observed_at == std::chrono::steady_clock::time_point{} || observed_at > now)
         return blocked(AutoStopBlockReason::SOURCE_TIMING_INVALID);
-    if (!std::isfinite(uncertainty) || uncertainty < 0.0 || uncertainty >= kObservationAgeMs)
+    if (use_source_time && (!std::isfinite(uncertainty) || uncertainty < 0.0 || uncertainty >= kObservationAgeMs))
         return blocked(AutoStopBlockReason::SOURCE_UNCERTAINTY);
-    const auto deadline = timing.source_time_at + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+    const auto deadline = observed_at + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
         std::chrono::duration<double, std::milli>(kObservationAgeMs - uncertainty));
     if (deadline <= now) return blocked(AutoStopBlockReason::TARGET_STALE);
     bool target_found = false;

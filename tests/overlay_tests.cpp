@@ -666,6 +666,11 @@ void test_delay_compensation_tooltip_states_new_app_default() {
     expect(source_opened && delay_compensation_tooltip_contract(source),
            "延迟补偿 tooltip 必须说明新生成的 App 配置默认开启，"
            "且不得继续声称默认关闭");
+    expect(source_opened &&
+               source.find("不会自动武装物理输出") == std::string::npos &&
+               source.find("将在输入健康就绪后自动武装") != std::string::npos &&
+               source.find("保持解除状态，直到再次手动武装或重启 Runtime") != std::string::npos,
+           "Overlay 武装与启动提示文案必须反映自动武装及手动解除保持语义");
 }
 
 } // namespace

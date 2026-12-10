@@ -840,6 +840,37 @@ int main() {
         policy.enabled = false;
         expect(runtime::detail::enemy_detections(raw, policy, weapon::Team::UNKNOWN, weapon::GamePhase::UNKNOWN, false).size() == raw.size(),
             "关闭过滤保留原语义");
+        // 练习服/自定义服可能缺少 player_playing/health；与 recoil_weapon_block 对齐，
+        // 仅明确 health == 0 才视为死亡阻断 Aim/Trigger/AutoStop。
+        auto training_weapon = current;
+        training_weapon.player_playing = false;
+        training_weapon.player_health.reset();
+        expect(runtime::detail::weapon_session_trusted(training_weapon, start) &&
+                   runtime::detail::weapon_ready(training_weapon, start),
+               "缺少 player_playing/health 但武器有效 Ready 且有弹时应通过 weapon_session_trusted");
+        training_weapon.player_health = 0;
+        expect(!runtime::detail::weapon_session_trusted(training_weapon, start) &&
+                   !runtime::detail::weapon_ready(training_weapon, start),
+               "明确 player_health == 0 仍必须视为死亡阻断");
+        // 正式对局 freezetime 回归：手枪局/半场换边开局冻结期必须过滤友军，不得对队友开火。
+        weapon::GsiConfig gsi_cfg; gsi_cfg.enabled = true;
+        weapon::detail::GsiState freeze_gsi;
+        const std::string freeze_payload =
+            R"({"provider":{"appid":730,"steamid":"76561198000000000","timestamp":1700000000},)"
+            R"("map":{"phase":"live"},"round":{"phase":"freezetime"},)"
+            R"("player":{"steamid":"76561198000000000","activity":"playing","team":"CT",)"
+            R"("state":{"health":100},"weapons":{"weapon_0":{"name":"weapon_ak47","state":"active",)"
+            R"("ammo_clip":30,"ammo_clip_max":30,"ammo_reserve":90}}}})";
+        expect(freeze_gsi.ingest(freeze_payload, gsi_cfg, start, 1700000000000) == weapon::Status::READY,
+               "正式局 freezetime 完整快照解析就绪");
+        const auto freeze_snap = freeze_gsi.snapshot(start);
+        policy.enabled = true;
+        const bool freeze_team_valid = runtime::detail::team_context_valid(freeze_snap, start);
+        const auto freeze_enemies = runtime::detail::enemy_detections(
+            raw, policy, freeze_snap.team, freeze_snap.game_phase, freeze_team_valid);
+        expect(freeze_snap.game_phase == weapon::GamePhase::ACTIVE && freeze_team_valid &&
+                   freeze_enemies.size() == 2 && freeze_enemies[0].class_id == 2 && freeze_enemies[1].class_id == 3,
+               "正式局 freezetime 下 CT 方必须过滤己方队友检测框，仅保留 T 方目标");
     }
     expect(failures == 0, "Runtime/Aim 组装合同失败");
     return failures ? 1 : 0;

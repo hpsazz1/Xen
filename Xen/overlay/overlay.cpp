@@ -1679,7 +1679,7 @@ struct Overlay::Impl {
                 actions.start_requested = true;
             }
             show_help_tooltip(
-                "使用当前已保存/编辑配置启动 Capture、Detector、Aim 和安全门；不会自动武装物理输出。快捷键默认为 F8。");
+                "使用当前已保存/编辑配置启动 Capture、Detector、Aim 和安全门；若配置允许物理输出，将在输入健康就绪后自动武装。快捷键默认为 F8。");
             pop_colored_button();
             ImGui::EndDisabled();
         }
@@ -1691,7 +1691,7 @@ struct Overlay::Impl {
                     {RuntimeIntentType::DISARM_OUTPUT, false});
             }
             show_help_tooltip(
-                "解除本次 Runtime 会话的物理输出武装；检测和瞄准计算继续运行，但 Mouse 不再提交移动。");
+                "解除本次 Runtime 会话的物理输出武装并保持解除状态，直到再次手动武装或重启 Runtime；检测和瞄准计算继续运行。");
         } else {
             ImGui::BeginDisabled(!overlay::detail::output_arm_available(
                 running,
@@ -1705,7 +1705,7 @@ struct Overlay::Impl {
                     {RuntimeIntentType::ARM_OUTPUT, true});
             }
             show_help_tooltip(
-                "仅在配置允许、Runtime 运行、输入健康可验证且急停正常时武装物理输出；仍需按住瞄准输出键才会发送移动。");
+                "在配置允许、Runtime 运行、输入健康可验证且急停正常时手动武装物理输出（启动后默认随输入健康自动武装；解除或复位急停后可由此重新武装）。");
             ImGui::EndDisabled();
         }
 
@@ -3376,7 +3376,7 @@ struct Overlay::Impl {
         ImGui::BeginDisabled(!can_edit);
         auto& context = app_config.source_context;
         if (begin_form("source_context_form", 150.0f)) {
-            form_row("启用源端状态", "急停与扳机需要源机焦点服务。仅当配置的游戏进程在前台且状态有效时允许接管；未连接时等待，不以持续画面代替焦点。");
+            form_row("启用源端状态", "可选的源机焦点桥接，默认关闭。仅在显式开启后强制检查配置的游戏进程是否在前台；关闭时各控制模块视为已聚焦，可用 F8/End 兜底。");
             toggle_switch("##source_context_enabled", &context.enabled);
             form_row("源端 IPv4", "游戏源端状态服务的 IPv4 地址；应与实际服务绑定地址及网络可达性一致。");
             ImGui::InputText("##source_context_host", &context.host);
@@ -3403,7 +3403,7 @@ struct Overlay::Impl {
         if (ImGui::CollapsingHeader("自动敌我筛选", ImGuiTreeNodeFlags_DefaultOpen)) {
             const auto& player = snapshot.weapon_snapshot;
             const bool gsi_current = snapshot.state == RuntimeState::RUNNING && player.identity_match &&
-                player.player_playing &&
+                !(player.player_health && *player.player_health == 0) &&
                 weapon::Clock::now() < player.valid_until;
             const bool team_current = gsi_current && player.team != weapon::Team::UNKNOWN;
             ImGui::TextWrapped("GSI 本方阵营：%s", team_current ? weapon::team_name(player.team) : "未知 / 未就绪");
@@ -3767,7 +3767,7 @@ struct Overlay::Impl {
             }
             form_row(
                 "物理输出",
-                "配置级总开关。开启后仍必须启动 Runtime、手动武装、按住瞄准输出键且急停未锁定，Mouse 才会收到命令。");
+                "配置级总开关。开启后启动 Runtime 并在输入健康就绪后自动武装，按住瞄准输出键且急停未锁定时 Mouse 才会收到命令。");
             toggle_switch(
                 "##allow_send_input",
                 &app_config.mouse.allow_send_input);

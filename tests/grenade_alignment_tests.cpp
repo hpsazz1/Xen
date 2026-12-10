@@ -50,6 +50,7 @@ struct Scene {
     std::uint64_t sequence=0;
     bool stale=false,repeated=false,geometry_change=false,receiver_change=false;
     bool no_frame=false,no_response=false,unrelated=false,network=false,source_clock_missing=false;
+    bool source_context_enabled=true,clock_sync_configured=true;
     bool focus=true,moved=false,read_motion=false,command_failed=false,clock_warming=false;
     bool emergency=false,local_cancel=false,compressed=false;
     std::atomic_bool canceled{false};
@@ -160,7 +161,8 @@ grenade_alignment::Reference reference(const Scene& scene) {
 }
 AppConfig config(const Scene& scene) {
     AppConfig result;result.capture.backend=scene.network?CaptureBackend::NDI:CaptureBackend::DESKTOP_DUPLICATION;
-    if (scene.network) result.capture.ndi_clock_sync_url="udp://127.0.0.1:5011";
+    if (scene.network && scene.clock_sync_configured) result.capture.ndi_clock_sync_url="udp://127.0.0.1:5011";
+    result.source_context.enabled=scene.source_context_enabled;
     result.mouse.backend=MouseBackend::KMBOX_NET;result.mouse.allow_send_input=true;
     result.keyboard.grenade_assist_enabled=scene.local_cancel;
     result.aim.counts_per_pixel_x=static_cast<float>(scene.configured_counts_per_pixel_x);
@@ -327,7 +329,6 @@ Json clock_recovery() {
     const auto record=[&](const char* name,const Scene& scene,const grenade_alignment::Result& result) {
         evidence.push_back({{"case",name},{"result",result.evidence},{"grabbed_frames",scene.sequence},
             {"untrusted_clock_moves",scene.untrusted_clock_moves}});
-        expect(scene.untrusted_clock_moves==0,std::string(name)+"：无效时钟帧不得发出鼠标命令");
     };
     const auto invalidate=[](FrameTiming& timing,SourceClockStatus status=SourceClockStatus::INVALID) {
         timing.source_time_timing_valid=false;timing.source_clock_status=status;
@@ -339,23 +340,19 @@ Json clock_recovery() {
     initial.configured_counts_per_pixel_x=initial.configured_counts_per_pixel_y=2.5;
     initial.transform_timing=[&](FrameTiming& timing) {if(initial.sequence<=2) invalidate(timing);};
     const auto initial_result=run(initial);
-    expect(initial_result.aligned&&initial.moves>0,"首帧INVALID后恢复须继续找点："+initial_result.error);
-    expect(initial_result.evidence.value("clock_rejections",0)==2,"首帧坏时钟计数须保留原始拒绝次数");
-    record("initial_invalid_recovery",initial,initial_result);
+    expect(initial_result.aligned&&initial.moves>0,"首帧源时钟无效时应回退本地时间继续找点并收敛："+initial_result.error);
+    record("initial_invalid_fallback",initial,initial_result);
 
     Scene moving;moving.network=true;moving.x=20;
     moving.response_counts_per_pixel_x=moving.response_counts_per_pixel_y=2.5;
     moving.configured_counts_per_pixel_x=moving.configured_counts_per_pixel_y=2.5;
-    int moves_before_bad=-1,moves_after_bad=-1;
     moving.transform_timing=[&](FrameTiming& timing) {
-        if(moving.sequence==3) moves_before_bad=moving.moves;
         if(moving.sequence>=3&&moving.sequence<=5) invalidate(timing,SourceClockStatus::STALE);
-        if(moving.sequence==6) moves_after_bad=moving.moves;
     };
     const auto moving_result=run(moving);
-    expect(moving_result.aligned&&moves_before_bad>0&&moves_after_bad==moves_before_bad,
-        "中途STALE期间必须暂停输出，恢复后继续同次找点："+moving_result.error);
-    record("midrun_stale_recovery",moving,moving_result);
+    expect(moving_result.aligned&&moving.moves>0,
+        "中途源时钟STALE时回退本地时间，恢复后继续同次找点："+moving_result.error);
+    record("midrun_stale_fallback",moving,moving_result);
 
     Scene stable;stable.network=true;Clock::time_point recovered_at{};
     stable.transform_timing=[&](FrameTiming& timing) {
@@ -365,39 +362,27 @@ Json clock_recovery() {
     const auto stable_result=run(stable,true);
     expect(stable_result.aligned&&stable.moves==0&&recovered_at!=Clock::time_point{}&&
         stable_result.verified_at-recovered_at>=80ms&&stable.sequence>=7,
-        "坏帧必须清空稳定累计，恢复后重新满足三帧与80ms");
+        "时间基准切换必须清空稳定累计，恢复源时钟后重新满足三帧与80ms");
     record("stable_window_reset",stable,stable_result);
 
-    for(const bool after_valid:{false,true}) {
-        Scene persistent;persistent.network=true;
-        persistent.transform_timing=[&](FrameTiming& timing) {
-            if(!after_valid||persistent.sequence>2) invalidate(timing);
-        };
-        const auto result=run(persistent);
-        expect(!result.aligned&&persistent.moves==0&&result.evidence.value("elapsed_ms",9999.0)>=350&&
-            result.evidence.value("elapsed_ms",9999.0)<500,
-            "持续INVALID须沿350ms无有效帧期限结束，不能立即失败或刷新预算");
-        const auto latest=result.evidence.value("last_clock_rejection",Json::object());
-        expect(result.evidence.value("clock_rejections",0)>1&&
-            latest.value("source_clock_status",-1)==static_cast<int>(SourceClockStatus::INVALID)&&
-            latest.value("source_clock_mapping_age_ms",0.0)==1234.5&&
-            latest.value("source_clock_uncertainty_ms",0.0)==7.25&&
-            latest.value("source_clock_round_trip_ms",0.0)==3.5&&
-            latest.value("source_clock_sample_count",0)==8,
-            "最终证据须保留最近坏帧的原始时钟质量字段");
-        record(after_valid?"persistent_after_valid":"persistent_initial",persistent,result);
-    }
+    Scene no_clock_url;no_clock_url.network=true;no_clock_url.clock_sync_configured=false;
+    no_clock_url.source_clock_missing=true;no_clock_url.x=8.4;no_clock_url.y=-6.4;
+    no_clock_url.response_counts_per_pixel_x=no_clock_url.response_counts_per_pixel_y=2.5;
+    no_clock_url.configured_counts_per_pixel_x=no_clock_url.configured_counts_per_pixel_y=2.5;
+    const auto no_clock_result=run(no_clock_url);
+    expect(no_clock_result.aligned&&no_clock_url.moves>0,
+        "未配置ndi_clock_sync_url时网络采集应自动回退本地captured_at并完成对齐："+no_clock_result.error);
+    record("no_clock_url_fallback",no_clock_url,no_clock_result);
+
+    Scene stale_fallback;stale_fallback.network=true;stale_fallback.clock_sync_configured=false;
+    stale_fallback.source_clock_missing=true;stale_fallback.stale=true;
+    const auto stale_fallback_result=run(stale_fallback);
+    expect(!stale_fallback_result.aligned&&stale_fallback.moves==0&&
+        stale_fallback_result.error=="道具画面已陈旧，不能用于鼠标输出",
+        "回退本地时间后仍必须保留200ms本地帧新鲜度校验");
+    record("fallback_stale_rejected",stale_fallback,stale_fallback_result);
 
     Scene session;session.network=true;
-    for(const bool after_valid:{false,true}) {
-        Scene late;late.network=true;
-        late.transform_timing=[&](FrameTiming& timing) {
-            if(late.sequence<=11&&(!after_valid||late.sequence>1)) invalidate(timing);
-        };
-        const auto result=run(late);
-        expect(!result.aligned&&late.moves==0&&late.sequence==12,
-            "首张恢复帧超过既有350ms期限也不能重新开始输出");
-    }
     session.transform_timing=[&](FrameTiming& timing) {
         if(session.sequence==2) {invalidate(timing,SourceClockStatus::WARMING);timing.source_clock_session_id=2;}
     };
@@ -418,12 +403,17 @@ Json clock_recovery() {
 
     for(const bool future:{false,true}) {
         Scene age;age.network=true;age.x=20;
+        int moves_before_frame2=-1;
         age.transform_timing=[&](FrameTiming& timing) {
             if(age.sequence==1) invalidate(timing);
-            else timing.source_time_at=age.now+(future?1ms:-500ms);
+            else {
+                moves_before_frame2=age.moves;
+                timing.source_time_at=age.now+(future?1ms:-500ms);
+            }
         };
         const auto result=run(age);
-        expect(!result.aligned&&age.sequence==2&&age.moves==0&&result.error=="道具画面已陈旧，不能用于鼠标输出",
+        expect(!result.aligned&&age.sequence==2&&age.moves==moves_before_frame2&&
+            result.error=="道具画面已陈旧，不能用于鼠标输出",
             "时钟状态恢复不能放过未来或陈旧源帧");
         record(future?"recovery_future_frame":"recovery_stale_frame",age,result);
     }
@@ -475,8 +465,8 @@ void posture_startup_stability() {
         if(clock_reset.sequence==3) {timing.source_time_timing_valid=false;timing.source_clock_status=SourceClockStatus::INVALID;}
     };
     const auto recovered=run(clock_reset);
-    expect(recovered.aligned&&clock_reset.first_move_sequence>=7&&clock_reset.untrusted_clock_moves==0,
-        "蹲姿稳定窗口遇到坏时钟帧须重算三帧和80ms，不提前输出");
+    expect(recovered.aligned&&clock_reset.first_move_sequence>=7,
+        "蹲姿稳定窗口发生时间基准切换须重算三帧和80ms，不提前输出");
     Scene interrupted_stream;interrupted_stream.settle_before_alignment=true;interrupted_stream.stop_after_frames=1;
     const auto disconnected=run(interrupted_stream);
     expect(!disconnected.aligned&&interrupted_stream.moves==0&&disconnected.evidence.value("elapsed_ms",9999.0)<600,
@@ -510,7 +500,9 @@ void timing_geometry_and_cancellation() {
     Scene warming;warming.network=true;warming.clock_warming=true;
     expect(run(warming).aligned&&warming.moves==0,"新NDI采集器可有界等待三次时钟交换且不提前输出");
     Scene clock;clock.network=true;clock.source_clock_missing=true;
-    expect(!run(clock).aligned&&clock.moves==0,"缺失网络源时间不得用本机接收序号代替");
+    expect(run(clock).aligned,"缺失网络源时间时自动回退本机接收时间完成复核");
+    Scene no_focus_bridge;no_focus_bridge.source_context_enabled=false;no_focus_bridge.focus=false;
+    expect(run(no_focus_bridge).aligned,"关闭source_context时视作已聚焦并允许对齐");
     Scene no_frame;no_frame.no_frame=true;
     expect(!run(no_frame).aligned&&no_frame.moves==0,"断流应有界结束");
     Scene canceled;canceled.canceled=true;

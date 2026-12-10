@@ -10,9 +10,10 @@
 #include <string>
 
 namespace runtime::detail {
-// 可恢复只限有明确身份、健康、有效期的正常武器状态，不含死亡或未知。
+// 与压枪门禁对齐：仅明确生命为 0 视为死亡，不因训练服/自定义服缺 player_playing/health 阻断控制。
 inline bool weapon_session_trusted(const weapon::WeaponSnapshot& current, weapon::Clock::time_point now) noexcept {
-    return current.identity_match && current.player_playing && current.player_health && *current.player_health > 0 &&
+    if (current.player_health && *current.player_health == 0) return false;
+    return current.identity_match &&
         current.source_epoch != 0 && current.control_safety_epoch != 0 && current.received_at <= now &&
         current.valid_until > now &&
         (current.status == weapon::Status::NON_FIREARM || (!current.canonical_id.empty() &&
