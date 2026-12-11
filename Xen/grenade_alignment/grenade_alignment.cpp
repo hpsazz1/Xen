@@ -20,6 +20,9 @@ constexpr double kSearchRatio = 0.20;
 constexpr double kAgreementRatio = 1.5 / 320.0;
 // 精确瞄点不能在仍有一像素以上残差时结束；以ROI比例统一主动细调与投前复核。
 constexpr double kAlignedRatio = 0.35 / 320.0;
+constexpr double kObservedMoveThresholdPixels = 0.15;
+constexpr auto kLocalInFlightWaitLimit = 50ms;
+constexpr auto kNetworkInFlightWaitLimit = 100ms;
 constexpr auto kStableDuration = 80ms;
 constexpr auto kFrameAge = 200ms;
 constexpr auto kNoFrameDuration = 350ms;
@@ -337,6 +340,11 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
         double previous_error=std::numeric_limits<double>::infinity();
         double best_error=std::numeric_limits<double>::infinity();
         auto last_progress=dependencies.now();
+        const auto in_flight_wait_limit = config.capture.backend != CaptureBackend::DESKTOP_DUPLICATION
+            ? kNetworkInFlightWaitLimit : kLocalInFlightWaitLimit;
+        bool awaiting_move_effect = false;
+        cv::Point2d move_origin_error{};
+        Clock::time_point move_sent_at{};
         int stable_frames=0;
         bool settling=dependencies.settle_before_alignment&&!verify_only;
         int settling_frames=0;
@@ -430,6 +438,7 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
             check_permission();
             if (dependencies.now()>=deadline) break;
             if (normalized<=kAlignedRatio) {
+                awaiting_move_effect = false;
                 if (stable_frames++==0) stable_since=observed_at;
                 if (stable_frames>=3 && observed_at-stable_since>=kStableDuration) {
                     result.aligned=true;result.verified_at=observed_at;break;
@@ -438,6 +447,20 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
             }
             stable_frames=0;stable_since={};
             if (verify_only) throw std::runtime_error("画面已离开参考瞄点，请再次按上键对齐");
+            if (awaiting_move_effect) {
+                const double moved = std::max(std::abs(error.x - move_origin_error.x),
+                                              std::abs(error.y - move_origin_error.y));
+                if (moved >= kObservedMoveThresholdPixels) {
+                    awaiting_move_effect = false;
+                } else if (now - move_sent_at < in_flight_wait_limit) {
+                    // 上一条鼠标指令尚未经“设备→游戏→采集/NDI”闭环回传到画面，
+                    // 等待在途响应落定而不补发第二条重复指令，消除末段 2-count 过冲与乒乓震荡。
+                    dependencies.sleep(2ms);
+                    continue;
+                } else {
+                    awaiting_move_effect = false;
+                }
+            }
             if (normalized>previous_error+0.025)
                 throw std::runtime_error("对齐误差反向增大，请核对鼠标换算或手动移动");
             previous_error=normalized;
@@ -468,8 +491,11 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
             check_permission();
             const auto receipt=device->move({ix,iy});++commands;
             if (!receipt.succeeded) throw std::runtime_error("对齐鼠标命令未确认，已停止重试");
+            awaiting_move_effect = true;
+            move_origin_error = error;
+            move_sent_at = dependencies.now();
             // ACK不是屏幕效果；后续只能消费命令完成及配置响应延时之后的新源帧。
-            observe_after=dependencies.now()+std::chrono::duration_cast<Clock::duration>(
+            observe_after=move_sent_at+std::chrono::duration_cast<Clock::duration>(
                 std::chrono::duration<double,std::milli>(config.aim.control_delay_ms));
             dependencies.sleep(2ms);
         }

@@ -251,12 +251,20 @@ bool TriggerController::select_candidate(const TriggerObservation& observation, 
             config_.ct_class_ids, config_.t_class_ids,
             observation.roi_width, observation.roi_height, config_.min_confidence);
     };
+    const auto phantom_body_at = [&](std::size_t index) noexcept {
+        return detector::detail::is_giant_phantom_body(
+            observation.detections[index], index, observation.detections,
+            config_.person_class_ids, config_.head_class_ids,
+            config_.ct_class_ids, config_.t_class_ids,
+            observation.roi_width, observation.roi_height, config_.min_confidence);
+    };
     for (std::size_t i = 0; i < observation.detections.size(); ++i) {
         const auto& box = observation.detections[i];
         if (!valid_box(box, observation, config_.min_confidence)) continue;
         const auto region = role(config_, box.class_id);
         if (region == TriggerRegion::NONE) continue;
-        if (region == TriggerRegion::HEAD && phantom_head_at(i)) {
+        if ((region == TriggerRegion::HEAD && phantom_head_at(i)) ||
+            (region == TriggerRegion::BODY && phantom_body_at(i))) {
             ++state_.filtered_giant_head_count;
             continue;
         }
@@ -304,6 +312,7 @@ bool TriggerController::select_candidate(const TriggerObservation& observation, 
             const auto& box = observation.detections[i];
             if (!valid_box(box, observation, config_.min_confidence) ||
                 (role(config_, box.class_id) == TriggerRegion::HEAD && phantom_head_at(i)) ||
+                (role(config_, box.class_id) == TriggerRegion::BODY && phantom_body_at(i)) ||
                 anchor_index(config_, observation, i) != i) continue;
             if (role(config_, box.class_id) == anchor_region_ && iou(anchor_, box) > 0.5f) {
                 ++matches;

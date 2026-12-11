@@ -950,6 +950,38 @@ int main() {
         expect(runtime::detail::filter_giant_phantom_heads(area_only, aim_cfg, factions, 320, 320) == 1 &&
                    area_only.empty(),
                "面积超过 0.20*ROI^2 的孤立头框即使边长接近 0.45*ROI 也必须过滤");
+
+        // 5) 第 23 轮实局 Mirage B 包点砖墙无头巨型假身体框回归（M1 #09/#10、M2 #12-#14）：
+        //    孤立无头低置信巨型身体框（w>50% ROI, h>75% ROI, area>40% ROI^2, conf<0.80）必须过滤。
+        std::vector<Detection> wall_only{{2.0f, 3.0f, 243.0f, 320.0f, 0.42f, 2}}; // M1 #09
+        std::vector<Detection> wall_raw;
+        expect(runtime::detail::filter_giant_phantom_heads(wall_only, aim_cfg, factions, 320, 320, &wall_raw) == 1 &&
+                   wall_only.empty() && wall_raw.size() == 1,
+               "贴墙无头低置信巨型假身体框必须被过滤且保留原始检测快照");
+
+        // 6) M1 #10 同帧含左侧真敌（T-b 0.91 + T-h 0.88）与右侧砖墙假框（T-b 0.48, 171x249）：
+        //    只过滤右墙假框，完整保留左侧真敌。
+        std::vector<Detection> wall_and_real{
+            {59.0f, 190.0f, 113.0f, 276.0f, 0.91f, 2}, // 左侧真敌身体
+            {74.0f, 190.0f, 88.0f, 209.0f, 0.88f, 3},  // 左侧真敌头部
+            {149.0f, 0.0f, 320.0f, 249.0f, 0.48f, 2},  // 右侧砖墙巨型无头假框
+        };
+        expect(runtime::detail::filter_giant_phantom_heads(wall_and_real, aim_cfg, factions, 320, 320) == 1 &&
+                   wall_and_real.size() == 2 && wall_and_real[0].confidence > 0.90f && wall_and_real[1].class_id == 3,
+               "同帧真敌与右墙无头巨型假身体框并存时只过滤墙体假框、完整保留真敌");
+
+        // 7) 贴脸真敌对照：带同阵营头框（M2 #07）或高置信无头贴脸（conf>=0.80）不得误过滤。
+        std::vector<Detection> close_with_head{
+            {130.0f, 14.0f, 320.0f, 312.0f, 0.72f, 2}, // 即使 <0.80 但伴同阵营头框
+            {158.0f, 12.0f, 229.0f, 97.0f, 0.88f, 3},
+        };
+        expect(runtime::detail::filter_giant_phantom_heads(close_with_head, aim_cfg, factions, 320, 320) == 0 &&
+                   close_with_head.size() == 2,
+               "伴随同阵营头框的近距超大真实身体框不得误过滤");
+        std::vector<Detection> close_high_conf{{20.0f, 0.0f, 240.0f, 310.0f, 0.85f, 2}};
+        expect(runtime::detail::filter_giant_phantom_heads(close_high_conf, aim_cfg, factions, 320, 320) == 0 &&
+                   close_high_conf.size() == 1,
+               "高置信度(>=0.80)贴脸大身体框即使头框被ROI上缘截断也不得误过滤");
     }
     {
         // 跨阵营冲突守卫回归（基于第 22 轮实局 #10 T 队友误锁与 #16 真敌双阵营重框）：

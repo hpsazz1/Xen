@@ -66,6 +66,8 @@ struct Scene {
     int transition_moves=0;
     std::uint64_t first_move_sequence=0;
     std::function<void(std::uint64_t)> prepare_frame;
+    std::chrono::milliseconds move_effect_delay{0};
+    std::vector<std::pair<Clock::time_point, MouseMoveCommand>> delayed_moves;
 };
 class Device final : public IMouseController {
 public:
@@ -77,8 +79,12 @@ public:
         if (scene_.transitioning) ++scene_.transition_moves;
         if (scene_.network&&!scene_.last_clock_trusted) ++scene_.untrusted_clock_moves;
         if (!scene_.no_response && !scene_.command_failed) {
-            scene_.x-=value.dx_counts/scene_.response_counts_per_pixel_x;
-            scene_.y-=value.dy_counts/scene_.response_counts_per_pixel_y;
+            if (scene_.move_effect_delay > 0ms) {
+                scene_.delayed_moves.push_back({scene_.now + scene_.move_effect_delay, value});
+            } else {
+                scene_.x-=value.dx_counts/scene_.response_counts_per_pixel_x;
+                scene_.y-=value.dy_counts/scene_.response_counts_per_pixel_y;
+            }
         }
         return {!scene_.command_failed,scene_.now,true,scene_.now,false,{}};
     }
@@ -112,6 +118,18 @@ public:
             (scene_.stop_after_frames && scene_.sequence>=static_cast<std::uint64_t>(scene_.stop_after_frames)))
             return CaptureStatus::NO_FRAME;
         if (scene_.prepare_frame) scene_.prepare_frame(scene_.sequence+1);
+        if (!scene_.delayed_moves.empty()) {
+            auto it = scene_.delayed_moves.begin();
+            while (it != scene_.delayed_moves.end()) {
+                if (it->first <= scene_.now) {
+                    scene_.x -= it->second.dx_counts / scene_.response_counts_per_pixel_x;
+                    scene_.y -= it->second.dy_counts / scene_.response_counts_per_pixel_y;
+                    it = scene_.delayed_moves.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
         frame={};frame.width=frame.height=frame.source_width=frame.source_height=320;
         frame.encoded_width=frame.encoded_height=320;
         frame.bgr=scene_.unrelated?texture(7788):translated(
@@ -524,6 +542,64 @@ void timing_geometry_and_cancellation() {
     Scene physical;physical.read_motion=true;
     expect(run(physical).canceled&&physical.moves==0,"可信物理鼠标流必须取消");
 }
+void delayed_network_response_no_pingpong() {
+    // 复现 R23 Mirage T2 VIP 烟（M1 debug-5/8、M2 debug-3）：
+    // NDI 闭环响应延迟(50ms)大于 aim.control_delay_ms(15ms) 时，
+    // 在途指令落定前不得补发第二条重复 count，避免 -0.40 <-> +0.67 乒乓死循环。
+    Scene near_edge;
+    near_edge.network = true;
+    near_edge.clock_sync_configured = false;
+    near_edge.source_context_enabled = false;
+    near_edge.source_clock_missing = true;
+    near_edge.move_effect_delay = 50ms;
+    near_edge.response_counts_per_pixel_x = 1.0 / 0.43;
+    near_edge.response_counts_per_pixel_y = 1.0 / 0.52;
+    near_edge.configured_counts_per_pixel_x = 0.425;
+    near_edge.configured_counts_per_pixel_y = 0.4;
+    near_edge.x = -0.073;
+    near_edge.y = -0.400;
+    const auto near_result = run(near_edge);
+    expect(near_result.aligned && near_edge.moves == 1 && std::abs(near_edge.y) <= 0.25,
+           "NDI 50ms 异步响应下从 -0.40px 细调必须单步落至最优格点而不得双发乒乓：" + near_result.error +
+           " moves=" + std::to_string(near_edge.moves) + " final_y=" + std::to_string(near_edge.y));
+    const auto near_verify = run(near_edge, true);
+    expect(near_verify.aligned && near_edge.moves == 1,
+           "单步落至最优格点后下键投前复核必须零输出稳定通过：" + near_verify.error);
+
+    // 复现大偏移收敛（M1 debug-3）：50ms 异步延迟下末段同样不双发踢到 -0.35px 悬崖边。
+    Scene full_run;
+    full_run.network = true;
+    full_run.clock_sync_configured = false;
+    full_run.source_context_enabled = false;
+    full_run.source_clock_missing = true;
+    full_run.move_effect_delay = 50ms;
+    full_run.response_counts_per_pixel_x = 1.0 / 0.43;
+    full_run.response_counts_per_pixel_y = 1.0 / 0.52;
+    full_run.configured_counts_per_pixel_x = 0.425;
+    full_run.configured_counts_per_pixel_y = 0.4;
+    full_run.x = 10.405;
+    full_run.y = 2.233;
+    const auto full_result = run(full_run);
+    expect(full_result.aligned && std::max(std::abs(full_run.x), std::abs(full_run.y)) <= 0.35,
+           "NDI 50ms 异步响应下大偏移对齐必须无过冲收敛：" + full_result.error +
+           " final=" + std::to_string(full_run.x) + "," + std::to_string(full_run.y));
+    const int full_moves = full_run.moves;
+    const auto full_verify = run(full_run, true);
+    expect(full_verify.aligned && full_run.moves == full_moves,
+           "大偏移收敛后下键复核必须零输出稳定通过：" + full_verify.error);
+
+    // 保留无响应有界停止契约。
+    Scene net_stuck;
+    net_stuck.network = true;
+    net_stuck.clock_sync_configured = false;
+    net_stuck.source_context_enabled = false;
+    net_stuck.source_clock_missing = true;
+    net_stuck.x = 20.0;
+    net_stuck.no_response = true;
+    const auto stuck_res = run(net_stuck);
+    expect(!stuck_res.aligned && net_stuck.moves > 0 && net_stuck.moves <= 48,
+           "网络在途等待门不得破坏无响应有界停止契约");
+}
 std::string digest(const std::vector<unsigned char>& bytes) {
     BCRYPT_ALG_HANDLE handle=nullptr;BCryptOpenAlgorithmProvider(&handle,BCRYPT_SHA256_ALGORITHM,nullptr,0);
     std::array<unsigned char,32> value{};
@@ -704,7 +780,7 @@ int main(int argc,char** argv) {
             save(argv[4],image_coverage(image(cv::Rect(1120,560,320,320)).clone()).dump(2));
             return failures?1:0;
         }
-        aligned_and_control();precision_control();coupled_subpixel_precision();image_failures();sparse_texture_coverage();timing_geometry_and_cancellation();posture_startup_stability();
+        aligned_and_control();precision_control();coupled_subpixel_precision();image_failures();sparse_texture_coverage();timing_geometry_and_cancellation();posture_startup_stability();delayed_network_response_no_pingpong();
         const auto clock_evidence=clock_recovery();
         const auto root=argc==2?std::filesystem::path(argv[1]):
             argc==3&&std::string(argv[1])=="--output-root"?std::filesystem::path(argv[2]):

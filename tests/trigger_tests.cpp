@@ -905,6 +905,45 @@ void giant_phantom_head_guard() {
     expect(down_head.button_action == TriggerButtonAction::DOWN &&
            down_head.snapshot.filtered_giant_head_count == 0,
            "被更大同阵营身体包容的近距超大真实头框不应被扳机误过滤");
+
+    // 第 23 轮实局 Mirage B 砖墙无头低置信巨型假身体框（M2 #14: 0.57, 248x317）不得触发开火。
+    TriggerController wall_body;
+    arm(wall_body, cfg);
+    TriggerObservation wall_obs = frame(1);
+    wall_obs.roi_width = wall_obs.roi_height = 320;
+    wall_obs.center_x = wall_obs.center_y = 160;
+    wall_obs.detections = {{0.0f, 3.0f, 248.0f, 320.0f, 0.57f, 2}};
+    const auto wall_blocked = wall_body.observe(wall_obs, permit(), at(1));
+    expect(wall_blocked.button_action == TriggerButtonAction::NONE &&
+           wall_blocked.snapshot.reason == TriggerReason::NO_CANDIDATE &&
+           wall_blocked.snapshot.filtered_giant_head_count == 1,
+           "扳机路径必须拦截贴墙无头低置信巨型假身体框");
+
+    // M1 #10 同帧右墙假框与左侧真敌并存，准星落在右墙假框上但未落在真敌上时不得提前对墙开火。
+    TriggerController wall_hijack;
+    arm(wall_hijack, cfg);
+    TriggerObservation hijack_obs = frame(1);
+    hijack_obs.roi_width = hijack_obs.roi_height = 320;
+    hijack_obs.center_x = hijack_obs.center_y = 160;
+    hijack_obs.detections = {{59.0f, 190.0f, 113.0f, 276.0f, 0.91f, 2},
+                             {74.0f, 190.0f, 88.0f, 209.0f, 0.88f, 3},
+                             {149.0f, 0.0f, 320.0f, 249.0f, 0.48f, 2}};
+    const auto hijack_blocked = wall_hijack.observe(hijack_obs, permit(), at(1));
+    expect(hijack_blocked.button_action == TriggerButtonAction::NONE &&
+           hijack_blocked.snapshot.reason == TriggerReason::NO_CANDIDATE,
+           "同帧真敌未入准星时，右墙无头巨型假身体框不得截胡触发对墙开火");
+
+    // 贴脸带同阵营头框的真实大身体（即使身体置信度<0.80）仍正常开火。
+    TriggerController close_body;
+    arm(close_body, cfg);
+    TriggerObservation close_body_obs = frame(1);
+    close_body_obs.roi_width = close_body_obs.roi_height = 320;
+    close_body_obs.center_x = close_body_obs.center_y = 160;
+    close_body_obs.detections = {{80.0f, 10.0f, 280.0f, 310.0f, 0.72f, 2},
+                                 {150.0f, 20.0f, 220.0f, 105.0f, 0.88f, 3}};
+    const auto close_body_fired = close_body.observe(close_body_obs, permit(), at(1));
+    expect(close_body_fired.button_action == TriggerButtonAction::DOWN,
+           "伴随同阵营头框的近距超大真实身体框必须正常触发开火");
 }
 
 int main() {

@@ -14,6 +14,13 @@ namespace detector::detail {
 
 inline constexpr float kMaxHeadBoxRoiDimensionRatio = 0.45f;
 inline constexpr float kMaxHeadBoxRoiAreaRatio = 0.20f;
+// 贴墙近景无头巨型假身体框守卫（ROI 无量纲几何）：
+// 仅拦截同时满足宽>50% ROI、高>75% ROI、面积>40% ROI^2、无同阵营头框关联且置信度<0.80 的
+// 低置信整屏墙体假框，放行伴随头框或高置信度(>=0.80)的真实贴脸敌人。
+inline constexpr float kGiantHeadlessBodyMinWidthRatio = 0.50f;
+inline constexpr float kGiantHeadlessBodyMinHeightRatio = 0.75f;
+inline constexpr float kGiantHeadlessBodyMinAreaRatio = 0.40f;
+inline constexpr float kGiantHeadlessBodyMaxConfidence = 0.80f;
 
 inline bool class_id_in_list(std::span<const int> ids, int class_id) noexcept {
     return std::find(ids.begin(), ids.end(), class_id) != ids.end();
@@ -99,6 +106,68 @@ inline bool is_giant_phantom_head(
         min_body_confidence);
 }
 
+inline bool has_associated_same_faction_head(
+        const Detection& body,
+        std::size_t body_index,
+        std::span<const Detection> detections,
+        std::span<const int> head_class_ids,
+        std::span<const int> ct_class_ids,
+        std::span<const int> t_class_ids,
+        float min_head_confidence = 0.0f) noexcept {
+    const float body_h = body.y2 - body.y1;
+    if (!(body_h > 0.0f)) return false;
+    for (std::size_t i = 0; i < detections.size(); ++i) {
+        if (i == body_index) continue;
+        const Detection& head = detections[i];
+        if (!class_id_in_list(head_class_ids, head.class_id)) continue;
+        if (!finite_positive_box(head)) continue;
+        if (!std::isfinite(head.confidence) || head.confidence < min_head_confidence) continue;
+        if (!same_faction_classes(head.class_id, body.class_id, ct_class_ids, t_class_ids)) {
+            continue;
+        }
+        const float hcx = (head.x1 + head.x2) * 0.5f;
+        const float hcy = (head.y1 + head.y2) * 0.5f;
+        if (hcx >= body.x1 && hcx <= body.x2 &&
+            hcy >= body.y1 - 0.10f * body_h && hcy <= body.y1 + 0.50f * body_h) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// 过滤近距离贴墙产生的无头低置信巨型假身体框，保留带同阵营头框或高置信度贴脸真敌。
+inline bool is_giant_phantom_body(
+        const Detection& box,
+        std::size_t index,
+        std::span<const Detection> detections,
+        std::span<const int> person_class_ids,
+        std::span<const int> head_class_ids,
+        std::span<const int> ct_class_ids,
+        std::span<const int> t_class_ids,
+        int roi_width,
+        int roi_height,
+        float min_head_confidence = 0.0f) noexcept {
+    if (roi_width <= 0 || roi_height <= 0) return false;
+    if (!class_id_in_list(person_class_ids, box.class_id)) return false;
+    if (!finite_positive_box(box)) return false;
+    if (!std::isfinite(box.confidence) || box.confidence >= kGiantHeadlessBodyMaxConfidence) {
+        return false;
+    }
+    const float width = box.x2 - box.x1;
+    const float height = box.y2 - box.y1;
+    const float roi_w = static_cast<float>(roi_width);
+    const float roi_h = static_cast<float>(roi_height);
+    const float roi_area = roi_w * roi_h;
+    const bool oversized =
+        width > kGiantHeadlessBodyMinWidthRatio * roi_w &&
+        height > kGiantHeadlessBodyMinHeightRatio * roi_h &&
+        (width * height) > kGiantHeadlessBodyMinAreaRatio * roi_area;
+    if (!oversized) return false;
+    return !has_associated_same_faction_head(
+        box, index, detections, head_class_ids, ct_class_ids, t_class_ids,
+        min_head_confidence);
+}
+
 inline std::uint32_t filter_giant_phantom_heads_in_place(
         std::vector<Detection>& detections,
         std::span<const int> person_class_ids,
@@ -109,7 +178,8 @@ inline std::uint32_t filter_giant_phantom_heads_in_place(
         int roi_height,
         float min_body_confidence = 0.0f,
         std::vector<Detection>* raw_detections_out = nullptr) {
-    if (detections.empty() || roi_width <= 0 || roi_height <= 0 || head_class_ids.empty()) {
+    if (detections.empty() || roi_width <= 0 || roi_height <= 0 ||
+        (head_class_ids.empty() && person_class_ids.empty())) {
         return 0;
     }
     const float roi_w = static_cast<float>(roi_width);
@@ -117,14 +187,24 @@ inline std::uint32_t filter_giant_phantom_heads_in_place(
     const float roi_area = roi_w * roi_h;
     bool any_oversized = false;
     for (const Detection& box : detections) {
-        if (!class_id_in_list(head_class_ids, box.class_id) || !finite_positive_box(box)) continue;
+        if (!finite_positive_box(box)) continue;
         const float w = box.x2 - box.x1;
         const float h = box.y2 - box.y1;
-        if (w > kMaxHeadBoxRoiDimensionRatio * roi_w ||
-            h > kMaxHeadBoxRoiDimensionRatio * roi_h ||
-            (w * h) > kMaxHeadBoxRoiAreaRatio * roi_area) {
-            any_oversized = true;
-            break;
+        if (class_id_in_list(head_class_ids, box.class_id)) {
+            if (w > kMaxHeadBoxRoiDimensionRatio * roi_w ||
+                h > kMaxHeadBoxRoiDimensionRatio * roi_h ||
+                (w * h) > kMaxHeadBoxRoiAreaRatio * roi_area) {
+                any_oversized = true;
+                break;
+            }
+        } else if (class_id_in_list(person_class_ids, box.class_id)) {
+            if (std::isfinite(box.confidence) && box.confidence < kGiantHeadlessBodyMaxConfidence &&
+                w > kGiantHeadlessBodyMinWidthRatio * roi_w &&
+                h > kGiantHeadlessBodyMinHeightRatio * roi_h &&
+                (w * h) > kGiantHeadlessBodyMinAreaRatio * roi_area) {
+                any_oversized = true;
+                break;
+            }
         }
     }
     if (!any_oversized) return 0;
@@ -140,6 +220,9 @@ inline std::uint32_t filter_giant_phantom_heads_in_place(
     std::uint32_t filtered_count = 0;
     for (std::size_t i = 0; i < detections.size(); ++i) {
         if (is_giant_phantom_head(
+                detections[i], i, detections, person_class_ids, head_class_ids,
+                ct_class_ids, t_class_ids, roi_width, roi_height, min_body_confidence) ||
+            is_giant_phantom_body(
                 detections[i], i, detections, person_class_ids, head_class_ids,
                 ct_class_ids, t_class_ids, roi_width, roi_height, min_body_confidence)) {
             remove_flags[i] = 1;
