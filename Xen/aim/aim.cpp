@@ -1489,6 +1489,8 @@ struct Aim::Impl {
                 head_used[head_index] = true;
                 // 头框只参与头身归一化关联，不直接把头中心作为瞄点；基础瞄点的
                 // 高度和横向有效范围统一由 AimConfig 控制，避免不同检测框尺度造成跳变。
+                // 在 BODY 模式下，若配置的身体瞄点比例（或蹲姿/半遮挡比例）落入关联头框内部，
+                // 将其温和下移至头框下缘以下（上限 0.42 胸上部），防止 BODY 模式把准星拉进头框。
                 observation.aim_ratio_x = 0.5f;
                 observation.aim_ratio_y = config.body_aim_height_ratio;
                 observation.confidence =
@@ -1508,6 +1510,19 @@ struct Aim::Impl {
                         (head_y - body->y1) / std::max(1.0f, body_height),
                         0.0f, 1.0f);
                     observation.head_aim = true;
+                } else {
+                    const float body_height = body->y2 - body->y1;
+                    const float head_bottom_ratio = std::clamp(
+                        (head.y2 - body->y1) / std::max(1.0f, body_height),
+                        0.0f, 1.0f);
+                    constexpr float kBodyBelowHeadMargin = 0.04f;
+                    constexpr float kBodyBelowHeadMaxRatio = 0.42f;
+                    const float min_body_ratio = std::min(
+                        kBodyBelowHeadMaxRatio,
+                        head_bottom_ratio + kBodyBelowHeadMargin);
+                    if (observation.aim_ratio_y < min_body_ratio) {
+                        observation.aim_ratio_y = min_body_ratio;
+                    }
                 }
             }
             const auto [aim_x, aim_y] = point_from_ratio(

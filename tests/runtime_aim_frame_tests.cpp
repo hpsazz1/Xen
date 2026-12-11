@@ -951,6 +951,51 @@ int main() {
                    area_only.empty(),
                "面积超过 0.20*ROI^2 的孤立头框即使边长接近 0.45*ROI 也必须过滤");
     }
+    {
+        // 跨阵营冲突守卫回归（基于第 22 轮实局 #10 T 队友误锁与 #16 真敌双阵营重框）：
+        TeamFilterConfig policy;
+        policy.enabled = true;
+        policy.ct_class_ids = {0, 1};
+        policy.t_class_ids = {2, 3};
+        const std::vector<int> persons = {0, 2};
+        const std::vector<int> heads = {1, 3};
+
+        // 1) 规则 A + 规则 C（实局 #10 seq=52863）：T 队友同时检出 T-head(0.62) 与重合 CT-head(0.57)，
+        //    以及裹住 T-head 的小局部 CT-body(0.40, h=23) 与 T-body(0.52, h=115) -> CT 误框全部抑制。
+        const std::vector<Detection> teammate_shot{
+            {173.7f, 144.8f, 188.0f, 159.1f, 0.62f, 3}, // T-head
+            {173.9f, 144.7f, 188.1f, 159.0f, 0.57f, 1}, // CT-head (重合且低于 T-head)
+            {183.0f, 146.0f, 197.0f, 261.0f, 0.52f, 2}, // T-body
+            {156.0f, 145.0f, 194.0f, 168.0f, 0.40f, 0}, // 局部 CT-body 包裹 T-head
+        };
+        const auto filtered_teammate = runtime::detail::enemy_detections(
+            teammate_shot, policy, weapon::Team::T, weapon::GamePhase::ACTIVE, true, persons, heads);
+        expect(filtered_teammate.empty(),
+               "同位置更高分友军头及包裹友军头的局部敌方肩框必须被跨阵营冲突守卫过滤");
+
+        // 2) 规则 B（实局 #10 seq=52752）：强 T-body(0.85) 头部区域内的孤立 CT-head(0.64)，
+        //    即使短暂高于 T-head(0.52)，只要无更强 CT-body 归属就必须抑制。
+        const std::vector<Detection> orphan_head_on_teammate{
+            {141.6f, 136.2f, 190.7f, 274.3f, 0.85f, 2}, // T-body
+            {146.3f, 136.1f, 163.3f, 155.7f, 0.64f, 1}, // CT-head inside T-body upper zone
+            {146.5f, 136.4f, 163.5f, 155.4f, 0.52f, 3}, // T-head
+        };
+        const auto filtered_orphan = runtime::detail::enemy_detections(
+            orphan_head_on_teammate, policy, weapon::Team::T, weapon::GamePhase::ACTIVE, true, persons, heads);
+        expect(filtered_orphan.empty(),
+               "强友军身体框顶部孤立异阵营头框在无更强敌方身体包容时必须抑制");
+
+        // 3) 实局 #16（火烟逆光真 CT 敌人）：CT-body(0.43) + CT-head(0.74) 同时伴生较弱 T-body(0.28) -> 完整保留真敌。
+        const std::vector<Detection> real_enemy_overlap{
+            {120.2f, 138.8f, 175.0f, 320.0f, 0.43f, 0}, // CT-body (高于 T-body)
+            {120.5f, 139.0f, 175.0f, 319.6f, 0.28f, 2}, // 弱 T-body 误检
+            {133.5f, 138.3f, 155.6f, 168.6f, 0.74f, 1}, // CT-head
+        };
+        const auto kept_real = runtime::detail::enemy_detections(
+            real_enemy_overlap, policy, weapon::Team::T, weapon::GamePhase::ACTIVE, true, persons, heads);
+        expect(kept_real.size() == 2 && kept_real[0].class_id == 0 && kept_real[1].class_id == 1,
+               "真实敌方置信度高于重合友军误框时必须完整保留敌方身体与头框");
+    }
     expect(failures == 0, "Runtime/Aim 组装合同失败");
     return failures ? 1 : 0;
 }

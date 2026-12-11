@@ -977,7 +977,8 @@ struct Runtime::Impl {
                     // 背景运动先使用完整检测掩码；控制过滤不污染采集预标注。
                     detections = std::move(aim_frame.detections);
                     aim_frame.detections = runtime::detail::enemy_detections(detections, config.team_filter,
-                        frame_weapon_session.team, frame_weapon_session.game_phase, frame_weapon_session.team_valid);
+                        frame_weapon_session.team, frame_weapon_session.game_phase, frame_weapon_session.team_valid,
+                        config.aim.person_class_ids, config.aim.head_class_ids);
                 }
                 filtered_phantom_heads = runtime::detail::filter_giant_phantom_heads(
                     aim_frame.detections, config.aim, config.team_filter,

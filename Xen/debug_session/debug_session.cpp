@@ -416,7 +416,8 @@ struct Session::Impl {
         if (_dupenv_s(&token,&token_size,"XEN_SOURCE_CONTEXT_TOKEN") == 0 && token) {
             source_config.token = token; std::free(token);
         }
-        if (!source_config.enabled || !source.start(source_config))
+        const bool source_required = source_config.enabled;
+        if (source_required && !source.start(source_config))
             throw DebugRunFailure("源焦点接收器未配置或启动失败，" + label + "未开始输出",true);
         const auto emergency = [&] {
             if (canceled.load()) return true;
@@ -436,30 +437,44 @@ struct Session::Impl {
             return false;
         };
         update([&](Snapshot& s) { s.state = State::RUNNING;
-            s.message = "等待源端游戏聚焦；" + label + "按当前方案执行，急停键可取消"; });
+            s.message = source_required
+                ? "等待源端游戏聚焦；" + label + "按当前方案执行，急停键可取消"
+                : "等待设备输入就绪；" + label + "按当前方案执行，急停键可取消"; });
         source_context::SourceContextSnapshot initial;
         const auto deadline = std::chrono::steady_clock::now() + 15s;
         bool ready = false;
         while (!emergency() && std::chrono::steady_clock::now() < deadline) {
-            initial = source.snapshot(); InputSnapshot input;
-            if (initial.available && initial.focused && device.poll_input(input) && input.state_valid) {
-                ready = true; break;
+            InputSnapshot input;
+            const bool input_ok = device.poll_input(input) && input.state_valid;
+            if (!source_required) {
+                if (input_ok) {
+                    ready = true; break;
+                }
+            } else {
+                initial = source.snapshot();
+                if (initial.available && initial.focused && input_ok) {
+                    ready = true; break;
+                }
             }
             std::this_thread::sleep_for(2ms);
         }
         if (!ready) throw DebugRunFailure(canceled.load() ? label + "测试已取消，未开始输出" :
-            "等待源焦点或设备输入超时，未开始输出",true);
-        // 在源焦点就绪后紧邻投掷复核新画面，不能在等待焦点前消费旧已对齐结果。
+            (source_required ? "等待源焦点或设备输入超时，未开始输出" : "等待设备输入就绪超时，未开始输出"),true);
+        // 在源焦点/设备就绪后紧邻投掷复核新画面，不能在等待就绪前消费旧已对齐结果。
         if (before_execute) before_execute();
         Callbacks callbacks;
         callbacks.canceled = emergency;
         callbacks.first_output_permitted = start_permitted;
         callbacks.permitted = [&] {
-            const auto focus = source.snapshot(); InputSnapshot input;
-            return !canceled.load() && (!work.context.output_permitted || work.context.output_permitted()) &&
-                focus.available && focus.focused &&
-                focus.session_id == initial.session_id && focus.control_safety_epoch == initial.control_safety_epoch &&
-                device.poll_input(input) && input.state_valid && config.mouse.allow_send_input;
+            InputSnapshot input;
+            if (canceled.load() || (work.context.output_permitted && !work.context.output_permitted()) ||
+                !device.poll_input(input) || !input.state_valid || !config.mouse.allow_send_input) {
+                return false;
+            }
+            if (!source_required) return true;
+            const auto focus = source.snapshot();
+            return focus.available && focus.focused &&
+                focus.session_id == initial.session_id && focus.control_safety_epoch == initial.control_safety_epoch;
         };
         int published_ms = -50;
         callbacks.progress = [&](const Progress& p) {

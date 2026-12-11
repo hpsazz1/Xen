@@ -359,6 +359,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         report_config.auto_stop_config = debug_auto_stop_config;
         report_config.trigger_config = debug_trigger_config;
         report_config.recoil_config = debug_recoil_config;
+        report_config.performance_probes_enabled =
+            config.runtime.enable_performance_probes;
         std::string report_error;
         debug_session_active = debug_report.start(
             report_config, report_error);

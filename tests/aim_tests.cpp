@@ -17699,6 +17699,31 @@ void test_weapon_class_head_preference() {
                    std::fabs(result.target.base_aim_y - 150.0f) < 4.0f,
                "只有单个身体框时也必须产生身体瞄点");
     }
+    {
+        // BODY 模式下即使配置的 body_aim_height_ratio 偏高（如 0.16）或目标蹲姿/半遮挡，
+        // 关联到头框时瞄点也必须避开头框下缘，不再落入头部。
+        AimConfig tight = config;
+        tight.body_aim_height_ratio = 0.16f;
+        AimFrame crouched = make_frame(1, base);
+        crouched.preferred_part = AimFrame::PreferredPart::BODY;
+        crouched.detections = {
+            Detection{120.0f, 120.0f, 180.0f, 180.0f, 0.90f, 0}, // body h=60 (120..180)
+            Detection{142.0f, 120.0f, 158.0f, 136.0f, 0.88f, 1}, // head y=120..136 (head_bot=0.267)
+        };
+        Aim aim_body(tight);
+        const auto body_result = aim_body.process(crouched);
+        expect(body_result.status == AimStatus::SUCCESS && body_result.has_target &&
+                   body_result.target.base_aim_y > 136.0f &&
+                   body_result.target.base_aim_y <= 120.0f + 60.0f * 0.42f + 1.0f,
+               "BODY 模式下身体瞄点必须落在关联头框下缘以下且不超过胸上部上限");
+
+        crouched.preferred_part = AimFrame::PreferredPart::HEAD;
+        Aim aim_head(tight);
+        const auto head_result = aim_head.process(crouched);
+        expect(head_result.status == AimStatus::SUCCESS && head_result.has_target &&
+                   std::fabs(head_result.target.base_aim_y - 128.0f) < 3.0f,
+               "HEAD 模式（如手枪）仍必须直接瞄准头框中心");
+    }
 }
 
 int main() {

@@ -415,6 +415,9 @@ void test_frozen_and_missing_source(const std::filesystem::path& root) {
     Session session;
     auto device = std::make_shared<FakeDevice>();
     auto context = context_for(device);
+    context.config.source_context.enabled = true;
+    context.config.source_context.host.clear();
+    context.config.source_context.port = 0;
     auto request = request_for(root / "frozen");
     submit(session, Action::PREPARE, request, context, State::PREPARED);
     const auto prepared = session.snapshot();
@@ -875,6 +878,51 @@ void test_manual_grenade_with_app_maintenance(const std::filesystem::path& root)
             "人工跳投回归清理失败或调用了未模拟输出");
     }
 }
+void test_grenade_and_movement_without_source_context(const std::filesystem::path& root) {
+    // 99d0091 后默认关闭 source_context；免源服务下道具投掷与身法测试均须正常执行并确认清理。
+    {
+        auto device = std::make_shared<GrenadeDevice>();
+        auto context = context_for(device);
+        context.config.source_context.enabled = false;
+        auto request = request_for(root / "no-source-grenade");
+        request.mode = Mode::GRENADE_TEST;
+        request.plan_text = Json{{"schema_version",3},{"name","免源道具跳投"},{"map","de_mirage"},
+            {"location","T右楼梯"},{"notes","仅合成设备回归"},{"voice_command",""},
+            {"mask",{{"enabled",true},{"wasd",15},{"start_ms",0},{"duration_ms",0}}},
+            {"actions",Json::array({
+                {{"type","button"},{"button","left"},{"start_ms",0},{"duration_ms",120}},
+                {{"type","key"},{"key","SPACE"},{"start_ms",120},{"duration_ms",40}},
+                {{"type","key"},{"key","W"},{"start_ms",120},{"duration_ms",60}}})}}.dump();
+        Session session;
+        require(session.dispatch(Action::ENABLE_MOVEMENT_TEST, request, context), "免源道具启用失败");
+        require(session.repeat(context), "免源道具执行未启动");
+        wait_idle(session);
+        const auto state = session.snapshot();
+        require(state->state == State::COMPLETED && !state->cleanup_unknown &&
+            device->pulls == 1 && device->jumps == 1 && device->walks == 1 && device->cleanups == 1 &&
+            state->result && state->result->at("success") == true && device->touches == 0,
+            ("关闭源焦点时道具投掷未完成动作或清理失败：" + state->message).c_str());
+    }
+    {
+        auto device = std::make_shared<RecordingDevice>();
+        auto context = context_for(device);
+        context.config.source_context.enabled = false;
+        auto request = request_for(root / "no-source-movement");
+        movement::timeline::Plan plan;
+        plan.name = "免源身法合成测试"; plan.mask.enabled = false;
+        plan.actions = {{movement::timeline::ActionKind::KEY, movement::timeline::Key::W, 0, 120}};
+        request.plan_text = movement::timeline::plan_json(plan).dump();
+        Session session;
+        require(session.dispatch(Action::ENABLE_MOVEMENT_TEST, request, context), "免源身法启用失败");
+        require(session.repeat(context), "免源身法快捷键启动失败");
+        wait_idle(session);
+        const auto state = session.snapshot();
+        require(state->state == State::COMPLETED && !state->cleanup_unknown &&
+            device->downs == 1 && device->cleanups == 1 && device->touches == 0 &&
+            state->result && state->result->at("success") == true,
+            ("关闭源焦点时身法执行未完成或清理失败：" + state->message).c_str());
+    }
+}
 void test_passive_recording(const std::filesystem::path& root, bool incomplete) {
     auto device = std::make_shared<TraceDevice>();
     device->incomplete = incomplete;
@@ -966,6 +1014,7 @@ int main(int argc, char** argv) {
         test_grenade_guidance(root);
         test_grenade_worker_cancel(root);
         test_manual_grenade_with_app_maintenance(root);
+        test_grenade_and_movement_without_source_context(root);
         test_passive_recording(root, false);
         test_passive_recording(root, true);
         std::cout << "身法会话测试通过（合成设备，未执行真实输出）\n";
