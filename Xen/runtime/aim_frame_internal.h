@@ -100,30 +100,47 @@ inline AimFrame::PreferredPart aim_preferred_part(
     return AimFrame::PreferredPart::BODY;
 }
 
-// 生产用部位门：在纯函数之上加滞回，避免头/身逐帧翻转。
+// 生产用部位门：在 35%/85% 空间滞回之上增加约 16ms 的头框短暂丢失保持窗口，
+// 消除单帧头框漏检引发的头/身翻转；压枪或切换目标仍立即退回 BODY。
+inline constexpr auto kAimPartHeadLossHold = std::chrono::milliseconds(16);
+
 class AimPartGate final {
 public:
+    void reset() noexcept {
+        part_ = AimFrame::PreferredPart::BODY;
+        has_last_head_box_ = false;
+        last_head_inside_at_ = {};
+        last_target_track_id_ = 0;
+    }
+
     AimFrame::PreferredPart update(weapon::WeaponClass weapon_class, bool physical_left_down,
             std::span<const Detection> detections, float center_x, float center_y,
-            const AimConfig& config, int roi_width, int roi_height) noexcept {
+            const AimConfig& config, int roi_width, int roi_height,
+            std::chrono::steady_clock::time_point now = {},
+            std::uint64_t active_target_track_id = 0) noexcept {
         if (weapon_class != weapon_) {
             weapon_ = weapon_class;
-            part_ = AimFrame::PreferredPart::BODY;
+            reset();
         }
         if (!aim_part_is_dynamic(weapon_class)) {
+            reset();
             return aim_preferred_part(weapon_class, physical_left_down);
         }
-        if (physical_left_down) {
-            part_ = AimFrame::PreferredPart::BODY;
+        if (physical_left_down || roi_width <= 0 || roi_height <= 0) {
+            reset();
             return part_;
         }
-        if (roi_width <= 0 || roi_height <= 0) {
-            part_ = AimFrame::PreferredPart::BODY;
-            return part_;
+        if (last_target_track_id_ != 0 && active_target_track_id != 0 &&
+            active_target_track_id != last_target_track_id_) {
+            reset();
+        }
+        if (active_target_track_id != 0) {
+            last_target_track_id_ = active_target_track_id;
         }
         // 进入头部的阈值更严；已瞄头时允许保持到 85% 头高，滞回消除边缘抖动。
         const float upper_ratio = part_ == AimFrame::PreferredPart::HEAD ? 0.85f : 0.35f;
-        bool inside = false;
+        const Detection* matched_head = nullptr;
+        bool previous_head_still_present = false;
         for (const auto& detection : detections) {
             const bool head = std::find(config.head_class_ids.begin(), config.head_class_ids.end(), detection.class_id) !=
                 config.head_class_ids.end();
@@ -131,17 +148,59 @@ public:
             const float head_height = detection.y2 - detection.y1;
             if (center_x >= detection.x1 && center_x <= detection.x2 &&
                 center_y >= detection.y1 && center_y <= detection.y1 + upper_ratio * head_height) {
-                inside = true;
+                matched_head = &detection;
                 break;
             }
+            if (has_last_head_box_ && same_head_region(last_head_box_, detection)) {
+                previous_head_still_present = true;
+            }
         }
-        part_ = inside ? AimFrame::PreferredPart::HEAD : AimFrame::PreferredPart::BODY;
+        if (matched_head != nullptr) {
+            part_ = AimFrame::PreferredPart::HEAD;
+            last_head_box_ = *matched_head;
+            has_last_head_box_ = true;
+            if (now != std::chrono::steady_clock::time_point{}) {
+                last_head_inside_at_ = now;
+            }
+            return part_;
+        }
+        // 仅当原头框本帧短暂漏检（而非原头框仍在场且准星移出 85% 范围）时，
+        // 在 16ms 保持窗口内维持 HEAD。
+        const bool brief_head_loss = part_ == AimFrame::PreferredPart::HEAD &&
+            !previous_head_still_present &&
+            now != std::chrono::steady_clock::time_point{} &&
+            last_head_inside_at_ != std::chrono::steady_clock::time_point{} &&
+            now >= last_head_inside_at_ &&
+            (now - last_head_inside_at_) <= kAimPartHeadLossHold;
+        if (brief_head_loss) {
+            return AimFrame::PreferredPart::HEAD;
+        }
+        part_ = AimFrame::PreferredPart::BODY;
+        has_last_head_box_ = false;
+        last_head_inside_at_ = {};
         return part_;
     }
 
 private:
+    static bool same_head_region(const Detection& a, const Detection& b) noexcept {
+        const float aw = a.x2 - a.x1;
+        const float ah = a.y2 - a.y1;
+        const float bw = b.x2 - b.x1;
+        const float bh = b.y2 - b.y1;
+        const float acx = (a.x1 + a.x2) * 0.5f;
+        const float acy = (a.y1 + a.y2) * 0.5f;
+        const float bcx = (b.x1 + b.x2) * 0.5f;
+        const float bcy = (b.y1 + b.y2) * 0.5f;
+        return std::abs(acx - bcx) <= std::max(aw, bw) * 1.5f &&
+            std::abs(acy - bcy) <= std::max(ah, bh) * 1.5f;
+    }
+
     AimFrame::PreferredPart part_ = AimFrame::PreferredPart::BODY;
     weapon::WeaponClass weapon_ = weapon::WeaponClass::UNKNOWN;
+    Detection last_head_box_{};
+    bool has_last_head_box_ = false;
+    std::chrono::steady_clock::time_point last_head_inside_at_{};
+    std::uint64_t last_target_track_id_ = 0;
 };
 
 // 仅由 pipeline 线程推进。普通武器变化撤销旧目标/命令；信任断点才撤销持键恢复资格。

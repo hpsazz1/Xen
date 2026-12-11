@@ -430,6 +430,52 @@ void manual_release_contracts(bool hud_reference = false) {
             "热键按住但无目标的manual仍不得安装屏蔽或授予开火");
         worker.stop();
     }
+    // 3.3：GSI 未持枪/切刀/投掷物/死亡/失信时禁止松键急停误发反向按键；恢复有效持枪后正常触发。
+    {
+        auto fake = std::make_shared<Fake>(); fake->activation = false;
+        std::atomic<std::uint64_t> id{0};
+        std::atomic<bool> weapon_valid{false};
+        std::atomic<bool> session_trusted{true};
+        AutoStopWorker worker(fake, std::make_shared<AutoStopOutputArbiter>(), [] { return true; },
+            [&] { return ++id; }, [] { return true; }, [&] {
+                AutoStopWeaponContext ctx;
+                ctx.required = true;
+                ctx.valid = weapon_valid.load();
+                ctx.generation = 1;
+                ctx.canonical_id = ctx.valid ? "weapon_ak47" : "weapon_knife";
+                ctx.trust_generation = 1;
+                ctx.session_trusted = session_trusted.load();
+                ctx.stop_required = true;
+                return ctx;
+            });
+        AutoStopConfig config{true, 0};
+        require(worker.start(config), "manual持枪约束回归启动失败");
+        fake->physical(0); wait_for([&] { return fake->drained(); });
+        // 切刀/投掷物：valid=false, session_trusted=true
+        fake->physical(1); wait_for([&] { return fake->drained(); });
+        fake->physical(0); wait_for([&] { return fake->drained(); });
+        std::this_thread::sleep_for(40ms);
+        require(fake->reports().empty() && worker.snapshot().requests == 0,
+            "切刀或投掷物未持有效枪械时松键不得触发反向按键");
+        // 死亡或切屏失信：valid=false, session_trusted=false
+        session_trusted.store(false);
+        fake->physical(8); wait_for([&] { return fake->drained(); });
+        fake->physical(0); wait_for([&] { return fake->drained(); });
+        std::this_thread::sleep_for(40ms);
+        require(fake->reports().empty() && worker.snapshot().requests == 0,
+            "死亡或切屏失信时松键不得触发反向按键");
+        // 恢复健康持枪（AK-47）并等待自动恢复完成后，松键急停恢复触发反向按键。
+        session_trusted.store(true);
+        weapon_valid.store(true);
+        wait_for([&] {
+            const auto s = worker.snapshot();
+            return s.weapon_context.valid && !s.recovery_pending;
+        });
+        fake->physical(1); wait_for([&] { return fake->drained(); });
+        fake->physical(0);
+        wait_for([&] { const auto reports = fake->reports(); return std::find(reports.begin(), reports.end(), 4) != reports.end(); });
+        worker.stop();
+    }
     // 取消反向的新D按下仍是下一轮合法arm，松D后应反A。
     {
         auto fake = std::make_shared<Fake>(); fake->activation = false;

@@ -240,13 +240,23 @@ void gsi_trust_breaks_require_release() {
             now += 1ms; ingest(); controller.tick(permit(), now);
         }
         now += 1ms;
-        require(controller.tick(permit(), now).snapshot.reason == TriggerReason::WAIT_RELEASE,
-            "信任/安全中断即使被普通换弹遮盖或消费者跳过，也必须要求松键重新武装");
-        controller.tick(permit(false), now);
-        now += 1ms;
-        auto observation = fresh_observation(1); observation->observed_at = now;
-        require(controller.observe(*observation, permit(), now).button_action == TriggerButtonAction::DOWN,
-            "健康状态松键后才可建立新的GSI会话");
+        if (failure == "manual") {
+            // 现行 43f47fa 契约：仅人工左键阻断时，松开左键并恢复持枪后自动重武装，不要求额外松开激活键。
+            require(controller.tick(permit(), now).snapshot.reason != TriggerReason::WAIT_RELEASE,
+                "仅人工左键中断并在松开左键恢复后应自动重武装，不再卡在WAIT_RELEASE");
+            now += 1ms;
+            auto observation = fresh_observation(1); observation->observed_at = now;
+            require(controller.observe(*observation, permit(), now).button_action == TriggerButtonAction::DOWN,
+                "人工左键松开恢复后保持激活键即可继续建立开火决策");
+        } else {
+            require(controller.tick(permit(), now).snapshot.reason == TriggerReason::WAIT_RELEASE,
+                "信任/安全中断即使被普通换弹遮盖或消费者跳过，也必须要求松键重新武装");
+            controller.tick(permit(false), now);
+            now += 1ms;
+            auto observation = fresh_observation(1); observation->observed_at = now;
+            require(controller.observe(*observation, permit(), now).button_action == TriggerButtonAction::DOWN,
+                "健康状态松键后才可建立新的GSI会话");
+        }
     }
 }
 
@@ -460,7 +470,10 @@ void run_weapon(const char* weapon_id, bool cycle = false, bool lose_candidate =
         });
         require(stop.snapshot().cycle_count <= 1, "短点射未结束前不得提前启动下一轮急停");
     }
-    std::uint64_t expected_cycles = 2;
+    const bool burst_retain = cycle && profile->fire_interval_ms > 0 && profile->fire_interval_ms <= 400;
+    const bool per_shot_return = cycle && !burst_retain;
+    const bool expect_two_stops = per_shot_return || (burst_retain && lose_target);
+    std::uint64_t expected_cycles = per_shot_return ? 2 : 0;
     if (lose_candidate) {
         until([&] {
             stop.publish_tracking_target(Clock::now() + 300ms); stop.publish_target(Clock::now() + 300ms);
@@ -472,9 +485,13 @@ void run_weapon(const char* weapon_id, bool cycle = false, bool lose_candidate =
         trigger.publish(missing);
         if (lose_target) stop.publish_tracking_target({});
         until([&] { return mouse->ups == 1 && !trigger.snapshot().button_may_be_down; });
-        until([&] { const auto current = stop.snapshot();
-            return mouse->released() && (lose_target ? current.canceled + current.cycle_count >= 1 : current.cycle_count == 1); });
-        expected_cycles = stop.snapshot().cycle_count + 1;
+        if (per_shot_return) {
+            until([&] { const auto current = stop.snapshot();
+                return mouse->released() && (lose_target ? current.canceled + current.cycle_count >= 1 : current.cycle_count == 1); });
+            expected_cycles = stop.snapshot().cycle_count + 1;
+        } else if (lose_target) {
+            until([&] { return mouse->released() && stop.estimated_completion_id() == 0; });
+        }
         require(!stop.snapshot().recovery_pending, "候选丢失后的已确认抬键不得要求松键重按");
         const auto waiting_until = Clock::now() + std::chrono::milliseconds(profile->fire_interval_ms) + 80ms;
         while (Clock::now() < waiting_until) {
@@ -492,18 +509,20 @@ void run_weapon(const char* weapon_id, bool cycle = false, bool lose_candidate =
         stop.publish_tracking_target(Clock::now() + 300ms); stop.publish_target(Clock::now() + 300ms);
         trigger.publish(fresh_observation(++sequence));
         return mouse->ups >= 2 && !trigger.snapshot().button_may_be_down &&
-            (!cycle || (stop.snapshot().cycle_count >= expected_cycles && mouse->released()));
+            (!per_shot_return || (stop.snapshot().cycle_count >= expected_cycles && mouse->released()));
     }, 2500ms);
     const auto keys = mouse->keyboard_commands();
     const auto stopped = stop.snapshot();
-    require(keys.size() == (cycle ? 6 : 3) && keys[0].mask == 0 && keys[1].mask == 8 && keys[2].mask == 0,
-        "每次接管均须zero→D→zero，循环每发重新制动；旧模式只制动一次");
-    if (cycle) require(keys[3].mask == 0 && keys[4].mask == 8 && keys[5].mask == 0 &&
-        stopped.cycle_moving && stopped.cycle_count == expected_cycles && !mouse->cleanup_during_shot.load(),
-        "持续按A必须完成两轮反向制动，且仅在LEFT UP确认后归还移动");
+    require(keys.size() == (expect_two_stops ? 6 : 3) && keys[0].mask == 0 && keys[1].mask == 8 && keys[2].mask == 0,
+        "每次接管均须zero→D→zero，慢速半自动循环或目标丢失重入制动两次；400ms内自动武器连续点射复用同一急停");
+    if (expect_two_stops) require(keys[3].mask == 0 && keys[4].mask == 8 && keys[5].mask == 0 &&
+        !mouse->cleanup_during_shot.load(),
+        "两轮制动均须完整发送zero→D→zero，且不得在LEFT DOWN期间提前归还移动");
+    if (per_shot_return) require(stopped.cycle_moving && stopped.cycle_count == expected_cycles,
+        "慢速半自动循环每发LEFT UP确认后必须归还移动并递增cycle_count");
     require(keys[2].submitted >= keys[1].acknowledged + 40ms, "反向按住不得早于ACK加40ms释放");
-    require(stopped.requests == (cycle ? 2 : 1) && stopped.completed == (cycle ? 2 : 1) && trigger_requests == 0,
-        "两发共享一次独立急停，不额外创建观察租约或急停请求");
+    require(stopped.requests == (expect_two_stops ? 2 : 1) && stopped.completed == (expect_two_stops ? 2 : 1) && trigger_requests == 0,
+        "制动请求与完成次数必须与武器复用策略一致，不额外创建观察租约或急停请求");
     require(!stopped.fire_permitted, "估计时序不得伪造严格观察资格");
     mouse->allow(false);
     until([&] { return stop.estimated_completion_id() == 0 && mouse->released(); });
@@ -526,9 +545,9 @@ void run_weapon(const char* weapon_id, bool cycle = false, bool lose_candidate =
                 "首发必须由候选失效提前抬键，不能用正常到期冒充恢复回归");
         else require(up_events[index].call_started_at >= down_events[index].protocol_ack_received_at + std::chrono::milliseconds(profile->shot_hold_ms),
             "正常LEFT UP提交不得早于DOWN协议ACK加武器按住时长");
-        require(down_events[index].snapshot.estimated_stop_request_id == (cycle ? index + 1 : stopped.request_id),
-            "每发须绑定对应急停worker的估计完成id；循环不可复用旧id");
-        if (cycle) require(down_events[index].call_started_at >= keys[index * 3 + 2].acknowledged + 18ms,
+        require(down_events[index].snapshot.estimated_stop_request_id == (expect_two_stops ? index + 1 : stopped.request_id),
+            "每发须绑定对应急停worker的估计完成id");
+        if (expect_two_stops) require(down_events[index].call_started_at >= keys[index * 3 + 2].acknowledged + 18ms,
             "每轮LEFT DOWN都需等待本轮反向释放ACK加18ms");
     }
     require(mouse->released() && mouse->moves == 0, "松允许键清理必须归还键鼠且不得产生鼠标位移");

@@ -112,6 +112,47 @@ int main() {
                    part_at(168) == AimFrame::PreferredPart::BODY &&
                    part_at(160) == AimFrame::PreferredPart::BODY,
                "部位门必须先压到头部顶部才进入，进入后保持到 85% 才退出");
+
+        // 3.1：单帧头框短暂丢失保持约 16ms；超窗、原头仍在场但准星移出 85%、压枪或切目标必须立即退回 BODY。
+        runtime::detail::AimPartGate loss_gate;
+        const auto t0 = std::chrono::steady_clock::now();
+        const std::span<const Detection> empty_dets;
+        expect(loss_gate.update(weapon::WeaponClass::RIFLE, false, head_span, 160, 155, pref_config, 320, 320, t0, 10) ==
+                   AimFrame::PreferredPart::HEAD,
+               "准星压到头顶应进入 HEAD");
+        expect(loss_gate.update(weapon::WeaponClass::RIFLE, false, empty_dets, 160, 155, pref_config, 320, 320,
+                                t0 + std::chrono::milliseconds(8), 10) == AimFrame::PreferredPart::HEAD,
+               "8ms 头框短暂漏检必须保持 HEAD");
+        expect(loss_gate.update(weapon::WeaponClass::RIFLE, false, empty_dets, 160, 155, pref_config, 320, 320,
+                                t0 + std::chrono::milliseconds(16), 10) == AimFrame::PreferredPart::HEAD,
+               "16ms 边界内头框漏检仍保持 HEAD");
+        expect(loss_gate.update(weapon::WeaponClass::RIFLE, false, empty_dets, 160, 155, pref_config, 320, 320,
+                                t0 + std::chrono::milliseconds(17), 10) == AimFrame::PreferredPart::BODY,
+               "超过 16ms 保持窗口必须退回 BODY");
+
+        // 压枪（physical_left_down=true）立即退回 BODY，不得等待 16ms。
+        expect(loss_gate.update(weapon::WeaponClass::RIFLE, false, head_span, 160, 155, pref_config, 320, 320,
+                                t0 + std::chrono::milliseconds(30), 10) == AimFrame::PreferredPart::HEAD,
+               "重新命中头框后恢复 HEAD");
+        expect(loss_gate.update(weapon::WeaponClass::RIFLE, true, empty_dets, 160, 155, pref_config, 320, 320,
+                                t0 + std::chrono::milliseconds(34), 10) == AimFrame::PreferredPart::BODY,
+               "压枪左键按下必须立即退回 BODY");
+
+        // 切目标（track_id 变化）立即退回 BODY，不得沿用旧目标 16ms 保持窗口。
+        expect(loss_gate.update(weapon::WeaponClass::RIFLE, false, head_span, 160, 155, pref_config, 320, 320,
+                                t0 + std::chrono::milliseconds(40), 10) == AimFrame::PreferredPart::HEAD,
+               "切目标前处于 HEAD");
+        expect(loss_gate.update(weapon::WeaponClass::RIFLE, false, empty_dets, 160, 155, pref_config, 320, 320,
+                                t0 + std::chrono::milliseconds(44), 11) == AimFrame::PreferredPart::BODY,
+               "切换目标轨 ID 时即使在 16ms 内也必须立即退回 BODY");
+
+        // 原头框仍在场但准星移出 85%：不属于漏检，必须立即退回 BODY。
+        expect(loss_gate.update(weapon::WeaponClass::RIFLE, false, head_span, 160, 155, pref_config, 320, 320,
+                                t0 + std::chrono::milliseconds(50), 11) == AimFrame::PreferredPart::HEAD,
+               "移出前处于 HEAD");
+        expect(loss_gate.update(weapon::WeaponClass::RIFLE, false, head_span, 160, 168, pref_config, 320, 320,
+                                t0 + std::chrono::milliseconds(54), 11) == AimFrame::PreferredPart::BODY,
+               "原头框仍可见且准星移出 85% 必须立即退回 BODY");
     }
     cv::Mat texture(320, 320, CV_8UC3);
     cv::RNG random(74521);

@@ -2041,6 +2041,24 @@ void test_runtime_diagnostics_preference() {
     }
     expect(write_file_bytes(path, "[runtime]\ndiagnostics_enabled=perhaps\n") &&
                !load_app_config(path.string(), config, error), "拒绝非法记录开关");
+    // enable_performance_probes 默认关闭；仅 INI 显式开启时加载并保留，不污染缺省配置。
+    expect(!config.runtime.enable_performance_probes, "性能探针默认关闭");
+    config.runtime.enable_performance_probes = true;
+    expect(write_file_bytes(path, "[runtime]\nprofile_window=256\n") &&
+               load_app_config(path.string(), config, error) && !config.runtime.enable_performance_probes,
+           "缺少性能探针键时必须回落为关闭");
+    expect(write_file_bytes(path, "[runtime]\nenable_performance_probes=true\n") &&
+               load_app_config(path.string(), config, error) && config.runtime.enable_performance_probes,
+           "INI 显式开启性能探针必须生效");
+    {
+        AppConfig restored;
+        expect(save_app_config(path.string(), config, error) &&
+                   load_app_config(path.string(), restored, error) &&
+                   restored.runtime.enable_performance_probes,
+               "显式开启性能探针后保存配置不得静默丢失");
+    }
+    expect(write_file_bytes(path, "[runtime]\nenable_performance_probes=maybe\n") &&
+               !load_app_config(path.string(), config, error), "拒绝非法性能探针开关");
     std::error_code ignored;
     std::filesystem::remove(path, ignored);
 }

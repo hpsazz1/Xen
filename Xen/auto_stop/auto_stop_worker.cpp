@@ -309,13 +309,18 @@ public:
     }
     bool manual_permission(const InputSnapshot& input) noexcept {
         try {
-            // 自动恢复只阻断目标循环；人工松键仍独立核验输入和安全许可。
+            // 自动恢复只阻断目标循环；人工松键仍独立核验输入、来源与 GSI 持枪状态。
             if (!config.use_counterpulse_timing || !allocate_request || !source_permission() || !weapon_permission())
                 return false;
             {
                 std::lock_guard<std::mutex> lock(mutex);
-                // 冲锋枪/霰弹枪/机枪跑打不接管方向键，不做人工松键反向轻点。
-                if (!state.weapon_context.stop_required) return false;
+                // 切刀/投掷物/死亡/切屏或 GSI 未就绪时禁止人工松键反向轻点；
+                // 冲锋枪/霰弹枪/机枪跑打同样不做反向轻点。
+                if ((state.weapon_context.required &&
+                     (!state.weapon_context.valid || !state.weapon_context.session_trusted)) ||
+                    !state.weapon_context.stop_required) {
+                    return false;
+                }
             }
             return allowed && allowed() && !arbiter->faulted_.load() &&
                 input.state_valid && input.status == InputMonitorStatus::READY &&
@@ -474,8 +479,13 @@ public:
             const auto now = Clock::now();
             if ((!have_block_log || current.block_reason != logged_reason) &&
                 (!have_block_log || now - last_block_log >= std::chrono::milliseconds(500))) {
-                LOG_INFO("auto_stop", "状态={}，阻断={}，请求={}", AutoStopStatusName(current.status),
-                    AutoStopBlockReasonName(current.block_reason), current.request_id);
+                if (current.block_reason == AutoStopBlockReason::WEAPON_CONTEXT) {
+                    LOG_DEBUG("auto_stop", "状态={}，阻断={}，请求={}", AutoStopStatusName(current.status),
+                        AutoStopBlockReasonName(current.block_reason), current.request_id);
+                } else {
+                    LOG_INFO("auto_stop", "状态={}，阻断={}，请求={}", AutoStopStatusName(current.status),
+                        AutoStopBlockReasonName(current.block_reason), current.request_id);
+                }
                 logged_reason = current.block_reason; last_block_log = now; have_block_log = true;
             }
         };
@@ -559,10 +569,10 @@ public:
                 !movement_blocked() && !paused.load() && !stopping.load() && !arbiter->faulted_.load();
         };
         // 归一窗口内的明确目标丢失；清理期间同样按正常目标/方向过渡处理，不锁存恢复待办。
-        const auto tracking_loss_hold = [&] {
+        const auto tracking_loss_hold = [&](Clock::time_point check_now = Clock::now()) {
             std::lock_guard<std::mutex> lock(mutex);
             return target_lost_since != Clock::time_point{} &&
-                Clock::now() < target_lost_since + kTrackingTargetHold &&
+                check_now < target_lost_since + kTrackingTargetHold &&
                 manual_fire_id.load() == 0 && !state.recovery_pending && !fault;
         };
         auto cancel_active = [&](bool force_fault, const char* reason, bool normal_activation_release = false,
@@ -960,7 +970,7 @@ public:
                 if (!active_id && !debt && released_axes && !hotkey_priority && !latched_fault &&
                     input_ok && events_ok && intent.history_valid && intent.held_mask == 0 && held_wasd(input) == 0 &&
                     release_event_ns > 0 && now_ns() >= release_event_ns &&
-                    now_ns() - release_event_ns < 500'000'000 && manual_permission(input)) {
+                    now_ns() - release_event_ns < 500'000'000 && weapon_ready && manual_permission(input)) {
                     const auto id = allocate_request();
                     std::lock_guard<std::mutex> lock(mutex);
                     if (id > last_request_id && !pending_id) {
@@ -1115,21 +1125,22 @@ public:
                     target_consumed = false;
                     continue;
                 }
+                const auto tracking_now = Clock::now();
                 {
                     // 目标期限每轮处理：活跃请求的自然过期不等到下一条命令才撤销；
-                    // 明确丢失的40ms窗口仍由invalidate内部保持。
+                    // 统一使用同一时刻判定到期与保持窗口，避免两次读取时钟跨过 80ms 边界误落入 source_or_target_revoked。
                     std::lock_guard<std::mutex> lock(mutex);
-                    invalidate_tracking_locked(Clock::now());
+                    invalidate_tracking_locked(tracking_now);
                 }
                 if (normal_cancellation(true)) {
-                    cancel_active(false, "tracking_target_lost");
+                    cancel_active(false, "tracking_target_lost", false, false, false, true);
                     target_consumed = false;
                     std::unique_lock<std::mutex> lock(mutex);
                     wake.wait_for(lock, std::chrono::milliseconds(1));
                     continue;
                 }
                 // 目标丢失窗口内保留活跃请求；来源撤销或恢复待办仍走原撤销路径。
-                if (active_id && independent && !session_ready && !tracking_loss_hold())
+                if (active_id && independent && !session_ready && !tracking_loss_hold(tracking_now))
                     cancel_active(false, "source_or_target_revoked");
                 std::uint64_t requested_resume = 0, requested_resume_generation = 0;
                 Clock::time_point requested_not_before;
@@ -1149,7 +1160,14 @@ public:
                         requested_resume_generation == active_generation && active_generation == cancel_generation.load() &&
                         input_ok && events_ok && intent.input_continuous && intent.epoch == active_input_epoch &&
                         permission(input) && session_permission(false);
-                    const bool resumed = cancel_active(false, "cycle_resume", false, may_resume);
+                    // 仅因目标在归还窗口内正常消失导致 session_permission 失效时，走普通目标过渡清理，
+                    // 不把正常脱靶误判成需要重新核验的 recovery_pending。
+                    const bool resume_target_lost = !may_resume && manual_fire_id.load() == 0 && config.cycle_enabled &&
+                        independent && estimated && software_mask == 0 &&
+                        input_ok && events_ok && intent.input_continuous && intent.epoch == active_input_epoch &&
+                        permission(input) && source_permission() &&
+                        (tracking_loss_hold() || normal_cancellation(true));
+                    const bool resumed = cancel_active(false, "cycle_resume", false, may_resume, false, resume_target_lost);
                     if (resumed) {
                         target_consumed = false;
                         if (may_resume)

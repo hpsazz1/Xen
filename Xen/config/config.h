@@ -22,8 +22,8 @@ struct RuntimeConfig {
     int profile_window = 256;
     // 自动逐帧报告、全程归档和压枪批次；显式采集、普通日志和崩溃诊断独立。
     bool diagnostics_enabled = false;
-    // 仅由正式性能入口按轮次临时覆盖，不进入 INI 或 Overlay。正常应用默认
-    // 关闭，避免新增时钟读取和两阶段诊断发布扰动生产热路径。
+    // 默认关闭，避免新增时钟读取和两阶段诊断发布扰动生产热路径；
+    // 仅由正式性能入口或诊断轮次在 INI [runtime] 显式开启，不暴露进 Overlay。
     bool enable_performance_probes = false;
 };
 

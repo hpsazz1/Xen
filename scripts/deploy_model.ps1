@@ -292,10 +292,11 @@ function Update-WorkspaceSettings([string]$SettingsPath, [string]$FullModelPath,
 }
 
 function Invoke-AuxSsh([string]$Command) {
-    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Command))
+    $wrapped = "`$ProgressPreference = 'SilentlyContinue'`n$Command"
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($wrapped))
     $out = & ssh -i $SshIdentityFile -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes `
         -o "UserKnownHostsFile=$KnownHostsFile" "$SshUser@$SshHost" `
-        powershell.exe -NoProfile -NonInteractive -EncodedCommand $encoded 2>&1
+        powershell.exe -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand $encoded 2>&1
     if ($LASTEXITCODE -ne 0) {
         throw "辅机 SSH 命令执行失败（退出码 $LASTEXITCODE）：`n$($out -join "`n")"
     }

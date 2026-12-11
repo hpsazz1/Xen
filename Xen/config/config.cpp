@@ -696,6 +696,7 @@ bool validate_typed_config_values(const CSimpleIniA& ini,
 
     constexpr TypedConfigKey kBoolKeys[]{
         {"runtime", "diagnostics_enabled"},
+        {"runtime", "enable_performance_probes"},
         {"keyboard", "debug_test_enabled"},
         {"keyboard", "grenade_assist_enabled"},
         {"log", "enable_console"},
@@ -1622,6 +1623,8 @@ bool load_app_config(const std::string& path,
             "runtime", "profile_window", candidate.runtime.profile_window));
         candidate.runtime.diagnostics_enabled = ini.GetBoolValue(
             "runtime", "diagnostics_enabled", false);
+        candidate.runtime.enable_performance_probes = ini.GetBoolValue(
+            "runtime", "enable_performance_probes", false);
         candidate.ui.width = static_cast<int>(ini.GetLongValue(
             "ui", "width", candidate.ui.width));
         candidate.ui.height = static_cast<int>(ini.GetLongValue(
@@ -1941,6 +1944,9 @@ ConfigWriteResult save_config_file(const std::string& path,
                          config.runtime.profile_window);
         ini.SetBoolValue("runtime", "diagnostics_enabled",
                          config.runtime.diagnostics_enabled);
+        if (config.runtime.enable_performance_probes) {
+            ini.SetBoolValue("runtime", "enable_performance_probes", true);
+        }
         ini.SetLongValue("ui", "width", config.ui.width);
         ini.SetLongValue("ui", "height", config.ui.height);
         ini.SetBoolValue("ui", "enable_vsync", config.ui.enable_vsync);

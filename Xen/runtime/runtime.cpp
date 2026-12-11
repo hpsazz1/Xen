@@ -875,6 +875,7 @@ struct Runtime::Impl {
         };
         const bool probes_enabled = config.runtime.enable_performance_probes;
         std::chrono::steady_clock::time_point last_phantom_head_log_at{};
+        std::uint64_t last_aim_target_track_id = 0;
         while (!stop_requested.load(std::memory_order_acquire)) {
             std::uint64_t overwritten_frames_at_consume = 0;
             const auto frame = frame_queue.wait_latest(
@@ -918,6 +919,8 @@ struct Runtime::Impl {
                         false, std::memory_order_acq_rel)) {
                     aim->reset();
                     camera_motion.reset();
+                    aim_part_gate.reset();
+                    last_aim_target_track_id = 0;
                 }
                 if (frame->storage == CapturedFrameStorage::D3D11_BGRA8 ||
                     frame->storage ==
@@ -959,6 +962,8 @@ struct Runtime::Impl {
                         stop->publish_target({}); stop->publish_tracking_target({});
                     }
                     aim->reset();
+                    aim_part_gate.reset();
+                    last_aim_target_track_id = 0;
                 }
                 aim_frame = std::move(prepared.frame);
                 bool physical_left_down = false;
@@ -987,11 +992,13 @@ struct Runtime::Impl {
                         last_phantom_head_log_at = log_now;
                     }
                 }
-                // 部位偏好使用过滤后的检测：步枪/霰弹枪按准星到头框距离动态选头或身体。
+                // 部位偏好使用过滤后的检测：步枪/霰弹枪按准星到头框距离动态选头或身体，
+                // 并结合帧时间与目标轨 ID 在单帧头框漏检时保持约 16ms。
                 aim_frame.preferred_part = aim_part_gate.update(
                     frame_weapon_session.weapon_class, physical_left_down,
                     aim_frame.detections, aim_frame.control_center_x, aim_frame.control_center_y,
-                    config.aim, aim_frame.roi_width, aim_frame.roi_height);
+                    config.aim, aim_frame.roi_width, aim_frame.roi_height,
+                    pipeline_started, last_aim_target_track_id);
                 profile.background_motion_ms = prepared.background_motion_ms;
                 if (auto trigger = trigger_worker.load()) {
                     auto observation = std::make_shared<TriggerObservation>();
@@ -1053,6 +1060,7 @@ struct Runtime::Impl {
                 }
                 aim_frame.recoil_y_owned = output_arbiter && output_arbiter->recoil_y_owned();
                 aim_result = aim->process(aim_frame);
+                last_aim_target_track_id = aim_result.has_target ? aim_result.target.track_id : 0;
                 profile.aim = aim_result.profile;
                 if (auto stop = auto_stop_worker.load()) {
                     // 同帧选中目标决定准入和保持；不以原始集合中的任意残留框延续旧接管。
