@@ -996,7 +996,7 @@ int main() {
                "第24轮丛林石柱、A区三箱迷彩捆绑带与导弹架立柱等无头高大背景假框必须全部过滤");
 
         // 9) 第 24 轮门洞近距无头真敌对照（M2 #42: 46x254, 0.87 及窄身 40x255, 0.81）：
-        //    宽 <= 25% ROI 且高 <= 85% ROI 不得误杀。
+        //    宽 <= 25% ROI 且高 <= 85% ROI 且高置信（>=0.80）不得误杀。
         std::vector<Detection> doorway_real{
             {116.0f, 56.0f, 162.0f, 310.0f, 0.87f, 2},
             {120.0f, 55.0f, 160.0f, 310.0f, 0.81f, 2},
@@ -1004,6 +1004,20 @@ int main() {
         expect(runtime::detail::filter_giant_phantom_heads(doorway_real, aim_cfg, factions, 320, 320) == 0 &&
                    doorway_real.size() == 2,
                "门洞真实窄身探身真敌不得被贴墙/三箱守卫误杀");
+
+        // 10) 第 25 轮实局 Inferno 香蕉道石墙（83x174 0.48, 58x199 0.48）、A二楼墙（194x204 0.46）、
+        //     酒窖木桶架（107x184 0.56）与 B 商店门缝/外墙石柱（16x171 0.78, 27x199 0.51）必须过滤。
+        std::vector<Detection> r25_walls_and_slits{
+            {118.0f, 70.0f, 201.0f, 244.0f, 0.48f, 2},
+            {130.0f, 60.0f, 188.0f, 259.0f, 0.48f, 2},
+            {62.0f, 58.0f, 256.0f, 262.0f, 0.46f, 2},
+            {106.0f, 68.0f, 213.0f, 252.0f, 0.56f, 2},
+            {152.0f, 74.0f, 168.0f, 245.0f, 0.78f, 0},
+            {280.0f, 60.0f, 307.0f, 259.0f, 0.51f, 2},
+        };
+        expect(runtime::detail::filter_giant_phantom_heads(r25_walls_and_slits, aim_cfg, factions, 320, 320) == 6 &&
+                   r25_walls_and_slits.empty(),
+               "第25轮中低置信贴墙/桶架与极端瘦高无头门缝/石柱假框必须全部过滤");
     }
     {
         // 跨阵营冲突守卫回归（基于第 22 轮实局 #10 T 队友误锁与 #16 真敌双阵营重框）：
@@ -1072,6 +1086,18 @@ int main() {
             high_conf_enemy_overlap, policy, weapon::Team::T, weapon::GamePhase::ACTIVE, true, persons, heads);
         expect(kept_high_conf.size() == 2 && kept_high_conf[0].class_id == 0 && kept_high_conf[1].class_id == 1,
                "高置信真实敌方即使出现友军重框噪声也不得被规则D误过滤");
+
+        // 6) 规则 E（第 25 轮 M07 AIM#08 深色皮肤 T 队友蹲姿）：CT-body(0.69) 头区含更高分 T-head(0.56)
+        //    压掉同位 CT-head(0.53) 且无其他存活敌方头 -> 保守抑制该歧义 CT-body。
+        const std::vector<Detection> dark_skin_teammate{
+            {136.0f, 133.0f, 184.0f, 187.0f, 0.69f, 0}, // CT-body (<0.80)
+            {151.0f, 134.0f, 168.0f, 152.0f, 0.56f, 3}, // T-head (>=0.45, 高于 CT-head)
+            {151.5f, 134.5f, 168.5f, 151.5f, 0.53f, 1}, // CT-head (被规则A抑制)
+        };
+        const auto filtered_dark = runtime::detail::enemy_detections(
+            dark_skin_teammate, policy, weapon::Team::T, weapon::GamePhase::ACTIVE, true, persons, heads);
+        expect(filtered_dark.empty(),
+               "规则E：中低置信敌方身体头区内存在压倒敌方头的明确友军头且无存活敌方头时必须抑制");
     }
     expect(failures == 0, "Runtime/Aim 组装合同失败");
     return failures ? 1 : 0;

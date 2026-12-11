@@ -522,6 +522,27 @@ void test_output_slew_limits_command_growth_in_time_domain() {
     expect(reverse.size() == 15 && reverse[11] == 12 && reverse[12] == 0 &&
                reverse[13] < 0,
            "换向帧必须先归零，再按斜坡反向加速");
+
+    // 第 25 轮 M10 0-0 手枪局回归：单帧斜坡步长 < 1 count（如生产配置 140 counts/s @ 240Hz = 0.583）时，
+    // 不得被整数截断反复打回 0/1 死锁，必须按 140 counts/s 在 ~50ms（14 帧）内稳定爬升至 max_counts_per_frame=7。
+    {
+        AimConfig cfg = make_config(140.0f);
+        cfg.max_counts_per_frame = 7.0f;
+        Aim aim(cfg);
+        const auto start = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        std::vector<int> subpixel_cmds;
+        for (std::size_t i = 0; i < 18; ++i) {
+            const auto at = start + std::chrono::microseconds(static_cast<std::int64_t>(i) * 4167);
+            AimFrame frame = make_frame(i + 1, at);
+            frame.control_at = at + std::chrono::milliseconds(1);
+            frame.lock_active = true;
+            frame.detections = {body(230.0f, 160.0f)};
+            subpixel_cmds.push_back(aim.process(frame).command.dx_counts);
+        }
+        expect(subpixel_cmds.size() == 18 && subpixel_cmds[0] <= 1 && subpixel_cmds[13] == 7 &&
+                   subpixel_cmds[17] == 7,
+               "140 counts/s @ 240Hz（单帧增量 <1 count）不得被量化截断卡死在 0/1，应在 ~50ms 内平滑爬升至满幅 7");
+    }
 }
 
 void test_tracking_deadzone_keeps_x_independent_of_y_error() {

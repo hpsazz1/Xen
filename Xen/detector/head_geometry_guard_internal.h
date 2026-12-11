@@ -14,15 +14,23 @@ namespace detector::detail {
 
 inline constexpr float kMaxHeadBoxRoiDimensionRatio = 0.45f;
 inline constexpr float kMaxHeadBoxRoiAreaRatio = 0.20f;
-// 近景贴墙/箱体/立柱无头假身体框守卫（ROI 无量纲几何）：
-// 仅拦截无同阵营头框且置信度 < 0.85 的两类近景背景假框：
-//   1. 宽 > 25% ROI 且高 > 65% ROI（贴墙砖面、A区三箱迷彩捆绑带等）；
-//   2. 高 > 85% ROI（贯通整高 ROI 的拱门石柱/箱体金属立柱/木箱竖棱等）；
-// 放行伴随同阵营头框或高置信度（>= 0.85）的真实贴脸/门洞敌人。
+// 近景贴墙/箱体/立柱/酒桶/门缝无头假身体框守卫（ROI 无量纲几何）：
+// 仅拦截无同阵营头框的近景静态背景假框：
+//   1. conf < 0.85 且 宽 > 25% ROI 且 高 > 65% ROI（贴墙砖面、A区三箱迷彩捆绑带等）；
+//   2. conf < 0.85 且 高 > 85% ROI（贯通整高 ROI 的拱门石柱/箱体金属立柱/木箱竖棱等）；
+//   3. conf < 0.65 且 宽 > 17% ROI 且 高 > 52% ROI（香蕉道石墙角、A二楼楼梯墙、酒窖木桶架、自行车铁桶等）；
+//   4. conf < 0.80 且 高 > 50% ROI 且 高宽比 h/w > 5.0（极细长无头外墙石柱、商店门缝阴影等）；
+// 放行伴随同阵营头框或高置信度的真实贴脸/门洞敌人。
 inline constexpr float kTallHeadlessBodyMinWidthRatio = 0.25f;
 inline constexpr float kTallHeadlessBodyMinHeightRatio = 0.65f;
 inline constexpr float kFullSpanHeadlessBodyMinHeightRatio = 0.85f;
 inline constexpr float kGiantHeadlessBodyMaxConfidence = 0.85f;
+inline constexpr float kMidLowConfHeadlessBodyMinWidthRatio = 0.17f;
+inline constexpr float kMidLowConfHeadlessBodyMinHeightRatio = 0.52f;
+inline constexpr float kMidLowConfHeadlessBodyMaxConfidence = 0.65f;
+inline constexpr float kThinPillarHeadlessBodyMinHeightRatio = 0.50f;
+inline constexpr float kThinPillarHeadlessBodyMinAspectRatio = 5.0f;
+inline constexpr float kThinPillarHeadlessBodyMaxConfidence = 0.80f;
 
 inline bool class_id_in_list(std::span<const int> ids, int class_id) noexcept {
     return std::find(ids.begin(), ids.end(), class_id) != ids.end();
@@ -164,7 +172,18 @@ inline bool is_giant_phantom_body(
         height > kTallHeadlessBodyMinHeightRatio * roi_h;
     const bool full_span_vertical_strip =
         height > kFullSpanHeadlessBodyMinHeightRatio * roi_h;
-    if (!tall_wide_background && !full_span_vertical_strip) return false;
+    const bool mid_low_conf_background =
+        box.confidence < kMidLowConfHeadlessBodyMaxConfidence &&
+        width > kMidLowConfHeadlessBodyMinWidthRatio * roi_w &&
+        height > kMidLowConfHeadlessBodyMinHeightRatio * roi_h;
+    const bool thin_vertical_pillar =
+        box.confidence < kThinPillarHeadlessBodyMaxConfidence &&
+        height > kThinPillarHeadlessBodyMinHeightRatio * roi_h &&
+        height > kThinPillarHeadlessBodyMinAspectRatio * width;
+    if (!tall_wide_background && !full_span_vertical_strip &&
+        !mid_low_conf_background && !thin_vertical_pillar) {
+        return false;
+    }
     return !has_associated_same_faction_head(
         box, index, detections, head_class_ids, ct_class_ids, t_class_ids,
         min_head_confidence);
@@ -203,7 +222,13 @@ inline std::uint32_t filter_giant_phantom_heads_in_place(
             if (std::isfinite(box.confidence) && box.confidence < kGiantHeadlessBodyMaxConfidence &&
                 ((w > kTallHeadlessBodyMinWidthRatio * roi_w &&
                   h > kTallHeadlessBodyMinHeightRatio * roi_h) ||
-                 h > kFullSpanHeadlessBodyMinHeightRatio * roi_h)) {
+                 h > kFullSpanHeadlessBodyMinHeightRatio * roi_h ||
+                 (box.confidence < kMidLowConfHeadlessBodyMaxConfidence &&
+                  w > kMidLowConfHeadlessBodyMinWidthRatio * roi_w &&
+                  h > kMidLowConfHeadlessBodyMinHeightRatio * roi_h) ||
+                 (box.confidence < kThinPillarHeadlessBodyMaxConfidence &&
+                  h > kThinPillarHeadlessBodyMinHeightRatio * roi_h &&
+                  h > kThinPillarHeadlessBodyMinAspectRatio * w))) {
                 any_oversized = true;
                 break;
             }

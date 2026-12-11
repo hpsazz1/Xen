@@ -34,7 +34,7 @@ MODULE_EXPORT const char* obs_module_author(void) { return "Xen"; }
 namespace {
 using Clock = std::chrono::steady_clock;
 using Json = xen_obs::Json;
-constexpr uint32_t kDefaultCardWidth = 984, kDefaultCardHeight = 890;
+constexpr uint32_t kDefaultCardWidth = 984, kDefaultCardHeight = 692;
 constexpr uint32_t kNoticeWidth = 360, kNoticeHeight = 112;
 constexpr uint32_t kMenuWidth = 1760, kMenuHeight = 960;
 constexpr long kCenterRoiSide = 320;
@@ -801,23 +801,22 @@ private:
         return desktop;
     }
 
-    // 右上角参考卡按当前主显示器分辨率自适应放大，同时严格位于中央 320×320 ROI 右侧之外。
+    // 右上角参考卡仅显示放大后的瞄点图（不再显示站位图），按当前主显示器分辨率自适应放大，
+    // 同时严格位于中央 320×320 ROI 右侧之外。
     static std::pair<uint32_t, uint32_t> reference_card_size() noexcept {
         const RECT desktop = primary_monitor_rect();
         const long sw = std::max(640L, desktop.right - desktop.left);
         const long sh = std::max(480L, desktop.bottom - desktop.top);
         // 中央 ROI 右界为 sw/2 + 160；预留 16px 右边距 + 至少 24px 与 ROI 隔离缝。
         const long right_strip = std::max(344L, (sw - kCenterRoiSide) / 2 - 40);
-        // 卡片总宽 = 站位图宽 + 24px 内边距；上限 984（站位图 960×540，阿努比斯编号清晰可读）。
-        const long max_w_by_height = std::max(344L, (sh - 32 - 80) * 16 / 13 + 24);
+        // 卡片总宽 = 瞄点图宽 + 24px 内边距；上限 984（瞄点图 960×540，面积扩大 4 倍）。
+        const long max_w_by_height = std::max(344L, (sh - 32 - 152) * 16 / 9 + 24);
         const long card_w = std::clamp(std::min(right_strip, max_w_by_height), 344L, static_cast<long>(kDefaultCardWidth));
-        const long stand_w = std::max(320L, card_w - 24);
-        const long stand_h = stand_w * 9 / 16;
-        const long aim_w = std::max(160L, (stand_w - 12) / 2);
+        const long aim_w = std::max(320L, card_w - 24);
         const long aim_h = aim_w * 9 / 16;
-        // 卡片总高 = 顶栏(24) + 站位标题(22) + 站位图(stand_h) + 下半区标题(22) + 瞄点图(aim_h) + 内外间距(72)
-        const long card_h = std::min(sh - 32, 24 + 22 + stand_h + 22 + aim_h + 62);
-        return {static_cast<uint32_t>(card_w), static_cast<uint32_t>(std::max(320L, card_h))};
+        // 卡片总高 = 顶栏(24) + 瞄点标题(22) + 瞄点图(aim_h) + 底部信息与内外间距(106)
+        const long card_h = std::min(sh - 32, 24 + 22 + aim_h + 106);
+        return {static_cast<uint32_t>(card_w), static_cast<uint32_t>(std::max(300L, card_h))};
     }
 
     void set_visible(bool show) noexcept {

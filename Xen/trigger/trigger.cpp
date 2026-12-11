@@ -223,8 +223,9 @@ std::optional<TriggerDecision> TriggerController::check_context(const TriggerPer
     const bool prior_released = released_before_context_;
     auto decision = ordinary ? release(reason, now) : cancel(reason, now);
     if (!available) {
-        // 仅在失效期间全程健康且未按允许键时记录边沿起点；若失效期间按住允许键，则仍要求恢复后真实松键。
-        released_before_context_ = healthy_permit && !permit.held;
+        // 失效前或失效期间已观察到健康未按键时保留边沿起点，避免 GSI 短暂超时末尾提前按下允许键
+        // 在恢复后死锁在 WAIT_RELEASE；若进入失效前就一直按住且期间未曾松开，则恢复后仍须真实松键。
+        released_before_context_ = healthy_permit && (!permit.held || prior_released);
     } else if (healthy_permit && !permit.held) {
         release_seen_ = true;
         released_before_context_ = true;

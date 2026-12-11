@@ -5966,11 +5966,17 @@ struct Aim::Impl {
             tracking_filtered_proportional_x =
                 tracking_proportional_input_x * config.smoothing;
         }
-        previous_command_x = static_cast<float>(command.dx_counts);
-        previous_command_y = static_cast<float>(command.dy_counts);
+        // 时间域输出斜坡按连续浮点状态推进：当单帧斜坡步长 < 1 count（如 140 counts/s @ 240Hz = 0.583）
+        // 且本帧命令由常规亚像素量化产生时，保留连续 shaped_x/y 避免整数截断把斜坡反复打回 0/-1 造成死锁；
+        // 若被后段安全/反向门强制改写，则回退为实际整数。已发库存记录仍严格写入实际整数脉冲。
+        previous_command_x = command.dx_counts == quantized_command_x
+            ? shaped_x : static_cast<float>(command.dx_counts);
+        previous_command_y = command.dy_counts == quantized_command_y
+            ? shaped_y : static_cast<float>(command.dy_counts);
         record_issued_command(
             frame, current_controller_at,
-            previous_command_x, previous_command_y);
+            static_cast<float>(command.dx_counts),
+            static_cast<float>(command.dy_counts));
         return command.dx_counts != 0 || command.dy_counts != 0;
     }
 

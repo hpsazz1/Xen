@@ -159,7 +159,10 @@ inline std::vector<Detection> enemy_detections(std::span<const Detection> origin
     // 再判定敌方身体框：
     // 规则 A：同部位高重合（IoU >= 0.45）且友军身体置信度 >= 敌方身体置信度 -> 抑制；
     // 规则 D：同框双阵营强重叠歧义（IoU >= 0.75、友军 >= 0.35、敌方 < 0.80 且无高置信敌方头）-> 抑制；
-    // 规则 C：局部小敌方身体框（高度 <= 2.5 * 友军头高）包裹更高置信度的友军头且无存活敌方头 -> 抑制。
+    // 规则 C：局部小敌方身体框（高度 <= 2.5 * 友军头高）包裹更高置信度的友军头且无存活敌方头 -> 抑制；
+    // 规则 E：低中置信敌方身体框（< 0.80）上部头区存在明确友军头（>= 0.45）且无任何存活敌方头 -> 抑制
+    //        （阻断深色皮肤队友身体被误判为敌方、但头部仍被识别为更高分友军头的跨阵营误锁）。
+    constexpr float kFriendlyHeadOverrideMinConfidence = 0.45f;
     std::vector<const Detection*> surviving_enemy_bodies;
     surviving_enemy_bodies.reserve(enemy_bodies.size());
     for (const Detection* eb : enemy_bodies) {
@@ -177,9 +180,16 @@ inline std::vector<Detection> enemy_detections(std::span<const Detection> origin
                 const float fh_h = fh->y2 - fh->y1;
                 const float fcx = (fh->x1 + fh->x2) * 0.5f;
                 const float fcy = (fh->y1 + fh->y2) * 0.5f;
-                if (fh_h > 0.0f && ebh <= 2.5f * fh_h && fh->confidence >= eb->confidence &&
+                const bool in_shoulder_crop =
+                    fh_h > 0.0f && ebh <= 2.5f * fh_h && fh->confidence >= eb->confidence &&
                     fcx >= eb->x1 && fcx <= eb->x2 &&
-                    fcy >= eb->y1 - 0.10f * ebh && fcy <= eb->y1 + 0.65f * ebh) {
+                    fcy >= eb->y1 - 0.10f * ebh && fcy <= eb->y1 + 0.65f * ebh;
+                const bool in_ambiguous_head_zone =
+                    fh_h > 0.0f && eb->confidence < kAmbiguousEnemyBodyMaxConfidence &&
+                    fh->confidence >= kFriendlyHeadOverrideMinConfidence &&
+                    fcx >= eb->x1 && fcx <= eb->x2 &&
+                    fcy >= eb->y1 - 0.10f * ebh && fcy <= eb->y1 + 0.35f * ebh;
+                if (in_shoulder_crop || in_ambiguous_head_zone) {
                     bool has_surviving_enemy_head = false;
                     for (const Detection* sh : surviving_enemy_heads) {
                         const float scx = (sh->x1 + sh->x2) * 0.5f;

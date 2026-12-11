@@ -844,6 +844,20 @@ void context_outage_while_released_rearms_on_fresh_press() {
     expect(fired.snapshot.reason != TriggerReason::WAIT_RELEASE && fired.button_action == TriggerButtonAction::DOWN,
         "未按键期间上下文短暂失效后，恢复当帧首次按键必须正常开火而非卡死WAIT_RELEASE");
 
+    // 第 25 轮 M04 实局回归：未按键进入短暂上下文失效后，若玩家在上下文恢复前提前按下允许键，
+    // 仍属于从松键态发起的新边沿，恢复后必须正常开火，不得死锁在 WAIT_RELEASE。
+    TriggerController early_press_outage;
+    expect(early_press_outage.configure(cfg), "提前按键恢复配置");
+    early_press_outage.tick(idle, at(1));
+    early_press_outage.tick(unavailable, at(2));
+    auto unavailable_pressed = unavailable; unavailable_pressed.held = true;
+    early_press_outage.tick(unavailable_pressed, at(3));
+    early_press_outage.tick(recovered_press, at(4));
+    const auto early_fired = early_press_outage.observe(frame(5), recovered_press, at(5));
+    expect(early_fired.snapshot.reason != TriggerReason::WAIT_RELEASE &&
+               early_fired.button_action == TriggerButtonAction::DOWN,
+           "未按键期间进入上下文失效，末尾提前按下允许键并在随后恢复时不得死锁 WAIT_RELEASE");
+
     // 对照安全边界：若失效期间全程按住允许键，恢复后仍必须要求真实松键（WAIT_RELEASE）
     TriggerController held_outage; expect(held_outage.configure(cfg), "按住失效对照配置");
     held_outage.tick(idle, at(1));
@@ -963,6 +977,28 @@ void giant_phantom_head_guard() {
                    res.snapshot.reason == TriggerReason::NO_CANDIDATE &&
                    res.snapshot.filtered_giant_head_count == 1,
                "扳机路径必须拦截三箱捆绑带与导弹架立柱等无头高大背景假框");
+    }
+
+    // 第 25 轮实局 Inferno 香蕉道石墙（#14: 83x174 0.48, #15: 58x199 0.48）、A二楼墙壁（#19: 194x204 0.46）、
+    // 酒窖木桶架（M04 #64: 107x184 0.56）与 B 商店门缝（M07 #21: 16x171 0.78）不得触发开火。
+    for (const Detection& fake : std::array<Detection, 5>{{
+             {118.0f, 70.0f, 201.0f, 244.0f, 0.48f, 2},
+             {130.0f, 60.0f, 188.0f, 259.0f, 0.48f, 2},
+             {62.0f, 58.0f, 256.0f, 262.0f, 0.46f, 2},
+             {106.0f, 68.0f, 213.0f, 252.0f, 0.56f, 2},
+             {152.0f, 74.0f, 168.0f, 245.0f, 0.78f, 0},
+         }}) {
+        TriggerController r25_guard;
+        arm(r25_guard, cfg);
+        TriggerObservation r25_obs = frame(1);
+        r25_obs.roi_width = r25_obs.roi_height = 320;
+        r25_obs.center_x = r25_obs.center_y = 160;
+        r25_obs.detections = {fake};
+        const auto res = r25_guard.observe(r25_obs, permit(), at(1));
+        expect(res.button_action == TriggerButtonAction::NONE &&
+                   res.snapshot.reason == TriggerReason::NO_CANDIDATE &&
+                   res.snapshot.filtered_giant_head_count == 1,
+               "扳机路径必须拦截第25轮中低置信贴墙/桶架与极端瘦高无头门缝假框");
     }
 }
 
