@@ -192,7 +192,7 @@ function Write-BytesAtomically([string]$TargetPath, [byte[]]$Bytes) {
     try {
         [IO.File]::WriteAllBytes($tempPath, $Bytes)
         if (Test-Path -LiteralPath $TargetPath -PathType Leaf) {
-            [IO.File]::Replace($tempPath, $TargetPath, $null, $true)
+            [IO.File]::Replace($tempPath, $TargetPath, [NullString]::Value, $true)
         } else {
             [IO.File]::Move($tempPath, $TargetPath)
         }
@@ -212,7 +212,7 @@ function Copy-FileAtomically([string]$SourcePath, [string]$TargetPath) {
     try {
         Copy-Item -LiteralPath $SourcePath -Destination $tempPath -Force
         if (Test-Path -LiteralPath $TargetPath -PathType Leaf) {
-            [IO.File]::Replace($tempPath, $TargetPath, $null, $true)
+            [IO.File]::Replace($tempPath, $TargetPath, [NullString]::Value, $true)
         } else {
             [IO.File]::Move($tempPath, $TargetPath)
         }
@@ -431,10 +431,14 @@ if ($smbStageSha -cne $sourceSha256) {
     throw "SMB 暂存模型回读 SHA-256 不一致：expected=$sourceSha256 actual=$smbStageSha"
 }
 
-# 3.3 SSH 本地原子替换模型、备份并更新辅机 config.ini 与 settings.json
+# 3.3 通过 SMB 写入临时辅助脚本并由 SSH 短命令原子执行，规避 Windows sshd 命令行长度上限
 $stageNameEsc = $stageFileName.Replace("'", "''")
+$applyScriptName = ".deploy-apply-$([guid]::NewGuid().ToString('N')).ps1"
+$smbApplyScriptPath = Join-Path $remoteModelsUnc $applyScriptName
+$remoteApplyScriptPath = Join-Path (Join-Path $RemotePackageRoot.TrimEnd('\') 'models') $applyScriptName
 $applyCmd = @"
 `$ErrorActionPreference = 'Stop'
+`$ProgressPreference = 'SilentlyContinue'
 Set-StrictMode -Version Latest
 `$root = '$remoteRootEsc'
 `$backupRoot = '$remoteBackupEsc'
@@ -460,7 +464,7 @@ if (`$actualSha -cne `$expectedSha) {
 }
 
 if (Test-Path -LiteralPath `$modelPath -PathType Leaf) {
-    [IO.File]::Replace(`$stagePath, `$modelPath, `$null, `$true)
+    [IO.File]::Replace(`$stagePath, `$modelPath, [NullString]::Value, `$true)
 } else {
     [IO.File]::Move(`$stagePath, `$modelPath)
 }
@@ -475,7 +479,7 @@ function Write-AtomicBytes([string]`$Target, [byte[]]`$Bytes) {
     `$tmp = Join-Path `$dir ('.' + (Split-Path -Leaf `$Target) + '.tmp-' + [guid]::NewGuid().ToString('N'))
     try {
         [IO.File]::WriteAllBytes(`$tmp, `$Bytes)
-        if (Test-Path -LiteralPath `$Target -PathType Leaf) { [IO.File]::Replace(`$tmp, `$Target, `$null, `$true) }
+        if (Test-Path -LiteralPath `$Target -PathType Leaf) { [IO.File]::Replace(`$tmp, `$Target, [NullString]::Value, `$true) }
         else { [IO.File]::Move(`$tmp, `$Target) }
     } finally {
         if (Test-Path -LiteralPath `$tmp -PathType Leaf) { Remove-Item -LiteralPath `$tmp -Force -ErrorAction SilentlyContinue }
@@ -490,7 +494,7 @@ if (Test-Path -LiteralPath `$configPath -PathType Leaf) {
     `$text = [Text.UTF8Encoding]::new(`$false).GetString(`$rawBytes, `$(if (`$hasBom) { 3 } else { 0 }), `$rawBytes.Length - `$(if (`$hasBom) { 3 } else { 0 }))
     `$eol = if (`$text.Contains("`r`n")) { "`r`n" } else { "`n" }
     `$lines = [Collections.Generic.List[string]]::new()
-    foreach (`$line in (`$text -split "\r?\n")) { `$lines.Add(`$line) }
+    foreach (`$line in (`$text -split "\r?\n")) { `$lines.Add([string]`$line) }
     `$inDet = `$false; `$found = `$false
     for (`$i = 0; `$i -lt `$lines.Count; `$i++) {
         `$tr = `$lines[`$i].Trim()
@@ -533,9 +537,15 @@ if (Test-Path -LiteralPath `$settingsPath -PathType Leaf) {
 Write-AtomicBytes `$settingsPath `$jsonBytes
 Write-Output 'AUX_APPLY_OK'
 "@
-$applyOut = Invoke-AuxSsh $applyCmd
-if ($applyOut -notmatch 'AUX_APPLY_OK') {
-    throw "辅机原子应用模型失败：$applyOut"
+[IO.File]::WriteAllText($smbApplyScriptPath, $applyCmd, [Text.UTF8Encoding]::new($true))
+try {
+    $remoteScriptEsc = $remoteApplyScriptPath.Replace("'", "''")
+    $applyOut = Invoke-AuxSsh "& '$remoteScriptEsc'"
+    if ($applyOut -notmatch 'AUX_APPLY_OK') {
+        throw "辅机原子应用模型失败：$applyOut"
+    }
+} finally {
+    Remove-Item -LiteralPath $smbApplyScriptPath -Force -ErrorAction SilentlyContinue
 }
 
 # 3.4 独立 SSH 回读核验（模型哈希、config.ini model_path、settings.json 三字段 + 类别）
