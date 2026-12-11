@@ -178,6 +178,14 @@ void files(const std::filesystem::path& root) {
     check(!store.set_active("ak47",file,error),"不得发布未校准版本");
     {std::ofstream append(cfg,std::ios::app);append<<"\n;changed\n";}
     check(!load_recoil_calibration_prepared(prepared.directory,loaded,error),"配置变化需要重新准备");
+    // 关闭 source_context 时（99d0091 默认）只需 KMBOX NET 与 GSI 即可完成校准准备。
+    config.source_context.enabled=false;config.source_context.host.clear();config.source_context.port=0;
+    const auto cfg_no_source=root/"config-no-source.ini";
+    check(save_app_config(cfg_no_source.string(),config,error),error.c_str());
+    request.config_path=cfg_no_source;request.output_directory=root/"session-no-source";
+    RecoilCalibrationPrepared prepared_no_source;
+    check(prepare_recoil_calibration(request,prepared_no_source,error),
+        ("关闭源焦点时校准准备应通过：" + error).c_str());
 }
 }
 int main() {

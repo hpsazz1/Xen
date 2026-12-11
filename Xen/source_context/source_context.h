@@ -27,6 +27,19 @@ struct SourceContextSnapshot {
     std::uint64_t control_safety_epoch = 0;
 };
 
+// 当配置关闭源端焦点桥接（source_context.enabled == false）时，各业务模块、
+// 调试器与独立工具共用同一只读“已聚焦”回退快照，避免重复拼装或私自硬要求源焦点。
+inline SourceContextSnapshot disabled_focused_snapshot() noexcept {
+    SourceContextSnapshot snapshot;
+    snapshot.available = true;
+    snapshot.focused = true;
+    snapshot.session_id = 1;
+    snapshot.sequence = 1;
+    snapshot.age_ms = -1;
+    snapshot.control_safety_epoch = 1;
+    return snapshot;
+}
+
 class SourceContextClient final {
 public:
     SourceContextClient();

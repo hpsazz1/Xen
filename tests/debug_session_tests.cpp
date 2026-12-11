@@ -440,6 +440,7 @@ void test_repeat_creates_independent_run(const std::filesystem::path& root) {
         auto device = std::make_shared<FakeDevice>();
         auto context = context_for(device);
         context.config.keyboard.debug_test_enabled = true;
+        context.config.source_context.enabled = true;
         context.config.source_context.host.clear(); context.config.source_context.port = 0;
         Request request; request.mode = Mode::FIRE_TEST; request.show_hud = false;
         request.output_root = utf8(root / "repeat-runs");
@@ -641,6 +642,7 @@ void test_recoil_freeze_and_admission(const std::filesystem::path& root) {
     // 冻结首组许可在启动时消费，不依赖后续UI渲染或执行成功才撤销。
     for(const auto mode:{Mode::RECOIL_CALIBRATE,Mode::RECOIL_CAPTURE}){
         Session one_shot;request.mode=mode;request.recoil_calibration_path=utf8(calibration_path);
+        context.config.source_context.enabled=true;
         context.config.source_context.host.clear();context.config.source_context.port=0;
         require(one_shot.dispatch(Action::PREPARE,request,context),"单次采集准备接收");wait_idle(one_shot);
         require(one_shot.snapshot()->repeat_ready,"单次采集也须先提供一次前台许可");
@@ -697,6 +699,7 @@ int main() {
             context.config.mouse.kmbox_command_timeout_ms = 300;
             context.config.mouse.kmbox_connect_timeout_ms = 5000;
             context.config.keyboard.debug_test_enabled = true;
+            context.config.source_context.enabled = true;
             context.config.source_context.host.clear(); context.config.source_context.port = 0;
             Request request; request.mode = Mode::FIRE_TEST; request.show_hud = false;
             request.sampling_text = "invalid-model-draft";
@@ -716,6 +719,24 @@ int main() {
         }
         test_recoil_freeze_and_admission(root);
         test_recoil_existing_curve_without_measurement(root);
+        {
+            // 关闭 source_context 时 run_recoil_debug 不得因“源焦点接收器启动失败”早退，应进入正常 GSI 检查路径。
+            auto device = std::make_shared<FakeDevice>();
+            auto context = context_for(device);
+            context.config.source_context.enabled = false;
+            context.config.source_context.host.clear();
+            context.config.source_context.port = 0;
+            context.config.gsi.enabled = false; // 触发下游 GSI 未启用失败，以证明已越过源焦点阶段且未触碰设备输出。
+            context.config.keyboard.debug_test_virtual_keys = {5};
+            context.config.recoil.sensitivity = 1;
+            const auto plan = prepare_wall_debug_plan(true, "ak47", 500, {}, context.config, false);
+            std::atomic<bool> canceled{false};
+            const auto result = run_recoil_debug(plan, context.config, device, root / "recoil-no-source", canceled);
+            require(result.value("message", std::string{}).find("源焦点") == std::string::npos &&
+                result.value("message", std::string{}).find("GSI") != std::string::npos &&
+                device->outputs == 0,
+                "关闭源焦点时压枪调试不得因源焦点启动失败阻断");
+        }
         test_idle_hud_show();
         test_save_weapon_timing(root);
         test_documents_and_frozen_prepare(root);

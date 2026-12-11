@@ -129,12 +129,18 @@ Json run_recoil_debug(const Json& plan,const AppConfig& config,const std::shared
     } cleanup{worker,archive,gsi,source};
     if(canceled.load())return {{"success",false},{"cleanup_known",true},{"message","任务已取消"}};
     auto source_config=config.source_context;
-    char* token=nullptr;std::size_t token_size=0;
-    if(_dupenv_s(&token,&token_size,"XEN_SOURCE_CONTEXT_TOKEN")==0&&token){source_config.token=token;std::free(token);}
-    if(!source.start(source_config))
-        return {{"success",false},{"cleanup_known",true},{"message","源焦点接收器启动失败，未开始输出"}};
+    const bool source_required=source_config.enabled;
+    if(source_required){
+        char* token=nullptr;std::size_t token_size=0;
+        if(_dupenv_s(&token,&token_size,"XEN_SOURCE_CONTEXT_TOKEN")==0&&token){source_config.token=token;std::free(token);}
+        if(!source.start(source_config))
+            return {{"success",false},{"cleanup_known",true},{"message","源焦点接收器启动失败，未开始输出"}};
+    }
     if(!gsi.start(config.gsi))
         return {{"success",false},{"cleanup_known",true},{"message","GSI接收器启动失败，未开始输出"}};
+    const auto read_focus=[&]() -> source_context::SourceContextSnapshot {
+        return source_required ? source.snapshot() : source_context::disabled_focused_snapshot();
+    };
     const auto source_guard=std::make_shared<recoil_detail::DebugSourceContext>();
     const auto valid_context=[&,source_guard](const source_context::SourceContextSnapshot& focus,const weapon::WeaponSnapshot& weapon){
         const bool valid=!canceled.load()&&focus.available&&focus.focused&&weapon.valid&&weapon.identity_match&&
@@ -160,30 +166,31 @@ Json run_recoil_debug(const Json& plan,const AppConfig& config,const std::shared
         return *initial_ammo-*weapon.ammo_clip;
     };
     request.trigger_virtual_key=plan.at("hold_key");request.cancel_virtual_key=plan.at("cancel_key");
-    request.context_valid=[&,valid_context]{
-        if(!valid_context(source.snapshot(),gsi.snapshot()))return false;
+    request.context_valid=[&,valid_context,read_focus]{
+        if(!valid_context(read_focus(),gsi.snapshot()))return false;
         if(!worker || firing_finished)return true;
         const auto state=worker->snapshot();const auto budget=worker->calibration_snapshot();
         return !state.faulted&&archive.snapshot().available&&
             (!budget.terminal||budget.end==RecoilCalibrationEnd::COMPLETED);
     };
-    request.context_block_reason=[&,source_guard]() -> std::string {
-        const auto focus=source.snapshot();const auto weapon=gsi.snapshot();
-        if(!focus.available)return "等待源焦点状态（尚未收到有效源端状态）";
-        if(!focus.focused)return "等待游戏切到源端前台";
+    request.context_block_reason=[&,source_guard,read_focus]() -> std::string {
+        const auto focus=read_focus();const auto weapon=gsi.snapshot();
+        if(source_required&&!focus.available)return "等待源焦点状态（尚未收到有效源端状态）";
+        if(source_required&&!focus.focused)return "等待游戏切到源端前台";
         if(!weapon.valid)return "等待有效GSI武器状态";
         if(!weapon.identity_match)return "GSI玩家身份不匹配";
         if(weapon.canonical_id!=weapon_id)return "等待GSI武器与所选曲线一致";
         if(weapon.state!=weapon::WeaponState::ACTIVE)return "等待武器切换为持用状态";
         if(!weapon.ammo_clip)return "等待GSI弹夹数据";
         if(weapon.valid_until<=RecoilClock::now())return "GSI状态已过期，等待新状态";
-        if(source_guard->changed(focus,weapon.source_epoch))return "源焦点或GSI可信状态已中断，请重新准备";
+        if(source_guard->changed(focus,weapon.source_epoch))return source_required
+            ? "源焦点或GSI可信状态已中断，请重新准备" : "GSI可信状态已中断，请重新准备";
         if(worker){
             if(worker->snapshot().faulted)return "压枪命令执行故障，已停止本组";
             if(!archive.snapshot().available)return "压枪执行归档不可用，已停止本组";
             return "压枪测试许可已结束";
         }
-        return "等待源端与武器上下文就绪";
+        return source_required ? "等待源端与武器上下文就绪" : "等待武器上下文就绪";
     };
     request.geometry_valid=[&](const Json& actual){return recoil_debug_geometry_matches(plan,actual);};
     if(testing) {
@@ -197,8 +204,8 @@ Json run_recoil_debug(const Json& plan,const AppConfig& config,const std::shared
             recoil.game_build.clear();recoil.conditions.clear();recoil.input_path="kmbox_net";recoil.sensitivity=environment.sensitivity;
             recoil.budget_window_ms=permit->limits().rolling_window_ms;
             worker=std::make_shared<RecoilWorker>(device,std::make_shared<AutoStopOutputArbiter>(),std::make_shared<MotionLedger>(),
-                [&,valid_context,source_guard,previous_epoch=std::uint64_t{},generation=std::uint64_t{1}]() mutable {
-                    RecoilInput input;const auto weapon=gsi.snapshot();const auto focus=source.snapshot();
+                [&,valid_context,source_guard,read_focus,previous_epoch=std::uint64_t{},generation=std::uint64_t{1}]() mutable {
+                    RecoilInput input;const auto weapon=gsi.snapshot();const auto focus=read_focus();
                     if(weapon.source_epoch!=previous_epoch){previous_epoch=weapon.source_epoch;++generation;}
                     input.profile=profile;input.device_epoch=1;input.weapon_generation=generation;
                     source_guard->apply(input,focus,valid_context(focus,weapon));
@@ -209,7 +216,7 @@ Json run_recoil_debug(const Json& plan,const AppConfig& config,const std::shared
                 !worker->start_calibration(recoil,permit,true))return false;
             // DOWN前等待Worker实际观察到已释放状态，不能用固定sleep冒充就绪。
             const auto deadline=RecoilClock::now()+std::chrono::seconds(1);
-            while(!canceled.load()&&valid_context(source.snapshot(),gsi.snapshot())&&RecoilClock::now()<deadline){
+            while(!canceled.load()&&valid_context(read_focus(),gsi.snapshot())&&RecoilClock::now()<deadline){
                 if(worker->snapshot().phase==RecoilPhase::READY)return true;
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
             }

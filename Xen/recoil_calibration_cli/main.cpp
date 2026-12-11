@@ -42,12 +42,14 @@ int run(RecoilCalibrationPrepared prepared) {
     try {
         auto source_config=prepared.config.source_context;
         auto gsi_config=prepared.config.gsi;
-        source_config.token=environment_token("XEN_SOURCE_CONTEXT_TOKEN");
+        const bool source_required=source_config.enabled;
+        if(source_required) source_config.token=environment_token("XEN_SOURCE_CONTEXT_TOKEN");
         auto mouse_config=prepared.config.mouse;mouse_config.allow_send_input=true;
         auto device=MouseDeviceFactory::create(mouse_config);
         if(!device || !device->open() || !device->output_owner_exclusive())throw std::runtime_error("无法获得真实设备独占所有权");
         resources.mouse=std::shared_ptr<IMouseController>(std::move(device));
-        if(!resources.source.start(source_config) || !resources.gsi.start(gsi_config))throw std::runtime_error("校准上下文服务无法启动");
+        if((source_required && !resources.source.start(source_config)) || !resources.gsi.start(gsi_config))
+            throw std::runtime_error("校准上下文服务无法启动");
         const auto armed=RecoilClock::now();
         const auto permit=authorize_recoil_calibration(prepared.manifest,prepared.profile,armed,error);
         if(!permit)throw std::runtime_error(error);
@@ -60,9 +62,10 @@ int run(RecoilCalibrationPrepared prepared) {
         recoil.input_path=prepared.manifest.environment.input_path;recoil.sensitivity=prepared.manifest.environment.sensitivity;
         recoil.budget_window_ms=permit->limits().rolling_window_ms;
         resources.worker=std::make_shared<RecoilWorker>(resources.mouse,arbiter,ledger,
-            [&resources,permit,previous_weapon=std::string{},previous_epoch=std::uint64_t{},generation=std::uint64_t{1}]() mutable {
+            [&resources,permit,source_required,previous_weapon=std::string{},previous_epoch=std::uint64_t{},generation=std::uint64_t{1}]() mutable {
                 RecoilInput input;
-                const auto weapon=resources.gsi.snapshot();const auto focus=resources.source.snapshot();
+                const auto weapon=resources.gsi.snapshot();
+                const auto focus=source_required ? resources.source.snapshot() : source_context::disabled_focused_snapshot();
                 if(weapon.canonical_id!=previous_weapon || weapon.source_epoch!=previous_epoch) {
                     previous_weapon=weapon.canonical_id;previous_epoch=weapon.source_epoch;
                     if(generation==UINT64_MAX){canceled.store(true);return input;}++generation;

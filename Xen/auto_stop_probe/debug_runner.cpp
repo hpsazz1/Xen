@@ -209,28 +209,35 @@ Json run_debug(const DebugRunRequest& request, const DebugRunCallbacks& callback
         created = true;
         write_json(output / "plan.json", document);
         progress("SOURCE_CONFIGURATION");
-        // 凭据仅进内存，既有生产配置的启用状态不被写回。
+        // 凭据仅进内存，既有生产配置的启用状态不被写回；未启用源焦点时回退为统一聚焦快照。
         auto source_config = config.source_context;
-        source_config.enabled = true;
-        if (const char* token = std::getenv("XEN_SOURCE_CONTEXT_TOKEN")) source_config.token = token;
-        if (source_config.token.empty() || source_config.host.empty() || source_config.port == 0) {
-            failure_reason = "SOURCE_CONFIGURATION_MISSING";
-            throw std::runtime_error("缺少源焦点配置或进程环境凭据");
+        const bool source_required = source_config.enabled;
+        if (source_required) {
+            if (const char* token = std::getenv("XEN_SOURCE_CONTEXT_TOKEN")) source_config.token = token;
+            if (source_config.token.empty() || source_config.host.empty() || source_config.port == 0) {
+                failure_reason = "SOURCE_CONFIGURATION_MISSING";
+                throw std::runtime_error("缺少源焦点配置或进程环境凭据");
+            }
         }
         struct Resources { std::shared_ptr<IMouseController> mouse; source_context::SourceContextClient focus; ~Resources() { focus.stop(); } } resources;
         resources.mouse = request.device;
         progress("SOURCE_START");
-        if (!resources.focus.start(source_config)) throw std::runtime_error("源焦点服务不可用");
+        if (source_required && !resources.focus.start(source_config)) throw std::runtime_error("源焦点服务不可用");
         if (!resources.mouse || !resources.mouse->output_owner_exclusive()) throw std::runtime_error("需要注入独占设备");
+        const auto read_focus = [&]() -> source_context::SourceContextSnapshot {
+            return source_required ? resources.focus.snapshot() : source_context::disabled_focused_snapshot();
+        };
         const auto ready_deadline = Clock::now() + std::chrono::seconds(15);
         std::uint64_t focus_session = 0;
         std::uint64_t focus_epoch = 0;
         CounterpulseReadinessAccumulator readiness_gate;
         auto next_status = Clock::now();
         progress("READINESS");
-        std::cout << "等待源程序聚焦和键鼠全松，最多15秒；就绪后自动执行一组，End/Ctrl+C停止。\n";
+        std::cout << (source_required
+            ? "等待源程序聚焦和键鼠全松，最多15秒；就绪后自动执行一组，End/Ctrl+C停止。\n"
+            : "等待键鼠全松和设备输入就绪，最多15秒；就绪后自动执行一组，End/Ctrl+C停止。\n");
         while (Clock::now() < ready_deadline && !is_canceled()) {
-            const auto focus = resources.focus.snapshot();
+            const auto focus = read_focus();
             InputSnapshot physical;
             const bool polled = resources.mouse->poll_input(physical);
             readiness = readiness_gate.update(focus, physical, polled,
@@ -267,9 +274,9 @@ Json run_debug(const DebugRunRequest& request, const DebugRunCallbacks& callback
         auto cancel = [&]() -> std::string {
             if (is_canceled()) return "USER_STOP";
             if (!cleanup_finished && training && !training->recording()) return "INPUT_TRAINING_STOPPED";
-            const auto focus = resources.focus.snapshot();
-            if (!focus.available || !focus.focused || focus.session_id != focus_session ||
-                focus.control_safety_epoch != focus_epoch) return "SOURCE_FOCUS";
+            const auto focus = read_focus();
+            if (source_required && (!focus.available || !focus.focused || focus.session_id != focus_session ||
+                focus.control_safety_epoch != focus_epoch)) return "SOURCE_FOCUS";
             if (!cleanup_finished) {
                 InputSnapshot physical;
                 const bool polled = resources.mouse->poll_input(physical);

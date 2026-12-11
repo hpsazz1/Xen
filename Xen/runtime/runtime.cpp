@@ -1639,7 +1639,7 @@ std::shared_ptr<RuntimeGrenadeControl> Runtime::acquire_grenade_control(
                     const auto value = weak.lock();
                     if (!value) return source_context::SourceContextSnapshot{};
                     if (!value->config.source_context.enabled) {
-                        return source_context::SourceContextSnapshot{true, true, 1, 0, -1, 1};
+                        return source_context::disabled_focused_snapshot();
                     }
                     return value->source_context_client.snapshot();
                 },

@@ -169,6 +169,7 @@ int main() {
         source_request.config.mouse.backend = MouseBackend::KMBOX_NET;
         source_request.config.mouse.kmbox_command_timeout_ms = 300;
         source_request.config.mouse.kmbox_connect_timeout_ms = 5000;
+        source_request.config.source_context.enabled = true;
         source_request.config.source_context.host.clear();
         bool missing_source = false;
         try { (void)run_debug(source_request); }
@@ -183,6 +184,31 @@ int main() {
           require(failure["reason"] == "SOURCE_CONFIGURATION_MISSING" && failure["stage"] == "SOURCE_CONFIGURATION" &&
               failure["output_not_started"] == true && failure["execution_entered"] == false,
               "未开始失败必须保存具体阶段和原因"); }
+        // 关闭 source_context 时不得在 SOURCE_CONFIGURATION 阶段被缺源配置阻断，应直接进入 READINESS 并正常响应取消。
+        {
+            const auto ready_device = std::make_shared<LifecycleDevice>();
+            DebugRunRequest no_source_request = source_request;
+            no_source_request.device = ready_device;
+            no_source_request.output = root / "no-source-disabled";
+            no_source_request.config.source_context.enabled = false;
+            no_source_request.config.source_context.host.clear();
+            no_source_request.config.source_context.port = 0;
+            bool entered_readiness = false;
+            bool canceled_cleanly = false;
+            try {
+                (void)run_debug(no_source_request, {
+                    [&] { return entered_readiness; },
+                    [&](const Json& progress) {
+                        if (progress.value("stage", std::string{}) == "READINESS") entered_readiness = true;
+                    }
+                });
+            } catch (const DebugRunFailure& error) {
+                canceled_cleanly = error.output_not_started &&
+                    std::string(error.what()).find("SOURCE_CONFIGURATION_MISSING") == std::string::npos;
+            }
+            require(entered_readiness && canceled_cleanly && ready_device->downs == 0,
+                "关闭源焦点时 debug_runner 不得要求源焦点配置或凭据，应直接进入 READINESS 且取消时不输出");
+        }
         source_request.output = root / "bad-plan"; source_request.plan = {{"unknown",1}};
         rejects([&] { (void)run_debug(source_request); });
         require(!std::filesystem::exists(source_request.output), "坏计划仍不得创建目录");

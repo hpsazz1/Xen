@@ -296,9 +296,11 @@ int main(int argc, char** argv) {
         config.mouse.kmbox_command_timeout_ms = std::min(config.mouse.kmbox_command_timeout_ms, 100);
         config.mouse.allow_send_input = true;
         auto source_config = config.source_context;
-        if (const char* token = std::getenv("XEN_SOURCE_CONTEXT_TOKEN")) source_config.token = token;
-        if (source_config.token.empty() || source_config.host.empty() || source_config.port == 0)
-            throw std::runtime_error("缺少源焦点配置或进程环境凭据");
+        if (source_config.enabled) {
+            if (const char* token = std::getenv("XEN_SOURCE_CONTEXT_TOKEN")) source_config.token = token;
+            if (source_config.token.empty() || source_config.host.empty() || source_config.port == 0)
+                throw std::runtime_error("缺少源焦点配置或进程环境凭据");
+        }
         if (std::filesystem::exists(output) ||
             (!output.parent_path().empty() && !std::filesystem::is_directory(output.parent_path())))
             throw std::runtime_error("需要可创建的新输出目录");

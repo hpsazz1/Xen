@@ -3155,7 +3155,7 @@ struct Overlay::Impl {
         show_help_tooltip("准星进入有效头部或人体检测框的设定范围即判断开火；100%覆盖完整目标框，按共享GSI武器资料点射。检测框不保证弹道命中。");
         ImGui::BeginDisabled(!can_edit);
         if (begin_form("trigger_form", 150.0f)) {
-            form_row("启用自动扳机", "默认关闭；启用后仍需全局武装、按住绑定键、健康输入、源端焦点与有效图像。启用GSI时还需有效武器上下文；正常切枪、换弹和空弹暂停旧会话，持键可在重新核验后恢复；失焦、输入异常或GSI信任中断仍须松键再按下。仅支持 KMBOX NET。");
+            form_row("启用自动扳机", "默认关闭；启用后需全局武装、按住绑定键、健康输入与有效图像（若已启用源端焦点则须游戏在前台）。启用GSI时还需有效武器上下文；正常切枪、换弹和空弹暂停旧会话，持键可在重新核验后恢复；失焦、输入异常或GSI信任中断仍须松键再按下。仅支持 KMBOX NET。");
             ImGui::BeginDisabled(app_config.mouse.backend != MouseBackend::KMBOX_NET && !trigger.enabled);
             toggle_switch("##trigger_enabled", &trigger.enabled);
             ImGui::EndDisabled();
@@ -3393,7 +3393,8 @@ struct Overlay::Impl {
         ImGui::EndDisabled();
         ImGui::TextWrapped("认证：环境变量 XEN_SOURCE_CONTEXT_TOKEN。");
         show_help_tooltip("认证由环境变量 XEN_SOURCE_CONTEXT_TOKEN 提供；界面和配置文件不显示认证值。");
-        ImGui::TextWrapped("源端状态：%s", !snapshot.source_context.available ? "未就绪或已过期" :
+        ImGui::TextWrapped("源端状态：%s", !app_config.source_context.enabled ? "未启用（控制模块默认视为已聚焦）" :
+            !snapshot.source_context.available ? "未就绪或已过期" :
             snapshot.source_context.focused ? "目标进程在前台" : "目标进程不在前台");
         if (snapshot.source_context.age_ms >= 0) ImGui::Text("状态年龄：%d ms", snapshot.source_context.age_ms);
         end_config_panel();

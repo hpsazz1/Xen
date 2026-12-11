@@ -1233,7 +1233,7 @@ struct RecoilPanel::Impl {
     void settings(const RuntimeSnapshot& snapshot, AppConfig& config) {
         auto& c = config.recoil;
         if (form("recoil_settings")) {
-            row("启用压枪", "在射击、源端焦点、GSI武器和已验证弹道匹配时补偿；启用本身不移动。");
+            row("启用压枪", "在射击、GSI武器和已验证弹道匹配时补偿（若已启用源端焦点则须游戏在前台）；启用本身不移动。");
             ImGui::Checkbox("##recoil_enabled", &c.enabled);
             row("Aim混合模式", "开启时压枪弹序独占Y，Aim继续X；结束后恢复Aim Y。压枪不依赖目标检测或源视频时钟。关闭时仅压枪。");
             ImGui::Checkbox("##recoil_mixed", &c.mixed_aim);
