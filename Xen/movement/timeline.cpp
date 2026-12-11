@@ -62,6 +62,20 @@ int duration_ms(const Plan& p) noexcept {
             end = std::max(end, a.start_ms + a.duration_ms);
     return end;
 }
+int pin_hold_cut_ms(const Plan& p) noexcept {
+    int min_button_end = kMaxTime + 1;
+    int min_followup_start = kMaxTime + 1;
+    for (const auto& a : p.actions) {
+        if (a.start_ms < 0 || a.duration_ms <= 0 || a.start_ms > kMaxTime) continue;
+        if (a.kind == ActionKind::BUTTON && a.start_ms == 0) {
+            min_button_end = std::min(min_button_end, a.start_ms + a.duration_ms);
+        } else if (a.start_ms > 0) {
+            min_followup_start = std::min(min_followup_start, a.start_ms);
+        }
+    }
+    if (min_button_end > kMaxTime) return 0;
+    return std::min(min_button_end, min_followup_start);
+}
 std::string plan_team(const Plan& p) {
     if (!p.team.empty()) return p.team;
     const auto title = " " + p.name;
@@ -250,12 +264,80 @@ Result run_plan(IMouseController& device, const Plan& p, const movement::Config&
             if (!ack(receipt)) throw std::runtime_error("鼠标按钮操作未确认");
         };
         using Clock = std::chrono::steady_clock;
-        const auto begin = Clock::now();
+        auto begin = Clock::now();
         const int total = duration_ms(p), mask_begin = mask_start(p);
         const int mask_end = p.mask.duration_ms ? mask_begin + p.mask.duration_ms : total;
         int keys = 0, masked = 0; bool space = false, ctrl = false, shift = false;
         std::array<bool, 2> buttons{};
-        for (;;) {
+        const int pin_cut = callbacks.pin_hold_active ? pin_hold_cut_ms(p) : 0;
+        if (pin_cut > 0) {
+            if (!allowed()) { result.outcome = Outcome::CANCELED; result.error = "身法执行已取消或输出许可撤回"; }
+            else if (!callbacks.pin_hold_active()) {
+                result.outcome = Outcome::CANCELED;
+                result.early_pin_release = true;
+                result.error = "松开下键过早，未进入拉环；请按住下键拉环，松开后再投掷";
+            } else {
+                // 开场静态拉环：施加 t=0 的屏蔽、姿态键与鼠标拉环按钮，持续保持直至松开下键。
+                int pin_mask = p.mask.enabled && 0 >= mask_begin && 0 < mask_end ? p.mask.wasd : 0;
+                for (const auto& a : p.actions)
+                    if (a.kind == ActionKind::MASK && a.start_ms == 0 && a.duration_ms > 0)
+                        pin_mask |= 1 << static_cast<unsigned>(a.key);
+                if (pin_mask) {
+                    for (int bit = 1; bit <= 8; bit <<= 1) if (pin_mask & bit)
+                        command([&] { return device.set_wasd_mask(static_cast<std::uint8_t>(bit), true); });
+                    masked |= pin_mask;
+                }
+                int pin_keys = 0; bool pin_space = false, pin_ctrl = p.crouch, pin_shift = false;
+                std::array<bool, 2> pin_buttons{};
+                for (std::size_t i = 0; i < p.actions.size(); ++i) {
+                    const auto& a = p.actions[i];
+                    if (a.start_ms != 0) continue;
+                    if (a.kind == ActionKind::KEY) {
+                        seen[i] = true;
+                        if (a.physical && static_cast<unsigned>(a.key) < 4 && (pin_mask & (1 << static_cast<unsigned>(a.key)))) continue;
+                        if (a.key == Key::SPACE) pin_space = true;
+                        else if (a.key == Key::CTRL) pin_ctrl = true;
+                        else if (a.key == Key::SHIFT) pin_shift = true;
+                        else pin_keys |= 1 << static_cast<unsigned>(a.key);
+                    } else if (a.kind == ActionKind::BUTTON) {
+                        seen[i] = true;
+                        pin_buttons[static_cast<unsigned>(a.button)] = true;
+                    }
+                }
+                if (pin_shift && !shift) { command([&] { return device.set_left_shift_key(true); }); shift = true; }
+                if (keys != pin_keys) { command([&] { return device.set_wasd_keyboard(static_cast<std::uint8_t>(pin_keys)); }); keys = pin_keys; }
+                if (space != pin_space) { command([&] { return device.set_space_key(pin_space); }); space = pin_space; }
+                if (ctrl != pin_ctrl) { command([&] { return device.set_left_ctrl_key(pin_ctrl); }); ctrl = pin_ctrl; }
+                for (unsigned button = 0; button < pin_buttons.size(); ++button)
+                    if (pin_buttons[button] && !buttons[button]) {
+                        button_command(button, true); buttons[button] = true;
+                    }
+                constexpr int kMaxPinHoldMs = 30000;
+                const auto pin_begin = Clock::now();
+                int last_pin_report_ms = -50;
+                for (;;) {
+                    if (!allowed()) { result.outcome = Outcome::CANCELED; result.error = "拉环已取消或输出许可撤回"; break; }
+                    if (!callbacks.pin_hold_active()) {
+                        // 用户释放下键：立即把时间轴推进到 pin_cut，直接衔接跳投/W/松键等后续动作。
+                        begin = Clock::now() - std::chrono::milliseconds(pin_cut);
+                        break;
+                    }
+                    const int held_ms = static_cast<int>(
+                        std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - pin_begin).count());
+                    if (held_ms >= kMaxPinHoldMs) {
+                        result.outcome = Outcome::CANCELED;
+                        result.error = "拉环保持超过 30 秒安全上限，已自动取消并释放输入";
+                        break;
+                    }
+                    if (callbacks.pin_hold_progress && held_ms >= last_pin_report_ms + 50) {
+                        last_pin_report_ms = held_ms;
+                        callbacks.pin_hold_progress(held_ms);
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+            }
+        }
+        if (result.outcome != Outcome::CANCELED) for (;;) {
             if (!allowed()) { result.outcome = Outcome::CANCELED; result.error = "身法执行已取消或输出许可撤回"; break; }
             const double elapsed = std::chrono::duration<double, std::milli>(Clock::now() - begin).count();
             int want_mask = p.mask.enabled && elapsed >= mask_begin && elapsed < mask_end ? p.mask.wasd : 0;

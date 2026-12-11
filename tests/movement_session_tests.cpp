@@ -989,6 +989,108 @@ void test_passive_recording(const std::filesystem::path& root, bool incomplete) 
     require(!session.dispatch(Action::STOP_MOVEMENT_RECORDING, request, context),
         "完成后仍接受重复停止录制");
 }
+void test_pin_hold_release_timeline() {
+    using TimelineAction = movement::timeline::Action;
+    using movement::timeline::ActionKind;
+    using movement::timeline::Button;
+    using movement::timeline::Callbacks;
+    using movement::timeline::Key;
+    using movement::timeline::Outcome;
+    using movement::timeline::Plan;
+    using movement::timeline::pin_hold_cut_ms;
+    using movement::timeline::run_plan;
+    movement::Config scale;
+    scale.sensitivity = 1.4;
+    scale.yaw_degrees_per_count = 0.022;
+
+    // 1) 标准 W 跳投（LEFT 0..1000, SPACE 1000..1040, W 1000..1100）：
+    //    按住拉环 ~40ms 后松开，总耗时显著低于原固定 1000ms，且先跳/W 再松鼠标。
+    {
+        Plan plan;
+        plan.name = "W跳投拉环测试";
+        plan.mask = {true, 15, 0, 0};
+        TimelineAction left; left.kind = ActionKind::BUTTON; left.button = Button::LEFT; left.start_ms = 0; left.duration_ms = 1000;
+        plan.actions = {left, {ActionKind::KEY, Key::SPACE, 1000, 40}, {ActionKind::KEY, Key::W, 1000, 100}};
+        require(pin_hold_cut_ms(plan) == 1000, "W跳投 pin_hold_cut_ms 应为 1000ms");
+
+        GrenadeDevice device;
+        std::atomic_bool held{true};
+        std::chrono::steady_clock::time_point pin_started{};
+        Callbacks cb;
+        cb.permitted = [] { return true; };
+        cb.pin_hold_active = [&] {
+            if (device.pulls.load() > 0) {
+                if (pin_started == std::chrono::steady_clock::time_point{}) pin_started = std::chrono::steady_clock::now();
+                if (std::chrono::steady_clock::now() - pin_started >= 40ms) held = false;
+            }
+            return held.load();
+        };
+        const auto res = run_plan(device, plan, scale, cb);
+        require(res.outcome == Outcome::COMPLETED && res.cleanup_known && !res.early_pin_release &&
+            device.pulls == 1 && device.jumps == 1 && device.walks == 1 && device.cleanups == 1 &&
+            res.elapsed_ms < 500.0,
+            ("按住拉环松开跳投未按缩短后时序完成：" + res.error).c_str());
+    }
+
+    // 2) 助跑 W 跳投（LEFT 0..1000, W 700..1100, SPACE 1000..1040）：
+    //    pin_cut 必须为 700ms，松开下键后保留完整的 300ms 助跑再跳投。
+    {
+        Plan run_plan_def;
+        run_plan_def.name = "助跑W跳投";
+        run_plan_def.mask = {true, 15, 0, 0};
+        TimelineAction left; left.kind = ActionKind::BUTTON; left.button = Button::LEFT; left.start_ms = 0; left.duration_ms = 1000;
+        run_plan_def.actions = {left, {ActionKind::KEY, Key::W, 700, 400}, {ActionKind::KEY, Key::SPACE, 1000, 40}};
+        require(pin_hold_cut_ms(run_plan_def) == 700, "助跑W跳投 pin_hold_cut_ms 应为 700ms 以保留300ms助跑");
+
+        GrenadeDevice device;
+        std::atomic_bool held{true};
+        Callbacks cb;
+        cb.permitted = [] { return true; };
+        cb.pin_hold_active = [&] {
+            if (device.pulls.load() > 0) held = false;
+            return held.load();
+        };
+        const auto res = run_plan(device, run_plan_def, scale, cb);
+        require(res.outcome == Outcome::COMPLETED && res.cleanup_known &&
+            device.pulls == 1 && device.walks == 1 && device.jumps == 1 &&
+            res.elapsed_ms >= 350.0 && res.elapsed_ms < 850.0,
+            ("助跑W跳投松开下键后未保留完整300ms助跑段：" + res.error).c_str());
+    }
+
+    // 3) 进入拉环前已松开下键：零输出早退并标记 early_pin_release。
+    {
+        Plan plan;
+        plan.name = "早松下键测试";
+        TimelineAction left; left.kind = ActionKind::BUTTON; left.button = Button::LEFT; left.start_ms = 0; left.duration_ms = 1000;
+        plan.actions = {left};
+        GrenadeDevice device;
+        Callbacks cb;
+        cb.permitted = [] { return true; };
+        cb.pin_hold_active = [] { return false; };
+        const auto res = run_plan(device, plan, scale, cb);
+        require(res.outcome == Outcome::CANCELED && res.early_pin_release && res.cleanup_known &&
+            device.pulls == 0 && device.cleanups == 0,
+            "复核期内提前松开下键不得发送任何物理输出");
+    }
+
+    // 4) 拉环保持期间按取消：立即中止并释放左键与键盘屏蔽且确认清理。
+    {
+        Plan plan;
+        plan.name = "拉环取消测试";
+        plan.mask = {true, 15, 0, 0};
+        TimelineAction left; left.kind = ActionKind::BUTTON; left.button = Button::LEFT; left.start_ms = 0; left.duration_ms = 1000;
+        plan.actions = {left, {ActionKind::KEY, Key::SPACE, 1000, 40}};
+        GrenadeDevice device;
+        Callbacks cb;
+        cb.permitted = [] { return true; };
+        cb.canceled = [&] { return device.pulls.load() > 0; };
+        cb.pin_hold_active = [] { return true; };
+        const auto res = run_plan(device, plan, scale, cb);
+        require(res.outcome == Outcome::CANCELED && !res.early_pin_release && res.cleanup_known &&
+            device.pulls == 1 && device.jumps == 0 && device.cleanups == 1,
+            "拉环期间取消必须释放按钮且不触发跳投");
+    }
+}
 }
 int main(int argc, char** argv) {
     WSADATA data{};
@@ -1017,6 +1119,7 @@ int main(int argc, char** argv) {
         test_grenade_and_movement_without_source_context(root);
         test_passive_recording(root, false);
         test_passive_recording(root, true);
+        test_pin_hold_release_timeline();
         std::cout << "身法会话测试通过（合成设备，未执行真实输出）\n";
         return 0;
     } catch (const std::exception& error) {

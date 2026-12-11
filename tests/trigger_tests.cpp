@@ -933,7 +933,7 @@ void giant_phantom_head_guard() {
            hijack_blocked.snapshot.reason == TriggerReason::NO_CANDIDATE,
            "同帧真敌未入准星时，右墙无头巨型假身体框不得截胡触发对墙开火");
 
-    // 贴脸带同阵营头框的真实大身体（即使身体置信度<0.80）仍正常开火。
+    // 贴脸带同阵营头框的真实大身体（即使身体置信度<0.85）仍正常开火。
     TriggerController close_body;
     arm(close_body, cfg);
     TriggerObservation close_body_obs = frame(1);
@@ -944,6 +944,26 @@ void giant_phantom_head_guard() {
     const auto close_body_fired = close_body.observe(close_body_obs, permit(), at(1));
     expect(close_body_fired.button_action == TriggerButtonAction::DOWN,
            "伴随同阵营头框的近距超大真实身体框必须正常触发开火");
+
+    // 第 24 轮实局 Mirage A 区三箱迷彩捆绑带（#50: 95x319 0.77, #53: 97x217 0.63）与
+    // 导弹架立柱（#19: 59x319 0.48）不得触发开火。
+    for (const Detection& fake : std::array<Detection, 3>{{
+             {144.0f, 0.0f, 239.0f, 319.0f, 0.77f, 2},
+             {110.0f, 102.0f, 207.0f, 319.0f, 0.63f, 2},
+             {152.0f, 1.0f, 211.0f, 320.0f, 0.48f, 0},
+         }}) {
+        TriggerController crate_guard;
+        arm(crate_guard, cfg);
+        TriggerObservation crate_obs = frame(1);
+        crate_obs.roi_width = crate_obs.roi_height = 320;
+        crate_obs.center_x = crate_obs.center_y = 160;
+        crate_obs.detections = {fake};
+        const auto res = crate_guard.observe(crate_obs, permit(), at(1));
+        expect(res.button_action == TriggerButtonAction::NONE &&
+                   res.snapshot.reason == TriggerReason::NO_CANDIDATE &&
+                   res.snapshot.filtered_giant_head_count == 1,
+               "扳机路径必须拦截三箱捆绑带与导弹架立柱等无头高大背景假框");
+    }
 }
 
 int main() {

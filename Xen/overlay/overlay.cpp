@@ -3308,8 +3308,8 @@ struct Overlay::Impl {
                 render_hotkey_row("自动对齐（按下）", "##grenade_align_keys",
                     "启用道具辅助后，按下启动已选方案的画面对齐；不会自动走位或投掷。默认方向区上键，可捕获后端数字区8；按住不循环，故障恢复先释放，Esc清空。",
                     HotkeyBindingTarget::GRENADE_ALIGN, app_config.keyboard.grenade_align_virtual_keys, key_active);
-                render_hotkey_row("投掷一次（按下）", "##grenade_throw_keys",
-                    "启用道具辅助且当前方案已对齐时执行已有动作一次。默认方向区下键，可捕获后端数字区2；忙碌时不排队，按住不重复，Esc清空。",
+                render_hotkey_row("拉环投掷（按住/松开）", "##grenade_throw_keys",
+                    "启用道具辅助且当前方案已对齐时，按住下键立即进入拉环动作并保持，松开下键即刻执行跳投/前移等后续投掷动作；中途按左键或End可取消并释放。默认方向区下键，可捕获后端数字区2；Esc清空。",
                     HotkeyBindingTarget::GRENADE_THROW, app_config.keyboard.grenade_throw_virtual_keys, key_active);
                 render_hotkey_row("取消道具（按下）", "##grenade_cancel_keys",
                     "取消当前对齐或投掷并清理本轮输入。默认方向区左键，可捕获后端数字区4；不替换End全局急停，Esc清空。",

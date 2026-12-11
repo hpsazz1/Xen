@@ -588,6 +588,44 @@ void delayed_network_response_no_pingpong() {
     expect(full_verify.aligned && full_run.moves == full_moves,
            "大偏移收敛后下键复核必须零输出稳定通过：" + full_verify.error);
 
+    // 第 24 轮悬崖带单步试探（M2 debug-25/27）：起始位于 -0.349px（(0.28, 0.35] 悬崖带）时，
+    // 主动对齐应尝试一次 1-count 步进落至 +0.171px 舒适区，避免 0.05px 噪声导致投前复核越线失败。
+    Scene cliff_escape;
+    cliff_escape.network = true;
+    cliff_escape.clock_sync_configured = false;
+    cliff_escape.source_context_enabled = false;
+    cliff_escape.source_clock_missing = true;
+    cliff_escape.move_effect_delay = 50ms;
+    cliff_escape.response_counts_per_pixel_x = 1.0 / 0.43;
+    cliff_escape.response_counts_per_pixel_y = 1.0 / 0.52;
+    cliff_escape.configured_counts_per_pixel_x = 0.425;
+    cliff_escape.configured_counts_per_pixel_y = 0.4;
+    cliff_escape.x = -0.09;
+    cliff_escape.y = -0.345;
+    const auto cliff_res = run(cliff_escape);
+    expect(cliff_res.aligned && cliff_escape.moves == 1 && std::abs(cliff_escape.y) <= 0.25,
+           "位于(0.28,0.35]悬崖带时主动对齐必须单步试探落入更稳格点：" + cliff_res.error +
+           " moves=" + std::to_string(cliff_escape.moves) + " final_y=" + std::to_string(cliff_escape.y));
+
+    // 高敏对照（1 count = 0.66px）：从 -0.31px 单步试探至 +0.35px 附近后，无论接受或回退至 -0.31px
+    // 都必须在 <= 2 步内稳态收敛，不得陷入乒乓。
+    Scene high_sens;
+    high_sens.network = true;
+    high_sens.clock_sync_configured = false;
+    high_sens.source_context_enabled = false;
+    high_sens.source_clock_missing = true;
+    high_sens.move_effect_delay = 50ms;
+    high_sens.response_counts_per_pixel_x = 1.0 / 0.66;
+    high_sens.response_counts_per_pixel_y = 1.0 / 0.66;
+    high_sens.configured_counts_per_pixel_x = 0.425;
+    high_sens.configured_counts_per_pixel_y = 0.4;
+    high_sens.x = 0.0;
+    high_sens.y = -0.31;
+    const auto high_res = run(high_sens);
+    expect(high_res.aligned && high_sens.moves >= 1 && high_sens.moves <= 2 && std::abs(high_sens.y) <= 0.355,
+           "高敏悬崖试探后必须在<=2步内收敛而不得乒乓：" + high_res.error +
+           " moves=" + std::to_string(high_sens.moves) + " final_y=" + std::to_string(high_sens.y));
+
     // 保留无响应有界停止契约。
     Scene net_stuck;
     net_stuck.network = true;

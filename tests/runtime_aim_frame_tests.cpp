@@ -970,18 +970,40 @@ int main() {
                    wall_and_real.size() == 2 && wall_and_real[0].confidence > 0.90f && wall_and_real[1].class_id == 3,
                "同帧真敌与右墙无头巨型假身体框并存时只过滤墙体假框、完整保留真敌");
 
-        // 7) 贴脸真敌对照：带同阵营头框（M2 #07）或高置信无头贴脸（conf>=0.80）不得误过滤。
+        // 7) 贴脸真敌对照：带同阵营头框（M2 #07）或高置信无头贴脸（conf>=0.85）不得误过滤。
         std::vector<Detection> close_with_head{
-            {130.0f, 14.0f, 320.0f, 312.0f, 0.72f, 2}, // 即使 <0.80 但伴同阵营头框
+            {130.0f, 14.0f, 320.0f, 312.0f, 0.72f, 2}, // 即使 <0.85 但伴同阵营头框
             {158.0f, 12.0f, 229.0f, 97.0f, 0.88f, 3},
         };
         expect(runtime::detail::filter_giant_phantom_heads(close_with_head, aim_cfg, factions, 320, 320) == 0 &&
                    close_with_head.size() == 2,
                "伴随同阵营头框的近距超大真实身体框不得误过滤");
-        std::vector<Detection> close_high_conf{{20.0f, 0.0f, 240.0f, 310.0f, 0.85f, 2}};
+        std::vector<Detection> close_high_conf{{20.0f, 0.0f, 240.0f, 310.0f, 0.86f, 2}};
         expect(runtime::detail::filter_giant_phantom_heads(close_high_conf, aim_cfg, factions, 320, 320) == 0 &&
                    close_high_conf.size() == 1,
-               "高置信度(>=0.80)贴脸大身体框即使头框被ROI上缘截断也不得误过滤");
+               "高置信度(>=0.85)贴脸大身体框即使头框被ROI上缘截断也不得误过滤");
+
+        // 8) 第 24 轮实局 Mirage 11-10 丛林拱门右侧石柱无头竖条（A062: 53x300, 0.62）与
+        //    11-12 终局 A 区三箱迷彩捆绑带（#50: 95x319 0.77, #53: 97x217 0.63, #56: 146x297 0.78）必须全部过滤。
+        std::vector<Detection> r24_pillar_and_crate{
+            {267.0f, 20.0f, 320.0f, 320.0f, 0.62f, 2}, // 丛林拱门右侧石柱 (53x300, h>85%)
+            {144.0f, 0.0f, 239.0f, 319.0f, 0.77f, 2},  // A区三箱竖向捆绑带 (95x319)
+            {110.0f, 102.0f, 207.0f, 319.0f, 0.63f, 2}, // A区三箱中段捆绑带 (97x217, w>25%, h>65%)
+            {152.0f, 1.0f, 211.0f, 320.0f, 0.48f, 0},  // 导弹架金属立柱 (59x319, h>85%)
+        };
+        expect(runtime::detail::filter_giant_phantom_heads(r24_pillar_and_crate, aim_cfg, factions, 320, 320) == 4 &&
+                   r24_pillar_and_crate.empty(),
+               "第24轮丛林石柱、A区三箱迷彩捆绑带与导弹架立柱等无头高大背景假框必须全部过滤");
+
+        // 9) 第 24 轮门洞近距无头真敌对照（M2 #42: 46x254, 0.87 及窄身 40x255, 0.81）：
+        //    宽 <= 25% ROI 且高 <= 85% ROI 不得误杀。
+        std::vector<Detection> doorway_real{
+            {116.0f, 56.0f, 162.0f, 310.0f, 0.87f, 2},
+            {120.0f, 55.0f, 160.0f, 310.0f, 0.81f, 2},
+        };
+        expect(runtime::detail::filter_giant_phantom_heads(doorway_real, aim_cfg, factions, 320, 320) == 0 &&
+                   doorway_real.size() == 2,
+               "门洞真实窄身探身真敌不得被贴墙/三箱守卫误杀");
     }
     {
         // 跨阵营冲突守卫回归（基于第 22 轮实局 #10 T 队友误锁与 #16 真敌双阵营重框）：
@@ -1020,13 +1042,36 @@ int main() {
         // 3) 实局 #16（火烟逆光真 CT 敌人）：CT-body(0.43) + CT-head(0.74) 同时伴生较弱 T-body(0.28) -> 完整保留真敌。
         const std::vector<Detection> real_enemy_overlap{
             {120.2f, 138.8f, 175.0f, 320.0f, 0.43f, 0}, // CT-body (高于 T-body)
-            {120.5f, 139.0f, 175.0f, 319.6f, 0.28f, 2}, // 弱 T-body 误检
+            {120.5f, 139.0f, 175.0f, 319.6f, 0.28f, 2}, // 弱 T-body 误检 (<0.35)
             {133.5f, 138.3f, 155.6f, 168.6f, 0.74f, 1}, // CT-head
         };
         const auto kept_real = runtime::detail::enemy_detections(
             real_enemy_overlap, policy, weapon::Team::T, weapon::GamePhase::ACTIVE, true, persons, heads);
         expect(kept_real.size() == 2 && kept_real[0].class_id == 0 && kept_real[1].class_id == 1,
-               "真实敌方置信度高于重合友军误框时必须完整保留敌方身体与头框");
+               "真实敌方置信度高于重合弱友军误框时必须完整保留敌方身体与头框");
+
+        // 4) 规则 D（第 24 轮 M1 #26 Ancient 4-11 背光队友误锁）：T 队友同位置重合检出
+        //    CT-body(0.76) + CT-head(0.48) + T-body(0.42, IoU=0.97) -> 抑制歧义 CT 身体与弱头框。
+        const std::vector<Detection> backlit_teammate{
+            {142.1f, 144.2f, 160.8f, 195.5f, 0.76f, 0}, // CT-body (<0.80)
+            {147.2f, 144.4f, 152.6f, 151.6f, 0.48f, 1}, // weak CT-head (<0.75)
+            {141.9f, 144.0f, 160.6f, 195.3f, 0.42f, 2}, // T-body (>=0.35, IoU=0.97)
+        };
+        const auto filtered_backlit = runtime::detail::enemy_detections(
+            backlit_teammate, policy, weapon::Team::T, weapon::GamePhase::ACTIVE, true, persons, heads);
+        expect(filtered_backlit.empty(),
+               "规则D：同框强重叠(IoU>=0.75)且友军>=0.35、敌方<0.80且无高置信敌方头时必须抑制以防误锁队友");
+
+        // 5) 规则 D 安全边界：高置信敌方（CT-body>=0.80 或 CT-head>=0.75）伴随友军重框仍完整放行真敌。
+        const std::vector<Detection> high_conf_enemy_overlap{
+            {142.1f, 144.2f, 160.8f, 195.5f, 0.86f, 0},
+            {147.2f, 144.4f, 152.6f, 151.6f, 0.82f, 1},
+            {141.9f, 144.0f, 160.6f, 195.3f, 0.42f, 2},
+        };
+        const auto kept_high_conf = runtime::detail::enemy_detections(
+            high_conf_enemy_overlap, policy, weapon::Team::T, weapon::GamePhase::ACTIVE, true, persons, heads);
+        expect(kept_high_conf.size() == 2 && kept_high_conf[0].class_id == 0 && kept_high_conf[1].class_id == 1,
+               "高置信真实敌方即使出现友军重框噪声也不得被规则D误过滤");
     }
     expect(failures == 0, "Runtime/Aim 组装合同失败");
     return failures ? 1 : 0;

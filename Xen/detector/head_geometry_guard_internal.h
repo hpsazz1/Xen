@@ -14,13 +14,15 @@ namespace detector::detail {
 
 inline constexpr float kMaxHeadBoxRoiDimensionRatio = 0.45f;
 inline constexpr float kMaxHeadBoxRoiAreaRatio = 0.20f;
-// 贴墙近景无头巨型假身体框守卫（ROI 无量纲几何）：
-// 仅拦截同时满足宽>50% ROI、高>75% ROI、面积>40% ROI^2、无同阵营头框关联且置信度<0.80 的
-// 低置信整屏墙体假框，放行伴随头框或高置信度(>=0.80)的真实贴脸敌人。
-inline constexpr float kGiantHeadlessBodyMinWidthRatio = 0.50f;
-inline constexpr float kGiantHeadlessBodyMinHeightRatio = 0.75f;
-inline constexpr float kGiantHeadlessBodyMinAreaRatio = 0.40f;
-inline constexpr float kGiantHeadlessBodyMaxConfidence = 0.80f;
+// 近景贴墙/箱体/立柱无头假身体框守卫（ROI 无量纲几何）：
+// 仅拦截无同阵营头框且置信度 < 0.85 的两类近景背景假框：
+//   1. 宽 > 25% ROI 且高 > 65% ROI（贴墙砖面、A区三箱迷彩捆绑带等）；
+//   2. 高 > 85% ROI（贯通整高 ROI 的拱门石柱/箱体金属立柱/木箱竖棱等）；
+// 放行伴随同阵营头框或高置信度（>= 0.85）的真实贴脸/门洞敌人。
+inline constexpr float kTallHeadlessBodyMinWidthRatio = 0.25f;
+inline constexpr float kTallHeadlessBodyMinHeightRatio = 0.65f;
+inline constexpr float kFullSpanHeadlessBodyMinHeightRatio = 0.85f;
+inline constexpr float kGiantHeadlessBodyMaxConfidence = 0.85f;
 
 inline bool class_id_in_list(std::span<const int> ids, int class_id) noexcept {
     return std::find(ids.begin(), ids.end(), class_id) != ids.end();
@@ -135,7 +137,7 @@ inline bool has_associated_same_faction_head(
     return false;
 }
 
-// 过滤近距离贴墙产生的无头低置信巨型假身体框，保留带同阵营头框或高置信度贴脸真敌。
+// 过滤近距离贴墙/箱体/立柱产生的无头中低置信高大假身体框，保留带同阵营头框或高置信度贴脸真敌。
 inline bool is_giant_phantom_body(
         const Detection& box,
         std::size_t index,
@@ -157,12 +159,12 @@ inline bool is_giant_phantom_body(
     const float height = box.y2 - box.y1;
     const float roi_w = static_cast<float>(roi_width);
     const float roi_h = static_cast<float>(roi_height);
-    const float roi_area = roi_w * roi_h;
-    const bool oversized =
-        width > kGiantHeadlessBodyMinWidthRatio * roi_w &&
-        height > kGiantHeadlessBodyMinHeightRatio * roi_h &&
-        (width * height) > kGiantHeadlessBodyMinAreaRatio * roi_area;
-    if (!oversized) return false;
+    const bool tall_wide_background =
+        width > kTallHeadlessBodyMinWidthRatio * roi_w &&
+        height > kTallHeadlessBodyMinHeightRatio * roi_h;
+    const bool full_span_vertical_strip =
+        height > kFullSpanHeadlessBodyMinHeightRatio * roi_h;
+    if (!tall_wide_background && !full_span_vertical_strip) return false;
     return !has_associated_same_faction_head(
         box, index, detections, head_class_ids, ct_class_ids, t_class_ids,
         min_head_confidence);
@@ -199,9 +201,9 @@ inline std::uint32_t filter_giant_phantom_heads_in_place(
             }
         } else if (class_id_in_list(person_class_ids, box.class_id)) {
             if (std::isfinite(box.confidence) && box.confidence < kGiantHeadlessBodyMaxConfidence &&
-                w > kGiantHeadlessBodyMinWidthRatio * roi_w &&
-                h > kGiantHeadlessBodyMinHeightRatio * roi_h &&
-                (w * h) > kGiantHeadlessBodyMinAreaRatio * roi_area) {
+                ((w > kTallHeadlessBodyMinWidthRatio * roi_w &&
+                  h > kTallHeadlessBodyMinHeightRatio * roi_h) ||
+                 h > kFullSpanHeadlessBodyMinHeightRatio * roi_h)) {
                 any_oversized = true;
                 break;
             }

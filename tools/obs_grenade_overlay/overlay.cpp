@@ -34,8 +34,10 @@ MODULE_EXPORT const char* obs_module_author(void) { return "Xen"; }
 namespace {
 using Clock = std::chrono::steady_clock;
 using Json = xen_obs::Json;
-constexpr uint32_t kWidth = 344, kHeight = 576;
-constexpr uint32_t kMenuWidth = 1120, kMenuHeight = 640;
+constexpr uint32_t kDefaultCardWidth = 984, kDefaultCardHeight = 890;
+constexpr uint32_t kNoticeWidth = 360, kNoticeHeight = 112;
+constexpr uint32_t kMenuWidth = 1760, kMenuHeight = 960;
+constexpr long kCenterRoiSide = 320;
 constexpr UINT kApplySettings = WM_APP + 21;
 constexpr UINT kShowSyncMarker = WM_APP + 22, kSyncFailure = WM_APP + 23;
 constexpr wchar_t kWindowClass[] = L"XenObsGrenadeReference";
@@ -232,15 +234,15 @@ public:
         sync_source_session_="obs-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64());
         const auto window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST |
             WS_EX_LAYERED | WS_EX_TRANSPARENT, kWindowClass, L"Xen OBS 道具提示", WS_POPUP,
-            0, 0, kWidth, kHeight, nullptr, nullptr, instance_, this);
+            0, 0, kDefaultCardWidth, kDefaultCardHeight, nullptr, nullptr, instance_, this);
         if (!window) throw std::runtime_error("OBS提示窗口创建失败");
         handle_.store(window);
         prepare_window(window, 230);
         obs_data_t* browser_settings = obs_data_create();
         obs_data_set_bool(browser_settings, "is_local_file", false);
         obs_data_set_string(browser_settings, "url", (page_url_ + "?payload=%7B%7D").c_str());
-        obs_data_set_int(browser_settings, "width", kWidth);
-        obs_data_set_int(browser_settings, "height", kHeight);
+        obs_data_set_int(browser_settings, "width", kDefaultCardWidth);
+        obs_data_set_int(browser_settings, "height", kDefaultCardHeight);
         obs_data_set_int(browser_settings, "fps", 20);
         obs_data_set_bool(browser_settings, "fps_custom", true);
         obs_data_set_bool(browser_settings, "shutdown", false);
@@ -251,7 +253,7 @@ public:
         obs_source_set_muted(browser_, true);
 
         gs_init_data graphics{};
-        graphics.window.hwnd = window; graphics.cx = kWidth; graphics.cy = kHeight;
+        graphics.window.hwnd = window; graphics.cx = kDefaultCardWidth; graphics.cy = kDefaultCardHeight;
         graphics.format = GS_BGRA; graphics.zsformat = GS_ZS_NONE; graphics.num_backbuffers = 2;
         display_ = obs_display_create(&graphics, 0xFF181818);
         if (!display_) throw std::runtime_error("OBS提示GPU显示创建失败");
@@ -395,7 +397,7 @@ private:
             const auto screen_height = info.rcMonitor.bottom - info.rcMonitor.top;
             const auto available_width = std::max(1L,screen_width-32);
             const auto available_height = std::max(1L,screen_height-32);
-            const auto width = std::min(std::clamp(screen_width * 7 / 16,960L,static_cast<long>(kMenuWidth)),
+            const auto width = std::min(std::clamp(screen_width * 11 / 16,960L,static_cast<long>(kMenuWidth)),
                 std::min(available_width,available_height * static_cast<long>(kMenuWidth) / static_cast<long>(kMenuHeight)));
             const auto height = std::min(available_height,std::max(1L,
                 width * static_cast<long>(kMenuHeight) / static_cast<long>(kMenuWidth)));
@@ -790,6 +792,34 @@ private:
         gs_matrix_pop(); gs_projection_pop(); gs_viewport_pop();
     }
 
+    static RECT primary_monitor_rect() noexcept {
+        RECT desktop{};
+        const HMONITOR monitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+        MONITORINFO info{}; info.cbSize = sizeof(info);
+        if (GetMonitorInfoW(monitor, &info)) desktop = info.rcMonitor;
+        else { desktop.right = GetSystemMetrics(SM_CXSCREEN); desktop.bottom = GetSystemMetrics(SM_CYSCREEN); }
+        return desktop;
+    }
+
+    // 右上角参考卡按当前主显示器分辨率自适应放大，同时严格位于中央 320×320 ROI 右侧之外。
+    static std::pair<uint32_t, uint32_t> reference_card_size() noexcept {
+        const RECT desktop = primary_monitor_rect();
+        const long sw = std::max(640L, desktop.right - desktop.left);
+        const long sh = std::max(480L, desktop.bottom - desktop.top);
+        // 中央 ROI 右界为 sw/2 + 160；预留 16px 右边距 + 至少 24px 与 ROI 隔离缝。
+        const long right_strip = std::max(344L, (sw - kCenterRoiSide) / 2 - 40);
+        // 卡片总宽 = 站位图宽 + 24px 内边距；上限 984（站位图 960×540，阿努比斯编号清晰可读）。
+        const long max_w_by_height = std::max(344L, (sh - 32 - 80) * 16 / 13 + 24);
+        const long card_w = std::clamp(std::min(right_strip, max_w_by_height), 344L, static_cast<long>(kDefaultCardWidth));
+        const long stand_w = std::max(320L, card_w - 24);
+        const long stand_h = stand_w * 9 / 16;
+        const long aim_w = std::max(160L, (stand_w - 12) / 2);
+        const long aim_h = aim_w * 9 / 16;
+        // 卡片总高 = 顶栏(24) + 站位标题(22) + 站位图(stand_h) + 下半区标题(22) + 瞄点图(aim_h) + 内外间距(72)
+        const long card_h = std::min(sh - 32, 24 + 22 + stand_h + 22 + aim_h + 62);
+        return {static_cast<uint32_t>(card_w), static_cast<uint32_t>(std::max(320L, card_h))};
+    }
+
     void set_visible(bool show) noexcept {
         const auto window = handle_.load();
         if (!window || !browser_) return;
@@ -797,14 +827,10 @@ private:
         if (show) {
             obs_source_inc_showing(browser_);
             if (display_) obs_display_set_enabled(display_, true);
-            RECT desktop{};
-            const HMONITOR monitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
-            MONITORINFO info{}; info.cbSize = sizeof(info);
-            if (GetMonitorInfoW(monitor, &info)) desktop = info.rcMonitor;
-            else { desktop.right = GetSystemMetrics(SM_CXSCREEN); desktop.bottom = GetSystemMetrics(SM_CYSCREEN); }
-            SetWindowPos(window, HWND_TOPMOST, std::max(desktop.left, desktop.right - static_cast<LONG>(kWidth) - 16),
-                         desktop.top + 16, kWidth, card_height_, SWP_NOACTIVATE);
-            xen_obs::round_desktop_window(window, kWidth, card_height_);
+            const RECT desktop = primary_monitor_rect();
+            SetWindowPos(window, HWND_TOPMOST, std::max(desktop.left, desktop.right - static_cast<LONG>(card_width_) - 16),
+                         desktop.top + 16, card_width_, card_height_, SWP_NOACTIVATE);
+            xen_obs::round_desktop_window(window, card_width_, card_height_);
             ShowWindow(window, SW_SHOWNOACTIVATE);
             verify_capture_exclusion(window);
         } else {
@@ -834,22 +860,25 @@ private:
                 else { set_visible(false); return; }
             }
             if (capture_process_ || pending_capture_) { set_visible(false); return; }
-            if (Clock::now() < notice_until_) { show_payload(notice_, 112); return; }
+            if (Clock::now() < notice_until_) { show_payload(notice_, kNoticeWidth, kNoticeHeight); return; }
             if (!config.enabled || !current || current->configuration != config.revision ||
                 Clock::now() - current->received > std::chrono::milliseconds(1200) || !current->view.visible) {
                 set_visible(false); return;
             }
-            show_payload(current->view.payload, kHeight);
+            const auto [w, h] = reference_card_size();
+            show_payload(current->view.payload, w, h);
         } catch (...) { set_visible(false); }
     }
 
-    void show_payload(const Json& value, uint32_t height) {
+    void show_payload(const Json& value, uint32_t width, uint32_t height) {
             const auto payload = value.dump();
-            if (payload != last_payload_) {
+            if (payload != last_payload_ || width != card_width_ || height != card_height_) {
                 set_visible(false);
+                card_width_ = width;
                 card_height_ = height;
-                obs_display_resize(display_, kWidth, height);
+                obs_display_resize(display_, width, height);
                 obs_data_t* settings = obs_source_get_settings(browser_);
+                obs_data_set_int(settings, "width", width);
                 obs_data_set_int(settings, "height", height);
                 obs_data_set_string(settings, "url", (page_url_ + "?payload=" + xen_obs::percent_encode(payload)).c_str());
                 obs_source_update(browser_, settings); obs_data_release(settings);
@@ -962,7 +991,8 @@ private:
     std::string capture_role_ = "aim";
     uint64_t menu_configuration_ = 0;
     uint64_t menu_open_count_ = 0;
-    uint32_t card_height_ = kHeight;
+    uint32_t card_width_ = kDefaultCardWidth;
+    uint32_t card_height_ = kDefaultCardHeight;
     xen_obs::MenuSelectionState menu_selection_;
     xen_obs::CaptureJobState capture_job_;
     HANDLE capture_process_ = nullptr;

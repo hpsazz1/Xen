@@ -38,6 +38,9 @@ bool parse_plan(const nlohmann::json&, Plan&, std::string& error) noexcept;
 nlohmann::json plan_json(const Plan&);
 std::string plan_team(const Plan&);
 int duration_ms(const Plan&) noexcept;
+// 计算方案开场静态拉环结束时刻：最早的 start_ms==0 鼠标按钮释放时刻与最早的 start_ms>0 后续动作起点之较小值；
+// 没有 start_ms==0 鼠标按钮时返回 0。
+int pin_hold_cut_ms(const Plan&) noexcept;
 struct Progress { int elapsed_ms = 0, total_ms = 0, sent_dx = 0; };
 struct Callbacks {
     std::function<bool()> permitted;
@@ -45,11 +48,16 @@ struct Callbacks {
     std::function<void(const Progress&)> progress;
     // 仅在首个实际设备调用前消费；等待动作开始的许可轮询不能冒充已经输出。
     std::function<bool()> first_output_permitted;
+    // 可选：道具按住拉环门。非空且方案含开场鼠标按键时，按下即进入拉环并保持直至返回 false，
+    // 随后从 pin_hold_cut_ms 立即续接跳投/W/松键等后续动作；进入前已为 false 时零输出取消。
+    std::function<bool()> pin_hold_active;
+    std::function<void(int)> pin_hold_progress;
 };
 enum class Outcome { COMPLETED, CANCELED, FAILED };
 struct Result {
     Outcome outcome = Outcome::FAILED;
     bool cleanup_known = true;
+    bool early_pin_release = false;
     int sent_dx = 0;
     double elapsed_ms = 0; // 包含设备确认和最终清理的实际墙钟耗时。
     std::string error;

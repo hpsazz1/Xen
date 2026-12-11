@@ -144,13 +144,16 @@ public:
     void set_poll_callback(std::function<void()> callback) {
         std::lock_guard lock(callback_mutex_); poll_callback_=std::move(callback);
     }
+    void set_throw_key_held(bool held) noexcept { throw_key_held_.store(held); }
     bool poll_input(InputSnapshot& input) noexcept override {
         try {
             std::function<void()> callback;
             { std::lock_guard lock(callback_mutex_); callback=poll_callback_; }
             if(callback) callback();
         } catch (...) { return false; }
-        input={}; input.state_valid=true; input.status=InputMonitorStatus::READY; return true;
+        input={}; input.state_valid=true; input.status=InputMonitorStatus::READY;
+        input.virtual_keys[0x28] = throw_key_held_.load();
+        return true;
     }
     MouseMoveReceipt move(const MouseMoveCommand& command) noexcept override {
         std::lock_guard lock(scene_->mutex); ++scene_->moves;
@@ -195,6 +198,7 @@ private:
     std::shared_ptr<Scene> scene_;
     std::mutex callback_mutex_;
     std::function<void()> poll_callback_;
+    std::atomic_bool throw_key_held_{false};
 };
 class SyntheticCapture final : public ICapture {
 public:
@@ -332,7 +336,20 @@ void end_to_end(const std::filesystem::path& root,const std::filesystem::path& m
     h.align();
     std::this_thread::sleep_for(40ms); h.session.maintain_grenade(h.context,true);
     { std::lock_guard lock(h.scene->mutex); require(h.scene->ctrl,"闲置等待下键不能松蹲"); }
+    // 先测试复核期内提前松开下键：零输出并保持已对齐与蹲姿，随后按住下键拉环并在进入拉环后松开完成跳投。
+    h.device->set_throw_key_held(false);
+    require(h.session.throw_grenade(h.context),"早松下键回归未进入复核");
+    wait_idle(h.session);
+    { std::lock_guard lock(h.scene->mutex);
+      require(h.scene->ctrl && !h.scene->left && !h.scene->space &&
+          h.session.snapshot()->grenade_guidance_state=="aligned",
+          "早松下键不得发送拉环/跳投且须保留蹲姿与已对齐身份"); }
+    h.device->set_throw_key_held(true);
     require(h.session.throw_grenade(h.context),"生产下键未接受当前蹲姿身份");
+    await([&]{ std::lock_guard lock(h.scene->mutex); return h.scene->left; },"按住下键未进入拉环按下左键");
+    std::this_thread::sleep_for(40ms);
+    { std::lock_guard lock(h.scene->mutex); require(h.scene->left && !h.scene->space,"按住下键期间必须维持拉环且不提前跳投"); }
+    h.device->set_throw_key_held(false);
     wait_idle(h.session);
     const auto completed=h.session.snapshot();
     require(completed->state==State::COMPLETED && completed->result && completed->result->value("success",false),

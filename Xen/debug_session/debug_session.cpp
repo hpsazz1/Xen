@@ -400,7 +400,8 @@ struct Session::Impl {
         });
     }
     void run_movement(const Prepared& work, const std::function<void()>& before_execute = {},
-                      const std::function<bool()>& start_permitted = {}) {
+                      const std::function<bool()>& start_permitted = {},
+                      bool hold_to_pin = false, bool* early_pin_release_out = nullptr) {
         using namespace movement::timeline;
         Plan plan; std::string error;
         if (!parse_plan(work.plan,plan,error)) throw DebugRunFailure(error,true);
@@ -485,7 +486,23 @@ struct Session::Impl {
             update([&](Snapshot& s) { s.live = value; s.message = std::string(timeline_name(work.request.mode)) + "执行中：" +
                 std::to_string(p.elapsed_ms) + "/" + std::to_string(p.total_ms) + " ms"; });
         };
+        if (hold_to_pin && work.request.mode == Mode::GRENADE_TEST &&
+            config.keyboard.grenade_assist_enabled && !config.keyboard.grenade_throw_virtual_keys.empty()) {
+            callbacks.pin_hold_active = [&] {
+                InputSnapshot input;
+                if (!device.poll_input(input) || !input.state_valid) return false;
+                for (int key : config.keyboard.grenade_throw_virtual_keys)
+                    if (key > 0 && key < 256 && input.virtual_keys[static_cast<std::size_t>(key)]) return true;
+                return false;
+            };
+            callbacks.pin_hold_progress = [&](int held_ms) {
+                update([&](Snapshot& s) {
+                    s.message = "拉环中（" + std::to_string(held_ms) + " ms），松开下键立即投掷；左键/急停键取消";
+                });
+            };
+        }
         const auto result = run_plan(device,plan,config.movement,callbacks);
+        if (early_pin_release_out) *early_pin_release_out = result.early_pin_release;
         Json index{{"schema_version",1},{"mode",work.request.mode == Mode::GRENADE_TEST ? "grenade" : "movement"},{"prepared_id",work.id},
             {"code_identity",code_identity()},{"plan",work.plan},
             {"sensitivity",config.movement.sensitivity},{"yaw_degrees_per_count",config.movement.yaw_degrees_per_count},
@@ -953,11 +970,11 @@ bool Session::align_grenade(const Context& context) noexcept {
                     }
                 }
                 impl_->guidance(aligned?"aligned":result.canceled?"hidden":"failed",
-                    aligned?"对齐完成，按下键投掷":result.error,{},epoch);
+                    aligned?"对齐完成，按住下键拉环，松开投掷":result.error,{},epoch);
                 impl_->update([&](Snapshot& next) {
                     if (impl_->grenade_epoch.load() != epoch) return;
                     next.state = result.canceled ? State::CANCELED : aligned ? State::COMPLETED : State::FAILED;
-                    next.message = aligned ? "对齐完成，等待下键；未执行投掷" : result.error;
+                    next.message = aligned ? "对齐完成，等待按住下键拉环；未执行投掷" : result.error;
                     next.result = std::make_shared<const Json>(evidence);
                 });
             } catch (const std::exception& error) {
@@ -1011,6 +1028,7 @@ bool Session::throw_grenade(const Context& context) noexcept {
             auto checked_at = std::chrono::steady_clock::time_point{};
             bool entered_execution = false;
             bool execution_returned = false;
+            bool early_pin_release = false;
             try {
                 control=ready->posture ? ready->control : borrow_grenade_control(work.context,impl_->canceled);
                 if (!permitted()) throw DebugRunFailure("蹲姿或道具上下文已失效，请重新找点",true);
@@ -1038,19 +1056,32 @@ bool Session::throw_grenade(const Context& context) noexcept {
                 },[&] {
                     return permitted() && checked_at != std::chrono::steady_clock::time_point{} &&
                         std::chrono::steady_clock::now()-checked_at < 200ms;
-                });
+                },true,&early_pin_release);
                 execution_returned = true;
                 if (control && snapshot()->cleanup_unknown) control->finish(false);
-                if (ready->posture) ready->posture->finish();
-                // 最后一帧判定与动作开始之间不做文件IO；报告在动作清理之后落盘。
-                write_document(work.directory/"grenade-prethrow-check.json",check_evidence);
-                const auto result = snapshot();
-                if (control && result->cleanup_unknown) control->finish(false);
-                if (result->state == State::FAILED || result->state == State::CLEANUP_UNKNOWN)
-                    impl_->guidance("failed",result->message,{},ready->epoch);
-                // 完成后持续隐藏；轮询端即使错过投掷中间态，也不能恢复已消费的提示。
-                else impl_->guidance("hidden",
-                    result->state==State::CANCELED?"本次投掷已取消":"投掷动作已完成；下次先按上键找点",{},ready->epoch);
+                if (early_pin_release && permitted() && !snapshot()->cleanup_unknown) {
+                    // 复核期内提前松开下键、未产生任何物理输出：保留已对齐与持蹲身份，可直接再次按住下键拉环。
+                    finish_posture.posture.reset();
+                    impl_->aligned_grenade.store(ready);
+                    if (!permitted()) {
+                        auto expected = ready;
+                        impl_->aligned_grenade.compare_exchange_strong(expected, {});
+                        if (ready->posture) ready->posture->finish();
+                    }
+                    write_document(work.directory/"grenade-prethrow-check.json",check_evidence);
+                    impl_->guidance("aligned","松开下键过早，请按住下键拉环，松开投掷",{},ready->epoch);
+                } else {
+                    if (ready->posture) ready->posture->finish();
+                    // 最后一帧判定与动作开始之间不做文件IO；报告在动作清理之后落盘。
+                    write_document(work.directory/"grenade-prethrow-check.json",check_evidence);
+                    const auto result = snapshot();
+                    if (control && result->cleanup_unknown) control->finish(false);
+                    if (result->state == State::FAILED || result->state == State::CLEANUP_UNKNOWN)
+                        impl_->guidance("failed",result->message,{},ready->epoch);
+                    // 完成后持续隐藏；轮询端即使错过投掷中间态，也不能恢复已消费的提示。
+                    else impl_->guidance("hidden",
+                        result->state==State::CANCELED?"本次投掷已取消":"投掷动作已完成；下次先按上键找点",{},ready->epoch);
+                }
             } catch (const DebugRunFailure& error) {
                 if (control && !error.output_not_started && !error.cleanup_confirmed) control->finish(false);
                 if (!check_evidence.is_null()) { try { write_document(work.directory/"grenade-prethrow-check.json",check_evidence); } catch (...) {} }

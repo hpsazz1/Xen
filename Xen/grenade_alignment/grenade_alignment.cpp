@@ -19,7 +19,10 @@ using namespace std::chrono_literals;
 constexpr double kSearchRatio = 0.20;
 constexpr double kAgreementRatio = 1.5 / 320.0;
 // 精确瞄点不能在仍有一像素以上残差时结束；以ROI比例统一主动细调与投前复核。
+// 主动对齐落于悬崖带 (0.28, 0.35] 时尝试至多一次 1-count 试探步以落入更稳的相邻格点，
+// 消除 0.349px 贴线停点在投前复核因 0.05px 亚像素噪声越线失败的问题，且高敏不乒乓。
 constexpr double kAlignedRatio = 0.35 / 320.0;
+constexpr double kComfortableAlignedRatio = 0.28 / 320.0;
 constexpr double kObservedMoveThresholdPixels = 0.15;
 constexpr auto kLocalInFlightWaitLimit = 50ms;
 constexpr auto kNetworkInFlightWaitLimit = 100ms;
@@ -343,6 +346,7 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
         const auto in_flight_wait_limit = config.capture.backend != CaptureBackend::DESKTOP_DUPLICATION
             ? kNetworkInFlightWaitLimit : kLocalInFlightWaitLimit;
         bool awaiting_move_effect = false;
+        bool cliff_probe_attempted = false;
         cv::Point2d move_origin_error{};
         Clock::time_point move_sent_at{};
         int stable_frames=0;
@@ -438,12 +442,28 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
             check_permission();
             if (dependencies.now()>=deadline) break;
             if (normalized<=kAlignedRatio) {
-                awaiting_move_effect = false;
-                if (stable_frames++==0) stable_since=observed_at;
-                if (stable_frames>=3 && observed_at-stable_since>=kStableDuration) {
-                    result.aligned=true;result.verified_at=observed_at;break;
+                if (verify_only || normalized<=kComfortableAlignedRatio || cliff_probe_attempted ||
+                    commands>=47) {
+                    awaiting_move_effect = false;
+                    if (stable_frames++==0) stable_since=observed_at;
+                    if (stable_frames>=3 && observed_at-stable_since>=kStableDuration) {
+                        result.aligned=true;result.verified_at=observed_at;break;
+                    }
+                    dependencies.sleep(2ms);continue;
                 }
-                dependencies.sleep(2ms);continue;
+                // 处于 (0.28, 0.35] 悬崖带：待上一条在途指令落定后，只允许主动试探一次 1-count 步进。
+                if (awaiting_move_effect) {
+                    const double moved = std::max(std::abs(error.x - move_origin_error.x),
+                                                  std::abs(error.y - move_origin_error.y));
+                    if (moved >= kObservedMoveThresholdPixels) {
+                        awaiting_move_effect = false;
+                    } else if (now - move_sent_at < in_flight_wait_limit) {
+                        dependencies.sleep(2ms);continue;
+                    } else {
+                        awaiting_move_effect = false;
+                    }
+                }
+                cliff_probe_attempted = true;
             }
             stable_frames=0;stable_since={};
             if (verify_only) throw std::runtime_error("画面已离开参考瞄点，请再次按上键对齐");
