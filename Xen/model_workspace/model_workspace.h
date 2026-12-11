@@ -23,7 +23,7 @@ enum class Action {
     EXPORT_REVIEW, IMPORT_LABELS, EXPORT_DATASET, TRAIN,
     CANCEL_JOB, EVALUATE, IMPORT_CANDIDATE, OPEN_DATA_DIRECTORY,
     SAVE_SETTINGS, OPEN_JOB_DIRECTORY, ENV_CHECK, ENV_INSTALL, PT_CHECK,
-    CURATE_REVIEW, OPEN_REVIEW, PICK_REVIEW_MANIFEST
+    CURATE_REVIEW, OPEN_REVIEW, PICK_REVIEW_MANIFEST, SYNC_LOADED_MODEL_SCHEMA
 };
 
 struct Settings {
@@ -86,6 +86,11 @@ public:
                  bool runtime_running, bool gpu_frames,
                  const std::string& active_model_path,
                  const CollectionStart& start_collection = {}) noexcept;
+    // 采集页一键同步：直接使用 Runtime 已加载模型的路径、SHA-256 与 names 元数据更新
+    // 三字段身份并确认类别；不停 Runtime、不启动 Python，采集或后台作业期间拒绝。
+    bool sync_loaded_model_schema(Settings& settings, const std::string& loaded_model_path,
+                                  const std::string& loaded_model_sha256,
+                                  const std::string& loaded_names_metadata) noexcept;
     void shutdown() noexcept;
 
 private:

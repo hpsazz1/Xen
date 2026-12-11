@@ -12,6 +12,15 @@ bool route_workspace_action(model_workspace::Workspace& workspace,
         Runtime& runtime, const RuntimeSnapshot& snapshot, const DetectorConfig& detector,
         Resolve&& resolve, std::string& message) {
     if (action == model_workspace::Action::NONE) return true;
+    if (action == model_workspace::Action::SYNC_LOADED_MODEL_SCHEMA) {
+        if (snapshot.state != RuntimeState::RUNNING ||
+            snapshot.detector_reload_state == DetectorReloadState::LOADING) {
+            message = "请先启动 Runtime 并等待模型加载完成，再同步已加载模型类别。";
+            return false;
+        }
+        return workspace.sync_loaded_model_schema(settings, snapshot.active_model_path,
+            snapshot.active_model_sha256, snapshot.active_model_class_names);
+    }
     if (action == model_workspace::Action::START_COLLECTION &&
         snapshot.detector_reload_state == DetectorReloadState::LOADING) {
         message = "模型正在切换，请完成后再开始采集。";

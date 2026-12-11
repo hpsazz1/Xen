@@ -311,6 +311,8 @@ struct Runtime::Impl {
             current_snapshot.provider = detector->backend_name();
             current_snapshot.active_model_path = config.detector.model_path;
             active_model_sha256 = detector->model_sha256();
+            current_snapshot.active_model_sha256 = active_model_sha256;
+            current_snapshot.active_model_class_names = detector->model_metadata("names");
             current_snapshot.detector_generation = 1;
             active_detector_generation = 1;
             current_snapshot.output_allowed_by_config =
@@ -1954,6 +1956,7 @@ bool Runtime::reload_detector(const DetectorConfig& config) noexcept {
                 std::string provider = candidate->backend_name();
                 std::string active_model_path = config.model_path;
                 auto model_sha256 = candidate->model_sha256();
+                std::string model_class_names = candidate->model_metadata("names");
                 const std::string loaded_provider = provider;
                 const std::string loaded_model_path = active_model_path;
                 state->config.detector = std::move(config);
@@ -1969,6 +1972,8 @@ bool Runtime::reload_detector(const DetectorConfig& config) noexcept {
                     retired = std::move(state->detector);
                     state->detector = std::move(candidate);
                     state->active_model_sha256.swap(model_sha256);
+                    state->current_snapshot.active_model_sha256 = state->active_model_sha256;
+                    state->current_snapshot.active_model_class_names.swap(model_class_names);
                     state->safety_gate.block_visual_output();
                     state->aim_reset_requested.store(
                         true, std::memory_order_release);

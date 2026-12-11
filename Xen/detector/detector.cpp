@@ -971,6 +971,10 @@ std::string Detector::model_sha256() const {
     return loaded() ? impl_->session.model_sha256() : std::string{};
 }
 
+std::string Detector::model_metadata(const char* key) const {
+    return loaded() ? impl_->session.metadata_value(key) : std::string{};
+}
+
 void Detector::reset() {
     impl_ = std::make_unique<Impl>();
 }

@@ -4,6 +4,7 @@
 #include "overlay/overlay.h"
 #include "config/hotkey_config_internal.h"
 #include "config/ui_palette.h"
+#include "model_workspace/loaded_model_schema.h"
 #include "overlay/overlay_internal.h"
 #include "overlay/imgui_lifecycle_internal.h"
 #include "overlay/log_panel_internal.h"
@@ -4125,6 +4126,26 @@ struct Overlay::Impl {
             ImGui::EndTable();
         }
         ImGui::EndDisabled();
+        {
+            const auto schema_state = model_workspace::loaded_schema_state(
+                settings.schema_model_path, settings.schema_model_sha256, settings.class_names,
+                settings.class_schema_confirmed, runtime.active_model_path,
+                runtime.active_model_sha256, runtime.active_model_class_names);
+            const bool schema_ok = schema_state == model_workspace::LoadedSchemaState::MATCHED;
+            ImGui::TextColored(rgba(schema_ok ? kAccentStrong : kDanger), "模型身份：%s",
+                model_workspace::loaded_schema_state_text(schema_state));
+            show_help_tooltip("比较采集类别确认的模型路径、SHA-256 与类别顺序是否和 Runtime 当前已加载模型一致；仅读取内存快照，不读盘。");
+            if (!runtime.active_model_sha256.empty())
+                ImGui::TextDisabled("已加载 SHA-256 前缀：%s", runtime.active_model_sha256.substr(0, 16).c_str());
+            const bool can_sync = idle && runtime.state == RuntimeState::RUNNING &&
+                runtime.detector_reload_state != DetectorReloadState::LOADING &&
+                schema_state != model_workspace::LoadedSchemaState::UNAVAILABLE &&
+                schema_state != model_workspace::LoadedSchemaState::NAMES_INVALID &&
+                schema_state != model_workspace::LoadedSchemaState::MATCHED;
+            workspace_button("同步已加载模型类别",
+                "用 Runtime 当前已加载 ONNX 的路径、SHA-256 与 names 元数据一次更新类别确认并保存设置；无需停止 Runtime 或安装 Python。names 缺失或无法安全解析时不可用，需对照原训练 data.yaml 手工核对。",
+                Action::SYNC_LOADED_MODEL_SCHEMA, can_sync, actions);
+        }
         ImGui::TextWrapped("先启动 CPU 画面 Runtime 并核对类别。空检测不等于负样本。");
         show_help_tooltip("只在需要时保存原图。先在检测页配置 CPU 画面来源并启动 Runtime，再核对类别语义。未检测到人物的图片仍需审核，不能直接作为负样本。");
         ImGui::Spacing();

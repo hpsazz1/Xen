@@ -9,6 +9,7 @@
 #endif
 
 #include "config/hotkey_config_internal.h"
+#include "model_workspace/loaded_model_schema.h"
 #include "overlay/overlay_internal.h"
 #include "recoil/recoil.h"
 
@@ -673,9 +674,34 @@ void test_delay_compensation_tooltip_states_new_app_default() {
            "Overlay 武装与启动提示文案必须反映自动武装及手动解除保持语义");
 }
 
+void test_loaded_model_schema_state_for_collection_page() {
+    using model_workspace::LoadedSchemaState;
+    const std::string names = "{0: 'CT-boby', 1: 'CT-head', 2: 'T-boby', 3: 'T-head'}";
+    const std::string joined = "CT-boby,CT-head,T-boby,T-head";
+    const std::string v14 = "C:/XenLab/releases/Xen-current/models/14wv14.onnx";
+    const std::string v13 = "C:/XenLab/releases/Xen-current/models/14wv13.onnx";
+    const std::string sha = std::string(64, 'a');
+    expect(model_workspace::loaded_schema_state(v14, sha, joined, true, v14, "", names) ==
+               LoadedSchemaState::UNAVAILABLE, "未加载模型不得显示为匹配");
+    expect(model_workspace::loaded_schema_state(v14, sha, joined, true, v14, sha, "") ==
+               LoadedSchemaState::NAMES_INVALID, "names 缺失必须提示人工核对");
+    expect(model_workspace::loaded_schema_state(v13, sha, joined, true, v14, sha, names) ==
+               LoadedSchemaState::PATH_MISMATCH, "部署 v14 漏改路径必须单独报告路径不同");
+    expect(model_workspace::loaded_schema_state(v14, std::string(64, 'b'), joined, true, v14, sha, names) ==
+               LoadedSchemaState::HASH_MISMATCH, "路径一致但哈希不同必须单独报告");
+    expect(model_workspace::loaded_schema_state(v14, std::string(64, 'A'), joined, true,
+               "c:\\XenLab\\releases\\Xen-current\\models\\14WV14.onnx", sha, names) ==
+               LoadedSchemaState::MATCHED, "路径大小写/分隔符与哈希大小写不影响匹配");
+    expect(model_workspace::loaded_schema_state(v14, sha, "person,head", true, v14, sha, names) ==
+               LoadedSchemaState::NAMES_MISMATCH, "类别顺序不同必须提示");
+    expect(model_workspace::loaded_schema_state(v14, sha, joined, false, v14, sha, names) ==
+               LoadedSchemaState::NOT_CONFIRMED, "一致但未确认仍需确认");
+}
+
 } // namespace
 
 int main() {
+    test_loaded_model_schema_state_for_collection_page();
     test_trigger_session_status_is_stable_without_masking_safety();
     test_render_target_resize_failure_blocks_draw_and_present();
     test_present_success_statuses_preserve_submission();

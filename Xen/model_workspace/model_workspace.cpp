@@ -14,6 +14,7 @@
 
 #include "model_workspace/model_workspace.h"
 #include "model_workspace/actions_internal.h"
+#include "model_workspace/loaded_model_schema.h"
 #include "log/log.h"
 #include "platform/filesystem_path_internal.h"
 
@@ -623,6 +624,40 @@ Snapshot Workspace::poll(Settings* settings) noexcept {
     }
 }
 
+bool Workspace::sync_loaded_model_schema(Settings& settings, const std::string& loaded_model_path,
+                                         const std::string& loaded_model_sha256,
+                                         const std::string& loaded_names_metadata) noexcept {
+    try {
+        check(!impl_->workspace_root.empty(), "模型工作区未初始化");
+        impl_->refresh_job();
+        const auto collection = impl_->collector ? impl_->collector->snapshot() : data_collection::Snapshot{};
+        check(!collection.active && !collection.draining, "请先结束采集，再同步已加载模型类别");
+        check(!impl_->view.job_running, "请等待当前后台作业结束，或先取消作业");
+        check(!loaded_model_path.empty() && !loaded_model_sha256.empty(),
+              "Runtime 未加载模型，请先启动 Runtime 并等待模型加载完成");
+        const auto names = parse_model_class_names(loaded_names_metadata);
+        check(names.has_value(), "已加载模型的 names 元数据缺失或无法安全解析；请核对原训练 data.yaml，不猜类别名称");
+        const auto hash = ascii_lower(loaded_model_sha256);
+        check(hash.size() == 64 && hash.find_first_not_of("0123456789abcdef") == std::string::npos,
+              "已加载模型 SHA-256 格式非法");
+        Settings updated = settings;
+        updated.schema_model_path = utf8(checked_path(path_from(loaded_model_path)));
+        updated.schema_model_sha256 = hash;
+        updated.class_names = join_class_names(*names);
+        updated.class_schema_confirmed = true;
+        write_json(impl_->workspace_root / "settings.json", settings_json(updated, impl_->data_root));
+        settings = std::move(updated);
+        impl_->view.message = "已同步已加载模型类别并确认（SHA-256 前缀 " + hash.substr(0, 16) +
+            "，类别 " + settings.class_names + "）；已写入工作区设置。";
+        return true;
+    } catch (const std::exception& exception) {
+        impl_->view.message = exception.what();
+    } catch (...) {
+        impl_->view.message = "同步已加载模型类别失败";
+    }
+    return false;
+}
+
 bool Workspace::execute(Action action, Settings& settings,
                         bool runtime_running, bool gpu_frames,
                         const std::string& active_model_path,
@@ -707,11 +742,21 @@ bool Workspace::execute(Action action, Settings& settings,
             const auto normalized_schema_hash = ascii_lower(settings.schema_model_sha256);
             config.expected_model_sha256 = normalized_schema_hash;
             check(!settings.schema_model_path.empty() && !normalized_schema_hash.empty(),
-                  "请先在训练页检查当前ONNX，再核对类别并开始采集");
-            check(fs::equivalent(checked_path(path_from(settings.schema_model_path)),
-                                 checked_path(path_from(active_model_path))) &&
-                  ascii_lower(sha256(path_from(active_model_path))) == normalized_schema_hash,
-                  "当前模型与类别确认身份不同，请重新检查ONNX并确认类别");
+                  "请先在采集页同步已加载模型类别，或在训练页检查当前ONNX，再核对类别并开始采集");
+            const auto schema_path = checked_path(path_from(settings.schema_model_path));
+            const auto active_path = checked_path(path_from(active_model_path));
+            if (!fs::equivalent(schema_path, active_path)) {
+                const std::string message = "类别确认路径与当前模型不同（确认=" + utf8(schema_path) +
+                    "，当前=" + utf8(active_path) + "）；请点击“同步已加载模型类别”或重新检查ONNX并确认类别";
+                check(false, message.c_str());
+            }
+            const auto disk_hash = ascii_lower(sha256(active_path));
+            if (disk_hash != normalized_schema_hash) {
+                const std::string message = "当前模型文件 SHA-256 与类别确认不同（确认=" +
+                    normalized_schema_hash.substr(0, 16) + "，当前=" + disk_hash.substr(0, 16) +
+                    "）；请点击“同步已加载模型类别”或重新检查ONNX并确认类别";
+                check(false, message.c_str());
+            }
             config.interval_ms = settings.interval_ms;
             config.exploration_interval_ms = settings.exploration_interval_ms;
             std::string error;

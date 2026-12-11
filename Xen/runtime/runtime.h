@@ -398,6 +398,9 @@ struct RuntimeSnapshot {
     std::string provider;
     // 当前实际服务 Pipeline 的模型，不是 Overlay 中尚未提交的编辑值。
     std::string active_model_path;
+    // 当前已加载模型容器字节 SHA-256 与 ONNX names 原始元数据；与 active_model_path 同代更新。
+    std::string active_model_sha256;
+    std::string active_model_class_names;
     // 模型重载错误独立于 Runtime 致命错误；失败时旧模型继续工作。
     std::string detector_reload_error;
     std::string last_error;

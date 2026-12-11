@@ -4,6 +4,7 @@
 #include <Windows.h>
 #include "model_workspace/model_workspace.h"
 #include "model_workspace/actions_internal.h"
+#include "model_workspace/loaded_model_schema.h"
 #include <nlohmann/json.hpp>
 #include <chrono>
 #include <filesystem>
@@ -28,6 +29,22 @@ model_workspace::Snapshot wait(model_workspace::Workspace& workspace) {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     return workspace.poll();
+}
+
+void test_model_class_names_parser() {
+    using model_workspace::parse_model_class_names;
+    const auto python_dict = parse_model_class_names("{0: 'CT-boby', 1: 'CT-head', 2: 'T-boby', 3: 'T-head'}");
+    expect(python_dict && model_workspace::join_class_names(*python_dict) == "CT-boby,CT-head,T-boby,T-head",
+           "Ultralytics Python dict names 按 ID 顺序解析并原样保留拼写");
+    const auto json_dict = parse_model_class_names(R"({"1": "head", "0": "person"})");
+    expect(json_dict && model_workspace::join_class_names(*json_dict) == "person,head", "JSON 字符串键字典按数值排序");
+    const auto list = parse_model_class_names(R"(['person', "head"])");
+    expect(list && list->size() == 2, "列表格式可解析");
+    expect(!parse_model_class_names("{0: 'a', 2: 'b'}"), "ID 不连续拒绝");
+    expect(!parse_model_class_names("{0: 'a', 1: 'a'}"), "重名拒绝");
+    expect(!parse_model_class_names("{0: 'a,b'}"), "含逗号名称拒绝");
+    expect(!parse_model_class_names(""), "空元数据拒绝");
+    expect(!parse_model_class_names("{0: 'a'} trailing"), "尾随垃圾拒绝");
 }
 
 void test_tool_paths(const fs::path& test_root, const char* python) {
@@ -130,6 +147,7 @@ int main(int argc, char** argv) try {
          std::to_wstring(std::chrono::steady_clock::now().time_since_epoch().count())) /
         L"中文 space & literal";
     fs::create_directories(root);
+    test_model_class_names_parser();
     test_tool_paths(root, argv[1]);
     test_job_record_path_boundary(root, argv[1], argv[2]);
     auto collector = std::make_shared<data_collection::Collector>();
@@ -285,6 +303,32 @@ int main(int argc, char** argv) try {
     { std::ofstream file(model, std::ios::app); file << "changed"; }
     expect(!workspace.execute(Action::START_COLLECTION, settings, true, false, utf8(model)),
            "同路径模型变化使类别确认失效");
+    expect(workspace.poll().message.find("SHA-256 与类别确认不同") != std::string::npos,
+           "同路径字节变化必须报告哈希不匹配，而非路径不同");
+    {
+        const auto other_model = root / "other-model.onnx";
+        { std::ofstream file(other_model); file << "other"; }
+        expect(!workspace.execute(Action::START_COLLECTION, settings, true, false, utf8(other_model),
+                   standalone_collection) &&
+               workspace.poll().message.find("确认路径与当前模型不同") != std::string::npos,
+               "模型路径切换必须单独报告路径不匹配");
+        auto synced = settings;
+        synced.class_schema_confirmed = false;
+        expect(!workspace.sync_loaded_model_schema(synced, utf8(other_model), std::string(64, 'c'), "") &&
+               !synced.class_schema_confirmed, "names 缺失时一键同步必须拒绝且不确认");
+        expect(workspace.sync_loaded_model_schema(synced, utf8(other_model), std::string(64, 'C'),
+                   "{0: 'CT-boby', 1: 'CT-head', 2: 'T-boby', 3: 'T-head'}") &&
+               synced.class_schema_confirmed && synced.schema_model_sha256 == std::string(64, 'c') &&
+               fs::equivalent(fs::u8path(synced.schema_model_path), other_model) &&
+               synced.class_names == "CT-boby,CT-head,T-boby,T-head",
+               "一键同步必须原子更新路径、小写 SHA-256 与类别并确认");
+        nlohmann::json saved;
+        { std::ifstream stream(root / "cache/model-workspace/settings.json"); stream >> saved; }
+        expect(saved.at("class_schema_confirmed") == true &&
+               saved.at("schema_model_sha256") == std::string(64, 'c'),
+               "一键同步必须持久化到工作区 settings.json");
+        fs::remove(other_model);
+    }
     const auto dataset = root / "fixture-dataset";
     fs::create_directory(dataset);
     const auto dataset_record = dataset / "dataset.json";

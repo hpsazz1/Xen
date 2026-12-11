@@ -320,6 +320,8 @@ public:
     bool loaded() const noexcept;
     /// 成功加载时实际解析的模型容器字节SHA；不包含外置initializer。
     std::string model_sha256() const;
+    /// 成功加载时读取 ONNX 自定义元数据（如 names）；未加载或缺失返回空串。
+    std::string model_metadata(const char* key) const;
 
     /// 释放模型资源
     void reset();
