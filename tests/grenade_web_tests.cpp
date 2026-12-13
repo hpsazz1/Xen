@@ -252,6 +252,15 @@ void selection_tests(const std::filesystem::path& root) {
     const auto refreshed=get(port,"/reference.json?plan_id=t.json").json();
     expect(refreshed.value("revision",std::string{})!=info.json().value("revision",std::string{}) &&
         refreshed.value("standing_note",std::string{})=="新采集站位","F10替换资源后轮询发现新版，无需重新选择方案");
+    {
+        auto with_tactics = plan;
+        with_tactics["tactics"] = "封死中路后协同进A，下包后转守A二楼。";
+        {std::ofstream file(plans/"t.json"); file<<with_tactics.dump();}
+        const auto tactic_ref = get(port,"/reference.json?plan_id=t.json");
+        expect(tactic_ref.status==200 && tactic_ref.json().value("tactics",std::string{})=="封死中路后协同进A，下包后转守A二楼。",
+            "方案补充后续打法后/reference.json立即返回且不破坏旧瞄点图");
+        {std::ofstream file(plans/"t.json"); file<<plan.dump();}
+    }
     expect(get(port,"/reference/aim.png?plan_id=t.json&revision="+info.json().value("revision",std::string{})).status==404 &&
         get(port,"/reference/aim.png?plan_id=t.json&revision="+refreshed.value("revision",std::string{})).status==200,
         "图片与标记使用同一资源版本，旧版本地址不返回新图");

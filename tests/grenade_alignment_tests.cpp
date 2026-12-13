@@ -689,6 +689,18 @@ void reference_resources(const std::filesystem::path& root) {
                 cv::norm(saved.standing_image,prior.standing_image,cv::NORM_INF) == 0;
         } catch (const std::exception&) {}
         expect(same_team_loaded,"旧T1参考及瞄点绑定在保存显式同阵营后仍可加载且原图摘要保持");
+        {
+            auto with_tactics = explicit_t;
+            with_tactics["tactics"] = "封死VIP后配合过点烟抢中路，常见转打A区。";
+            save(plans/"sample.json",with_tactics.dump());
+            bool tactics_loaded = false;
+            try {
+                const auto saved = grenade_alignment::load_reference(plans/"sample.json",with_tactics);
+                tactics_loaded = saved.revision == prior.revision && !saved.plan.contains("tactics") &&
+                    cv::norm(saved.aim_image,prior.aim_image,cv::NORM_INF) == 0;
+            } catch (const std::exception&) {}
+            expect(tactics_loaded,"补充或修改纯展示后续打法不使既有已采瞄点图失效");
+        }
         const auto reject_saved = [&](const Json& saved, const char* message) {
             save(plans/"sample.json",saved.dump());
             bool rejected = false;

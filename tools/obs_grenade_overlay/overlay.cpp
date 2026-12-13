@@ -802,20 +802,21 @@ private:
     }
 
     // 右上角参考卡仅显示放大后的瞄点图（不再显示站位图），按当前主显示器分辨率自适应放大，
-    // 同时严格位于中央 320×320 ROI 右侧之外。
-    static std::pair<uint32_t, uint32_t> reference_card_size() noexcept {
+    // 同时严格位于中央 320×320 ROI 右侧之外；含后续打法时在瞄点图下方预留紧凑文本区。
+    static std::pair<uint32_t, uint32_t> reference_card_size(bool has_tactics = false) noexcept {
         const RECT desktop = primary_monitor_rect();
         const long sw = std::max(640L, desktop.right - desktop.left);
         const long sh = std::max(480L, desktop.bottom - desktop.top);
+        const long tactics_extra = has_tactics ? 84L : 0L;
         // 中央 ROI 右界为 sw/2 + 160；预留 16px 右边距 + 至少 24px 与 ROI 隔离缝。
         const long right_strip = std::max(344L, (sw - kCenterRoiSide) / 2 - 40);
         // 卡片总宽 = 瞄点图宽 + 24px 内边距；上限 984（瞄点图 960×540，面积扩大 4 倍）。
-        const long max_w_by_height = std::max(344L, (sh - 32 - 152) * 16 / 9 + 24);
+        const long max_w_by_height = std::max(344L, (sh - 32 - 152 - tactics_extra) * 16 / 9 + 24);
         const long card_w = std::clamp(std::min(right_strip, max_w_by_height), 344L, static_cast<long>(kDefaultCardWidth));
         const long aim_w = std::max(320L, card_w - 24);
         const long aim_h = aim_w * 9 / 16;
-        // 卡片总高 = 顶栏(24) + 瞄点标题(22) + 瞄点图(aim_h) + 底部信息与内外间距(106)
-        const long card_h = std::min(sh - 32, 24 + 22 + aim_h + 106);
+        // 卡片总高 = 顶栏(24) + 瞄点标题(22) + 瞄点图(aim_h) + 底部信息与内外间距(106) + 后续打法区(tactics_extra)
+        const long card_h = std::min(sh - 32, 24 + 22 + aim_h + 106 + tactics_extra);
         return {static_cast<uint32_t>(card_w), static_cast<uint32_t>(std::max(300L, card_h))};
     }
 
@@ -864,7 +865,10 @@ private:
                 Clock::now() - current->received > std::chrono::milliseconds(1200) || !current->view.visible) {
                 set_visible(false); return;
             }
-            const auto [w, h] = reference_card_size();
+            const bool has_tactics = current->view.payload.contains("tactics") &&
+                current->view.payload["tactics"].is_string() &&
+                !current->view.payload["tactics"].get_ref<const std::string&>().empty();
+            const auto [w, h] = reference_card_size(has_tactics);
             show_payload(current->view.payload, w, h);
         } catch (...) { set_visible(false); }
     }

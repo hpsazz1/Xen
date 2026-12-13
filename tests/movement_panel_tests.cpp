@@ -829,8 +829,83 @@ void grenade_crouch_delete_interactions() {
 
     panel = std::make_unique<MovementPanel>(Mode::MOVEMENT_TEST); snapshot = Snapshot{};
     std::string rendered; frame(nullptr,false,&rendered);
-    expect(rendered.find("删除方案") == std::string::npos && rendered.find("瞄点姿态") == std::string::npos,
-        "道具删除与瞄点姿态不进入身法编辑器");
+    expect(rendered.find("删除方案") == std::string::npos && rendered.find("瞄点姿态") == std::string::npos &&
+        rendered.find("后续打法（选填）") == std::string::npos && rendered.find("从剪贴板导入") == std::string::npos,
+        "道具删除、瞄点姿态、打法说明与剪贴板导入不进入身法编辑器");
+}
+
+void grenade_import_and_tactics_interactions() {
+    using namespace debug_session;
+    MovementPanel panel(Mode::GRENADE_TEST); AppConfig config; Snapshot snapshot;
+    const char* title = "道具剪贴板导入与打法回归";
+    auto frame = [&](const char* focus = nullptr) {
+        ImGui::NewFrame();
+        if (auto* prior = ImGui::FindWindowByName(title); focus && prior)
+            ImGui::SetFocusID(prior->GetID(focus), prior);
+        ImGui::SetNextWindowPos({0, 0}); ImGui::SetNextWindowSize({1100, 2000});
+        ImGui::Begin(title, nullptr, ImGuiWindowFlags_NoSavedSettings);
+        OverlayActions actions; panel.render(config, &snapshot, actions);
+        ImGui::End(); ImGui::Render(); return actions;
+    };
+    auto click = [&](const char* label) {
+        auto& io = ImGui::GetIO(); io.AddMousePosEvent(-100, -100); frame(label);
+        auto* window = ImGui::FindWindowByName(title);
+        expect(window && ImGui::GetCurrentContext()->NavId == window->GetID(label), "道具导入交互须定位真实控件");
+        const auto rect = ImGui::WindowRectRelToAbs(window, window->NavRectRel[ImGuiNavLayer_Main]);
+        io.AddMousePosEvent(rect.GetCenter().x, rect.GetCenter().y); frame();
+        io.AddMouseButtonEvent(0, true); frame(); io.AddMouseButtonEvent(0, false); return frame();
+    };
+    frame();
+    std::string clipboard;
+    auto& io = ImGui::GetIO();
+    const auto old_get = io.GetClipboardTextFn;
+    void* old_data = io.ClipboardUserData;
+    io.ClipboardUserData = &clipboard;
+    io.GetClipboardTextFn = [](void* data) -> const char* { return static_cast<std::string*>(data)->c_str(); };
+
+    // 1. 单行 nades.ai setpos 复制导入：提取纯净坐标并匹配站姿左键投掷。
+    clipboard = "setpos 343.32 -621.6 -162.33; setang -39.04 -179.9 0 Standing throw · left click · standing";
+    auto actions = click("从剪贴板导入");
+    expect(actions.movement_draft_changed && actions.debug_action == Action::NONE,
+        "剪贴板导入只更新草稿，不自动保存或执行");
+    auto parsed = Json::parse(actions.debug_request.plan_text);
+    expect(parsed.value("notes", std::string{}) == "setpos 343.32 -621.6 -162.33; setang -39.04 -179.9 0" &&
+        !parsed.value("crouch", false) && parsed["actions"].size() == 1 &&
+        parsed["actions"][0].value("button", std::string{}) == "left",
+        "单行setpos应提取纯净命令并匹配左键原地投掷");
+
+    // 2. 多行结构化模板导入：名称/地图/阵营/指令/蹲跳投/后续打法全部填入。
+    clipboard =
+        "名称: T屋顶 警家烟\n"
+        "地图: Mirage\n"
+        "阵营: T\n"
+        "指令: setpos 100.5 -200.25 -160; setang -35.5 -120.25 0 Crouch jumpthrow · left click · crouching\n"
+        "打法: 封死警家后配合A1闪出包点；下包后转守A二楼与长箱。";
+    actions = click("从剪贴板导入");
+    parsed = Json::parse(actions.debug_request.plan_text);
+    expect(parsed.value("name", std::string{}) == "T屋顶 警家烟" &&
+        parsed.value("map", std::string{}) == "de_mirage" &&
+        parsed.value("team", std::string{}) == "T" &&
+        parsed.value("notes", std::string{}) == "setpos 100.5 -200.25 -160; setang -35.5 -120.25 0" &&
+        parsed.value("tactics", std::string{}) == "封死警家后配合A1闪出包点；下包后转守A二楼与长箱。" &&
+        parsed.value("crouch", false) && parsed["actions"].size() == 3,
+        "多行模板导入须规范化地图/阵营、写入后续打法并匹配蹲跳投及蹲姿");
+
+    // 3. 在定位指令中直接附带双键跳投描述，点击“识别投法预设”自动切换且保留打法。
+    click("定位与瞄角指令");
+    io.AddKeyEvent(ImGuiMod_Ctrl, true); io.AddKeyEvent(ImGuiKey_A, true); frame();
+    io.AddKeyEvent(ImGuiKey_A, false); io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    io.AddInputCharactersUTF8("setpos 10 20 30; setang -20 40 0 Jumpthrow · left + right click · standing");
+    frame();
+    actions = click("识别投法预设");
+    parsed = Json::parse(actions.debug_request.plan_text);
+    expect(actions.movement_draft_changed && !parsed.value("crouch", false) &&
+        parsed.value("tactics", std::string{}) == "封死警家后配合A1闪出包点；下包后转守A二楼与长箱。" &&
+        parsed["actions"].size() == 3,
+        "识别投法预设须匹配左右双键跳投、切回站姿并保留后续打法");
+
+    io.GetClipboardTextFn = old_get;
+    io.ClipboardUserData = old_data;
 }
 void grenade_save_intent_interactions() {
     using namespace debug_session;
@@ -994,6 +1069,7 @@ int main() {
     grenade_editor_cleanup_interactions();
     grenade_map_team_interactions();
     grenade_crouch_delete_interactions();
+    grenade_import_and_tactics_interactions();
     for (const auto mode : {debug_session::Mode::MOVEMENT_TEST, debug_session::Mode::GRENADE_TEST})
     for (const ImVec2 size : {ImVec2{620, 480}, ImVec2{820, 600}}) {
         io.DisplaySize = size; MovementPanel panel(mode);

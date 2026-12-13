@@ -1,4 +1,5 @@
 #include "overlay/movement_panel.h"
+#include "overlay/grenade_import_internal.h"
 #include "overlay/overlay.h"
 #include "movement/timeline.h"
 #include <imgui.h>
@@ -8,7 +9,6 @@
 #include <cmath>
 #include <limits>
 #include <optional>
-#include <regex>
 #include <string>
 #include <string_view>
 
@@ -19,65 +19,15 @@ using movement::timeline::ActionKind;
 using movement::timeline::Key;
 using movement::timeline::Button;
 using TimelineAction = movement::timeline::Action;
+using overlay::grenade_import::GrenadePreset;
+using overlay::grenade_import::Grip;
+using overlay::grenade_import::Travel;
+using overlay::grenade_import::kGrenadePresets;
+using overlay::grenade_import::apply_grenade_preset;
 
-enum class Grip { LEFT, RIGHT, BOTH };
-enum class Travel { STILL, STEP, WALK, RUN };
-struct GrenadePreset {
-    const char* name;
-    bool jump, crouch;
-    Grip grip;
-    Travel travel;
-};
-constexpr std::array<GrenadePreset,24> kGrenadePresets{{
-    {"左键投掷",false,false,Grip::LEFT,Travel::STILL},
-    {"左键跳投",true,false,Grip::LEFT,Travel::STILL},
-    {"W 跳投",true,false,Grip::LEFT,Travel::STEP},
-    {"蹲跳投",true,true,Grip::LEFT,Travel::STILL},
-    {"蹲 W 跳投",true,true,Grip::LEFT,Travel::STEP},
-    {"左右双键 W 跳投",true,false,Grip::BOTH,Travel::STEP},
-    {"右键投掷",false,false,Grip::RIGHT,Travel::STILL},
-    {"左右双键投掷",false,false,Grip::BOTH,Travel::STILL},
-    {"右键跳投",true,false,Grip::RIGHT,Travel::STILL},
-    {"左右双键跳投",true,false,Grip::BOTH,Travel::STILL},
-    {"W 前移投掷",false,false,Grip::LEFT,Travel::STEP},
-    {"蹲投掷",false,true,Grip::LEFT,Travel::STILL},
-    {"蹲 W 前移投掷",false,true,Grip::LEFT,Travel::STEP},
-    {"静步 W 投掷",false,false,Grip::LEFT,Travel::WALK},
-    {"静步 W 跳投",true,false,Grip::LEFT,Travel::WALK},
-    {"助跑 W 投掷",false,false,Grip::LEFT,Travel::RUN},
-    {"助跑 W 跳投",true,false,Grip::LEFT,Travel::RUN},
-    {"右键静步 W 投掷",false,false,Grip::RIGHT,Travel::WALK},
-    {"右键静步 W 跳投",true,false,Grip::RIGHT,Travel::WALK},
-    {"左右双键静步 W 投掷",false,false,Grip::BOTH,Travel::WALK},
-    {"左右双键静步 W 跳投",true,false,Grip::BOTH,Travel::WALK},
-    {"右键助跑 W 跳投",true,false,Grip::RIGHT,Travel::RUN},
-    {"左右双键助跑 W 跳投",true,false,Grip::BOTH,Travel::RUN},
-    {"蹲静步 W 跳投",true,true,Grip::LEFT,Travel::WALK}
-}};
 constexpr std::array<std::string_view,15> kGrenadeMaps{"de_mirage","de_dust2","de_inferno","de_ancient",
     "de_anubis","de_nuke","de_overpass","de_train","de_vertigo","de_cache",
     "cs_office","cs_italy","ar_baggage","ar_shoots","ar_pool_day"};
-
-void apply_grenade_preset(Plan& plan, const GrenadePreset& preset) {
-    // 原六套参数保持；新增组合只提供可微调初稿，不推断任何地图点位的已验时序。
-    plan.actions.clear();
-    const auto button = [&](Button value, int duration) {
-        TimelineAction action;
-        action.kind = ActionKind::BUTTON; action.button = value; action.duration_ms = duration;
-        plan.actions.push_back(action);
-    };
-    if (preset.grip != Grip::LEFT) button(Button::RIGHT,1000);
-    if (preset.grip != Grip::RIGHT) button(Button::LEFT,preset.grip == Grip::BOTH ? 1001 : 1000);
-    if (preset.jump) plan.actions.push_back({ActionKind::KEY,Key::SPACE,1000,40,0});
-    const bool moving = preset.travel != Travel::STILL;
-    if (moving) {
-        const int start = preset.travel == Travel::WALK ? 800 : preset.travel == Travel::RUN ? 700 : 1000;
-        plan.actions.push_back({ActionKind::KEY,Key::W,start,1100-start,0});
-    }
-    if (preset.crouch) plan.actions.push_back({ActionKind::KEY,Key::CTRL,0,moving ? 1100 : 1040,0});
-    if (preset.travel == Travel::WALK) plan.actions.push_back({ActionKind::KEY,Key::SHIFT,0,1100,0});
-    plan.mask = {true,15,0,0};
-}
 
 void tip(const char* text) {
     if (!ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) return;
@@ -115,14 +65,7 @@ std::string action_label(const TimelineAction& action) {
     return "未知";
 }
 std::string console_command(const std::string& notes) {
-    // 只提取六个数字组成的定位命令，不把备注中的后续文本或其他命令复制到控制台。
-    static const std::regex expression([] {
-        const std::string number = R"([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)";
-        return "\\bsetpos[ \\t]+" + number + "[ \\t]+" + number + "[ \\t]+" + number +
-            "[ \\t]*;[ \\t]*setang[ \\t]+" + number + "[ \\t]+" + number + "[ \\t]+" + number;
-    }());
-    std::smatch match;
-    return std::regex_search(notes, match, expression) ? match.str() : std::string{};
+    return overlay::grenade_import::extract_console_command(notes);
 }
 int natural_compare(std::string_view a, std::string_view b) {
     const auto digit = [](char c) { return c >= '0' && c <= '9'; };
@@ -214,7 +157,7 @@ struct MovementPanel::Impl {
     };
     Plan plan;
     Request request;
-    std::string error, map_filter, gsi_map, gsi_team;
+    std::string error, map_filter, gsi_map, gsi_team, import_status;
     bool grenade() const { return request.mode == Mode::GRENADE_TEST; }
     bool initialized = false, catalog_requested = false, seen_loaded_slot = false;
     bool initial_draft = true, custom_map = false;
@@ -264,7 +207,7 @@ struct MovementPanel::Impl {
         TimelineAction action; action.kind = ActionKind::BUTTON; action.button = Button::LEFT; action.duration_ms = 1000;
         plan.actions.push_back(action);
         request.load_path.clear(); request.movement_save_as = false;
-        grenade_baseline.reset(); pending_grenade_save.reset();
+        grenade_baseline.reset(); pending_grenade_save.reset(); import_status.clear();
         new_grenade_draft = true; initial_draft = true; custom_map = false;
         changed(actions);
     }
@@ -339,7 +282,7 @@ struct MovementPanel::Impl {
             seen_loaded_slot |= loaded_revision != 0;
             Plan loaded;
             if (movement::timeline::parse_plan(legacy ? snapshot->draft_plan : loaded_draft, loaded, error)) {
-                plan = std::move(loaded); initial_draft = false; custom_map = false;
+                plan = std::move(loaded); initial_draft = false; custom_map = false; import_status.clear();
                 if (grenade()) {
                     request.load_path = snapshot->grenade_selected_path;
                     // 载入槽可能先于目录回执到达，不能把暂时的空路径重新当作显式新增。
@@ -516,6 +459,54 @@ struct MovementPanel::Impl {
                 ImGui::SetClipboardText(command.c_str());
         }
         if (grenade()) {
+            if (!command.empty()) ImGui::SameLine();
+            if (button("从剪贴板导入", "解析剪贴板中的 setpos/setang 整行（如 nades.ai 复制结果）或“名称/地图/阵营/指令/投法/打法”多行模板，填入草稿并自动匹配投掷预设；不自动保存或执行。")) {
+                const char* raw = ImGui::GetClipboardText();
+                const auto parsed = overlay::grenade_import::parse_grenade_import(raw ? std::string_view(raw) : std::string_view{});
+                if (!parsed.has_any()) {
+                    import_status = "剪贴板中未识别到 setpos 指令或道具字段。";
+                } else {
+                    if (!parsed.name.empty()) plan.name = parsed.name;
+                    if (!parsed.map.empty()) { plan.map = parsed.map; custom_map = false; }
+                    if (!parsed.team.empty()) plan.team = parsed.team;
+                    if (!parsed.command.empty()) plan.notes = parsed.command;
+                    if (!parsed.tactics.empty()) plan.tactics = parsed.tactics;
+                    import_status = "已导入草稿";
+                    if (parsed.throw_match.preset_index) {
+                        const auto& preset = kGrenadePresets[*parsed.throw_match.preset_index];
+                        apply_grenade_preset(plan, preset);
+                        if (parsed.throw_match.crouch) plan.crouch = *parsed.throw_match.crouch;
+                        import_status += std::string("（匹配投法：") + preset.name +
+                            (parsed.throw_match.crouch_via_pose ? "，蹲姿由瞄点姿态保持" : "") + "）";
+                    } else {
+                        import_status += "（未识别投法，请在下方手动选择）";
+                    }
+                    import_status += "；请核对后保存并用 F11 试投。";
+                    initial_draft = false;
+                    change = true;
+                }
+            }
+            if (!plan.notes.empty()) {
+                ImGui::SameLine();
+                if (button("识别投法预设", "根据“定位与瞄角指令”末尾附带的英文/中文投法说明自动匹配动作预设与瞄点姿态，只修改草稿，不自动保存或执行。")) {
+                    const auto matched = overlay::grenade_import::match_throw_preset(plan.notes);
+                    if (matched.preset_index) {
+                        const auto& preset = kGrenadePresets[*matched.preset_index];
+                        apply_grenade_preset(plan, preset);
+                        if (matched.crouch) plan.crouch = *matched.crouch;
+                        import_status = std::string("已识别投法预设：") + preset.name +
+                            (matched.crouch_via_pose ? "（蹲姿由瞄点姿态保持）" : "") + "；请用 F11 试投验证。";
+                        change = true;
+                    } else {
+                        import_status = "未在定位指令中识别到投掷方式，请手动在下方选择投掷动作。";
+                    }
+                }
+            }
+            if (!import_status.empty()) ImGui::TextWrapped("%s", import_status.c_str());
+            const float tactics_width = std::max(80.f, ImGui::GetContentRegionAvail().x * .7f);
+            change |= ImGui::InputTextMultiline("后续打法（选填）", &plan.tactics,
+                {tactics_width, ImGui::GetTextLineHeight() * 3.4f});
+            tip("填写投掷后的进攻/防守路线或搭配道具建议；将显示在 OBS 右上角瞄点图下方。仅作文字提示，修改不会使既有瞄点图失效，也不参与设备执行。");
             ImGui::SetNextItemWidth(std::max(100.f, ImGui::GetContentRegionAvail().x * .7f));
             if (ImGui::BeginCombo("投掷动作", "选择动作预设…")) {
                 for (const auto& preset : kGrenadePresets) {

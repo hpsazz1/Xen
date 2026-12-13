@@ -67,8 +67,22 @@ int main() {
     selection["request_id"] = "2";
     view = model.update(selection, reference, catalog, "http://host:5015");
     check(view.visible && view.payload["title"] == "T1 VIP烟", "实际方案有图时显示正确标题");
+    check(!view.payload.contains("tactics"), "无后续打法时参考payload不虚构tactics字段");
     check(view.payload["aim_url"] == "http://host:5015/reference/aim.png?plan_id=t1.json&revision=r1",
           "图片绑定实际方案及资源版本");
+    {
+        auto tactic_catalog = catalog;
+        tactic_catalog[0]["tactics"] = "来自目录的打法提示";
+        auto unbound_ref = Json::object();
+        auto tactic_view = model.update(selection, unbound_ref, tactic_catalog, "http://host:5015");
+        check(tactic_view.visible && tactic_view.payload.value("tactics", std::string{}) == "来自目录的打法提示",
+              "未采图时仍可从目录透传后续打法至瞄点图下方");
+        auto tactic_ref = reference;
+        tactic_ref["tactics"] = "来自参考的最新打法";
+        tactic_view = model.update(selection, tactic_ref, tactic_catalog, "http://host:5015");
+        check(tactic_view.visible && tactic_view.payload.value("tactics", std::string{}) == "来自参考的最新打法",
+              "已采图时优先使用/reference.json最新后续打法");
+    }
     selection["guidance"]["state"] = "aligned";
     check(!model.update(selection, reference, catalog, "http://host:5015").visible, "对齐成功立即隐藏");
     selection["guidance"]["state"] = "selected";

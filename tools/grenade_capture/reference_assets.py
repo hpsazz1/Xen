@@ -112,8 +112,11 @@ def resource_files(value):
 
 
 def _plan_identity(plan):
-    # 与生产方案解析一致：补存同阵营元数据不使既有瞄点失效，其他字段仍逐项比较。
+    # 与生产方案解析一致：补存同阵营与纯展示的后续打法不使既有瞄点失效，其他字段仍逐项比较。
     result = dict(plan)
+    tactics = result.pop("tactics", "")
+    if not isinstance(tactics, str):
+        raise ValueError("参考资源后续打法说明必须为字符串")
     crouch = result.pop("crouch", False)
     if type(crouch) is not bool:
         raise ValueError("参考资源瞄点姿态必须为布尔值")

@@ -97,6 +97,21 @@ class ReferenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             load_reference(self.root, identity)
 
+    def test_tactics_note_does_not_invalidate_existing_aim(self):
+        identity = self.complete()
+        path = self.root / identity / "reference.json"
+        original = json.loads(path.read_text(encoding="utf-8"))
+        value = {**original, "plan": {**original["plan"], "tactics": "封死警家后配合闪光进A。"},
+                 "aim_plan": original["plan"]}
+        value["reference_revision"] = manifest_revision(value)
+        path.write_text(json.dumps(value), encoding="utf-8")
+        self.assertEqual(load_reference(self.root, identity)[0], value)
+        value["plan"]["tactics"] = 123
+        value["reference_revision"] = manifest_revision(value)
+        path.write_text(json.dumps(value), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            load_reference(self.root, identity)
+
     def test_real_team_or_plan_change_still_invalidates_existing_aim(self):
         identity = self.complete()
         manifest = self.root / identity / "reference.json"

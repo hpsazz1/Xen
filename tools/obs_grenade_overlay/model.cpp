@@ -200,11 +200,15 @@ View Model::update(const Json& selection, const Json& reference, const Json& cat
     // 对齐、取消后已清除display_request，后续selected、PgDn换图和重新找点均不能复活它。
 
     std::string title = actual.substr(0, actual.size() - 5);
+    std::string tactics;
     if (catalog.is_array()) for (const auto& entry : catalog) {
-        if (entry.is_object() && text(entry, "id") == actual && !text(entry, "name").empty()) {
-            title = text(entry, "name"); break;
+        if (entry.is_object() && text(entry, "id") == actual) {
+            if (!text(entry, "name").empty()) title = text(entry, "name");
+            if (!text(entry, "tactics").empty()) tactics = text(entry, "tactics");
+            break;
         }
     }
+    if (bound && !text(reference, "tactics").empty()) tactics = text(reference, "tactics");
     result.visible = true;
     displayed_ = true;
     result.payload = bound ? reference : Json::object();
@@ -214,6 +218,7 @@ View Model::update(const Json& selection, const Json& reference, const Json& cat
     result.payload["ready"] = aim_ready;
     result.payload["aim_ready"] = aim_ready;
     result.payload["standing_ready"] = standing_ready;
+    if (!tactics.empty()) result.payload["tactics"] = tactics;
     if (aim_ready || standing_ready) {
         const auto suffix = "?plan_id=" + percent_encode(actual) + "&revision=" + percent_encode(revision);
         if (standing_ready) result.payload["standing_url"] = base_url + "/reference/standing.png" + suffix;

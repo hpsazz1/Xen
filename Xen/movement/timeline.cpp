@@ -94,6 +94,8 @@ bool validate_plan(const Plan& p, std::string& error) noexcept {
         if (p.name.empty() || p.name.size() > 256 || p.map.size() > 256 || p.location.size() > 256 ||
             p.voice_command.size() > 256 || p.notes.size() > 4096)
             throw std::runtime_error("名称不能为空，名称/地图/点位/口令最多256字节，说明最多4096字节");
+        if (p.tactics.size() > 2048)
+            throw std::runtime_error("后续打法说明最多2048字节");
         if (!p.team.empty() && p.team != "T" && p.team != "CT")
             throw std::runtime_error("方案阵营只能为空、T或CT");
         if (p.actions.empty() || p.actions.size() > 16384) throw std::runtime_error("方案需要1至16384个动作");
@@ -140,13 +142,17 @@ bool parse_plan(const nlohmann::json& j, Plan& out, std::string& error) noexcept
         if (version != 1 && version != 2 && version != 3) throw std::runtime_error("不支持的方案版本");
         if (version == 3)
             fields(j, {"schema_version", "name", "map", "location", "notes", "voice_command", "actions", "mask"},
-                {"team", "crouch"});
+                {"team", "crouch", "tactics"});
         else fields(j, {"schema_version", "name", "map", "location", "notes", "actions", "mask"});
         Plan p;
         p.name = j.at("name").get<std::string>(); p.map = j.at("map").get<std::string>();
         if (version == 3) p.voice_command = j.at("voice_command").get<std::string>();
         if (version == 3 && j.contains("team")) p.team = j.at("team").get<std::string>();
         if (version == 3 && j.contains("crouch")) p.crouch = j.at("crouch").get<bool>();
+        if (version == 3 && j.contains("tactics")) {
+            if (!j.at("tactics").is_string()) throw std::runtime_error("后续打法说明必须为字符串");
+            p.tactics = j.at("tactics").get<std::string>();
+        }
         p.location = j.at("location").get<std::string>(); p.notes = j.at("notes").get<std::string>();
         const auto& list = j.at("actions");
         if (!list.is_array() || list.size() > 16384) throw std::runtime_error("动作必须是最多16384项的数组");
@@ -211,6 +217,7 @@ nlohmann::json plan_json(const Plan& p) {
             {"start_ms", p.mask.start_ms}, {"duration_ms", p.mask.duration_ms}}}};
     if (!p.team.empty()) result["team"] = p.team;
     if (p.crouch) result["crouch"] = true;
+    if (!p.tactics.empty()) result["tactics"] = p.tactics;
     return result;
 }
 

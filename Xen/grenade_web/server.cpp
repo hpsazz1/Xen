@@ -555,6 +555,10 @@ struct Server::Impl {
                 {"plan_id",id},{"revision",reference.revision},
                 {"standing_width",reference.standing_image.cols},{"standing_height",reference.standing_image.rows},
                 {"standing_note",manifest.value("standing_note",std::string{})}};
+            if (plan.contains("tactics") && plan["tactics"].is_string()) {
+                const auto& tactics = plan["tactics"].get_ref<const std::string&>();
+                if (!tactics.empty()) value["tactics"] = tactics;
+            }
             if (!reference.aim_image.empty()) {
                 value["geometry"] = manifest.at("geometry");
                 value["target_x"] = reference.target.x; value["target_y"] = reference.target.y;
@@ -765,7 +769,9 @@ struct Server::Impl {
                     const auto plan = read_catalog_plan(entry.path(),total,check);
                     const auto filename = entry.path().filename().u8string();
                     const std::string id(filename.begin(),filename.end());
-                    auto encoded = Json{{"id",id},{"name",plan.name},{"map",plan.map},{"team",movement::timeline::plan_team(plan)}}.dump();
+                    Json entry_json{{"id",id},{"name",plan.name},{"map",plan.map},{"team",movement::timeline::plan_team(plan)}};
+                    if (!plan.tactics.empty()) entry_json["tactics"] = plan.tactics;
+                    auto encoded = entry_json.dump();
                     check();
                     response_bytes += encoded.size() + (entries.empty() ? 0 : 1);
                     if (response_bytes > kMaximumResponse) throw CatalogLimit("网页道具清单超过响应上限");

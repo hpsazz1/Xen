@@ -32,6 +32,7 @@ struct Plan {
     Mask mask;
     std::string team; // 空值保留旧方案按名称推断阵营的行为。
     bool crouch = false; // 蹲姿参考需要整段保持，独立于原CTRL动作区间。
+    std::string tactics; // 选填：投掷后的进攻/防守后续打法提示，仅展示，不参与设备执行。
 };
 bool validate_plan(const Plan&, std::string& error) noexcept;
 bool parse_plan(const nlohmann::json&, Plan&, std::string& error) noexcept;
