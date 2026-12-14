@@ -634,9 +634,10 @@ void catalog_limits(const std::filesystem::path& root, const std::shared_ptr<wea
         expect(!server.snapshot().running && Clock::now()-before_stop < 500ms,"超预算扫描后仍可正常停止");
     };
     // 连不参与解析的条目也计入遍历预算，防止大量临时文件拖住退出。
-    for (int i=0;i<513;++i) { std::ofstream file(directory / (std::to_string(i) + ".tmp")); }
-    rejected("512");
-    for (int i=0;i<513;++i) std::filesystem::remove(directory / (std::to_string(i) + ".tmp"));
+    // 目录预算已扩展到 8192，以容纳全量 by-map 候选（按地图/阵营显示）。
+    for (int i=0;i<8193;++i) { std::ofstream file(directory / (std::to_string(i) + ".tmp")); }
+    rejected("8192");
+    for (int i=0;i<8193;++i) std::filesystem::remove(directory / (std::to_string(i) + ".tmp"));
     const auto oversized = directory / "oversized.json";
     { std::ofstream file(oversized,std::ios::binary); }
     std::filesystem::resize_file(oversized,16 * 1024 * 1024 + 1);

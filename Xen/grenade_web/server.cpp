@@ -51,12 +51,12 @@ constexpr std::size_t kMaximumRadarFrameBody = 256 * 1024;
 constexpr std::size_t kMaximumRadarCalibrationBody = 4096;
 constexpr std::size_t kMaximumRadarVerifyBody = 4096;
 constexpr std::size_t kMaximumTeleportBody = 4096;
-constexpr std::size_t kMaximumResponse = 1024 * 1024;
-constexpr std::size_t kMaximumCatalogEntries = 512;
+constexpr std::size_t kMaximumResponse = 8 * 1024 * 1024;
+constexpr std::size_t kMaximumCatalogEntries = 8192;
 constexpr std::size_t kMaximumPlanBytes = 16 * 1024 * 1024;
 constexpr std::size_t kMaximumCatalogBytes = 32 * 1024 * 1024;
-constexpr auto kCatalogTimeout = std::chrono::milliseconds(750);
-constexpr auto kRequestTimeout = std::chrono::seconds(2);
+constexpr auto kCatalogTimeout = std::chrono::milliseconds(5000);
+constexpr auto kRequestTimeout = std::chrono::seconds(5);
 constexpr auto kCaptureHeartbeat = std::chrono::seconds(1);
 constexpr std::size_t kMaximumCapturePlan = 1024 * 1024;
 constexpr std::size_t kMaximumSyncQueue = 16, kMaximumSyncMarkers = 64;
@@ -1119,7 +1119,7 @@ struct Server::Impl {
             check();
             if (std::filesystem::exists(root)) for (const auto& entry : std::filesystem::directory_iterator(root)) {
                 check();
-                if (++visited > kMaximumCatalogEntries) throw CatalogLimit("道具目录条目超过512项");
+                if (++visited > kMaximumCatalogEntries) throw CatalogLimit("道具目录条目超过8192项");
                 // 与正式库相同：只读本层 .json，忽略临时文件、子目录和符号链接。
                 if (entry.path().extension() != ".json") continue;
                 try {
@@ -1161,6 +1161,10 @@ struct Server::Impl {
             encoded += ']';
             check();
             catalog = std::move(encoded);
+            // 全量 by-map 采集期间大库基本静态；避免每次选择都重新解析约 3800 个文件，
+            // 小库仍保留原有的 2 秒编辑可见性。
+            next_catalog = Clock::now() +
+                (entries.size() > 512 ? std::chrono::seconds(30) : std::chrono::seconds(2));
             std::lock_guard lock(mutex); state.error.clear();
             return true;
         } catch (const std::exception& error) {
