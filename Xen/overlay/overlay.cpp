@@ -13,6 +13,8 @@
 #include "overlay/input_training_panel.h"
 #include "overlay/debug_panel.h"
 #include "overlay/movement_panel.h"
+#include "overlay/movement_hud.h"
+#include "overlay/movement_hud_model.h"
 #include "debug/session_archive.h"
 #include "weapon/weapon_catalog.h"
 
@@ -29,6 +31,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
@@ -700,11 +703,110 @@ struct Overlay::Impl {
     DebugPanel debug_panel;
     MovementPanel movement_panel;
     MovementPanel grenade_panel{debug_session::Mode::GRENADE_TEST};
+    MovementHud movement_hud;
+    MovementHudModel movement_hud_model;
+    bool movement_hud_visible = false;
+    bool movement_hud_failure_logged = false;
+    int movement_hud_x = 24;
+    int movement_hud_y = 520;
+    std::string previous_weapon_raw_name;
+    int previous_ammo_clip = 0;
+    bool previous_ammo_valid = false;
     int trigger_general_class = 0;
     overlay::detail::HotkeyCaptureState hotkey_capture_state;
     std::array<bool, 256> capture_device_keys{};
     bool capture_device_valid = false;
     std::string hotkey_capture_message;
+
+    void update_movement_hud(
+            const RuntimeSnapshot& snapshot,
+            const KeyboardPollResult* keyboard_poll,
+            const AppConfig& config) noexcept {
+        const bool enabled = config.ui.movement_hud_enabled;
+        if (!enabled) {
+            if (movement_hud_visible) {
+                movement_hud.set_visible(false);
+                movement_hud_visible = false;
+            }
+            movement_hud_model.reset();
+            previous_weapon_raw_name.clear();
+            previous_ammo_valid = false;
+            previous_ammo_clip = 0;
+            return;
+        }
+
+        MovementHudInput input;
+        std::array<bool, 256> os_keys{};
+        const std::array<bool, 256>* selected_keys = nullptr;
+        if (keyboard_poll && keyboard_poll->capture_state_valid) {
+            input.source = MovementHudInputSource::MONITOR;
+            selected_keys = &keyboard_poll->capture_virtual_keys;
+        } else if (config.mouse.backend == MouseBackend::WIN32_SEND_INPUT) {
+            input.source = MovementHudInputSource::OS_FALLBACK;
+            os_keys = current_virtual_key_state();
+            selected_keys = &os_keys;
+        }
+        if (selected_keys) {
+            const auto pressed = [&](int virtual_key) {
+                return (*selected_keys)[static_cast<std::size_t>(virtual_key)];
+            };
+            input.keys = {
+                pressed('W'), pressed('A'), pressed('S'), pressed('D'),
+                pressed(VK_LBUTTON), pressed(VK_RBUTTON),
+                pressed(VK_SHIFT), pressed(VK_CONTROL), pressed(VK_SPACE),
+            };
+            input.fire_down = pressed(VK_LBUTTON) ||
+                snapshot.trigger.button_may_be_down;
+        }
+
+        const auto& current_weapon = snapshot.weapon_snapshot;
+        const std::string_view weapon_id = !current_weapon.raw_name.empty()
+            ? std::string_view(current_weapon.raw_name)
+            : std::string_view(current_weapon.canonical_id);
+        std::string weapon_label;
+        if (!current_weapon.canonical_id.empty()) {
+            weapon_label = std::string(
+                weapon::display_name(current_weapon.canonical_id));
+        } else if (!current_weapon.raw_name.empty()) {
+            weapon_label = "非枪械";
+        }
+        input.weapon_id = weapon_id;
+        input.weapon_label = weapon_label;
+
+        // GSI is only a shot confirmation fallback. It must observe an actual
+        // same-weapon clip decrease while the weapon is active; reloads,
+        // identity changes and malformed snapshots never create a shot.
+        const bool current_ammo_valid =
+            !current_weapon.raw_name.empty() &&
+            current_weapon.ammo_clip.has_value();
+        if (current_ammo_valid && previous_ammo_valid &&
+            previous_weapon_raw_name == current_weapon.raw_name &&
+            current_weapon.state == weapon::WeaponState::ACTIVE &&
+            *current_weapon.ammo_clip < previous_ammo_clip) {
+            input.shot_confirmed = true;
+        }
+        previous_weapon_raw_name = current_weapon.raw_name;
+        previous_ammo_valid = current_ammo_valid;
+        previous_ammo_clip = current_ammo_valid ? *current_weapon.ammo_clip : 0;
+
+        const auto frame = movement_hud_model.update(
+            input, std::chrono::steady_clock::now());
+        if (movement_hud_x != config.ui.movement_hud_x ||
+            movement_hud_y != config.ui.movement_hud_y) {
+            movement_hud_x = config.ui.movement_hud_x;
+            movement_hud_y = config.ui.movement_hud_y;
+            movement_hud.set_position(movement_hud_x, movement_hud_y);
+        }
+        if (!movement_hud_visible) {
+            movement_hud_visible = true;
+            if (!movement_hud.set_visible(true) &&
+                !movement_hud_failure_logged) {
+                movement_hud_failure_logged = true;
+                LOG_WARN("overlay", "移动 HUD 创建或显示失败: {}", movement_hud.last_error());
+            }
+        }
+        movement_hud.update(frame);
+    }
 
     static LRESULT CALLBACK window_proc(
             HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -4064,6 +4166,21 @@ struct Overlay::Impl {
                 "控制 Overlay 交换链 Present 是否等待显示器垂直同步；不改变 Capture、Detector 或控制线程频率。");
             toggle_switch(
                 "##enable_vsync", &app_config.ui.enable_vsync);
+            form_row(
+                "移动数据显示",
+                "独立顶层只读 HUD：显示输入模型估计的水平/垂直速度、按键、最近开火估计速度与 setpos 34% 参考判定；不参与 Aim、扳机或急停许可。输入监视不可用时，Win32 后端可用 OS 按键作为仅显示回退，KMBOX/MAKCU 不启用该回退。");
+            toggle_switch(
+                "##movement_hud_enabled", &app_config.ui.movement_hud_enabled);
+            form_row(
+                "移动 HUD 横坐标 / 像素",
+                "屏幕坐标，范围 -16384～16384；显示时限制在虚拟桌面范围内。HUD 点击穿透，位置在此或配置文件修改；仅在该模块启用时可见。");
+            ImGui::InputInt(
+                "##movement_hud_x", &app_config.ui.movement_hud_x);
+            form_row(
+                "移动 HUD 纵坐标 / 像素",
+                "屏幕坐标，范围 -16384～16384；显示时限制在虚拟桌面范围内。修改后仅影响只读 HUD 的位置，不改变游戏输入。");
+            ImGui::InputInt(
+                "##movement_hud_y", &app_config.ui.movement_hud_y);
             ImGui::EndTable();
         }
         end_config_panel();
@@ -4572,6 +4689,7 @@ bool Overlay::render(
         impl_->recoil_panel.poll();
         impl_->capture_device_valid = keyboard_poll && keyboard_poll->capture_state_valid;
         if (impl_->capture_device_valid) impl_->capture_device_keys = keyboard_poll->capture_virtual_keys;
+        impl_->update_movement_hud(snapshot, keyboard_poll, config);
         impl_->update_metric_history(snapshot);
         if (impl_->person_class_ids != config.aim.person_class_ids ||
             impl_->head_class_ids != config.aim.head_class_ids) {
@@ -4664,6 +4782,7 @@ void Overlay::shutdown() noexcept {
     // App 可能在完整资源清理后展示终局错误；整个程序化销毁阶段都不得
     // 用 WM_QUIT 抢先终止 MessageBox 的模态循环。
     impl_->programmatic_shutdown = true;
+    impl_->movement_hud.shutdown();
     impl_->release_preview_texture();
     impl_->detached_preview_frame.reset();
     if (impl_->detached_preview_window) {

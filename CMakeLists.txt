@@ -596,7 +596,7 @@ target_include_directories(grenade_web PUBLIC ${PROJECT_SOURCE_DIR}/Xen
 target_link_libraries(grenade_web PUBLIC weapon PRIVATE debug_session grenade_alignment radar movement nlohmann_json::nlohmann_json ${OpenCV_LIBS} ws2_32 iphlpapi bcrypt log)
 
 add_library(overlay STATIC
-    Xen/overlay/overlay.cpp Xen/overlay/recoil_panel.cpp Xen/overlay/input_training_panel.cpp Xen/overlay/debug_panel.cpp Xen/overlay/movement_panel.cpp)
+    Xen/overlay/overlay.cpp Xen/overlay/recoil_panel.cpp Xen/overlay/input_training_panel.cpp Xen/overlay/debug_panel.cpp Xen/overlay/movement_panel.cpp Xen/overlay/movement_hud.cpp)
 target_include_directories(overlay PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
 target_link_libraries(overlay
     PUBLIC runtime config model_workspace debug_session
@@ -806,6 +806,9 @@ if(BUILD_TESTING)
     add_test(NAME weapon_stop_integration_tests COMMAND weapon_stop_integration_tests)
     target_link_libraries(weapon_tests PRIVATE weapon)
     add_test(NAME weapon_tests COMMAND weapon_tests)
+    add_executable(movement_hud_tests tests/movement_hud_tests.cpp)
+    target_include_directories(movement_hud_tests PRIVATE ${PROJECT_SOURCE_DIR}/Xen)
+    add_test(NAME movement_hud_tests COMMAND movement_hud_tests)
     foreach(test_name recoil_tests recoil_store_tests motion_ledger_tests)
         add_executable(${test_name} tests/${test_name}.cpp)
         target_link_libraries(${test_name} PRIVATE recoil)
@@ -1661,6 +1664,11 @@ if(BUILD_TESTING)
     target_link_libraries(runtime_input_training_tests PRIVATE runtime)
     xen_deploy_runtime_dlls(runtime_input_training_tests OPENCV ORT NDI)
     add_test(NAME runtime_input_training_tests COMMAND runtime_input_training_tests)
+
+    add_executable(runtime_gsi_snapshot_tests tests/runtime_gsi_snapshot_tests.cpp)
+    target_link_libraries(runtime_gsi_snapshot_tests PRIVATE runtime ws2_32)
+    xen_deploy_runtime_dlls(runtime_gsi_snapshot_tests OPENCV ORT NDI)
+    add_test(NAME runtime_gsi_snapshot_tests COMMAND runtime_gsi_snapshot_tests)
 
     add_executable(runtime_tests
         tests/runtime_tests.cpp

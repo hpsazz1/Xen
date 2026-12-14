@@ -39,6 +39,10 @@ struct UiConfig {
     bool enable_vsync = true;
     // 正式验收可在启动时自动打开不抢焦点的独立 TOPMOST 检测预览；普通用户默认关闭。
     bool open_detached_preview_on_start = false;
+    // 独立只读移动数据 HUD；显示输入模型估计，不参与控制输出或许可。
+    bool movement_hud_enabled = false;
+    int movement_hud_x = 24;
+    int movement_hud_y = 520;
     UiTheme theme = UiTheme::LIGHT;
 };
 

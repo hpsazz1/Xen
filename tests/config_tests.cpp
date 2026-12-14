@@ -187,7 +187,10 @@ void test_current_code_defaults() {
                !config.source_context.enabled,
            "代码 Mouse 默认值不绑定设备且保持物理输出禁用，扳机默认允许开枪且源焦点默认关闭");
     expect(config.log.global_level == LogLevel::INFO &&
-               !config.ui.open_detached_preview_on_start,
+               !config.ui.open_detached_preview_on_start &&
+               !config.ui.movement_hud_enabled &&
+               config.ui.movement_hud_x == 24 &&
+               config.ui.movement_hud_y == 520,
            "代码 Log/UI 默认值应匹配当前配置");
 }
 
@@ -347,6 +350,9 @@ void test_round_trip() {
     };
     source.ui.width = 1024;
     source.ui.open_detached_preview_on_start = true;
+    source.ui.movement_hud_enabled = true;
+    source.ui.movement_hud_x = 486;
+    source.ui.movement_hud_y = 742;
     source.ui.theme = UiTheme::DARK;
 
     const auto path = std::filesystem::temp_directory_path() /
@@ -424,6 +430,9 @@ void test_round_trip() {
            loaded.log.module_levels == source.log.module_levels &&
            loaded.ui.width == 1024 &&
            loaded.ui.open_detached_preview_on_start &&
+           loaded.ui.movement_hud_enabled &&
+           loaded.ui.movement_hud_x == 486 &&
+           loaded.ui.movement_hud_y == 742 &&
            loaded.ui.theme == UiTheme::DARK,
            "配置往返后关键字段必须保持一致");
     std::error_code ignored;
@@ -986,6 +995,16 @@ void test_invalid_config() {
     config.ui.height = kMinimumUiHeight;
     expect(validate_app_config(config, error),
            "UI 尺寸恰好等于五页紧凑布局下限时应通过配置校验");
+    config.ui.movement_hud_x = -16385;
+    expect(!validate_app_config(config, error),
+           "移动 HUD 横坐标越界必须拒绝配置");
+    config.ui.movement_hud_x = 486;
+    config.ui.movement_hud_y = 16385;
+    expect(!validate_app_config(config, error),
+           "移动 HUD 纵坐标越界必须拒绝配置");
+    config.ui.movement_hud_y = 742;
+    expect(validate_app_config(config, error),
+           "移动 HUD 合法位置应与当前 UI 配置一同通过校验");
     config.capture.backend = CaptureBackend::UDP_MJPEG;
     config.capture.udp_url = "udp://127.0.0.1:5000";
     config.capture.udp_read_timeout_ms = 500;

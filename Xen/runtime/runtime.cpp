@@ -2156,8 +2156,9 @@ RuntimeSnapshot Runtime::snapshot() const noexcept {
             result.trigger = trigger->snapshot(); result.trigger_telemetry_available = true;
         }
         result.source_context = impl_->source_context_client.snapshot();
-        if (impl_->recoil_worker.load() || impl_->trigger_worker.load() || result.state == RuntimeState::RUNNING)
-            result.weapon_snapshot = impl_->gsi_receiver->snapshot();
+        // 当前GSI武器是只读显示上下文；停止态仍需提供给移动 HUD 和界面，
+        // 不因此授予任何输出、队伍或停稳许可。
+        result.weapon_snapshot = impl_->gsi_receiver->snapshot();
         if (auto recoil = impl_->recoil_worker.load()) {
             result.recoil = recoil->snapshot(); result.recoil_telemetry_available = true;
             const auto& weapon_id = result.weapon_snapshot.canonical_id;

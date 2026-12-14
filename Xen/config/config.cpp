@@ -650,6 +650,8 @@ bool validate_typed_config_values(const CSimpleIniA& ini,
         {"runtime", "profile_window"},
         {"ui", "width"},
         {"ui", "height"},
+        {"ui", "movement_hud_x"},
+        {"ui", "movement_hud_y"},
     };
     for (const auto& key : kIntegerKeys) {
         if (has_strict_integer(ini, key)) continue;
@@ -725,6 +727,7 @@ bool validate_typed_config_values(const CSimpleIniA& ini,
         {"mouse", "allow_send_input"},
         {"ui", "enable_vsync"},
         {"ui", "open_detached_preview_on_start"},
+        {"ui", "movement_hud_enabled"},
     };
     for (const auto& key : kBoolKeys) {
         if (has_strict_bool(ini, key)) continue;
@@ -1167,6 +1170,10 @@ bool validate_app_config(const AppConfig& config,
             config.runtime.profile_window > 4096 ||
             config.ui.width < kMinimumUiWidth ||
             config.ui.height < kMinimumUiHeight ||
+            config.ui.movement_hud_x < -16384 ||
+            config.ui.movement_hud_x > 16384 ||
+            config.ui.movement_hud_y < -16384 ||
+            config.ui.movement_hud_y > 16384 ||
             (config.ui.theme != UiTheme::LIGHT &&
              config.ui.theme != UiTheme::DARK)) {
             error = "Runtime、Keyboard 或 UI 配置非法";
@@ -1684,6 +1691,13 @@ bool load_app_config(const std::string& path,
         candidate.ui.open_detached_preview_on_start = ini.GetBoolValue(
             "ui", "open_detached_preview_on_start",
             candidate.ui.open_detached_preview_on_start);
+        candidate.ui.movement_hud_enabled = ini.GetBoolValue(
+            "ui", "movement_hud_enabled",
+            candidate.ui.movement_hud_enabled);
+        candidate.ui.movement_hud_x = static_cast<int>(ini.GetLongValue(
+            "ui", "movement_hud_x", candidate.ui.movement_hud_x));
+        candidate.ui.movement_hud_y = static_cast<int>(ini.GetLongValue(
+            "ui", "movement_hud_y", candidate.ui.movement_hud_y));
         candidate.ui.theme = parse_ui_theme(
             ini.GetValue("ui", "theme"), candidate.ui.theme);
 
@@ -2017,6 +2031,10 @@ ConfigWriteResult save_config_file(const std::string& path,
         ini.SetBoolValue(
             "ui", "open_detached_preview_on_start",
             config.ui.open_detached_preview_on_start);
+        ini.SetBoolValue("ui", "movement_hud_enabled",
+            config.ui.movement_hud_enabled);
+        ini.SetLongValue("ui", "movement_hud_x", config.ui.movement_hud_x);
+        ini.SetLongValue("ui", "movement_hud_y", config.ui.movement_hud_y);
         ini.SetValue("ui", "theme", ui_theme_name(config.ui.theme));
 
         std::string serialized;

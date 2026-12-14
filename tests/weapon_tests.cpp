@@ -1,7 +1,11 @@
 #include "weapon/weapon_internal.h"
 #include "weapon/weapon_catalog.h"
+#include "weapon/weapon_movement.h"
 #include <nlohmann/json.hpp>
+#include <cmath>
 #include <iostream>
+#include <iterator>
+#include <limits>
 
 namespace {
 int failures = 0;
@@ -99,6 +103,42 @@ int main() {
            canonical_weapon_id("weapon_ak47_extra").empty(), "精确武器映射");
     expect(display_name("m4a1_s") == "M4A1-S" && display_name("weapon_m4a1") == "M4A4" &&
            normalize_weapon_id("m4a1").empty(), "旧文件名不可混淆两把M4身份");
+    expect(max_player_speed("weapon_ak47") == 215 && max_player_speed("ak47") == 215 &&
+               max_player_speed("AK-47") == 215 && max_player_speed("weapon_awp") == 200 &&
+               max_player_speed("weapon_negev") == 150 && max_player_speed("weapon_knife") == 250,
+           "移速参考同时接受GSI和共享目录别名，刀具可用于显示速度");
+    expect(accurate_speed("weapon_ak47") == 73 && accurate_speed("weapon_awp") == 68 &&
+               accurate_speed("weapon_negev") == 51 && accurate_speed("weapon_usp_silencer") == 81,
+           "34%阈值按整数floor与setpos一致");
+    expect(shot_speed_verdict(73.0, "weapon_ak47") == ShotSpeedVerdict::ACCURATE &&
+               shot_speed_verdict(73.000001, "weapon_ak47") == ShotSpeedVerdict::MOVING &&
+               shot_speed_verdict(68.0, "weapon_awp") == ShotSpeedVerdict::ACCURATE,
+           "开火判定使用未取整水平速度与准确阈值比较");
+    expect(shot_speed_verdict(0.0, "weapon_knife") == ShotSpeedVerdict::UNKNOWN &&
+               accurate_speed("weapon_knife") == 0 && max_player_speed("weapon_unknown") == 0 &&
+               shot_speed_verdict(0.0, "weapon_unknown") == ShotSpeedVerdict::UNKNOWN &&
+               shot_speed_verdict(-1.0, "weapon_ak47") == ShotSpeedVerdict::UNKNOWN &&
+               shot_speed_verdict(std::numeric_limits<double>::quiet_NaN(), "weapon_ak47") ==
+                   ShotSpeedVerdict::UNKNOWN,
+           "非枪械、未知武器及非法速度不给开火准确判定");
+    int fire_reference_count = 0;
+    for (const auto& row : kMovementSpeedReferences) {
+        expect(row.max_player_speed_u_per_s > 0 && row.gsi_name.starts_with("weapon_"),
+               "移速参考表条目必须完整");
+        expect(max_player_speed(row.gsi_name) == row.max_player_speed_u_per_s,
+               "移速参考按GSI名称可回查");
+        if (row.fire_accuracy_reference) {
+            ++fire_reference_count;
+            const auto canonical = normalize_weapon_id(row.gsi_name);
+            expect(!canonical.empty() && gsi_name(canonical) == row.gsi_name &&
+                       accurate_speed(row.gsi_name) ==
+                           row.max_player_speed_u_per_s * kMovementAccuracyPercent / 100,
+                   "开火参考条目必须属于共享武器身份并保持34%取整");
+        }
+    }
+    expect(fire_reference_count == 34 &&
+               std::size(kMovementSpeedReferences) == 66,
+           "setpos开火表固定34项，移速全集含32个非枪械条目");
     for (const auto& name : kWeaponNames) {
         auto named = full;
         named["player"]["weapons"]["weapon_0"]["name"] = name.gsi_name;
