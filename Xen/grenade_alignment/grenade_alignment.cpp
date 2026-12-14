@@ -144,7 +144,7 @@ Match combine_matches(const std::vector<PatchMatch>& matches, int side) {
     for (const auto& a : centers) for (const auto& b : centers)
         if (cv::norm(a-b) >= side*0.25) distributed = true;
     if (result.patches < 2 || !distributed)
-        return {false,{},0,0,"不同区域的匹配位移不一致，请确认站位和画面"};
+        return {false,{},0,0,"不同区域的匹配位移不一致，请确认仍在站位点、画面未被烟雾遮挡"};
     result.shift *= 1.0/result.patches;
     result.valid = std::abs(result.shift.x) < side*kSearchRatio && std::abs(result.shift.y) < side*kSearchRatio;
     if (!result.valid) result.error = "瞄点偏移超过本次局部对齐范围";
@@ -332,7 +332,7 @@ Match combine_consensus(const std::vector<PatchMatch>& matches, int side) {
     for (const auto& a : result.centers) for (const auto& b : result.centers)
         if (cv::norm(a-b) >= side*0.25) distributed = true;
     if (result.patches < 2 || !distributed) {
-        result.error = "不同区域的匹配位移不一致，请确认站位和画面";
+        result.error = "不同区域的匹配位移不一致，请确认仍在站位点、画面未被烟雾遮挡";
         return result;
     }
     result.shift *= 1.0 / result.patches;

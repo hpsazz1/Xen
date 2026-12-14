@@ -125,6 +125,7 @@ struct Scene {
     double x=3,y=-2;
     std::uint64_t sequence=0;
     int creates=0, opens=0, closes=0, moves=0, ctrl_downs=0, ctrl_ups=0, cleanups=0;
+    int max_abs_dx=0;
     bool moved_without_crouch=false, jumped_without_crouch=false, walked_without_crouch=false;
     bool released_button_without_crouch=false;
     bool emergency=false;
@@ -160,6 +161,7 @@ public:
     }
     MouseMoveReceipt move(const MouseMoveCommand& command) noexcept override {
         std::lock_guard lock(scene_->mutex); ++scene_->moves;
+        scene_->max_abs_dx=std::max(scene_->max_abs_dx,std::abs(command.dx_counts));
         scene_->moved_without_crouch |= !scene_->ctrl;
         scene_->x-=command.dx_counts; scene_->y-=command.dy_counts;
         if (scene_->radar_yaw) scene_->radar_yaw->fetch_add(command.dx_counts / 14.0);
@@ -424,7 +426,7 @@ private:
 };
 void radar_coarse(const std::filesystem::path& root,const std::filesystem::path& model) {
     Harness h(root,model);
-    h.scene->radar_yaw=std::make_shared<std::atomic<double>>(92.5);
+    h.scene->radar_yaw=std::make_shared<std::atomic<double>>(95.0);
     h.context.radar=std::make_shared<FakeRadar>(h.scene->radar_yaw);
     h.context.config.radar.counts_per_degree=14.0;
     h.context.config.radar.coarse_max_steps=3;
@@ -440,6 +442,10 @@ void radar_coarse(const std::filesystem::path& root,const std::filesystem::path&
         "雷达粗转步数必须为1～3步");
     require(std::abs(yaw.value("final_delta_deg",999.0))<=1.0,
         "雷达粗转最终误差必须≤1°");
+    require(std::abs(yaw.value("handoff_deadband_deg",0.0)-2.5)<1e-9,
+        "生产找点必须声明雷达测量死区并交给ECC");
+    require(h.scene->max_abs_dx<=static_cast<int>(h.context.config.aim.max_counts_per_frame),
+        "粗转输出必须按单帧上限平滑分片，不能单包大跳");
     require(yaw.value("steps_log",Json::array()).is_array() &&
         !yaw.value("steps_log",Json::array()).empty(),
         "雷达粗转证据必须包含逐步 steps_log");
@@ -450,7 +456,7 @@ void radar_coarse(const std::filesystem::path& root,const std::filesystem::path&
     h.context.config.radar.counts_per_degree=0.0;
     h.context.config.movement.sensitivity=2.0;
     h.context.config.movement.yaw_degrees_per_count=0.05;
-    h.scene->radar_yaw->store(92.5);
+    h.scene->radar_yaw->store(95.0);
     h.align();
     const auto scaled=h.session.snapshot();
     require(scaled->result && scaled->result->contains("yaw_assist"),
@@ -465,7 +471,27 @@ void radar_coarse(const std::filesystem::path& root,const std::filesystem::path&
         scaled_steps.front().contains("delta_after_deg") &&
         scaled_steps.front().contains("sign_flip"),
         "逐步日志必须包含 delta_before/counts/delta_after/sign_flip");
+    require(scaled_yaw.value("state",std::string{})=="attempted" &&
+        scaled_yaw.value("reason",std::string{}).find("死区")!=std::string::npos,
+        "灵敏度夹具移动后应停在测量死区并交给ECC");
     h.session.cancel_grenade("结束灵敏度粗转夹具"); h.session.poll(); h.assert_released();
+
+    // 初始误差已在测量死区内：不产生任何粗转鼠标输出，直接进入ECC。
+    const auto deadband_moves_before=h.scene->moves;
+    h.scene->radar_yaw->store(92.5);
+    h.align();
+    const auto deadband=h.session.snapshot();
+    require(deadband->result && deadband->result->contains("yaw_assist"),
+        "测量死区夹具缺少yaw_assist证据");
+    const auto& deadband_yaw=(*deadband->result)["yaw_assist"];
+    require(deadband_yaw.value("state",std::string{})=="attempted" &&
+        deadband_yaw.value("steps",0)==0 &&
+        deadband_yaw.value("reason",std::string{}).find("死区")!=std::string::npos,
+        "初始测量死区必须零粗转输出并交给ECC");
+    // 此时只允许ECC自身移动；粗转阶段不产生额外单帧大跳。
+    require(h.scene->moves>=deadband_moves_before,
+        "测量死区夹具状态异常");
+    h.session.cancel_grenade("结束测量死区夹具"); h.session.poll(); h.assert_released();
 
     // 急停必须沿用原语义：粗转阶段也不得输出，最终由ECC入口返回急停取消。
     const auto moves_before=h.scene->moves;

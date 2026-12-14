@@ -447,6 +447,53 @@ void yaw_assist_damping_unit() {
         expect(moves == result.steps,"无进展停止前不得产生额外输出");
     }
 }
+void yaw_assist_handoff_unit() {
+    radar::YawAssistConfig config;
+    config.counts_per_degree = 12.0;
+    config.maximum_counts_per_step = 200.0;
+    config.maximum_steps = 24;
+    config.tolerance_deg = 1.0;
+    config.handoff_deadband_deg = 2.5;
+    const double target_game_yaw = 90.0; // 屏幕目标 0°
+
+    // 初始测量已在死区内：不输出鼠标，直接交给ECC。
+    {
+        double screen_yaw = 2.0;
+        int moves = 0;
+        radar::YawAssistCallbacks callbacks;
+        callbacks.measure = [&]() -> std::optional<radar::YawReading> {
+            radar::YawReading reading; reading.yaw_screen_deg = screen_yaw; return reading; };
+        callbacks.permitted = [] { return true; };
+        callbacks.move = [&](int) { ++moves; return true; };
+        const auto result = radar::assist_yaw(target_game_yaw,config,callbacks);
+        expect(result.available && !result.aligned && result.steps == 0 && moves == 0,
+            "测量死区内不得继续输出鼠标微调");
+        expect(result.reason.find("死区") != std::string::npos &&
+            result.reason.find("ECC") != std::string::npos,
+            "测量死区停止原因必须明确交给ECC");
+    }
+
+    // 移动后落入死区：保留一步遥测并停止，不再继续往返修正。
+    {
+        double screen_yaw = 4.0;
+        const double actual_counts_per_degree = 8.0;
+        int moves = 0;
+        std::vector<radar::YawAssistStep> steps;
+        radar::YawAssistCallbacks callbacks;
+        callbacks.measure = [&]() -> std::optional<radar::YawReading> {
+            radar::YawReading reading; reading.yaw_screen_deg = screen_yaw; return reading; };
+        callbacks.permitted = [] { return true; };
+        callbacks.move = [&](int counts) {
+            ++moves; screen_yaw += counts / actual_counts_per_degree; return true; };
+        callbacks.on_step = [&](const radar::YawAssistStep& step) { steps.push_back(step); };
+        const auto result = radar::assist_yaw(target_game_yaw,config,callbacks);
+        expect(!result.aligned && result.available && result.steps == 1 && moves == 1,
+            "落入测量死区必须停止且只输出一步");
+        expect(steps.size() == 1 && steps.front().stopped &&
+            steps.front().stop_reason.find("死区") != std::string::npos,
+            "落入测量死区的步骤必须带停止原因");
+    }
+}
 void real_cache_evidence(const std::filesystem::path& root) {
     const auto source = root / "cache/radar/spawns.json";
     if (!std::filesystem::exists(source)) {
@@ -527,6 +574,7 @@ int main(int argc,char** argv) {
         service_unit(root);
         yaw_assist_unit();
         yaw_assist_damping_unit();
+        yaw_assist_handoff_unit();
         real_cache_evidence(root);
     } catch (const std::exception& exception) { ++failures; std::cerr << "[异常] " << exception.what() << '\n'; }
     if (!failures) std::cout << "radar tests passed\n";

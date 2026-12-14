@@ -12,6 +12,13 @@
 #include "source_context/source_context.h"
 #include "grenade_alignment/grenade_alignment.h"
 #include "radar/yaw_assist.h"
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <Windows.h>
 #include <cstdlib>
 #include <atomic>
 #include <chrono>
@@ -28,7 +35,38 @@ namespace {
 using namespace auto_stop_probe_detail;
 using namespace std::chrono_literals;
 constexpr std::size_t kDocumentLimit = 1024 * 1024;
+// 240Hz 采集下相邻帧约 4.17ms；粗转输出按约 5ms 节拍分片，避免单包瞬移。
+// 这里只做运动平滑，不参与停止、切档或验收判据。
+constexpr auto kCoarseChunkInterval = 5ms;
 std::atomic_uint64_t next_id{0};
+
+// 高精度单次等待；系统不支持高精度等待计时器时退回标准 sleep。
+class CoarsePacer final {
+public:
+    CoarsePacer() {
+        timer_ = CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+            TIMER_ALL_ACCESS);
+    }
+    ~CoarsePacer() { if (timer_) CloseHandle(timer_); }
+    CoarsePacer(const CoarsePacer&) = delete;
+    CoarsePacer& operator=(const CoarsePacer&) = delete;
+    void wait(std::chrono::microseconds duration) const {
+        if (duration <= std::chrono::microseconds::zero()) return;
+        if (!timer_) {
+            std::this_thread::sleep_for(duration);
+            return;
+        }
+        LARGE_INTEGER due{};
+        due.QuadPart = -static_cast<LONGLONG>(duration.count() * 10);
+        if (!SetWaitableTimer(timer_,&due,0,nullptr,nullptr,FALSE)) {
+            std::this_thread::sleep_for(duration);
+            return;
+        }
+        WaitForSingleObject(timer_,INFINITE);
+    }
+private:
+    HANDLE timer_ = nullptr;
+};
 
 Json parse_document(const std::string& text, std::size_t limit = kDocumentLimit) {
     if (text.size() > limit) throw std::runtime_error("文档超过大小限制");
@@ -63,6 +101,17 @@ std::optional<double> plan_setang_yaw(const Json& plan) {
     const double yaw = std::strtod(cursor,&end);
     if (end == cursor || !std::isfinite(yaw)) return std::nullopt;
     return yaw;
+}
+// 投掷动作是否包含会改变站位的移动键；用于完成后提示重新回到站位点。
+bool plan_moves_player(const Json& plan) {
+    const auto actions = plan.find("actions");
+    if (actions == plan.end() || !actions->is_array()) return false;
+    for (const auto& action : *actions) {
+        if (!action.is_object() || action.value("type",std::string{}) != "key") continue;
+        const auto key = action.value("key",std::string{});
+        if (key == "W" || key == "A" || key == "S" || key == "D" || key == "SPACE") return true;
+    }
+    return false;
 }
 Json read_document(const std::filesystem::path& path, std::size_t limit = kDocumentLimit) {
     std::ifstream file(path, std::ios::binary);
@@ -999,6 +1048,9 @@ bool Session::align_grenade(const Context& context) noexcept {
                             600.0);
                         yaw_config.maximum_steps = context.config.radar.coarse_max_steps;
                         yaw_config.tolerance_deg = context.config.radar.coarse_tolerance_deg;
+                        // 雷达白尖按整像素取最远点，实测角度量化约 3°；±1°容差下
+                        // 继续用雷达微调只会等幅来回，进入死区后交给图像/ECC更准。
+                        yaw_config.handoff_deadband_deg = 2.5;
                         InputReportCursor yaw_cursor;
                         InputReportBatch yaw_baseline;
                         const bool yaw_reports = context.device->read_movement_reports(yaw_cursor,yaw_baseline) &&
@@ -1043,8 +1095,28 @@ bool Session::align_grenade(const Context& context) noexcept {
                         };
                         yaw_callbacks.permitted = yaw_permitted;
                         yaw_callbacks.move = [&](int counts) {
-                            if (!yaw_permitted()) return false;
-                            return context.device->move({counts,0}).succeeded;
+                            const int per_chunk = std::max(1,static_cast<int>(std::floor(
+                                context.config.aim.max_counts_per_frame)));
+                            int remaining = counts;
+                            int chunks = 0;
+                            CoarsePacer pacer;
+                            const auto started = std::chrono::steady_clock::now();
+                            while (remaining != 0) {
+                                if (!yaw_permitted()) return false;
+                                const int chunk = remaining > 0
+                                    ? std::min(remaining,per_chunk)
+                                    : std::max(remaining,-per_chunk);
+                                if (!context.device->move({chunk,0}).succeeded) return false;
+                                remaining -= chunk;
+                                ++chunks;
+                                if (remaining != 0) pacer.wait(kCoarseChunkInterval);
+                            }
+                            const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now()-started).count();
+                            LOG_INFO("grenade_alignment",
+                                "雷达粗转平滑输出 counts={} chunks={} elapsed_ms={}",
+                                counts,chunks,elapsed_ms);
+                            return true;
                         };
                         yaw_callbacks.wait_after_move = [&] {
                             std::this_thread::sleep_for(std::chrono::milliseconds(
@@ -1080,16 +1152,17 @@ bool Session::align_grenade(const Context& context) noexcept {
                             {"counts_per_degree",yaw_config.counts_per_degree},
                             {"max_counts_per_step",yaw_config.maximum_counts_per_step},
                             {"tolerance_deg",yaw_config.tolerance_deg},
+                            {"handoff_deadband_deg",yaw_config.handoff_deadband_deg},
                             {"sign_flips",yaw_result.sign_flips},
                             {"gain_scale",yaw_result.gain_scale},
                             {"steps_log",yaw_steps},
                             {"target_game_yaw",*target_yaw}};
                         LOG_INFO("grenade_alignment",
-                            "雷达粗转 state={} steps={} counts={} initial_deg={} final_deg={} counts_per_degree={} max_step={} sign_flips={} gain_scale={} reason={}",
+                            "雷达粗转 state={} steps={} counts={} initial_deg={} final_deg={} counts_per_degree={} max_step={} handoff_deadband={} sign_flips={} gain_scale={} reason={}",
                             yaw_result.aligned ? "aligned" : (yaw_result.available ? "attempted" : "unavailable"),
                             yaw_result.steps,yaw_result.total_counts,yaw_result.initial_delta_deg,
                             yaw_result.final_delta_deg,yaw_config.counts_per_degree,
-                            yaw_config.maximum_counts_per_step,yaw_result.sign_flips,
+                            yaw_config.maximum_counts_per_step,yaw_config.handoff_deadband_deg,yaw_result.sign_flips,
                             yaw_result.gain_scale,yaw_result.reason);
                     } else {
                         yaw_evidence = {{"state","unavailable"},{"reason","方案没有setang yaw，跳过粗转"}};
@@ -1227,7 +1300,12 @@ bool Session::throw_grenade(const Context& context) noexcept {
                         impl_->guidance("failed",result->message,{},ready->epoch);
                     // 完成后持续隐藏；轮询端即使错过投掷中间态，也不能恢复已消费的提示。
                     else impl_->guidance("hidden",
-                        result->state==State::CANCELED?"本次投掷已取消":"投掷动作已完成；下次先按上键找点",{},ready->epoch);
+                        result->state==State::CANCELED?"本次投掷已取消":
+                        plan_moves_player(work.plan)?
+                            "投掷动作已完成；含移动键，站位已改变，下次找点前请回到站位点":
+                            "投掷动作已完成；下次先按上键找点",{},ready->epoch);
+                    if (result->state != State::CANCELED && plan_moves_player(work.plan))
+                        LOG_INFO("debug_session","投掷动作包含移动键，站位已改变；下次找点前请回到站位点");
                 }
             } catch (const DebugRunFailure& error) {
                 if (control && !error.output_not_started && !error.cleanup_confirmed) control->finish(false);

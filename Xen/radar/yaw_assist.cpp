@@ -21,6 +21,7 @@ YawAssistResult assist_yaw(double target_game_yaw, const YawAssistConfig& config
         !std::isfinite(config.counts_per_degree) || config.counts_per_degree <= 0 ||
         !std::isfinite(config.maximum_counts_per_step) || config.maximum_counts_per_step < 1 ||
         config.maximum_steps <= 0 || !std::isfinite(config.tolerance_deg) || config.tolerance_deg < 0 ||
+        !std::isfinite(config.handoff_deadband_deg) || config.handoff_deadband_deg < 0 ||
         !std::isfinite(config.small_delta_deg) || config.small_delta_deg < 0 ||
         !std::isfinite(config.small_delta_gain) ||
         config.small_delta_gain <= 0 || config.small_delta_gain > 1 ||
@@ -45,6 +46,7 @@ YawAssistResult assist_yaw(double target_game_yaw, const YawAssistConfig& config
     double gain_scale = 1.0;
     int consecutive_flips = 0;
     int no_progress = 0;
+    const double handoff_deadband = std::max(config.tolerance_deg,config.handoff_deadband_deg);
     for (int step = 0; step < config.maximum_steps; ++step) {
         // 每步输出前重查许可；急停/取消/物理输入由调用方统一判定。
         if (!callbacks.permitted()) {
@@ -56,6 +58,11 @@ YawAssistResult assist_yaw(double target_game_yaw, const YawAssistConfig& config
             result.aligned = true;
             result.final_delta_deg = delta;
             result.reason.clear();
+            return result;
+        }
+        if (std::abs(delta) <= handoff_deadband) {
+            result.final_delta_deg = delta;
+            result.reason = "雷达粗转已到测量死区，交由ECC精瞄";
             return result;
         }
         YawAssistStep record;
@@ -90,10 +97,17 @@ YawAssistResult assist_yaw(double target_game_yaw, const YawAssistConfig& config
         record.sign_flip = sign_flip;
         bool stop = false;
         std::string stop_reason;
+        const bool reached_deadband = std::abs(next_delta) <= handoff_deadband;
         if (record.in_tolerance) {
             // 已进入容差：下一轮先重查许可再确认aligned，不在这里跳过许可检查。
             consecutive_flips = 0;
             no_progress = 0;
+        } else if (reached_deadband) {
+            // 雷达测量量化决定无法再可靠区分更小误差；停止输出，交由图像精瞄。
+            consecutive_flips = 0;
+            no_progress = 0;
+            stop = true;
+            stop_reason = "雷达粗转已到测量死区，交由ECC精瞄";
         } else if (sign_flip) {
             ++result.sign_flips;
             ++consecutive_flips;
