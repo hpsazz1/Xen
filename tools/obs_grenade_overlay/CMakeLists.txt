@@ -26,12 +26,18 @@ add_library(xen_obs_overlay_model STATIC model.cpp)
 target_include_directories(xen_obs_overlay_model PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${XEN_JSON_INCLUDE}")
 target_compile_options(xen_obs_overlay_model PRIVATE /utf-8 /W4 /permissive-)
 
+add_library(xen_obs_radar_capture STATIC radar_capture.cpp)
+target_include_directories(xen_obs_radar_capture PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_definitions(xen_obs_radar_capture PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+target_compile_options(xen_obs_radar_capture PRIVATE /utf-8 /W4 /permissive-)
+target_link_libraries(xen_obs_radar_capture PUBLIC windowscodecs winhttp gdi32 user32 ole32)
+
 add_library(xen-grenade-overlay MODULE overlay.cpp)
 target_include_directories(xen-grenade-overlay PRIVATE "${OBS_SDK_ROOT}/source/libobs"
   "${OBS_SDK_ROOT}/source/frontend/api" "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(xen-grenade-overlay PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 target_compile_options(xen-grenade-overlay PRIVATE /utf-8 /W4 /permissive-)
-target_link_libraries(xen-grenade-overlay PRIVATE xen_obs_overlay_model
+target_link_libraries(xen-grenade-overlay PRIVATE xen_obs_overlay_model xen_obs_radar_capture
   "${OBS_SDK_ROOT}/lib/obs.lib" "${OBS_SDK_ROOT}/lib/obs-frontend-api.lib" user32 gdi32 winhttp)
 set_target_properties(xen-grenade-overlay PROPERTIES PREFIX "" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin")
 
@@ -45,6 +51,11 @@ target_compile_definitions(obs_grenade_window_tests PRIVATE WIN32_LEAN_AND_MEAN 
 target_compile_options(obs_grenade_window_tests PRIVATE /utf-8 /W4 /permissive-)
 target_link_libraries(obs_grenade_window_tests PRIVATE user32 gdi32)
 add_test(NAME obs_grenade_window_tests COMMAND obs_grenade_window_tests)
+add_executable(obs_grenade_radar_tests radar_capture_tests.cpp)
+target_compile_definitions(obs_grenade_radar_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+target_compile_options(obs_grenade_radar_tests PRIVATE /utf-8 /W4 /permissive-)
+target_link_libraries(obs_grenade_radar_tests PRIVATE xen_obs_radar_capture)
+add_test(NAME obs_grenade_radar_tests COMMAND obs_grenade_radar_tests)
 
 install(TARGETS xen-grenade-overlay RUNTIME DESTINATION obs-plugins/64bit LIBRARY DESTINATION obs-plugins/64bit)
 install(FILES reference.html README.md LICENSE.GPL-2.0 DESTINATION data/obs-plugins/xen-grenade-overlay)

@@ -13,13 +13,16 @@
 #include "debug_session/debug_session.h"
 #include "grenade_alignment/grenade_alignment.h"
 #include "weapon/weapon.h"
+#include "radar/service.h"
 #include "log/log.h"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <charconv>
 #include <chrono>
+#include <cstdlib>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -40,6 +43,8 @@ using Clock = std::chrono::steady_clock;
 constexpr std::size_t kMaximumHeader = 8192;
 constexpr std::size_t kMaximumBody = 1024;
 constexpr std::size_t kMaximumSyncBody = 4096;
+constexpr std::size_t kMaximumRadarFrameBody = 256 * 1024;
+constexpr std::size_t kMaximumRadarCalibrationBody = 4096;
 constexpr std::size_t kMaximumResponse = 1024 * 1024;
 constexpr std::size_t kMaximumCatalogEntries = 512;
 constexpr std::size_t kMaximumPlanBytes = 16 * 1024 * 1024;
@@ -247,6 +252,8 @@ int request_target(std::string_view request, std::string& method, std::string& t
     if (method != "GET" && method != "POST") return 405;
     const auto path = line.substr(first + 1, last - first - 1);
     if (path.empty() || path.size() > 1024 || path.front() != '/') return 400;
+    const bool radar_frame = path == "/radar/frame" || path.starts_with("/radar/frame?");
+    const bool radar_calibration = path == "/radar/calibrate.json";
     bool length_seen = false;
     std::size_t length = 0;
     std::string content_type, host, origin;
@@ -261,7 +268,9 @@ int request_target(std::string_view request, std::string& method, std::string& t
         if (name == "transfer-encoding" || name == "expect") return 400;
         if (name == "content-length") {
             const auto parsed = std::from_chars(value.data(), value.data() + value.size(), length);
-            const auto maximum = path == "/sync-marker.json" ? kMaximumSyncBody : kMaximumBody;
+            const auto maximum = radar_frame ? kMaximumRadarFrameBody :
+                radar_calibration ? kMaximumRadarCalibrationBody :
+                path == "/sync-marker.json" ? kMaximumSyncBody : kMaximumBody;
             if (length_seen || parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || length > maximum) return 400;
             length_seen = true;
         }
@@ -271,14 +280,74 @@ int request_target(std::string_view request, std::string& method, std::string& t
         begin = next + 2;
     }
     target = path;
-    if (method == "POST" && target != "/select.json" && target != "/sync-marker.json") return 405;
+    if (method == "POST" && target != "/select.json" && target != "/sync-marker.json" &&
+        !radar_frame && !radar_calibration) return 405;
     if (method == "GET" && length != 0) return 400;
-    if (method == "POST" && (!length_seen || length == 0 || content_type != "application/json" ||
+    const auto expected_type = radar_frame ? std::string("image/jpeg") : std::string("application/json");
+    if (method == "POST" && (!length_seen || length == 0 || content_type != expected_type ||
         (!origin.empty() && origin != "http://" + host))) return 400;
     if (request.size() < end + 4 + length) return 0;
     if (request.size() != end + 4 + length) return 400;
     body = request.substr(end + 4);
     return 200;
+}
+std::string query_value(std::string_view target, std::string_view name) {
+    const auto query = target.find('?');
+    if (query == std::string_view::npos) return {};
+    auto position = query + 1;
+    while (position < target.size()) {
+        const auto end = target.find('&',position);
+        const auto entry = target.substr(position,end == std::string_view::npos ? target.size() - position : end - position);
+        const auto equal = entry.find('=');
+        if (equal != std::string_view::npos && entry.substr(0,equal) == name) {
+            std::string value(entry.substr(equal + 1));
+            // 只用于 map/team/request_id 等短值，拒绝控制字符和超长输入。
+            if (value.size() > 128 || std::any_of(value.begin(),value.end(),
+                    [](unsigned char c) { return c < 32 || c == 127; })) return {};
+            return value;
+        }
+        if (end == std::string_view::npos) break;
+        position = end + 1;
+    }
+    return {};
+}
+struct ConsolePose {
+    bool has_position = false, has_angles = false;
+    double x = 0, y = 0, z = 0;
+    double yaw = 0, pitch = 0, roll = 0;
+};
+bool read_three_numbers(const std::string& notes, std::size_t start, double& first, double& second, double& third) {
+    const char* cursor = notes.c_str() + start;
+    char* end = nullptr;
+    first = std::strtod(cursor,&end);
+    if (end == cursor) return false;
+    cursor = end;
+    second = std::strtod(cursor,&end);
+    if (end == cursor) return false;
+    cursor = end;
+    third = std::strtod(cursor,&end);
+    return end != cursor && std::isfinite(first) && std::isfinite(second) && std::isfinite(third);
+}
+ConsolePose parse_console_pose(const std::string& notes) {
+    ConsolePose pose;
+    if (const auto at = notes.find("setpos"); at != std::string::npos)
+        pose.has_position = read_three_numbers(notes,at + 6,pose.x,pose.y,pose.z);
+    if (const auto at = notes.find("setang"); at != std::string::npos)
+        pose.has_angles = read_three_numbers(notes,at + 6,pose.yaw,pose.pitch,pose.roll);
+    return pose;
+}
+int infer_spawn_slot(const std::string& name) {
+    std::size_t index = 0;
+    if (name.starts_with("CT")) index = 2;
+    else if (name.starts_with("T")) index = 1;
+    else return 0;
+    std::size_t digits = 0;
+    int value = 0;
+    while (index + digits < name.size() && std::isdigit(static_cast<unsigned char>(name[index + digits]))) {
+        value = value * 10 + (name[index + digits] - '0');
+        if (++digits > 2) return 0;
+    }
+    return digits && value > 0 && value < 100 ? value : 0;
 }
 }
 
@@ -287,6 +356,7 @@ struct Server::Impl {
     Snapshot state;
     Config config;
     std::shared_ptr<weapon::GsiReceiver> gsi;
+    std::shared_ptr<radar::Service> radar;
     std::atomic<bool> stopping{false};
     std::thread worker;
     SOCKET listener = INVALID_SOCKET;
@@ -477,6 +547,20 @@ struct Server::Impl {
         if (!current.valid || current.map_name.empty() || now < current.received_at || now >= current.valid_until) {
             current.valid = false; current.map_name.clear(); current.local_team = weapon::Team::UNKNOWN;
         }
+        if (radar) {
+            const auto weapon_snapshot = gsi->snapshot();
+            auto phase = radar::RoundPhase::UNKNOWN;
+            switch (weapon_snapshot.round_phase) {
+            case weapon::RoundPhase::WARMUP: phase = radar::RoundPhase::WARMUP; break;
+            case weapon::RoundPhase::FREEZETIME: phase = radar::RoundPhase::FREEZETIME; break;
+            case weapon::RoundPhase::LIVE: phase = radar::RoundPhase::LIVE; break;
+            case weapon::RoundPhase::OVER: phase = radar::RoundPhase::OVER; break;
+            default: break;
+            }
+            const auto team = current.local_team == weapon::Team::T ? "T" :
+                current.local_team == weapon::Team::CT ? "CT" : "";
+            radar->update_game(current.valid ? current.map_name : "", team, phase, now);
+        }
         const auto next = std::make_tuple(current.valid, current.map_name, current.local_team, current.context_epoch);
         if (!identity || next != *identity) {
             if (generation == std::numeric_limits<std::uint64_t>::max()) throw std::runtime_error("网页状态代际已耗尽");
@@ -628,10 +712,21 @@ struct Server::Impl {
         update_context();
         const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(current.valid_until - Clock::now()).count();
         const bool valid = current.valid && remaining > 0;
-        return Json{{"valid",valid},{"map",valid ? current.map_name : std::string{}},
+        auto result = Json{{"valid",valid},{"map",valid ? current.map_name : std::string{}},
             {"team",valid && current.local_team != weapon::Team::UNKNOWN ? weapon::team_name(current.local_team) : ""},
             {"epoch",std::to_string(current.context_epoch)},{"generation",prefix + "-" + std::to_string(generation)},
-            {"remaining_ms",valid ? std::min<std::int64_t>(remaining,10000) : 0}}.dump();
+            {"remaining_ms",valid ? std::min<std::int64_t>(remaining,10000) : 0}};
+        if (radar) {
+            try {
+                const auto extra = Json::parse(radar->context_json(Clock::now()),nullptr,false);
+                if (extra.is_object()) {
+                    result["round_phase"] = extra.value("round_phase",std::string("unknown"));
+                    result["radar_request"] = extra.contains("radar_request") ? extra["radar_request"] : Json(nullptr);
+                    result["radar"] = extra.contains("radar") ? extra["radar"] : Json::object();
+                }
+            } catch (...) {}
+        }
+        return result.dump();
     }
     std::string capture_context_json(Clock::time_point request_deadline, bool standing = false) {
         update_context();
@@ -771,6 +866,15 @@ struct Server::Impl {
                     const std::string id(filename.begin(),filename.end());
                     Json entry_json{{"id",id},{"name",plan.name},{"map",plan.map},{"team",movement::timeline::plan_team(plan)}};
                     if (!plan.tactics.empty()) entry_json["tactics"] = plan.tactics;
+                    if (const auto pose = parse_console_pose(plan.notes); pose.has_position || pose.has_angles) {
+                        Json anchor = Json::object();
+                        if (pose.has_position) anchor["position"] = {pose.x,pose.y,pose.z};
+                        if (pose.has_angles) anchor["angles"] = {pose.yaw,pose.pitch,pose.roll};
+                        anchor["valid"] = pose.has_position;
+                        entry_json["anchor"] = std::move(anchor);
+                    }
+                    if (const auto slot = infer_spawn_slot(plan.name); slot > 0)
+                        entry_json["spawn_slot"] = slot;
                     auto encoded = entry_json.dump();
                     check();
                     response_bytes += encoded.size() + (entries.empty() ? 0 : 1);
@@ -833,6 +937,106 @@ struct Server::Impl {
             if (status == 0) continue;
             if (status != 200) respond(client,status,"text/plain; charset=utf-8","请求格式或入口不支持",deadline);
             else if (method == "POST") {
+                const bool radar_frame = target == "/radar/frame" || target.starts_with("/radar/frame?");
+                const bool radar_calibration = target == "/radar/calibrate.json";
+                if (radar_frame || radar_calibration) {
+                    if (!radar) {
+                        respond(client,503,"application/json; charset=utf-8",
+                            Json{{"valid",false},{"reason","雷达服务未启用"}}.dump(),deadline);
+                    } else if (radar_frame) {
+                        radar::FrameMetadata metadata;
+                        metadata.map = query_value(target,"map");
+                        metadata.team = query_value(target,"team");
+                        const auto request_id = query_value(target,"request_id");
+                        const auto captured = query_value(target,"captured_at_ns");
+                        if (!request_id.empty())
+                            std::from_chars(request_id.data(),request_id.data() + request_id.size(),metadata.request_id);
+                        if (!captured.empty())
+                            std::from_chars(captured.data(),captured.data() + captured.size(),metadata.captured_at_ns);
+                        const std::vector<std::uint8_t> jpeg(body.begin(),body.end());
+                        const auto reply = radar->submit_frame(jpeg,metadata,Clock::now());
+                        respond(client,200,"application/json; charset=utf-8",
+                            Json{{"valid",reply.valid},{"reason",reply.reason},
+                                {"spawn_slot",reply.spawn_slot},{"confidence",reply.confidence}}.dump(),deadline);
+                    } else {
+                        const auto document = Json::parse(body,nullptr,false);
+                        struct ParsedPoint {
+                            int slot = 0;
+                            double rx = 0, ry = 0;
+                            std::string team;
+                            bool has_world = false;
+                            double x = 0, y = 0;
+                        };
+                        const auto point = [](const Json& value,ParsedPoint& parsed) {
+                            if (!value.is_object() || !value.contains("slot") ||
+                                !value["slot"].is_number_integer() || !value.contains("rx") ||
+                                !value["rx"].is_number() || !value.contains("ry") ||
+                                !value["ry"].is_number()) return false;
+                            parsed.slot = value["slot"].get<int>();
+                            parsed.rx = value["rx"].get<double>();
+                            parsed.ry = value["ry"].get<double>();
+                            if (value.contains("team")) {
+                                if (!value["team"].is_string()) return false;
+                                parsed.team = value["team"].get<std::string>();
+                            }
+                            if (value.contains("x") || value.contains("y")) {
+                                if (!value.contains("x") || !value.contains("y") ||
+                                    !value["x"].is_number() || !value["y"].is_number()) return false;
+                                parsed.x = value["x"].get<double>();
+                                parsed.y = value["y"].get<double>();
+                                parsed.has_world = true;
+                            }
+                            return parsed.slot > 0 && parsed.slot < 1000 &&
+                                std::isfinite(parsed.rx) && std::isfinite(parsed.ry) &&
+                                parsed.rx >= -4096 && parsed.rx <= 8192 &&
+                                parsed.ry >= -4096 && parsed.ry <= 8192 &&
+                                (!parsed.has_world || (std::isfinite(parsed.x) && std::isfinite(parsed.y) &&
+                                    std::abs(parsed.x) <= 20000 && std::abs(parsed.y) <= 20000));
+                        };
+                        radar::Calibration calibration;
+                        std::string reason;
+                        ParsedPoint first, second, third_point_data;
+                        bool valid = document.is_object() && document.contains("map") &&
+                            document["map"].is_string() && document.contains("team") &&
+                            document["team"].is_string() && document.contains("point1") &&
+                            document.contains("point2") &&
+                            point(document["point1"],first) && point(document["point2"],second);
+                        bool has_third = false;
+                        if (valid && document.contains("third")) {
+                            valid = point(document["third"],third_point_data);
+                            has_third = valid;
+                        }
+                        const auto map_name = valid ? document["map"].get<std::string>() : std::string{};
+                        const auto default_team = valid ? document["team"].get<std::string>() : std::string{};
+                        const auto resolve = [&](ParsedPoint& parsed) {
+                            if (!parsed.has_world) {
+                                radar::SpawnPoint spawn;
+                                const auto team = parsed.team.empty() ? default_team : parsed.team;
+                                if (!radar->spawn_point(map_name,team,parsed.slot,spawn)) return false;
+                                parsed.x = spawn.x; parsed.y = spawn.y;
+                            }
+                            return true;
+                        };
+                        if (valid) valid = resolve(first) && resolve(second) &&
+                            (!has_third || resolve(third_point_data));
+                        if (!valid) reason = "雷达标定消息格式无效或号位不存在";
+                        else {
+                            std::optional<radar::CalibrationPoint> third;
+                            if (has_third) third = radar::CalibrationPoint{
+                                third_point_data.rx,third_point_data.ry,third_point_data.x,third_point_data.y};
+                            valid = radar->calibrate_points(map_name,
+                                {first.rx,first.ry,first.x,first.y},
+                                {second.rx,second.ry,second.x,second.y},third,calibration,reason);
+                        }
+                        if (!valid) respond(client,409,"application/json; charset=utf-8",
+                            Json{{"valid",false},{"reason",reason}}.dump(),deadline);
+                        else respond(client,200,"application/json; charset=utf-8",
+                            Json{{"valid",true},{"a",calibration.a},{"b",calibration.b},
+                                {"c",calibration.c},{"d",calibration.d},
+                                {"residual_px",calibration.residual_px}}.dump(),deadline);
+                    }
+                    return;
+                }
                 try {
                     const auto received = sync_steady_ns();
                     const auto [code,result] = target == "/sync-marker.json" ? video_sync(body,received) : select_plan(body,deadline);
@@ -847,6 +1051,11 @@ struct Server::Impl {
             else if (target == "/obs-menu") respond(client,200,"text/html; charset=utf-8",kObsMenuPage,deadline);
             else if (target == "/sync-status.json") respond(client,200,"application/json; charset=utf-8",sync_status_json(),deadline);
             else if (target == "/context.json") respond(client,200,"application/json; charset=utf-8",context_json(),deadline);
+            else if (target == "/radar/position.json") {
+                if (!radar) respond(client,503,"application/json; charset=utf-8",
+                    Json{{"valid",false},{"reason","雷达服务未启用"}}.dump(),deadline);
+                else respond(client,200,"application/json; charset=utf-8",radar->position_json(Clock::now()),deadline);
+            }
             else if (target == "/selection.json") respond(client,200,"application/json; charset=utf-8",selection_json(),deadline);
             else if (target.starts_with("/reference.json?plan_id=") || target.starts_with("/reference/standing.png?plan_id=") ||
                      target.starts_with("/reference/aim.png?plan_id=")) {
@@ -906,7 +1115,8 @@ struct Server::Impl {
 
 Server::Server() : impl_(std::make_unique<Impl>()) {}
 Server::~Server() { stop(); }
-bool Server::start(const Config& config, std::shared_ptr<weapon::GsiReceiver> gsi) noexcept {
+bool Server::start(const Config& config, std::shared_ptr<weapon::GsiReceiver> gsi,
+                   std::shared_ptr<radar::Service> radar) noexcept {
     stop();
     try {
         Log::register_module("grenade_web",LogLevel::INFO);
@@ -926,7 +1136,7 @@ bool Server::start(const Config& config, std::shared_ptr<weapon::GsiReceiver> gs
             listen(impl_->listener,4) != 0 || !nonblocking(impl_->listener)) throw std::runtime_error("网页端口绑定失败");
         int size = sizeof(address);
         if (getsockname(impl_->listener,reinterpret_cast<sockaddr*>(&address),&size) != 0) throw std::runtime_error("网页端口读取失败");
-        impl_->config = config; impl_->gsi = std::move(gsi);
+        impl_->config = config; impl_->gsi = std::move(gsi); impl_->radar = std::move(radar);
         impl_->prefix = std::to_string(GetCurrentProcessId()) + "-" + std::to_string(++service_sequence) + "-" +
             std::to_string(Clock::now().time_since_epoch().count());
         impl_->identity.reset(); impl_->generation = 0; impl_->catalog.clear(); impl_->next_catalog = {};

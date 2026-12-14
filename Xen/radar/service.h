@@ -1,0 +1,123 @@
+#ifndef RADAR_SERVICE_H
+#define RADAR_SERVICE_H
+
+#include "radar/anchors.h"
+#include "radar/assist.h"
+#include "radar/calibration.h"
+#include "radar/position.h"
+
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace radar {
+enum class RoundPhase { UNKNOWN, WARMUP, FREEZETIME, LIVE, OVER };
+const char* round_phase_name(RoundPhase phase) noexcept;
+RoundPhase round_phase_from_name(const std::string& name) noexcept;
+
+struct Config {
+    bool enabled = false;
+    std::string cache_root = "cache/radar";
+    double spawn_radius_units = 80.0;
+    double spawn_margin_units = 25.0;
+    double nearby_radius_units = 150.0;
+    int freezetime_delay_ms = 500;
+    int request_timeout_ms = 3000;
+    int position_max_age_ms = 3000;
+    // 由现有 counts_per_pixel_x 与 2560/90° 估算；实际以一次一维标定为准。
+    double counts_per_degree = 12.0;
+    int coarse_max_steps = 3;
+    double coarse_tolerance_deg = 1.0;
+    int coarse_frame_timeout_ms = 250;
+};
+
+struct Request {
+    std::uint64_t id = 0;
+    std::string reason; // spawn / coarse
+    std::chrono::steady_clock::time_point created_at{};
+};
+
+struct FrameMetadata {
+    std::uint64_t request_id = 0;
+    std::string map, team;
+    std::int64_t captured_at_ns = 0;
+};
+
+struct UploadReply {
+    bool valid = false;
+    std::string reason;
+    int spawn_slot = 0;
+    std::string confidence;
+};
+
+class Service final : public Assist {
+public:
+    explicit Service(Config config);
+    ~Service() override = default;
+    Service(const Service&) = delete;
+    Service& operator=(const Service&) = delete;
+
+    // 读取 anchors.json / spawns.json / calibrations.json；缺失不阻止服务启动。
+    bool load(std::string& error);
+    // 每次 /context.json 或 /radar/position.json 先同步游戏上下文。
+    void update_game(const std::string& map, const std::string& team, RoundPhase phase,
+                     std::chrono::steady_clock::time_point now);
+    // 插件轮询 `/context.json` 时取当前请求；过期请求自动作废。
+    std::optional<Request> active_request(std::chrono::steady_clock::time_point now);
+    // 主机上传的原始 JPEG。检测/标定/出生点/附近匹配都在此处完成。
+    UploadReply submit_frame(const std::vector<std::uint8_t>& jpeg, const FrameMetadata& metadata,
+                             std::chrono::steady_clock::time_point now);
+    std::optional<Position> latest(std::chrono::steady_clock::time_point now) const;
+    std::string position_json(std::chrono::steady_clock::time_point now) const;
+    std::string context_json(std::chrono::steady_clock::time_point now);
+
+    // 两点标定：slot 从内置出生点表取世界坐标，rx/ry 来自雷达帧检测。
+    bool calibrate(const std::string& map, const std::string& team,
+                   int first_slot, double first_rx, double first_ry,
+                   int second_slot, double second_rx, double second_ry,
+                   std::optional<std::pair<int,std::pair<double,double>>> third,
+                   Calibration& result, std::string& error);
+    // 手动世界坐标标定（支持 T/CT 混合两点或任意已知站位）。
+    bool calibrate_points(const std::string& map, const CalibrationPoint& first,
+                          const CalibrationPoint& second,
+                          const std::optional<CalibrationPoint>& third,
+                          Calibration& result, std::string& error);
+    bool spawn_point(const std::string& map, const std::string& team, int slot,
+                     SpawnPoint& point) const;
+
+    std::optional<YawReading> latest_yaw() override;
+    std::optional<YawReading> request_yaw(std::chrono::milliseconds timeout) override;
+
+private:
+    void clear_pending_locked();
+    bool expired_locked(std::chrono::steady_clock::time_point now) const;
+    void save_calibrations_locked() const;
+    std::optional<Position> latest_locked(std::chrono::steady_clock::time_point now) const;
+
+    Config config_;
+    mutable std::mutex mutex_;
+    mutable std::condition_variable condition_;
+    Library library_;
+    std::map<std::string,Calibration> calibrations_; // key: 归一化地图名
+    std::string library_error_;
+    std::string map_, team_;
+    RoundPhase phase_ = RoundPhase::UNKNOWN;
+    std::chrono::steady_clock::time_point freezetime_since_{};
+    bool spawn_request_issued_ = false;
+    std::uint64_t request_sequence_ = 0;
+    std::optional<Request> pending_;
+    Position latest_;
+    std::chrono::steady_clock::time_point latest_received_{};
+    std::uint64_t latest_request_id_ = 0;
+    bool has_latest_ = false;
+};
+}
+
+#endif

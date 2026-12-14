@@ -12,6 +12,8 @@
 #include "weapon/weapon.h"
 #include "movement/timeline.h"
 #include "debug_session/debug_session.h"
+#include "radar/service.h"
+#include "radar/detector.h"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <charconv>
@@ -125,6 +127,15 @@ Response post_video_sync(std::uint16_t port, const Json& document) {
     return http_exchange(port,"POST /sync-marker.json HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: " +
         std::to_string(body.size()) + "\r\n\r\n" + body);
 }
+Response post_json(std::uint16_t port, const std::string& target, const Json& document) {
+    const auto body = document.dump();
+    return http_exchange(port,"POST " + target + " HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: " +
+        std::to_string(body.size()) + "\r\n\r\n" + body);
+}
+Response post_radar_frame(std::uint16_t port, const std::string& query, const std::string& bytes) {
+    return http_exchange(port,"POST /radar/frame" + query + " HTTP/1.1\r\nHost: localhost\r\nContent-Type: image/jpeg\r\nContent-Length: " +
+        std::to_string(bytes.size()) + "\r\n\r\n" + bytes);
+}
 Json video_sync_paint(const std::string& marker_id) {
     // 合成主机纪元故意超过2^53；经真实HTTP路由验证整数先做差的映射精度。
     constexpr std::int64_t sent = 288230376151711747;
@@ -168,6 +179,17 @@ bool post_context(std::uint16_t port, std::uint64_t timestamp, const std::string
         {"map",{{"name",map},{"phase","live"}}},
         {"player",{{"steamid",local ? "76561198000000000" : "76561198000000001"},{"activity","playing"},
             {"team",team},{"state",{{"health",health}}},
+            {"weapons",{{"weapon_0",{{"name","weapon_smokegrenade"},{"type","Grenade"},{"state","active"}}}}}}}};
+    const auto body = document.dump();
+    return http_exchange(port,"POST / HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: " +
+        std::to_string(body.size()) + "\r\n\r\n" + body).status == 200;
+}
+bool post_freezetime(std::uint16_t port, const std::string& map, const std::string& team) {
+    const auto timestamp = utc_seconds() + 7;
+    const Json document = {{"provider",{{"appid",730},{"steamid","76561198000000000"},{"timestamp",timestamp}}},
+        {"map",{{"name",map},{"phase","live"}}},{"round",{{"phase","freezetime"}}},
+        {"player",{{"steamid","76561198000000000"},{"activity","playing"},{"team",team},
+            {"state",{{"health",100}}},
             {"weapons",{{"weapon_0",{{"name","weapon_smokegrenade"},{"type","Grenade"},{"state","active"}}}}}}}};
     const auto body = document.dump();
     return http_exchange(port,"POST / HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: " +
@@ -825,6 +847,119 @@ int preview(int argc, char** argv) {
 }
 }
 
+namespace {
+void radar_endpoints(const std::filesystem::path& root,
+                     const std::shared_ptr<weapon::GsiReceiver>& gsi,
+                     std::uint16_t gsi_port) {
+    const auto cache = root / "radar-cache";
+    std::filesystem::create_directories(cache);
+    Json spawns = Json::object();
+    spawns["schema_version"] = 1;
+    spawns["maps"]["mirage"]["t"]["4"] = {{"x",1216.0},{"y",-115.0},{"z",-144.0},
+        {"samples",1},{"verified",false},{"confidence","low"}};
+    spawns["maps"]["mirage"]["ct"]["4"] = {{"x",-1656.0},{"y",-1800.0},{"z",-240.0},
+        {"samples",1},{"verified",false},{"confidence","low"}};
+    {
+        std::ofstream file(cache / "spawns.json",std::ios::binary);
+        file << spawns.dump();
+    }
+    {
+        std::ofstream file(cache / "anchors.json",std::ios::binary);
+        file << Json{{"schema_version",1},{"anchors",Json::array()}}.dump();
+    }
+    radar::Config radar_config;
+    radar_config.enabled = true;
+    radar_config.cache_root = utf8(cache);
+    auto service = std::make_shared<radar::Service>(radar_config);
+    std::string radar_error;
+    const auto loaded = service->load(radar_error);
+    const std::string load_message = "雷达服务加载测试索引失败：" + radar_error;
+    expect(loaded,load_message.c_str());
+    grenade_web::Server server;
+    grenade_web::Config config;
+    config.bind_address = "127.0.0.1";
+    config.port = 0;
+    config.plans_root = utf8(root);
+    expect(server.start(config,gsi,service),"带雷达服务启动生产HTTP服务");
+    const auto port = server.snapshot().port;
+    if (!port) { expect(false,"雷达接口用例没有得到端口"); return; }
+    const auto empty = get(port,"/radar/position.json");
+    expect(empty.status == 200 && !empty.json().value("valid",true) &&
+        empty.headers.find("Cache-Control: no-store") != std::string::npos,
+        "无帧时position.json明确不可用且不缓存");
+
+    const auto repository = std::filesystem::path(__FILE__).parent_path().parent_path();
+    const auto panel = [&](const char* name) {
+        const auto frame = cv::imread((repository / "docs/evidence/XEN-OBS-PLUGIN-EVAL-20261214-001" / name).string());
+        return frame.size() == cv::Size(2560,1440) ? frame(cv::Rect(10,10,479,479)).clone() : cv::Mat{};
+    };
+    const auto t_panel = panel("mirage-t.jpg");
+    const auto ct_panel = panel("mirage-ct.jpg");
+    expect(!t_panel.empty() && !ct_panel.empty(),"雷达接口用例读取真实Mirage帧失败");
+    if (t_panel.empty() || ct_panel.empty()) { server.stop(); return; }
+    const auto t_detection = radar::detect_self(t_panel);
+    const auto ct_detection = radar::detect_self(ct_panel);
+    expect(t_detection.valid && ct_detection.valid,"雷达接口用例真实帧必须唯一配对");
+    const auto calibration_request = Json{{"map","de_mirage"},{"team","T"},
+        {"point1",{{"slot",4},{"rx",t_detection.circle_x},{"ry",t_detection.circle_y}}},
+        {"point2",{{"slot",4},{"rx",ct_detection.circle_x},{"ry",ct_detection.circle_y},{"team","CT"}}}};
+    const auto calibration = post_json(port,"/radar/calibrate.json",calibration_request);
+    expect(calibration.status == 200 && calibration.json().value("valid",false) &&
+        calibration.json().value("a",0.0) * calibration.json().value("c",0.0) < 0,
+        "两点标定HTTP接口必须返回a*c<0");
+    const auto bad_calibration = post_json(port,"/radar/calibrate.json",
+        Json{{"map","de_mirage"},{"team","T"},{"point1",{{"slot",4},{"rx",10.0},{"ry",10.0}}},
+            {"point2",{{"slot",4},{"rx",11.0},{"ry",11.0}}}});
+    expect(bad_calibration.status == 409,"退化两点必须返回409");
+
+    std::vector<std::uint8_t> jpeg;
+    cv::imencode(".jpg",t_panel,jpeg,{cv::IMWRITE_JPEG_QUALITY,90});
+    const std::string jpeg_bytes(jpeg.begin(),jpeg.end());
+    const auto frame_reply = post_radar_frame(port,"?map=de_mirage&team=T&request_id=0",jpeg_bytes);
+    expect(frame_reply.status == 200 && frame_reply.json().value("valid",false) &&
+        frame_reply.json().value("spawn_slot",0) == 4,
+        "原始JPEG上传必须解出Mirage T4出生点");
+    const auto position = get(port,"/radar/position.json").json();
+    expect(position.value("valid",false) && position.value("spawn_slot",0) == 4 &&
+        std::abs(position.value("x",0.0) - 1216) < 2 &&
+        std::abs(position.value("y",0.0) + 115) < 2 &&
+        position.contains("nearby") && position.value("age_ms",-1) >= 0,
+        "position.json必须返回世界坐标、号位、nearby和age_ms");
+
+    expect(post_freezetime(gsi_port,"de_mirage","T"),
+        "发送freezetime GSI失败");
+    std::this_thread::sleep_for(520ms);
+    const auto freezetime = get(port,"/context.json").json();
+    const auto request = freezetime.contains("radar_request") ? freezetime["radar_request"] : Json();
+    expect(freezetime.value("round_phase",std::string{}) == "freezetime" && request.is_object() &&
+        request.value("reason",std::string{}) == "spawn" && request.value("id",0ull) > 0,
+        "freezetime +0.5s 必须生成radar_request(spawn)");
+    if (request.is_object()) {
+        const auto request_id = request.value("id",0ull);
+        const auto reply = post_radar_frame(port,"?map=de_mirage&team=T&request_id=" +
+            std::to_string(request_id),jpeg_bytes);
+        expect(reply.status == 200 && reply.json().value("valid",false),
+            "按请求编号上传后必须返回有效位置");
+        const auto after = get(port,"/context.json").json();
+        expect(after["radar_request"].is_null(),"已抓帧的spawn请求不得重复下发");
+    }
+    // 超限正文由request_target在读取正文前拒绝；客户端继续写会收到RST，
+    // 因此只验证连接被拒绝而非要求完整HTTP响应。
+    Socket oversized{connect_to(port)};
+    if (oversized.value != INVALID_SOCKET) {
+        const std::string header = "POST /radar/frame HTTP/1.1\r\nHost: localhost\r\nContent-Type: image/jpeg\r\nContent-Length: 300000\r\n\r\n";
+        send(oversized.value,header.data(),static_cast<int>(header.size()),0);
+        char reply[512]{};
+        const auto count = recv(oversized.value,reply,sizeof(reply),0);
+        expect(count <= 0 || std::string_view(reply,static_cast<std::size_t>(count)).find("400") != std::string_view::npos,
+            "雷达帧超过256KB必须拒绝");
+    }
+    expect(http_exchange(port,"POST /radar/frame HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}").status == 400,
+        "雷达帧必须使用image/jpeg");
+    server.stop();
+}
+}
+
 int main(int argc, char** argv) {
     Winsock winsock;
     if (!winsock.ready) return 1;
@@ -854,6 +989,9 @@ int main(int argc, char** argv) {
         page.headers.find("Cache-Control: no-store") != std::string::npos &&
         page.headers.find("Content-Length: " + std::to_string(page.body.size())) != std::string::npos,
         "OBS内嵌菜单GET成功，响应无缓存且长度按实际字节计算");
+    expect(page.body.find("radar-bar") != std::string::npos &&
+        page.body.find("/radar/position.json") != std::string::npos,
+        "OBS内嵌菜单必须包含出生点/附近道具雷达区");
     const auto waiting = get(started.port,"/context.json").json();
     expect(waiting.is_object() && !waiting.value("valid",true) && waiting.value("map",std::string("old")).empty() &&
         waiting.value("team",std::string("old")).empty() && waiting.value("remaining_ms",1)==0,"无GSI时明确等待，不猜地图或阵营");
@@ -919,11 +1057,12 @@ int main(int argc, char** argv) {
     selection_snapshot_type_tests(root);
     selection_tests(root);
     video_sync_tests(root);
+    radar_endpoints(root,gsi,gsi_config.port);
     gsi->stop();
     auto invalid = config; invalid.bind_address = "203.0.113.8";
     expect(!server.start(invalid,gsi) && !server.snapshot().error.empty(),"公开地址绑定在创建监听前拒绝");
     expect(!server.start(config,nullptr),"缺少共享GSI不能启动隐藏接收器");
-    for (const auto* file : {"t.json","ct.json","unknown.json","bad.json"}) std::filesystem::remove(root / file);
-    std::filesystem::remove(root);
+    // 测试根目录包含雷达缓存子目录；remove_all只清理本用例独立run目录。
+    std::filesystem::remove_all(root);
     return failures ? 1 : 0;
 }

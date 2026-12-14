@@ -638,6 +638,93 @@ void delayed_network_response_no_pingpong() {
     expect(!stuck_res.aligned && net_stuck.moves > 0 && net_stuck.moves <= 48,
            "网络在途等待门不得破坏无响应有界停止契约");
 }
+cv::Mat cloud_layer(std::uint64_t seed) {
+    // 独立云层：大尺度柔和亮度起伏，不含建筑级高频边缘。
+    cv::Mat coarse(8,8,CV_8U);
+    cv::RNG random(seed);
+    random.fill(coarse,cv::RNG::UNIFORM,70,240);
+    cv::Mat gray;
+    cv::resize(coarse,gray,{320,320},0,0,cv::INTER_CUBIC);
+    cv::GaussianBlur(gray,gray,{31,31},0);
+    cv::Mat color;
+    cv::cvtColor(gray,color,cv::COLOR_GRAY2BGR);
+    return color;
+}
+cv::Mat building_layer(std::uint64_t seed) {
+    // 两块建筑纹理落在两个不同象限；用高对比矩形/砖缝模拟屋檐和墙角，
+    // 比纯噪声更接近真实硬边缘，云层覆盖后仍保留唯一相关峰。
+    cv::Mat result(320,320,CV_8UC3,cv::Scalar::all(70));
+    cv::RNG random(seed);
+    for (const auto& region : {cv::Rect(24,160,104,80),cv::Rect(192,24,104,80)}) {
+        cv::rectangle(result,region,cv::Scalar::all(130),-1);
+        for (int index=0;index<28;++index) {
+            const int width=random.uniform(6,26),height=random.uniform(6,26);
+            const int x=region.x+random.uniform(0,region.width-width);
+            const int y=region.y+random.uniform(0,region.height-height);
+            const int value=random.uniform(0,2)?random.uniform(10,70):random.uniform(180,250);
+            cv::rectangle(result,{x,y,width,height},cv::Scalar::all(value),-1);
+        }
+    }
+    return result;
+}
+cv::Mat building_with_clouds(const cv::Mat& building,const cv::Mat& clouds) {
+    // 线性混合避免加法饱和：饱和裁剪会在纯云区制造假硬边缘，偏离真实现场。
+    cv::Mat result;
+    cv::addWeighted(building,0.78,clouds,0.22,0,result);
+    return result;
+}
+void synthetic_cloud_consensus() {
+    const std::array<cv::Point2d,20> offsets{{
+        {0,0},{6,-4},{10,7},{-8,5},{14,-11},{-16,9},{20,12},{-20,-14},{12,18},{-12,-18},
+        {3.4,-2.6},{-5.2,7.1},{18.3,-9.4},{-18.1,13.7},{8.8,8.8},{-8.8,-8.8},{0.8,-0.4},
+        {22,-6},{-22,6},{9,-15}}};
+    int passed=0;
+    for (std::size_t index=0;index<offsets.size();++index) {
+        Scene scene;
+        const auto building=building_layer(5000+index);
+        // 云层在两帧间整体平移，且平移量与建筑位移不同：旧版中位数会被云块拖偏，
+        // 新版高频选块只保留建筑块。云层平移比独立随机云更接近真实飘云。
+        const auto cloud=cloud_layer(9000+index);
+        const double cloud_x=11.0+static_cast<double>(index%5),cloud_y=-8.0-static_cast<double>(index%7);
+        scene.original=building_with_clouds(building,cloud);
+        scene.observed=building_with_clouds(building,translated(cloud,cloud_x,cloud_y));
+        scene.x=offsets[index].x;scene.y=offsets[index].y;
+        scene.response_counts_per_pixel_x=scene.response_counts_per_pixel_y=2.5;
+        scene.configured_counts_per_pixel_x=scene.configured_counts_per_pixel_y=2.5;
+        const auto result=run(scene);
+        const auto match=result.evidence.contains("match")?result.evidence["match"]:Json::object();
+        const auto mode=match.value("patch_mode",std::string{});
+        const auto inliers=match.value("inlier_count",0);
+        const auto candidates=match.value("candidate_count",0);
+        const auto selected=match.value("selected_count",0);
+        const auto patches=match.value("patch_count",0);
+        const auto hf=match.value("hf_mean",0.0);
+        const bool ok=result.aligned&&std::max(std::abs(scene.x),std::abs(scene.y))<=0.4&&
+            mode=="hf_consensus"&&inliers>=2;
+        expect(ok,"合成建筑+独立云层必须按建筑位移对齐：起点="+std::to_string(offsets[index].x)+","+
+            std::to_string(offsets[index].y)+" 最终="+std::to_string(scene.x)+","+std::to_string(scene.y)+
+            " mode="+mode+" candidates="+std::to_string(candidates)+" selected="+std::to_string(selected)+
+            " patches="+std::to_string(patches)+" inliers="+std::to_string(inliers)+" hf="+std::to_string(hf)+
+            " "+result.error);
+        if (ok) ++passed;
+    }
+    expect(passed==20,"云彩合成样本必须 20/20 通过，实际="+std::to_string(passed));
+}
+void pure_sky_rejected() {
+    Scene scene;
+    const auto cloud=cloud_layer(1234);
+    scene.original=cloud;
+    scene.observed=translated(cloud,26,-19);
+    const auto result=run(scene);
+    const auto match=result.evidence.contains("match")?result.evidence["match"]:Json::object();
+    expect(!result.aligned&&scene.moves==0&&result.error=="画面缺少稳定硬边缘，请靠近参考点"&&
+        match.value("patch_mode",std::string{})=="pure_sky",
+        "纯天空/纯云彩画面必须明确失败且零鼠标输出："+result.error+
+        " mode="+match.value("patch_mode",std::string{})+
+        " hf="+std::to_string(match.value("hf_mean",0.0))+
+        " candidates="+std::to_string(match.value("candidate_count",0))+
+        " selected="+std::to_string(match.value("selected_count",0)));
+}
 std::string digest(const std::vector<unsigned char>& bytes) {
     BCRYPT_ALG_HANDLE handle=nullptr;BCryptOpenAlgorithmProvider(&handle,BCRYPT_SHA256_ALGORITHM,nullptr,0);
     std::array<unsigned char,32> value{};
@@ -831,6 +918,7 @@ int main(int argc,char** argv) {
             return failures?1:0;
         }
         aligned_and_control();precision_control();coupled_subpixel_precision();image_failures();sparse_texture_coverage();timing_geometry_and_cancellation();posture_startup_stability();delayed_network_response_no_pingpong();
+        synthetic_cloud_consensus();pure_sky_rejected();
         const auto clock_evidence=clock_recovery();
         const auto root=argc==2?std::filesystem::path(argv[1]):
             argc==3&&std::string(argv[1])=="--output-root"?std::filesystem::path(argv[2]):

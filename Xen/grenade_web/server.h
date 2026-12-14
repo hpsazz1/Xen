@@ -8,6 +8,7 @@
 #include <vector>
 
 namespace weapon { class GsiReceiver; }
+namespace radar { class Service; }
 namespace debug_session { struct Snapshot; }
 struct AppConfig;
 
@@ -35,7 +36,9 @@ public:
     ~Server();
     Server(const Server&) = delete;
     Server& operator=(const Server&) = delete;
-    bool start(const Config& config, std::shared_ptr<weapon::GsiReceiver> gsi) noexcept;
+    // 雷达服务可选；为空时雷达端点返回503且不影响原有道具/菜单功能。
+    bool start(const Config& config, std::shared_ptr<weapon::GsiReceiver> gsi,
+               std::shared_ptr<radar::Service> radar = {}) noexcept;
     // App 主线程发布心跳与不可变选择；只检查 controls 的按键，不保留配置或秘密字段。
     void publish_capture(std::shared_ptr<const debug_session::Snapshot> selection,
                          const AppConfig& controls, bool available, const std::string& reason = {}) noexcept;

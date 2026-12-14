@@ -65,15 +65,22 @@ int main() {
     expect(parse_payload(team_payload.dump(), config, utc).game_phase == GamePhase::UNKNOWN, "死亡快照也不提供准备态豁免");
     auto phases = full;
     expect(parse_payload(phases.dump(), config, utc).game_phase == GamePhase::ACTIVE, "正式地图正式回合为敌方过滤阶段");
+    expect(parse_payload(phases.dump(), config, utc).round_phase == RoundPhase::LIVE,
+           "独立RoundPhase识别live");
     phases["round"]["phase"] = "over";
     expect(parse_payload(phases.dump(), config, utc).game_phase == GamePhase::ACTIVE, "回合结束仍维持敌方过滤");
+    expect(parse_payload(phases.dump(), config, utc).round_phase == RoundPhase::OVER,
+           "独立RoundPhase识别over");
     phases["round"]["phase"] = "freezetime";
     expect(parse_payload(phases.dump(), config, utc).game_phase == GamePhase::ACTIVE,
            "正式地图冻结时间归为敌方过滤阶段，避免开局误伤队友");
+    expect(parse_payload(phases.dump(), config, utc).round_phase == RoundPhase::FREEZETIME,
+           "独立RoundPhase识别freezetime且不改变GamePhase");
     phases["map"]["phase"] = "warmup"; phases.erase("round");
     parsed = parse_payload(phases.dump(), config, utc);
     expect(parsed.game_phase == GamePhase::PREPARATION && parsed.team == Team::UNKNOWN && parsed.valid,
            "可信热身不依赖round或已知阵营且不改变武器有效性");
+    expect(parsed.round_phase == RoundPhase::WARMUP, "独立RoundPhase识别warmup");
     for (const auto& value : {nlohmann::json("gameover"), nlohmann::json("intermission"), nlohmann::json("Warmup"), nlohmann::json(1)}) {
         phases["map"]["phase"] = value;
         expect(parse_payload(phases.dump(), config, utc).game_phase == GamePhase::UNKNOWN, "比赛结束或未知地图阶段不可当准备");

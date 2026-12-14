@@ -57,7 +57,8 @@ std::string fingerprint(const WeaponSnapshot& s) {
     return s.player_id + ":" + s.raw_name + ":" + std::to_string(static_cast<int>(s.state)) + ":" +
         value(s.ammo_clip) + ":" + value(s.ammo_clip_max) + ":" + value(s.ammo_reserve) + ":" +
         std::to_string(static_cast<int>(s.status)) + ":" + value(s.player_health) + ":" +
-        (s.player_playing ? "playing" : "inactive") + std::string(":") + team_name(s.team) + ":" + game_phase_name(s.game_phase);
+        (s.player_playing ? "playing" : "inactive") + std::string(":") + team_name(s.team) + ":" +
+        game_phase_name(s.game_phase) + ":" + round_phase_name(s.round_phase);
 }
 } // namespace
 
@@ -73,6 +74,15 @@ const char* game_phase_name(GamePhase phase) noexcept {
     case GamePhase::PREPARATION: return "PREPARATION";
     case GamePhase::ACTIVE: return "ACTIVE";
     default: return "UNKNOWN";
+    }
+}
+const char* round_phase_name(RoundPhase phase) noexcept {
+    switch (phase) {
+    case RoundPhase::WARMUP: return "warmup";
+    case RoundPhase::FREEZETIME: return "freezetime";
+    case RoundPhase::LIVE: return "live";
+    case RoundPhase::OVER: return "over";
+    default: return "unknown";
     }
 }
 
@@ -194,6 +204,21 @@ WeaponSnapshot parse_payload(std::string_view body, const GsiConfig& config, std
                 }
             }
         }
+        // 独立 RoundPhase：只新增语义，不改变下方 GamePhase 的既有门禁。
+        if (json.contains("map") && json["map"].is_object()) {
+            const auto& map = json["map"];
+            if (map.contains("phase") && map["phase"].is_string()) {
+                if (map["phase"] == "warmup") result.round_phase = RoundPhase::WARMUP;
+                else if (map["phase"] == "live" && json.contains("round") && json["round"].is_object()) {
+                    const auto& round = json["round"];
+                    if (round.contains("phase") && round["phase"].is_string()) {
+                        if (round["phase"] == "freezetime") result.round_phase = RoundPhase::FREEZETIME;
+                        else if (round["phase"] == "live") result.round_phase = RoundPhase::LIVE;
+                        else if (round["phase"] == "over") result.round_phase = RoundPhase::OVER;
+                    }
+                }
+            }
+        }
         result.player_playing = player.contains("activity") && player["activity"].is_string() && player["activity"] == "playing";
         if (player.contains("state") && player["state"].is_object()) result.player_health = integer(player["state"], "health");
         if (!result.player_playing || !result.player_health || *result.player_health == 0) {
@@ -298,6 +323,7 @@ Status GsiState::ingest(std::string_view body, const GsiConfig& config,
                     (current_.team != Team::UNKNOWN || current_.game_phase != GamePhase::UNKNOWN)) {
                     current_.team = Team::UNKNOWN;
                     current_.game_phase = GamePhase::UNKNOWN;
+                    current_.round_phase = RoundPhase::UNKNOWN;
                     if (team_epoch_ != std::numeric_limits<std::uint64_t>::max()) ++team_epoch_;
                     current_.team_epoch = team_epoch_;
                 }
@@ -344,6 +370,7 @@ Status GsiState::ingest(std::string_view body, const GsiConfig& config,
         if (team_epoch_ == std::numeric_limits<std::uint64_t>::max() || !control_state(incoming) || incoming.valid_until <= now) {
             incoming.team = Team::UNKNOWN;
             incoming.game_phase = GamePhase::UNKNOWN;
+            incoming.round_phase = RoundPhase::UNKNOWN;
         }
         incoming.team_epoch = team_epoch_;
         incoming.control_safety_epoch = control_safety_epoch_;
@@ -407,6 +434,7 @@ WeaponSnapshot GsiState::snapshot(Clock::time_point now) const {
     if (now < result.received_at || now >= result.valid_until) {
         result.team = Team::UNKNOWN;
         result.game_phase = GamePhase::UNKNOWN;
+        result.round_phase = RoundPhase::UNKNOWN;
     }
     return result;
 }

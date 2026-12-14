@@ -1071,6 +1071,27 @@ bool validate_app_config(const AppConfig& config,
              config.source_context.host.empty() || config.source_context.port == 0 || config.source_context.process_name.empty())) {
             error = "源状态桥接参数不完整或有效期非法"; return false;
         }
+        if (config.radar.enabled) {
+            if (config.radar.cache_root.empty() || config.radar.cache_root.size() > 1024 ||
+                !std::isfinite(config.radar.spawn_radius_units) ||
+                config.radar.spawn_radius_units < 20 || config.radar.spawn_radius_units > 300 ||
+                !std::isfinite(config.radar.spawn_margin_units) ||
+                config.radar.spawn_margin_units < 0 || config.radar.spawn_margin_units > 200 ||
+                !std::isfinite(config.radar.nearby_radius_units) ||
+                config.radar.nearby_radius_units < 20 || config.radar.nearby_radius_units > 1000 ||
+                config.radar.freezetime_delay_ms < 0 || config.radar.freezetime_delay_ms > 5000 ||
+                config.radar.request_timeout_ms < 500 || config.radar.request_timeout_ms > 10000 ||
+                config.radar.position_max_age_ms < 200 || config.radar.position_max_age_ms > 10000 ||
+                !std::isfinite(config.radar.counts_per_degree) ||
+                config.radar.counts_per_degree < 0 || config.radar.counts_per_degree > 1000 ||
+                config.radar.coarse_max_steps < 1 || config.radar.coarse_max_steps > 6 ||
+                !std::isfinite(config.radar.coarse_tolerance_deg) ||
+                config.radar.coarse_tolerance_deg < 0.2 || config.radar.coarse_tolerance_deg > 10 ||
+                config.radar.coarse_frame_timeout_ms < 50 || config.radar.coarse_frame_timeout_ms > 1000) {
+                error = "雷达参数非法：检查缓存目录、半径、请求超时、粗转步数/容差/帧超时";
+                return false;
+            }
+        }
         auto trigger_config = config.trigger;
         trigger_config.person_class_ids = config.aim.person_class_ids;
         trigger_config.head_class_ids = config.aim.head_class_ids;
@@ -1278,6 +1299,32 @@ bool load_app_config(const std::string& path,
         if (const auto* ids = ini.GetValue("team_filter", "t_class_ids"))
             candidate.team_filter.t_class_ids = parse_int_list(ids, {});
         candidate.weapon_timing_file = ini.GetValue("weapon_timing", "file", "cache/recoil/weapon-timing.json");
+        candidate.grenade_alignment = {};
+        candidate.grenade_alignment.hf_consensus =
+            ini.GetBoolValue("grenade_alignment", "hf_consensus", true);
+        candidate.radar = {};
+        candidate.radar.enabled = ini.GetBoolValue("radar", "enabled", false);
+        candidate.radar.cache_root = ini.GetValue("radar", "cache_root", "cache/radar");
+        candidate.radar.spawn_radius_units =
+            ini.GetDoubleValue("radar", "spawn_radius_units", candidate.radar.spawn_radius_units);
+        candidate.radar.spawn_margin_units =
+            ini.GetDoubleValue("radar", "spawn_margin_units", candidate.radar.spawn_margin_units);
+        candidate.radar.nearby_radius_units =
+            ini.GetDoubleValue("radar", "nearby_radius_units", candidate.radar.nearby_radius_units);
+        candidate.radar.freezetime_delay_ms =
+            static_cast<int>(ini.GetLongValue("radar", "freezetime_delay_ms", candidate.radar.freezetime_delay_ms));
+        candidate.radar.request_timeout_ms =
+            static_cast<int>(ini.GetLongValue("radar", "request_timeout_ms", candidate.radar.request_timeout_ms));
+        candidate.radar.position_max_age_ms =
+            static_cast<int>(ini.GetLongValue("radar", "position_max_age_ms", candidate.radar.position_max_age_ms));
+        candidate.radar.counts_per_degree =
+            ini.GetDoubleValue("radar", "counts_per_degree", candidate.radar.counts_per_degree);
+        candidate.radar.coarse_max_steps =
+            static_cast<int>(ini.GetLongValue("radar", "coarse_max_steps", candidate.radar.coarse_max_steps));
+        candidate.radar.coarse_tolerance_deg =
+            ini.GetDoubleValue("radar", "coarse_tolerance_deg", candidate.radar.coarse_tolerance_deg);
+        candidate.radar.coarse_frame_timeout_ms =
+            static_cast<int>(ini.GetLongValue("radar", "coarse_frame_timeout_ms", candidate.radar.coarse_frame_timeout_ms));
         candidate.gsi.request_timeout_ms = static_cast<int>(ini.GetLongValue("gsi", "request_timeout_ms", 1000));
         candidate.recoil.max_observation_age_ms = static_cast<int>(ini.GetLongValue("recoil", "max_observation_age_ms", 50));
         candidate.recoil.input_path = "kmbox_net";
@@ -1882,6 +1929,19 @@ ConfigWriteResult save_config_file(const std::string& path,
         ini.SetBoolValue("trigger", "require_stop", config.trigger.require_stop);
         ini.SetBoolValue("trigger", "allow_estimated_stop", config.trigger.allow_estimated_stop);
         ini.SetValue("weapon_timing", "file", config.weapon_timing_file.c_str());
+        ini.SetBoolValue("grenade_alignment", "hf_consensus", config.grenade_alignment.hf_consensus);
+        ini.SetBoolValue("radar", "enabled", config.radar.enabled);
+        ini.SetValue("radar", "cache_root", config.radar.cache_root.c_str());
+        ini.SetDoubleValue("radar", "spawn_radius_units", config.radar.spawn_radius_units);
+        ini.SetDoubleValue("radar", "spawn_margin_units", config.radar.spawn_margin_units);
+        ini.SetDoubleValue("radar", "nearby_radius_units", config.radar.nearby_radius_units);
+        ini.SetLongValue("radar", "freezetime_delay_ms", config.radar.freezetime_delay_ms);
+        ini.SetLongValue("radar", "request_timeout_ms", config.radar.request_timeout_ms);
+        ini.SetLongValue("radar", "position_max_age_ms", config.radar.position_max_age_ms);
+        ini.SetDoubleValue("radar", "counts_per_degree", config.radar.counts_per_degree);
+        ini.SetLongValue("radar", "coarse_max_steps", config.radar.coarse_max_steps);
+        ini.SetDoubleValue("radar", "coarse_tolerance_deg", config.radar.coarse_tolerance_deg);
+        ini.SetLongValue("radar", "coarse_frame_timeout_ms", config.radar.coarse_frame_timeout_ms);
         ini.SetLongValue("trigger", "hold_virtual_key", config.trigger.hold_virtual_key);
         ini.SetLongValue("trigger", "max_observation_age_ms", config.trigger.max_observation_age_ms);
         ini.SetDoubleValue("trigger", "general_width_percent", config.trigger.general_width_percent);

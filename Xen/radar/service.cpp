@@ -1,0 +1,383 @@
+#include "radar/service.h"
+#include "radar/detector.h"
+#include "radar/radar.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <fstream>
+#include <limits>
+#include <stdexcept>
+#include <utility>
+
+#include <nlohmann/json.hpp>
+#include <opencv2/imgcodecs.hpp>
+
+namespace radar {
+namespace {
+using Json = nlohmann::json;
+using Clock = std::chrono::steady_clock;
+Json nearby_json(const std::vector<Nearby>& values) {
+    Json result = Json::array();
+    for (const auto& value : values)
+        result.push_back({{"id",value.id},{"name",value.name},{"utility_type",value.utility_type},
+            {"distance_units",value.distance_units},{"spawn_slot",value.spawn_slot},
+            {"same_slot",value.same_slot},{"different_layer",value.different_layer}});
+    return result;
+}
+}
+const char* round_phase_name(RoundPhase phase) noexcept {
+    switch (phase) {
+    case RoundPhase::WARMUP: return "warmup";
+    case RoundPhase::FREEZETIME: return "freezetime";
+    case RoundPhase::LIVE: return "live";
+    case RoundPhase::OVER: return "over";
+    default: return "unknown";
+    }
+}
+RoundPhase round_phase_from_name(const std::string& name) noexcept {
+    if (name == "warmup") return RoundPhase::WARMUP;
+    if (name == "freezetime") return RoundPhase::FREEZETIME;
+    if (name == "live") return RoundPhase::LIVE;
+    if (name == "over") return RoundPhase::OVER;
+    return RoundPhase::UNKNOWN;
+}
+Service::Service(Config config) : config_(std::move(config)) {}
+bool Service::load(std::string& error) {
+    error.clear();
+    const std::filesystem::path root = std::filesystem::u8path(config_.cache_root);
+    std::error_code code;
+    std::filesystem::create_directories(root,code);
+    std::string library_error;
+    std::lock_guard lock(mutex_);
+    calibrations_.clear();
+    library_ = {};
+    if (!load_library(root,library_,library_error)) {
+        library_error_ = library_error;
+        error = library_error;
+    } else {
+        library_error_.clear();
+    }
+    try {
+        std::ifstream input(root / "calibrations.json",std::ios::binary);
+        if (input) {
+            Json document; input >> document;
+            if (document.is_object() && document.contains("calibrations") &&
+                document["calibrations"].is_object()) {
+                for (const auto& [map,value] : document["calibrations"].items()) {
+                    if (!value.is_object()) continue;
+                    Calibration calibration;
+                    calibration.valid = value.value("valid",true);
+                    calibration.a = value.value("a",0.0);
+                    calibration.b = value.value("b",0.0);
+                    calibration.c = value.value("c",0.0);
+                    calibration.d = value.value("d",0.0);
+                    calibration.residual_px = value.value("residual_px",0.0);
+                    if (!std::isfinite(calibration.a) || !std::isfinite(calibration.b) ||
+                        !std::isfinite(calibration.c) || !std::isfinite(calibration.d) ||
+                        std::abs(calibration.a) < 1e-9 || std::abs(calibration.c) < 1e-9)
+                        calibration.valid = false;
+                    const auto key = normalize_map_name(map);
+                    if (!key.empty()) calibrations_[key] = calibration;
+                }
+            }
+        }
+    } catch (const std::exception& exception) {
+        error = std::string("雷达标定文件读取失败：") + exception.what();
+    }
+    return error.empty();
+}
+void Service::update_game(const std::string& map, const std::string& team, RoundPhase phase,
+                          Clock::time_point now) {
+    const auto normalized_map = normalize_map_name(map);
+    const auto normalized_team = normalize_team(team);
+    std::lock_guard lock(mutex_);
+    if (phase == RoundPhase::FREEZETIME && phase_ != RoundPhase::FREEZETIME) {
+        freezetime_since_ = now;
+        spawn_request_issued_ = false;
+    }
+    if (phase != RoundPhase::FREEZETIME) spawn_request_issued_ = false;
+    if (phase_ != phase || map_ != normalized_map || team_ != normalized_team) {
+        map_ = normalized_map;
+        team_ = normalized_team;
+        phase_ = phase;
+    }
+}
+bool Service::expired_locked(Clock::time_point now) const {
+    return pending_ && now - pending_->created_at >
+        std::chrono::milliseconds(std::max(100,config_.request_timeout_ms));
+}
+void Service::clear_pending_locked() { pending_.reset(); }
+std::optional<Request> Service::active_request(Clock::time_point now) {
+    std::lock_guard lock(mutex_);
+    if (expired_locked(now)) {
+        clear_pending_locked();
+        if (phase_ == RoundPhase::FREEZETIME) spawn_request_issued_ = true;
+    }
+    if (phase_ == RoundPhase::FREEZETIME && !spawn_request_issued_ && !pending_ &&
+        now - freezetime_since_ >= std::chrono::milliseconds(std::max(0,config_.freezetime_delay_ms))) {
+        spawn_request_issued_ = true;
+        pending_ = Request{++request_sequence_,"spawn",now};
+    }
+    if (phase_ != RoundPhase::FREEZETIME && pending_ && pending_->reason == "spawn")
+        clear_pending_locked();
+    return pending_;
+}
+UploadReply Service::submit_frame(const std::vector<std::uint8_t>& jpeg, const FrameMetadata& metadata,
+                                  Clock::time_point now) {
+    UploadReply reply;
+    Position position;
+    position.map = normalize_map_name(metadata.map);
+    position.team = normalize_team(metadata.team);
+    cv::Mat frame = jpeg.empty() ? cv::Mat{} : cv::imdecode(jpeg,cv::IMREAD_COLOR);
+    if (frame.empty()) {
+        position.reason = "雷达帧解码失败或为空";
+        std::lock_guard lock(mutex_);
+        if (metadata.request_id && pending_ && pending_->id == metadata.request_id) clear_pending_locked();
+        latest_ = std::move(position);
+        latest_received_ = now;
+        latest_request_id_ = metadata.request_id;
+        has_latest_ = true;
+        condition_.notify_all();
+        reply.reason = latest_.reason;
+        return reply;
+    }
+    auto detection = detect_self(frame);
+    std::lock_guard lock(mutex_);
+    if (position.map.empty()) position.map = map_;
+    if (position.team.empty()) position.team = team_;
+    if (metadata.request_id && pending_ && pending_->id == metadata.request_id) clear_pending_locked();
+    if (!detection.valid) {
+        position.reason = detection.reason;
+        latest_ = std::move(position);
+        latest_received_ = now;
+        latest_request_id_ = metadata.request_id;
+        has_latest_ = true;
+        condition_.notify_all();
+        reply.reason = latest_.reason;
+        return reply;
+    }
+    const auto calibration = calibrations_.find(position.map);
+    if (calibration == calibrations_.end() || !calibration->second.valid) {
+        position.reason = "该地图尚未标定雷达，请先在OBS菜单完成两点标定";
+        latest_ = std::move(position);
+        latest_received_ = now;
+        latest_request_id_ = metadata.request_id;
+        has_latest_ = true;
+        condition_.notify_all();
+        reply.reason = latest_.reason;
+        return reply;
+    }
+    position.valid = true;
+    position.radar_x = detection.circle_x;
+    position.radar_y = detection.circle_y;
+    position.world_x = radar_to_world_x(calibration->second,position.radar_x);
+    position.world_y = radar_to_world_y(calibration->second,position.radar_y);
+    position.yaw_screen_deg = detection.yaw_screen_deg;
+    position.yaw_game_deg = wrap_degrees(90.0 - detection.yaw_screen_deg);
+    const auto spawn = match_spawn(library_,position.map,position.team,position.world_x,
+        position.world_y,config_.spawn_radius_units,config_.spawn_margin_units);
+    position.spawn_slot = spawn.valid ? spawn.slot : 0;
+    position.spawn_confidence = spawn.confidence;
+    position.spawn_reason = spawn.reason;
+    double current_z = std::numeric_limits<double>::quiet_NaN();
+    if (spawn.valid) {
+        const auto& slots = library_.spawns[position.map][position.team];
+        const auto point = slots.find(spawn.slot);
+        if (point != slots.end()) current_z = point->second.z;
+    }
+    position.nearby = find_nearby(library_,position.map,position.team,position.world_x,
+        position.world_y,current_z,position.spawn_slot,config_.nearby_radius_units,5);
+    reply.valid = true;
+    reply.spawn_slot = position.spawn_slot;
+    reply.confidence = position.spawn_confidence;
+    latest_ = std::move(position);
+    latest_received_ = now;
+    latest_request_id_ = metadata.request_id;
+    has_latest_ = true;
+    condition_.notify_all();
+    return reply;
+}
+std::optional<Position> Service::latest_locked(Clock::time_point now) const {
+    if (!has_latest_) {
+        Position empty;
+        empty.reason = "尚无雷达位置";
+        return empty;
+    }
+    auto result = latest_;
+    result.age_ms = std::max<std::int64_t>(0,
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - latest_received_).count());
+    if (result.valid && result.age_ms > config_.position_max_age_ms) {
+        result.valid = false;
+        result.reason = "雷达位置已过期，请重新抓帧";
+    }
+    return result;
+}
+std::optional<Position> Service::latest(Clock::time_point now) const {
+    std::lock_guard lock(mutex_);
+    return latest_locked(now);
+}
+std::string Service::position_json(Clock::time_point now) const {
+    std::lock_guard lock(mutex_);
+    const auto position = latest_locked(now);
+    Json result{{"valid",position && position->valid},
+        {"reason",position ? position->reason : std::string("尚无雷达位置")},
+        {"map",position ? position->map : std::string{}},
+        {"team",position ? position->team : std::string{}},
+        {"x",position ? position->world_x : 0.0},{"y",position ? position->world_y : 0.0},
+        {"radar_x",position ? position->radar_x : 0.0},
+        {"radar_y",position ? position->radar_y : 0.0},
+        {"yaw_screen",position ? position->yaw_screen_deg : 0.0},
+        {"yaw_game",position ? position->yaw_game_deg : 0.0},
+        {"spawn_slot",position ? position->spawn_slot : 0},
+        {"confidence",position ? position->spawn_confidence : std::string{}},
+        {"spawn_reason",position ? position->spawn_reason : std::string{}},
+        {"age_ms",position ? position->age_ms : 0},
+        {"nearby",position ? nearby_json(position->nearby) : Json::array()}};
+    return result.dump();
+}
+std::string Service::context_json(Clock::time_point now) {
+    const auto request = active_request(now);
+    std::lock_guard lock(mutex_);
+    const auto position = latest_locked(now);
+    Json request_json = Json(nullptr);
+    if (request) request_json = {{"id",request->id},{"reason",request->reason},
+        {"age_ms",std::chrono::duration_cast<std::chrono::milliseconds>(now - request->created_at).count()}};
+    Json radar_json{{"available",position && position->valid},
+        {"reason",position ? position->reason : std::string("尚无雷达位置")},
+        {"age_ms",position ? position->age_ms : 0}};
+    return Json{{"valid",!map_.empty()},{"map",map_},{"team",team_},
+        {"round_phase",round_phase_name(phase_)},
+        {"radar_request",request_json},{"radar",radar_json},
+        {"enabled",config_.enabled}}.dump();
+}
+bool Service::calibrate(const std::string& map, const std::string& team,
+                        int first_slot, double first_rx, double first_ry,
+                        int second_slot, double second_rx, double second_ry,
+                        std::optional<std::pair<int,std::pair<double,double>>> third,
+                        Calibration& result, std::string& error) {
+    error.clear();
+    const auto map_key = normalize_map_name(map);
+    const auto team_key = normalize_team(team);
+    if (map_key.empty() || team_key.empty()) {
+        error = "标定需要有效的地图和阵营"; return false;
+    }
+    SpawnPoint first, second;
+    if (!spawn_point(map_key,team_key,first_slot,first)) {
+        error = "标定号位不在内置出生点表中"; return false;
+    }
+    if (!spawn_point(map_key,team_key,second_slot,second)) {
+        error = "标定号位不在内置出生点表中"; return false;
+    }
+    const CalibrationPoint first_point{first_rx,first_ry,first.x,first.y};
+    const CalibrationPoint second_point{second_rx,second_ry,second.x,second.y};
+    std::optional<CalibrationPoint> third_point;
+    if (third) {
+        SpawnPoint point;
+        if (!spawn_point(map_key,team_key,third->first,point)) {
+            error = "第三验证号位不在出生点表中"; return false;
+        }
+        third_point = CalibrationPoint{third->second.first,third->second.second,point.x,point.y};
+    }
+    return calibrate_points(map_key,first_point,second_point,third_point,result,error);
+}
+bool Service::spawn_point(const std::string& map, const std::string& team, int slot,
+                          SpawnPoint& point) const {
+    const auto map_key = normalize_map_name(map);
+    const auto team_key = normalize_team(team);
+    std::lock_guard lock(mutex_);
+    const auto map_it = library_.spawns.find(map_key);
+    if (map_it == library_.spawns.end()) return false;
+    const auto team_it = map_it->second.find(team_key);
+    if (team_it == map_it->second.end()) return false;
+    const auto slot_it = team_it->second.find(slot);
+    if (slot_it == team_it->second.end()) return false;
+    point = slot_it->second;
+    return true;
+}
+bool Service::calibrate_points(const std::string& map, const CalibrationPoint& first,
+                               const CalibrationPoint& second,
+                               const std::optional<CalibrationPoint>& third,
+                               Calibration& result, std::string& error) {
+    error.clear();
+    const auto map_key = normalize_map_name(map);
+    if (map_key.empty()) { error = "标定需要有效的地图"; return false; }
+    if (!std::isfinite(first.rx) || !std::isfinite(first.ry) ||
+        !std::isfinite(second.rx) || !std::isfinite(second.ry) ||
+        !std::isfinite(first.x) || !std::isfinite(first.y) ||
+        !std::isfinite(second.x) || !std::isfinite(second.y)) {
+        error = "标定坐标无效"; return false;
+    }
+    result = solve_two_point(first,second);
+    if (!result.valid) { error = result.error; return false; }
+    if (third) {
+        if (!std::isfinite(third->rx) || !std::isfinite(third->ry) ||
+            !std::isfinite(third->x) || !std::isfinite(third->y)) {
+            error = "第三验证点坐标无效"; return false;
+        }
+        result.residual_px = residual_pixels(result,*third);
+        if (result.residual_px > kMaximumResidualPixels) {
+            error = "第三点残差超过2像素，请重新标定";
+            result.valid = false;
+            return false;
+        }
+    }
+    result.valid = true;
+    std::lock_guard lock(mutex_);
+    calibrations_[map_key] = result;
+    save_calibrations_locked();
+    return true;
+}
+void Service::save_calibrations_locked() const {
+    try {
+        Json document{{"schema_version",1},{"calibrations",Json::object()}};
+        for (const auto& [map,calibration] : calibrations_) {
+            if (!calibration.valid) continue;
+            document["calibrations"][map] = {{"a",calibration.a},{"b",calibration.b},
+                {"c",calibration.c},{"d",calibration.d},{"residual_px",calibration.residual_px},
+                {"valid",true},{"verified",false},
+                {"updated_at_unix_ms",std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count()}};
+        }
+        const auto root = std::filesystem::u8path(config_.cache_root);
+        std::error_code code;
+        std::filesystem::create_directories(root,code);
+        const auto temporary = root / "calibrations.json.tmp";
+        const auto target = root / "calibrations.json";
+        std::ofstream output(temporary,std::ios::binary | std::ios::trunc);
+        output << document.dump(1);
+        output.close();
+        if (!output) return;
+        std::filesystem::rename(temporary,target,code);
+    } catch (...) {}
+}
+std::optional<YawReading> Service::latest_yaw() {
+    const auto now = Clock::now();
+    std::lock_guard lock(mutex_);
+    const auto position = latest_locked(now);
+    if (!position || !position->valid) return std::nullopt;
+    return YawReading{position->yaw_screen_deg,position->yaw_game_deg,position->map,
+        position->team,position->age_ms};
+}
+std::optional<YawReading> Service::request_yaw(std::chrono::milliseconds timeout) {
+    const auto created = Clock::now();
+    std::unique_lock lock(mutex_);
+    const auto id = ++request_sequence_;
+    pending_ = Request{id,"coarse",created};
+    const auto deadline = created + std::max(std::chrono::milliseconds(1),timeout);
+    while (Clock::now() < deadline) {
+        if (condition_.wait_until(lock,deadline,[&] {
+                return has_latest_ && latest_received_ > created && latest_request_id_ == id;
+            })) break;
+    }
+    if (!has_latest_ || latest_received_ <= created || latest_request_id_ != id) {
+        if (pending_ && pending_->id == id) clear_pending_locked();
+        return std::nullopt;
+    }
+    if (pending_ && pending_->id == id) clear_pending_locked();
+    const auto position = latest_locked(Clock::now());
+    if (!position || !position->valid) return std::nullopt;
+    return YawReading{position->yaw_screen_deg,position->yaw_game_deg,position->map,
+        position->team,position->age_ms};
+}
+}

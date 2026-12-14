@@ -17,6 +17,10 @@ enum class Team { UNKNOWN, CT, T };
 const char* team_name(Team team) noexcept;
 enum class GamePhase { UNKNOWN, PREPARATION, ACTIVE };
 const char* game_phase_name(GamePhase phase) noexcept;
+// 与 GamePhase 独立：freezetime/live/over 不再折叠成 ACTIVE，供雷达出生点、
+// 菜单徽标等只读产品功能使用；GamePhase 的既有语义和调用点保持不变。
+enum class RoundPhase { UNKNOWN, WARMUP, FREEZETIME, LIVE, OVER };
+const char* round_phase_name(RoundPhase phase) noexcept;
 enum class Status { DISABLED, UNAVAILABLE, READY, EXPIRED, INVALID_PAYLOAD,
                     IDENTITY_MISMATCH, PLAYER_INACTIVE, UNKNOWN_WEAPON, RELOADING, EMPTY,
                     CLOCK_REJECTED, OUT_OF_ORDER, DUPLICATE, COUNTER_EXHAUSTED, NON_FIREARM };
@@ -53,6 +57,7 @@ struct WeaponSnapshot {
     std::optional<int> player_health;
     Team team = Team::UNKNOWN;
     GamePhase game_phase = GamePhase::UNKNOWN;
+    RoundPhase round_phase = RoundPhase::UNKNOWN;
     // 独立阵营/阶段策略代际；未知也保留断点，非零本身不代表可信。
     std::uint64_t team_epoch = 0;
     Status status = Status::UNAVAILABLE;

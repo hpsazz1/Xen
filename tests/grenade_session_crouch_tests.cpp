@@ -127,6 +127,8 @@ struct Scene {
     int creates=0, opens=0, closes=0, moves=0, ctrl_downs=0, ctrl_ups=0, cleanups=0;
     bool moved_without_crouch=false, jumped_without_crouch=false, walked_without_crouch=false;
     bool released_button_without_crouch=false;
+    bool emergency=false;
+    std::shared_ptr<std::atomic<double>> radar_yaw;
     std::vector<std::string> events;
 };
 // 所有输出只改内存。软件组合状态与poll_input的合成物理状态分离。
@@ -153,12 +155,14 @@ public:
         } catch (...) { return false; }
         input={}; input.state_valid=true; input.status=InputMonitorStatus::READY;
         input.virtual_keys[0x28] = throw_key_held_.load();
+        input.virtual_keys[0x23] = scene_->emergency;
         return true;
     }
     MouseMoveReceipt move(const MouseMoveCommand& command) noexcept override {
         std::lock_guard lock(scene_->mutex); ++scene_->moves;
         scene_->moved_without_crouch |= !scene_->ctrl;
         scene_->x-=command.dx_counts; scene_->y-=command.dy_counts;
+        if (scene_->radar_yaw) scene_->radar_yaw->fetch_add(command.dx_counts / 14.0);
         MouseMoveReceipt receipt; receipt.succeeded=true; receipt.backend_completed_at=Clock::now(); return receipt;
     }
     KeyboardReceipt set_left_ctrl_key(bool down) noexcept override {
@@ -274,6 +278,7 @@ public:
         context.map.context_epoch=1;
         movement::timeline::Plan value; value.name="T垃圾桶左 蹲姿W跳投";
         value.map="de_mirage"; value.team="T"; value.crouch=true; value.mask={true,15,0,0};
+        value.notes="setpos 0 0 0; setang 0 0 0";
         movement::timeline::Action left; left.kind=movement::timeline::ActionKind::BUTTON; left.duration_ms=180;
         value.actions={left,{movement::timeline::ActionKind::KEY,movement::timeline::Key::CTRL,0,1},
             {movement::timeline::ActionKind::KEY,movement::timeline::Key::W,80,160},
@@ -405,6 +410,54 @@ void publication_cancel(const std::filesystem::path& root,const std::filesystem:
     require(h.session.snapshot()->grenade_guidance_state=="hidden",
         "发布边界取消之后不能复活已撤销的对齐提示");
 }
+class FakeRadar final : public radar::Assist {
+public:
+    explicit FakeRadar(std::shared_ptr<std::atomic<double>> yaw):yaw_(std::move(yaw)) {}
+    std::optional<radar::YawReading> latest_yaw() override {
+        radar::YawReading reading; reading.yaw_screen_deg=yaw_->load(); return reading;
+    }
+    std::optional<radar::YawReading> request_yaw(std::chrono::milliseconds) override {
+        return latest_yaw();
+    }
+private:
+    std::shared_ptr<std::atomic<double>> yaw_;
+};
+void radar_coarse(const std::filesystem::path& root,const std::filesystem::path& model) {
+    Harness h(root,model);
+    h.scene->radar_yaw=std::make_shared<std::atomic<double>>(92.5);
+    h.context.radar=std::make_shared<FakeRadar>(h.scene->radar_yaw);
+    h.context.config.radar.counts_per_degree=14.0;
+    h.context.config.radar.coarse_max_steps=3;
+    h.context.config.radar.coarse_tolerance_deg=1.0;
+    h.align();
+    const auto aligned=h.session.snapshot();
+    require(aligned->result && aligned->result->contains("yaw_assist"),
+        "生产找点报告缺少yaw_assist证据");
+    const auto& yaw=(*aligned->result)["yaw_assist"];
+    require(yaw.value("state",std::string{})=="aligned" && yaw.value("available",false),
+        "雷达粗转未在交给ECC前收敛："+yaw.value("reason",std::string{}));
+    require(yaw.value("steps",0)>=1 && yaw.value("steps",0)<=3,
+        "雷达粗转步数必须为1～3步");
+    require(std::abs(yaw.value("final_delta_deg",999.0))<=1.0,
+        "雷达粗转最终误差必须≤1°");
+    h.session.cancel_grenade("结束粗转夹具"); h.session.poll(); h.assert_released();
+
+    // 急停必须沿用原语义：粗转阶段也不得输出，最终由ECC入口返回急停取消。
+    const auto moves_before=h.scene->moves;
+    h.scene->radar_yaw->store(92.5);
+    h.scene->emergency=true;
+    require(h.session.align_grenade(h.context),"急停夹具未接受找点请求");
+    wait_idle(h.session);
+    const auto emergency=h.session.snapshot();
+    // 与既有语义一致：急停取消会撤销测试许可，Session不再发布本次结果快照，
+    // 但状态和文案必须仍是急停取消。
+    require(emergency->state==State::CANCELED &&
+        emergency->message.find("急停")!=std::string::npos,
+        "粗转阶段按End必须返回原急停取消 state="+emergency->message);
+    require(h.scene->moves==moves_before,"急停时不得产生任何鼠标输出");
+    h.scene->emergency=false;
+    h.assert_released();
+}
 }
 int main(int argc,char** argv) {
     if(argc!=3 && argc!=4) return 2;
@@ -418,7 +471,10 @@ int main(int argc,char** argv) {
     try {
         std::filesystem::create_directories(root);
         const auto model=std::filesystem::u8path(argv[2]);
-        if(argc==3) end_to_end(root/"complete",model);
+        if(argc==3) {
+            end_to_end(root/"complete",model);
+            radar_coarse(root/"radar-coarse",model);
+        }
         publication_cancel(root/"publication-cancel",model);
         std::filesystem::remove_all(root);
         std::cout << "生产Session蹲姿找点、保持、W跳投及失效清理集成通过；仅合成输入和CPU模型\n";

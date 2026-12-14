@@ -18,6 +18,7 @@
 #include "runtime/runtime.h"
 #include "model_workspace/model_workspace.h"
 #include "grenade_web/server.h"
+#include "radar/service.h"
 
 #include <Windows.h>
 
@@ -269,7 +270,29 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     std::string observed_reference_path;
     std::optional<std::filesystem::file_time_type> observed_reference_time;
     auto reference_poll_at=std::chrono::steady_clock::time_point{};
-    if (!grenade_bridge.start({},shared_gsi)) {
+    // 雷达服务与5015同进程：只读位置，不产生游戏输入；缓存缺失只降级雷达功能。
+    std::shared_ptr<radar::Service> radar_service;
+    if (config.radar.enabled) {
+        radar::Config radar_config;
+        radar_config.enabled = true;
+        radar_config.cache_root = config.radar.cache_root;
+        radar_config.spawn_radius_units = config.radar.spawn_radius_units;
+        radar_config.spawn_margin_units = config.radar.spawn_margin_units;
+        radar_config.nearby_radius_units = config.radar.nearby_radius_units;
+        radar_config.freezetime_delay_ms = config.radar.freezetime_delay_ms;
+        radar_config.request_timeout_ms = config.radar.request_timeout_ms;
+        radar_config.position_max_age_ms = config.radar.position_max_age_ms;
+        radar_config.counts_per_degree = config.radar.counts_per_degree > 0
+            ? config.radar.counts_per_degree : config.aim.counts_per_pixel_x * (2560.0 / 90.0);
+        radar_config.coarse_max_steps = config.radar.coarse_max_steps;
+        radar_config.coarse_tolerance_deg = config.radar.coarse_tolerance_deg;
+        radar_config.coarse_frame_timeout_ms = config.radar.coarse_frame_timeout_ms;
+        radar_service = std::make_shared<radar::Service>(radar_config);
+        std::string radar_error;
+        if (!radar_service->load(radar_error))
+            append_message(app_message,"雷达索引未就绪：" + radar_error);
+    }
+    if (!grenade_bridge.start({},shared_gsi,radar_service)) {
         append_message(app_message,"OBS道具接口未启动：" + grenade_bridge.snapshot().error);
     }
 
@@ -580,6 +603,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             context.config.keyboard.grenade_assist_enabled = active_keyboard_config.grenade_assist_enabled && config.keyboard.grenade_assist_enabled;
             context.device = input_device;
             context.map = shared_gsi->map_snapshot();
+            context.radar = radar_service;
             context.runtime_idle = !report_lifecycle.stopping() &&
                 (snapshot.state == RuntimeState::STOPPED || snapshot.state == RuntimeState::FAILED);
             context.runtime = !report_lifecycle.stopping() && snapshot.state==RuntimeState::RUNNING ? &runtime : nullptr;

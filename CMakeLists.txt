@@ -569,9 +569,16 @@ add_library(grenade_alignment STATIC Xen/grenade_alignment/grenade_alignment.cpp
 target_include_directories(grenade_alignment PUBLIC ${PROJECT_SOURCE_DIR}/Xen ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(grenade_alignment PUBLIC capture movement source_context mouse nlohmann_json::nlohmann_json
     PRIVATE log ${OpenCV_LIBS} bcrypt)
+# 雷达位置服务：纯算法与数据模型，不依赖OBS/Runtime，可独立单测。
+add_library(radar STATIC
+    Xen/radar/radar.cpp Xen/radar/detector.cpp Xen/radar/calibration.cpp
+    Xen/radar/anchors.cpp Xen/radar/service.cpp Xen/radar/yaw_assist.cpp)
+target_include_directories(radar PUBLIC ${PROJECT_SOURCE_DIR}/Xen ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(radar PUBLIC nlohmann_json::nlohmann_json
+    PRIVATE log ${OpenCV_LIBS})
 target_include_directories(debug_session PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
 target_link_libraries(debug_session PUBLIC runtime weapon nlohmann_json::nlohmann_json
-    PRIVATE debug_runner grenade_alignment recoil_archive recoil_calibration_io recoil_tuner capture log Threads::Threads)
+    PRIVATE debug_runner grenade_alignment radar recoil_archive recoil_calibration_io recoil_tuner capture log Threads::Threads)
 target_compile_definitions(debug_session PRIVATE
     XEN_DEBUG_BUILD_COMMIT="${XEN_BUILD_GIT_COMMIT}"
     XEN_DEBUG_BUILD_DIRTY=${XEN_BUILD_GIT_DIRTY}
@@ -586,7 +593,7 @@ configure_file(Xen/grenade_web/page.h.in generated/grenade_obs_page.h @ONLY)
 add_library(grenade_web STATIC Xen/grenade_web/server.cpp)
 target_include_directories(grenade_web PUBLIC ${PROJECT_SOURCE_DIR}/Xen
     PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
-target_link_libraries(grenade_web PUBLIC weapon PRIVATE debug_session grenade_alignment movement nlohmann_json::nlohmann_json ws2_32 iphlpapi bcrypt log)
+target_link_libraries(grenade_web PUBLIC weapon PRIVATE debug_session grenade_alignment radar movement nlohmann_json::nlohmann_json ws2_32 iphlpapi bcrypt log)
 
 add_library(overlay STATIC
     Xen/overlay/overlay.cpp Xen/overlay/recoil_panel.cpp Xen/overlay/input_training_panel.cpp Xen/overlay/debug_panel.cpp Xen/overlay/movement_panel.cpp)
@@ -1594,6 +1601,17 @@ if(BUILD_TESTING)
     add_test(NAME grenade_alignment_tests COMMAND grenade_alignment_tests "${PROJECT_SOURCE_DIR}/temp/XEN-GRENADE-ALIGN-20261026-001/alignment-fixtures")
     xen_deploy_runtime_dlls(grenade_alignment_tests OPENCV NDI)
     set_tests_properties(grenade_alignment_tests PROPERTIES TIMEOUT 30)
+    add_executable(radar_tests tests/radar_tests.cpp)
+    target_link_libraries(radar_tests PRIVATE radar)
+    add_test(NAME radar_tests COMMAND radar_tests "${PROJECT_SOURCE_DIR}")
+    xen_deploy_runtime_dlls(radar_tests OPENCV)
+    set_tests_properties(radar_tests PROPERTIES TIMEOUT 60)
+    add_test(NAME import_radar_library_tests COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
+        "${PROJECT_SOURCE_DIR}/tests/import_radar_library_tests.py")
+    set_tests_properties(import_radar_library_tests PROPERTIES TIMEOUT 60)
+    add_test(NAME import_spawn_table_tests COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
+        "${PROJECT_SOURCE_DIR}/scripts/import_spawn_table.py" --self-test)
+    set_tests_properties(import_spawn_table_tests PROPERTIES TIMEOUT 60)
     add_test(NAME grenade_reference_tests COMMAND "${XEN_PYTHON_EXECUTABLE}" -X utf8 -B "${PROJECT_SOURCE_DIR}/tests/grenade_reference_tests.py")
     add_test(NAME grenade_capture_workflow_tests COMMAND "${XEN_PYTHON_EXECUTABLE}" -X utf8 -B "${PROJECT_SOURCE_DIR}/tests/grenade_capture_workflow_tests.py")
     set_tests_properties(grenade_capture_workflow_tests PROPERTIES TIMEOUT 30)

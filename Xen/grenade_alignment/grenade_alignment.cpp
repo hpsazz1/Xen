@@ -6,6 +6,8 @@
 #include <cmath>
 #include <cstdlib>
 #include <limits>
+#include <map>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -30,6 +32,18 @@ constexpr auto kStableDuration = 80ms;
 constexpr auto kFrameAge = 200ms;
 constexpr auto kNoFrameDuration = 350ms;
 constexpr auto kRunDuration = 5s;
+// 高频共识只信任“有硬边缘且彼此位移一致”的块；天空/云彩即使亮度标准差
+// 达标，也会因梯度能量低或位移不成簇被排除。阈值只决定是否进入回退，
+// 不参与最终精度判据。
+constexpr double kMinimumHardEdgeHf = 12.0;
+// 64px块四角也必须落在硬边缘纹理内；只覆盖半个建筑、另一半是天空/云彩的
+// 块会在云层变化时产生第二相关峰，不能作为共识证据。
+constexpr double kMinimumCornerHf = 8.0;
+// 硬边缘像素占比：柔和云层即使有低频亮度起伏，强梯度像素也很少。
+constexpr double kStrongGradient = 60.0;
+constexpr double kMinimumStrongFraction = 0.10;
+constexpr double kHighFrequencyQuantile = 0.60;
+constexpr int kMaximumPatchCandidates = 12;
 
 struct Match {
     bool valid = false;
@@ -38,8 +52,17 @@ struct Match {
     int patches = 0;
     std::string error;
     std::vector<cv::Point2d> centers;
+    // 仅用于回放定责，不参与控制判据；旧版路径标记legacy/fallback_texture。
+    std::string patch_mode = "legacy";
+    int candidate_count = 0, selected_count = 0, patch_count = 0, inlier_count = 0;
+    double inlier_ratio = 0, hf_mean = 0, cluster_residual = 0;
 };
-struct PatchMatch { cv::Point2d shift, center; double score = 0; };
+struct PatchMatch { cv::Point2d shift, center; double score = 0, hf = 0; };
+struct PatchCandidate {
+    cv::Rect patch;
+    cv::Point2d center;
+    double hf = 0, sd = 0, score = 0;
+};
 bool near(double a, double b) { return std::isfinite(a) && std::isfinite(b) && std::abs(a - b) < 1e-6; }
 
 bool geometry_matches(const Reference& reference, const CapturedFrame& frame) {
@@ -123,6 +146,193 @@ Match combine_matches(const std::vector<PatchMatch>& matches, int side) {
     result.centers=std::move(centers);
     return result;
 }
+cv::Mat gradient_magnitude(const cv::Mat& gray) {
+    cv::Mat gx, gy;
+    cv::Sobel(gray, gx, CV_32F, 1, 0, 3);
+    cv::Sobel(gray, gy, CV_32F, 0, 1, 3);
+    return cv::abs(gx) + cv::abs(gy);
+}
+double mean_of(const std::vector<double>& values) {
+    if (values.empty()) return 0;
+    double total = 0;
+    for (const auto value : values) total += value;
+    return total / static_cast<double>(values.size());
+}
+double standard_deviation_of(const std::vector<double>& values, double mean) {
+    if (values.size() < 2) return 0;
+    double total = 0;
+    for (const auto value : values) total += (value - mean) * (value - mean);
+    return std::sqrt(total / static_cast<double>(values.size() - 1));
+}
+// 16px步长覆盖整幅参考ROI；沿用safe_patch排除准星和底部HUD。云彩边缘稀疏，
+// 高频能量远低于屋檐/砖缝/天线，因此这一步只负责“候选”，最终仍由相关峰和
+// 位移共识决定是否可用。
+std::vector<PatchCandidate> collect_candidates(const cv::Mat& reference, const cv::Mat& magnitude,
+                                               cv::Point2d center, int side, double& maximum_hf,
+                                               double& maximum_strong) {
+    std::vector<PatchCandidate> result;
+    const int width = side / 5;
+    for (int y = 0; y + width <= side * 7 / 8; y += 16)
+        for (int x = 0; x + width <= side; x += 16) {
+            const cv::Rect patch(x,y,width,width);
+            if (!safe_patch(patch,center,side)) continue;
+            // 靠近取景边缘的块在真实位移后会被裁剪；只保留有16px余量的块。
+            if (patch.x < 16 || patch.y < 16 || patch.x + width > side - 16 ||
+                patch.y + width > side * 7 / 8) continue;
+            cv::Scalar mean, deviation;
+            cv::meanStdDev(reference(patch), mean, deviation);
+            if (deviation[0] < 6.0) continue;
+            const double hf = cv::mean(magnitude(patch))[0];
+            maximum_hf = std::max(maximum_hf, hf);
+            const double strong = static_cast<double>(cv::countNonZero(magnitude(patch) > kStrongGradient)) /
+                static_cast<double>(patch.area());
+            maximum_strong = std::max(maximum_strong, strong);
+            if (strong < kMinimumStrongFraction) continue;
+            const int inset = std::max(4, width / 4);
+            double corner = std::numeric_limits<double>::max();
+            double corner_strong = std::numeric_limits<double>::max();
+            for (const auto& point : {cv::Point(0,0),cv::Point(width-inset,0),
+                                      cv::Point(0,width-inset),cv::Point(width-inset,width-inset)}) {
+                const cv::Rect sub(patch.x + point.x,patch.y + point.y,inset,inset);
+                corner = std::min(corner,cv::mean(magnitude(sub))[0]);
+                corner_strong = std::min(corner_strong,
+                    static_cast<double>(cv::countNonZero(magnitude(sub) > kStrongGradient)) /
+                    static_cast<double>(sub.area()));
+            }
+            // 四角都必须在建筑硬边缘内；只有部分落在建筑、其余是天空/云彩的块
+            // 会随云层变化产生偏置峰，不能进入共识。
+            if (corner < kMinimumCornerHf || corner_strong <= 0.0) continue;
+            result.push_back({patch,{x + width*0.5,y + width*0.5},hf,deviation[0],0});
+        }
+    return result;
+}
+// 取hf 60分位以上候选，按 0.7*hf_z+0.3*sd_z 排序；64px非极大抑制、
+// 每80px网格最多2块、至少覆盖2个象限。候选不足时返回空，由调用方回退。
+std::vector<PatchCandidate> select_high_frequency(std::vector<PatchCandidate> candidates, int side) {
+    if (candidates.size() < 2) return {};
+    std::vector<double> hf_values;
+    hf_values.reserve(candidates.size());
+    for (const auto& value : candidates) hf_values.push_back(value.hf);
+    std::sort(hf_values.begin(),hf_values.end(),std::greater<double>());
+    const auto index = static_cast<std::size_t>((hf_values.size() - 1) * (1.0 - kHighFrequencyQuantile));
+    const double threshold = hf_values[index];
+    std::vector<PatchCandidate> kept;
+    for (const auto& value : candidates)
+        if (value.hf >= threshold) kept.push_back(value);
+    if (kept.size() < 2) return {};
+    std::vector<double> hf_kept, sd_kept;
+    for (const auto& value : kept) { hf_kept.push_back(value.hf); sd_kept.push_back(value.sd); }
+    const double hf_mean = mean_of(hf_kept), sd_mean = mean_of(sd_kept);
+    const double hf_sd = standard_deviation_of(hf_kept,hf_mean);
+    const double sd_sd = standard_deviation_of(sd_kept,sd_mean);
+    for (auto& value : kept) {
+        const double hf_z = hf_sd > 1e-6 ? (value.hf - hf_mean) / hf_sd : 0;
+        const double sd_z = sd_sd > 1e-6 ? (value.sd - sd_mean) / sd_sd : 0;
+        value.score = 0.7 * hf_z + 0.3 * sd_z;
+    }
+    std::sort(kept.begin(),kept.end(),[](const auto& a, const auto& b) { return a.score > b.score; });
+    const int width = side / 5;
+    std::vector<PatchCandidate> selected;
+    std::map<std::pair<int,int>,int> per_cell;
+    for (const auto& value : kept) {
+        bool suppressed = false;
+        for (const auto& accepted : selected)
+            // 同区域保留最多两块（48px非极大抑制），给最大一致簇留出剔除
+            // 半覆盖块偏置的冗余；跨区域分散仍由后续 spread>=0.25*side 约束。
+            if (cv::norm(value.center - accepted.center) < width * 3 / 4) { suppressed = true; break; }
+        if (suppressed) continue;
+        auto& count = per_cell[{static_cast<int>(value.center.x) / 80,static_cast<int>(value.center.y) / 80}];
+        if (count >= 2) continue;
+        ++count;
+        selected.push_back(value);
+        if (static_cast<int>(selected.size()) >= kMaximumPatchCandidates) break;
+    }
+    int quadrants = 0;
+    for (const auto& value : selected) {
+        const int quadrant = (value.center.x >= side * 0.5 ? 1 : 0) + (value.center.y >= side * 0.5 ? 2 : 0);
+        quadrants |= 1 << quadrant;
+    }
+    int covered = 0;
+    for (int bit = 0; bit < 4; ++bit) if (quadrants & (1 << bit)) ++covered;
+    if (selected.size() < 2 || covered < 2) return {};
+    return selected;
+}
+// 确定性穷举种子：块数≤12，无需随机采样。先比内点数，再比残差平方和，
+// 最后比相关峰和。第二簇与最优簇内点数相同且中心差>tau 时直接判歧义。
+Match combine_consensus(const std::vector<PatchMatch>& matches, int side) {
+    Match failure;
+    failure.patch_count = static_cast<int>(matches.size());
+    if (matches.size() < 2) {
+        failure.error = "共同纹理不足或匹配存在歧义，请靠近参考瞄点"; return failure;
+    }
+    const double tau = std::max(1.5, side * 0.005);
+    struct Cluster { std::vector<std::size_t> inliers; cv::Point2d mean; double residual = 0, score = 0; };
+    std::vector<Cluster> clusters;
+    for (std::size_t seed = 0; seed < matches.size(); ++seed) {
+        Cluster cluster;
+        for (std::size_t index = 0; index < matches.size(); ++index) {
+            const auto delta = matches[index].shift - matches[seed].shift;
+            if (std::max(std::abs(delta.x),std::abs(delta.y)) <= tau + 1e-9)
+                cluster.inliers.push_back(index);
+        }
+        if (cluster.inliers.size() < 2) continue;
+        for (const auto index : cluster.inliers) {
+            cluster.mean += matches[index].shift;
+            cluster.residual += matches[index].shift.dot(matches[index].shift);
+            cluster.score += matches[index].score;
+        }
+        cluster.mean *= 1.0 / static_cast<double>(cluster.inliers.size());
+        clusters.push_back(std::move(cluster));
+    }
+    if (clusters.empty()) {
+        failure.error = "共同纹理不足或匹配存在歧义，请靠近参考瞄点"; return failure;
+    }
+    std::sort(clusters.begin(),clusters.end(),[](const auto& a, const auto& b) {
+        if (a.inliers.size() != b.inliers.size()) return a.inliers.size() > b.inliers.size();
+        if (std::abs(a.residual - b.residual) > 1e-9) return a.residual < b.residual;
+        return a.score > b.score;
+    });
+    for (std::size_t index = 1; index < clusters.size(); ++index) {
+        const auto delta = clusters[index].mean - clusters[0].mean;
+        if (clusters[index].inliers.size() == clusters[0].inliers.size() &&
+            std::max(std::abs(delta.x),std::abs(delta.y)) > tau + 1e-9) {
+            Match ambiguous;
+            ambiguous.patch_count = static_cast<int>(matches.size());
+            ambiguous.inlier_count = static_cast<int>(clusters[0].inliers.size());
+            ambiguous.error = "不同区域的匹配位移不一致，请确认站位和画面";
+            return ambiguous;
+        }
+        break;
+    }
+    Match result;
+    result.patch_count = static_cast<int>(matches.size());
+    result.inlier_count = static_cast<int>(clusters[0].inliers.size());
+    result.inlier_ratio = result.patch_count ?
+        static_cast<double>(result.inlier_count) / static_cast<double>(result.patch_count) : 0;
+    std::vector<double> hf_values;
+    for (const auto index : clusters[0].inliers) {
+        const auto& value = matches[index];
+        result.shift += value.shift;
+        result.score = result.patches == 0 ? value.score : std::min(result.score,value.score);
+        result.centers.push_back(value.center);
+        hf_values.push_back(value.hf);
+        ++result.patches;
+    }
+    result.hf_mean = mean_of(hf_values);
+    result.cluster_residual = clusters[0].residual;
+    bool distributed = false;
+    for (const auto& a : result.centers) for (const auto& b : result.centers)
+        if (cv::norm(a-b) >= side*0.25) distributed = true;
+    if (result.patches < 2 || !distributed) {
+        result.error = "不同区域的匹配位移不一致，请确认站位和画面";
+        return result;
+    }
+    result.shift *= 1.0 / result.patches;
+    result.valid = std::abs(result.shift.x) < side*kSearchRatio && std::abs(result.shift.y) < side*kSearchRatio;
+    if (!result.valid) result.error = "瞄点偏移超过本次局部对齐范围";
+    result.patch_mode = "hf_consensus";
+    return result;
+}
 Match refine_match(const cv::Mat& reference,const cv::Mat& current,Match coarse,
                    cv::Point2d center,cv::Point2d target_offset) {
     const auto error=coarse.shift+target_offset;
@@ -145,74 +355,137 @@ Match refine_match(const cv::Mat& reference,const cv::Mat& current,Match coarse,
     const cv::Point2d refined(warp.at<float>(0,2),warp.at<float>(1,2));
     if(!std::isfinite(score)||!std::isfinite(refined.x)||!std::isfinite(refined.y)||
         std::abs(refined.x-coarse.shift.x)>side*kAgreementRatio||
-        std::abs(refined.y-coarse.shift.y)>side*kAgreementRatio)
-        return {false,{},0,0,"道具图像匹配失败，未继续输出"};
+        std::abs(refined.y-coarse.shift.y)>side*kAgreementRatio) {
+        coarse.valid=false;coarse.error="道具图像匹配失败，未继续输出";
+        return coarse;
+    }
     coarse.shift=refined;
     return coarse;
 }
-Match match(const cv::Mat& reference, const cv::Mat& current_bgr, cv::Point2d center,
-            cv::Point2d target_offset) {
-    cv::Mat current;
-    cv::cvtColor(current_bgr, current, cv::COLOR_BGR2GRAY);
-    cv::GaussianBlur(current, current, {5,5}, 1.0);
-    const int side = reference.cols, width = side / 5, search_radius = static_cast<int>(side * kSearchRatio);
+std::optional<PatchMatch> measure_patch(const cv::Mat& reference, const cv::Mat& current,
+    const cv::Rect& patch, double hf, cv::Point2d center, int side, double minimum_score = 0.82,
+    int template_inset = 0) {
+    const cv::Rect inner(patch.x + template_inset,patch.y + template_inset,
+                         patch.width - template_inset*2,patch.height - template_inset*2);
+    if (inner.width <= 0 || !safe_patch(inner, center, side)) return std::nullopt;
+    const int width = inner.width, search_radius = static_cast<int>(side * kSearchRatio);
+    const int min_x = std::max(0, inner.x - search_radius), min_y = std::max(0, inner.y - search_radius);
+    const int max_x = std::min(side - width, inner.x + search_radius);
+    const int max_y = std::min(side - width, inner.y + search_radius);
+    const cv::Rect search(min_x, min_y, max_x - min_x + width, max_y - min_y + width);
+    cv::Mat scores;
+    cv::matchTemplate(current(search), reference(inner), scores, cv::TM_CCOEFF_NORMED);
+    double best = -1, second = -1;
+    cv::Point best_at;
+    for (int y = 0; y < scores.rows; ++y)
+        for (int x = 0; x < scores.cols; ++x) {
+            const double value = scores.at<float>(y, x);
+            if (std::isfinite(value) && value > best &&
+                safe_patch({min_x+x, min_y+y, width, width}, center, side)) {
+                best = value; best_at = {x,y};
+            }
+        }
+    if (best < minimum_score) return std::nullopt;
+    for (int y = 0; y < scores.rows; ++y)
+        for (int x = 0; x < scores.cols; ++x) {
+            if (std::abs(x-best_at.x) <= 3 && std::abs(y-best_at.y) <= 3) continue;
+            const double value = scores.at<float>(y,x);
+            if (std::isfinite(value) && safe_patch({min_x+x,min_y+y,width,width},center,side))
+                second = std::max(second,value);
+        }
+    if (best - second < 0.06) return std::nullopt;
+    return PatchMatch{{min_x + best_at.x - inner.x + subpixel(scores,best_at,true),
+                       min_y + best_at.y - inner.y + subpixel(scores,best_at,false)},
+                      {patch.x + patch.width*0.5, patch.y + patch.height*0.5},best,hf};
+}
+// 旧版“固定6块+网格、中位数一致”路径，保留为配置关闭与高频候选不足时的
+// 回退；行为与升级前一致，便于回滚和稀疏纹理回归。
+Match match_legacy(const cv::Mat& reference, const cv::Mat& current, cv::Point2d center,
+                   cv::Point2d target_offset, const std::string& mode) {
+    const int side = reference.cols, width = side / 5;
     const std::array<cv::Point, 6> origins{{{24,24}, {128,24}, {232,24}, {24,120}, {232,120}, {24,208}}};
     std::vector<PatchMatch> matches;
-    const auto match_patch = [&](const cv::Rect& patch) {
-        if (!safe_patch(patch, center, side)) return;
+    const auto try_patch = [&](const cv::Rect& patch) {
         cv::Scalar mean, deviation;
         cv::meanStdDev(reference(patch), mean, deviation);
         if (deviation[0] < 6.0) return;
-        const int min_x = std::max(0, patch.x - search_radius), min_y = std::max(0, patch.y - search_radius);
-        const int max_x = std::min(side - width, patch.x + search_radius);
-        const int max_y = std::min(side - width, patch.y + search_radius);
-        const cv::Rect search(min_x, min_y, max_x - min_x + width, max_y - min_y + width);
-        cv::Mat scores;
-        cv::matchTemplate(current(search), reference(patch), scores, cv::TM_CCOEFF_NORMED);
-        double best = -1, second = -1;
-        cv::Point best_at;
-        for (int y = 0; y < scores.rows; ++y)
-            for (int x = 0; x < scores.cols; ++x) {
-                const double value = scores.at<float>(y, x);
-                if (std::isfinite(value) && value > best &&
-                    safe_patch({min_x+x, min_y+y, width, width}, center, side)) {
-                    best = value; best_at = {x,y};
-                }
-            }
-        if (best < 0.82) return;
-        for (int y = 0; y < scores.rows; ++y)
-            for (int x = 0; x < scores.cols; ++x) {
-                if (std::abs(x-best_at.x) <= 3 && std::abs(y-best_at.y) <= 3) continue;
-                const double value = scores.at<float>(y,x);
-                if (std::isfinite(value) && safe_patch({min_x+x,min_y+y,width,width},center,side))
-                    second = std::max(second,value);
-            }
-        if (best - second < 0.06) return;
-        matches.push_back({{min_x + best_at.x - patch.x + subpixel(scores,best_at,true),
-                            min_y + best_at.y - patch.y + subpixel(scores,best_at,false)},
-                           {patch.x + width*0.5, patch.y + width*0.5},best});
+        const auto measured = measure_patch(reference,current,patch,0,center,side);
+        if (measured) matches.push_back(*measured);
     };
     for (const auto origin : origins)
-        match_patch({origin.x * side / 320, origin.y * side / 320, width, width});
-    const auto fixed = combine_matches(matches,side);
-    if (fixed.valid) return refine_match(reference,current,fixed,center,target_offset);
-
-    // 天空等稀疏场景的细节可能恰好落在固定块之间。仅在原取样不能定位时补查网格，
-    // 继续使用同一相关峰、二维位移和精度要求；相邻重叠块不能重复计作独立区域。
-    const int step=width/2, last_y=side*7/8-width;
-    for (int y=0;;y=std::min(y+step,last_y)) {
-        for (int x=0;x+width<=side;x+=step) {
-            const cv::Rect patch(x,y,width,width);
-            const cv::Point2d patch_center(x+width*0.5,y+width*0.5);
-            if (std::any_of(matches.begin(),matches.end(),[&](const auto& value) {
-                const auto delta=value.center-patch_center;
-                return cv::norm(delta)<side*0.25 || (std::abs(delta.x)<width && std::abs(delta.y)<width);
-            })) continue;
-            match_patch(patch);
+        try_patch({origin.x * side / 320, origin.y * side / 320, width, width});
+    auto combined = combine_matches(matches,side);
+    if (!combined.valid) {
+        // 天空等稀疏场景的细节可能恰好落在固定块之间。仅在原取样不能定位时补查网格，
+        // 继续使用同一相关峰、二维位移和精度要求；相邻重叠块不能重复计作独立区域。
+        const int step=width/2, last_y=side*7/8-width;
+        for (int y=0;;y=std::min(y+step,last_y)) {
+            for (int x=0;x+width<=side;x+=step) {
+                const cv::Rect patch(x,y,width,width);
+                const cv::Point2d patch_center(x+width*0.5,y+width*0.5);
+                if (std::any_of(matches.begin(),matches.end(),[&](const auto& value) {
+                    const auto delta=value.center-patch_center;
+                    return cv::norm(delta)<side*0.25 || (std::abs(delta.x)<width && std::abs(delta.y)<width);
+                })) continue;
+                try_patch(patch);
+            }
+            if(y==last_y) break;
         }
-        if(y==last_y) break;
+        combined = combine_matches(matches,side);
     }
-    return refine_match(reference,current,combine_matches(matches,side),center,target_offset);
+    combined.patch_mode = mode;
+    combined.patch_count = static_cast<int>(matches.size());
+    combined.inlier_count = combined.patches;
+    combined.inlier_ratio = combined.patch_count ?
+        static_cast<double>(combined.inlier_count) / static_cast<double>(combined.patch_count) : 0;
+    return refine_match(reference,current,combined,center,target_offset);
+}
+Match match(const cv::Mat& reference, const cv::Mat& current_bgr, cv::Point2d center,
+            cv::Point2d target_offset, bool hf_consensus) {
+    cv::Mat current;
+    cv::cvtColor(current_bgr, current, cv::COLOR_BGR2GRAY);
+    cv::GaussianBlur(current, current, {5,5}, 1.0);
+    if (!hf_consensus) return match_legacy(reference,current,center,target_offset,"legacy");
+    const int side = reference.cols, width = side / 5;
+    // 高频路径只改变选块来源；相关仍在灰度域，保持原有相关峰/歧义门与
+    // ECC 停点。Sobel 幅值用于判断是否存在硬边缘，不替代灰度匹配。
+    const auto reference_magnitude = gradient_magnitude(reference);
+    double maximum_hf = 0;
+    double maximum_strong = 0;
+    auto candidates = collect_candidates(reference,reference_magnitude,center,side,maximum_hf,maximum_strong);
+    const int candidate_count = static_cast<int>(candidates.size());
+    auto selected = select_high_frequency(candidates,side);
+    if (selected.size() < 2) {
+        // 只有确认存在硬边缘时才退回旧版纹理选块；纯天空/纯云彩没有可用的
+        // 二维证据，直接失败，避免云块被中位数当成建筑位移。
+        if (maximum_hf < kMinimumHardEdgeHf || maximum_strong < kMinimumStrongFraction) {
+            Match pure_sky;
+            pure_sky.patch_mode = "pure_sky";
+            pure_sky.hf_mean = maximum_hf;
+            pure_sky.error = "画面缺少稳定硬边缘，请靠近参考点";
+            return pure_sky;
+        }
+        auto fallback = match_legacy(reference,current,center,target_offset,"fallback_texture");
+        fallback.hf_mean = maximum_hf;
+        fallback.candidate_count = candidate_count;
+        return fallback;
+    }
+    std::vector<PatchMatch> matches;
+    for (const auto& candidate : selected)
+        // 高频块已通过四角硬边缘门；云层变化会把相关峰从0.9压到0.8附近，
+        // 因此该路径单独使用0.78相关下限，仍保留0.06第二峰歧义门。
+        // 64px块负责选块，相关模板内缩8px取48px：部分覆盖天空/云彩的块
+        // 其中心仍在建筑纹理内，避免边缘内容把相关峰拉偏。
+        if (const auto measured = measure_patch(reference,current,candidate.patch,candidate.hf,center,side,0.78,8))
+            matches.push_back(*measured);
+    auto combined = combine_consensus(matches,side);
+    combined.candidate_count = candidate_count;
+    combined.selected_count = static_cast<int>(selected.size());
+    if (combined.patch_mode == "legacy") combined.patch_mode = "hf_consensus";
+    if (!combined.valid) return combined;
+    combined = refine_match(reference,current,combined,center,target_offset);
+    if (combined.valid) combined.patch_mode = "hf_consensus";
+    return combined;
 }
 struct CaptureCloser {
     ICapture* capture = nullptr;
@@ -408,11 +681,18 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
             if (source_clock_valid) last_source_timestamp=timing.source_timestamp;
             last_fresh=now;++frames;
             Match measured;
-            try { measured=match(reference_gray,frame.bgr,center,reference.target-center); }
+            try { measured=match(reference_gray,frame.bgr,center,reference.target-center,
+                config.grenade_alignment.hf_consensus); }
             catch (const cv::Exception&) {
                 if (!settling) throw;
                 settling_frames=0;settling_since={};dependencies.sleep(2ms);continue;
             }
+            result.evidence["match"]={{"patch_mode",measured.patch_mode},
+                {"candidate_count",measured.candidate_count},{"selected_count",measured.selected_count},
+                {"patch_count",measured.patch_count},{"inlier_count",measured.inlier_count},
+                {"inlier_ratio",measured.inlier_ratio},{"hf_mean",measured.hf_mean},
+                {"cluster_residual",measured.cluster_residual},{"score",measured.score},
+                {"valid",measured.valid}};
             if (!measured.valid) {
                 if (!settling) throw std::runtime_error(measured.error);
                 settling_frames=0;settling_since={};dependencies.sleep(2ms);continue;

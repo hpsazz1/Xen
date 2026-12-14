@@ -11,6 +11,7 @@
 #include "debug_session/grenade_posture_internal.h"
 #include "source_context/source_context.h"
 #include "grenade_alignment/grenade_alignment.h"
+#include "radar/yaw_assist.h"
 #include <cstdlib>
 #include <atomic>
 #include <chrono>
@@ -44,6 +45,20 @@ Json parse_document(const std::string& text, std::size_t limit = kDocumentLimit)
 }
 Json code_identity() {
     return {{"commit",XEN_DEBUG_BUILD_COMMIT},{"dirty",XEN_DEBUG_BUILD_DIRTY},{"runtime",XEN_DEBUG_RUNTIME_ID}};
+}
+// 方案notes里的“setpos ...; setang yaw pitch roll”是现役唯一结构化锚点；
+// 粗转只读yaw，缺失时跳过，不影响后续ECC。
+std::optional<double> plan_setang_yaw(const Json& plan) {
+    const auto notes = plan.find("notes");
+    if (notes == plan.end() || !notes->is_string()) return std::nullopt;
+    const auto& text = notes->get_ref<const std::string&>();
+    const auto at = text.find("setang");
+    if (at == std::string::npos) return std::nullopt;
+    const char* cursor = text.c_str() + at + 6;
+    char* end = nullptr;
+    const double yaw = std::strtod(cursor,&end);
+    if (end == cursor || !std::isfinite(yaw)) return std::nullopt;
+    return yaw;
 }
 Json read_document(const std::filesystem::path& path, std::size_t limit = kDocumentLimit) {
     std::ifstream file(path, std::ios::binary);
@@ -949,9 +964,87 @@ bool Session::align_grenade(const Context& context) noexcept {
                 impl_->update([&](Snapshot& next){next.report_directory=directory.string();});
                 auto stream = shared_stream(control);
                 stream.settle_before_alignment = crouch;
+                Json yaw_evidence = {{"state","unavailable"},{"reason","雷达未启用或没有标定"}};
+                if (context.radar) {
+                    if (const auto target_yaw = plan_setang_yaw(source->plan)) {
+                        radar::YawAssistConfig yaw_config;
+                        yaw_config.counts_per_degree = context.config.radar.counts_per_degree > 0
+                            ? context.config.radar.counts_per_degree
+                            : context.config.aim.counts_per_pixel_x * (2560.0 / 90.0);
+                        yaw_config.maximum_counts_per_step = context.config.aim.max_counts_per_frame;
+                        yaw_config.maximum_steps = context.config.radar.coarse_max_steps;
+                        yaw_config.tolerance_deg = context.config.radar.coarse_tolerance_deg;
+                        InputReportCursor yaw_cursor;
+                        InputReportBatch yaw_baseline;
+                        const bool yaw_reports = context.device->read_movement_reports(yaw_cursor,yaw_baseline) &&
+                            yaw_baseline.subscribed;
+                        if (yaw_reports) yaw_cursor = {yaw_baseline.epoch,yaw_baseline.final_sequence};
+                        // 沿用 align 的许可/急停/取消/物理输入判据；这里任一项不满足只让本次
+                        // 粗转停止，随后原 ECC 入口会按同一规则得到相同终态。
+                        const auto yaw_permitted = [&] {
+                            if (impl_->canceled.load() || !permitted()) return false;
+                            InputSnapshot input;
+                            if (!context.device->poll_input(input) || !input.state_valid ||
+                                !context.device->output_owner_exclusive() ||
+                                context.device->status() != MouseStatus::READY) return false;
+                            for (int key : context.config.keyboard.emergency_virtual_keys)
+                                if (key > 0 && key < 256 && input.virtual_keys[static_cast<std::size_t>(key)])
+                                    return false;
+                            if (context.config.keyboard.grenade_assist_enabled)
+                                for (int key : context.config.keyboard.grenade_cancel_virtual_keys)
+                                    if (key > 0 && key < 256 && input.virtual_keys[static_cast<std::size_t>(key)])
+                                        return false;
+                            for (int key : {0x57,0x41,0x53,0x44,0x20,0x01,0x02})
+                                if (input.virtual_keys[static_cast<std::size_t>(key)]) return false;
+                            if (yaw_reports) {
+                                InputReportBatch events;
+                                if (!context.device->read_movement_reports(yaw_cursor,events) ||
+                                    !events.subscribed || events.gap || events.dropped_count) return false;
+                                for (std::size_t index=0;index<events.count;++index) {
+                                    const auto& event=events.events[index];
+                                    if (event.physical_source_verified &&
+                                        event.motion_semantics==InputMotionSemantics::RELATIVE_COUNTS &&
+                                        (event.raw_x||event.raw_y||event.raw_wheel||event.wasd_mask||event.mouse_buttons))
+                                        return false;
+                                }
+                            }
+                            return true;
+                        };
+                        radar::YawAssistCallbacks yaw_callbacks;
+                        yaw_callbacks.measure = [&]() -> std::optional<radar::YawReading> {
+                            return context.radar->request_yaw(std::chrono::milliseconds(
+                                context.config.radar.coarse_frame_timeout_ms));
+                        };
+                        yaw_callbacks.permitted = yaw_permitted;
+                        yaw_callbacks.move = [&](int counts) {
+                            if (!yaw_permitted()) return false;
+                            return context.device->move({counts,0}).succeeded;
+                        };
+                        yaw_callbacks.wait_after_move = [&] {
+                            std::this_thread::sleep_for(std::chrono::milliseconds(
+                                static_cast<int>(std::lround(context.config.aim.control_delay_ms)) + 30));
+                        };
+                        const auto yaw_result = radar::assist_yaw(*target_yaw,yaw_config,yaw_callbacks);
+                        yaw_evidence = {{"state",yaw_result.aligned ? "aligned" :
+                                yaw_result.available ? "attempted" : "unavailable"},
+                            {"reason",yaw_result.reason},{"attempted",yaw_result.attempted},
+                            {"available",yaw_result.available},{"canceled",yaw_result.canceled},
+                            {"aligned",yaw_result.aligned},{"steps",yaw_result.steps},
+                            {"total_counts",yaw_result.total_counts},
+                            {"initial_delta_deg",yaw_result.initial_delta_deg},
+                            {"final_delta_deg",yaw_result.final_delta_deg},
+                            {"counts_per_degree",yaw_config.counts_per_degree},
+                            {"max_counts_per_step",yaw_config.maximum_counts_per_step},
+                            {"tolerance_deg",yaw_config.tolerance_deg},
+                            {"target_game_yaw",*target_yaw}};
+                    } else {
+                        yaw_evidence = {{"state","unavailable"},{"reason","方案没有setang yaw，跳过粗转"}};
+                    }
+                }
                 const auto result = grenade_alignment::run(reference,context.config,context.device,impl_->canceled,false,permitted,std::move(stream));
                 if (result.emergency_stop) cancel("急停键已取消对齐并撤销测试许可");
                 auto evidence = result.evidence;
+                evidence["yaw_assist"] = yaw_evidence;
                 evidence["code_identity"] = code_identity(); evidence["plan"] = source->plan;
                 evidence["reference_revision"] = reference.revision;
                 evidence["aligned"] = result.aligned; evidence["canceled"] = result.canceled;

@@ -49,6 +49,27 @@ struct TeamFilterConfig {
     std::vector<int> t_class_ids{2, 3};
 };
 
+struct GrenadeAlignmentConfig {
+    // 关闭即回到旧的固定/网格选块+中位数路径，用于线上回滚与 A/B。
+    bool hf_consensus = true;
+};
+
+struct RadarConfig {
+    bool enabled = false;
+    std::string cache_root = "cache/radar";
+    double spawn_radius_units = 80.0;
+    double spawn_margin_units = 25.0;
+    double nearby_radius_units = 150.0;
+    int freezetime_delay_ms = 500;
+    int request_timeout_ms = 3000;
+    int position_max_age_ms = 3000;
+    // 0 表示按 counts_per_pixel_x * 2560/90 估算；实际以一次一维标定为准。
+    double counts_per_degree = 0.0;
+    int coarse_max_steps = 3;
+    double coarse_tolerance_deg = 1.0;
+    int coarse_frame_timeout_ms = 250;
+};
+
 struct AppConfig {
     // 产品默认配置集中在聚合层，独立模块仍保留适合算法与设备测试的通用安全默认值。
     DetectorConfig detector = [] {
@@ -109,6 +130,8 @@ struct AppConfig {
     }();
     weapon::GsiConfig gsi;
     TeamFilterConfig team_filter;
+    GrenadeAlignmentConfig grenade_alignment;
+    RadarConfig radar;
     // 独立于弹道启用；启动时读取一次，运行中固定版本。
     std::string weapon_timing_file = "cache/recoil/weapon-timing.json";
     LogConfig log = [] {

@@ -2,6 +2,7 @@
 #define DEBUG_SESSION_H
 
 #include "config/config.h"
+#include "radar/assist.h"
 #include "weapon/weapon_timing.h"
 #include <nlohmann/json.hpp>
 #include <functional>
@@ -100,6 +101,8 @@ struct Context {
     std::function<bool()> output_permitted;
     bool runtime_idle = false, input_recording_idle = false, cleanup_known = false;
     weapon::MapSnapshot map;
+    // 可选雷达 yaw 粗转；为空或没有标定/帧时直接跳过并记录 evidence。
+    std::shared_ptr<radar::Assist> radar;
 };
 
 class Session {

@@ -1,0 +1,26 @@
+#ifndef RADAR_POSITION_H
+#define RADAR_POSITION_H
+
+#include "radar/anchors.h"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace radar {
+struct Position {
+    bool valid = false;
+    std::string reason;
+    std::string map, team;
+    double radar_x = 0, radar_y = 0;
+    double world_x = 0, world_y = 0;
+    double yaw_screen_deg = 0, yaw_game_deg = 0;
+    int spawn_slot = 0;
+    std::string spawn_confidence;
+    std::string spawn_reason;
+    std::int64_t age_ms = 0;
+    std::vector<Nearby> nearby;
+};
+}
+
+#endif

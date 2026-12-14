@@ -10,6 +10,7 @@
 #include <obs-frontend-api.h>
 #include <util/platform.h>
 #include "model.h"
+#include "radar_capture.h"
 #include "window_surface.h"
 #include "hotkeys.h"
 
@@ -147,6 +148,10 @@ struct Configuration {
     bool enabled = true;
     std::string url = "http://127.0.0.1:5015";
     std::string capture_python, capture_root, capture_destination;
+    bool radar_enabled = false;
+    int radar_roi_x = 10, radar_roi_y = 10, radar_roi_width = 479, radar_roi_height = 479;
+    int radar_menu_interval_ms = 300;
+    int radar_jpeg_quality = 85;
     uint64_t revision = 0;
 };
 
@@ -179,6 +184,13 @@ public:
             next.capture_python = obs_data_get_string(settings, "capture_python");
             next.capture_root = obs_data_get_string(settings, "capture_root");
             next.capture_destination = obs_data_get_string(settings, "capture_destination");
+            next.radar_enabled = obs_data_get_bool(settings, "radar_enabled");
+            next.radar_roi_x = static_cast<int>(obs_data_get_int(settings, "radar_roi_x"));
+            next.radar_roi_y = static_cast<int>(obs_data_get_int(settings, "radar_roi_y"));
+            next.radar_roi_width = static_cast<int>(obs_data_get_int(settings, "radar_roi_width"));
+            next.radar_roi_height = static_cast<int>(obs_data_get_int(settings, "radar_roi_height"));
+            next.radar_menu_interval_ms = static_cast<int>(obs_data_get_int(settings, "radar_menu_interval_ms"));
+            next.radar_jpeg_quality = static_cast<int>(obs_data_get_int(settings, "radar_jpeg_quality"));
             {
                 std::lock_guard lock(mutex_);
                 next.revision = configuration_.revision + 1;
@@ -192,6 +204,13 @@ public:
                 obs_data_set_string(saved, "capture_python", next.capture_python.c_str());
                 obs_data_set_string(saved, "capture_root", next.capture_root.c_str());
                 obs_data_set_string(saved, "capture_destination", next.capture_destination.c_str());
+                obs_data_set_bool(saved, "radar_enabled", next.radar_enabled);
+                obs_data_set_int(saved, "radar_roi_x", next.radar_roi_x);
+                obs_data_set_int(saved, "radar_roi_y", next.radar_roi_y);
+                obs_data_set_int(saved, "radar_roi_width", next.radar_roi_width);
+                obs_data_set_int(saved, "radar_roi_height", next.radar_roi_height);
+                obs_data_set_int(saved, "radar_menu_interval_ms", next.radar_menu_interval_ms);
+                obs_data_set_int(saved, "radar_jpeg_quality", next.radar_jpeg_quality);
                 if (!obs_data_save_json_safe(saved, config_file_.c_str(), "tmp", "bak"))
                     blog(LOG_WARNING, "[xen-obs-overlay] 配置未能保存");
                 obs_data_release(saved);
@@ -212,6 +231,13 @@ public:
         if (!settings) settings = obs_data_create();
         obs_data_set_default_bool(settings, "enabled", true);
         obs_data_set_default_string(settings, "auxiliary_url", "http://127.0.0.1:5015");
+        obs_data_set_default_bool(settings, "radar_enabled", false);
+        obs_data_set_default_int(settings, "radar_roi_x", 10);
+        obs_data_set_default_int(settings, "radar_roi_y", 10);
+        obs_data_set_default_int(settings, "radar_roi_width", 479);
+        obs_data_set_default_int(settings, "radar_roi_height", 479);
+        obs_data_set_default_int(settings, "radar_menu_interval_ms", 300);
+        obs_data_set_default_int(settings, "radar_jpeg_quality", 85);
         settings_source_ = obs_source_create_private(kSettingsSource, "Xen 道具提示设置", settings);
         obs_data_release(settings);
         if (!settings_source_) throw std::runtime_error("OBS提示设置源创建失败");
@@ -291,6 +317,7 @@ public:
             hotkey_ids_[index] = GlobalAddAtomW(xen_obs::kHotkeys[index].atom_name);
         SetTimer(window, 1, 100, nullptr);
         worker_ = std::thread([this] { poll(); });
+        radar_worker_ = std::thread([this] { radar_loop(); });
         blog(LOG_INFO, "[xen-obs-overlay] 已加载：OBS私有浏览器源与桌面显示，不加入NDI场景");
     }
 
@@ -300,7 +327,9 @@ public:
 
     void stop() noexcept {
         if (stopping_.exchange(true)) return;
+        radar_stopping_.store(true);
         condition_.notify_all();
+        if (radar_worker_.joinable()) radar_worker_.join();
         if (worker_.joinable()) worker_.join();
         if (const auto window = handle_.load()) KillTimer(window, 1);
         close_menu(false);
@@ -413,6 +442,7 @@ private:
             obs_display_resize(menu_display_, width, height);
             obs_source_inc_showing(menu_browser_); obs_display_set_enabled(menu_display_, true);
             menu_visible_ = true;
+            radar_menu_active_.store(true);
             SetWindowPos(menu_window_, HWND_TOPMOST, info.rcMonitor.left + (info.rcMonitor.right-info.rcMonitor.left-width)/2,
                 info.rcMonitor.top+(info.rcMonitor.bottom-info.rcMonitor.top-height)/2, width, height, 0);
             xen_obs::round_desktop_window(menu_window_, width, height);
@@ -430,6 +460,7 @@ private:
         if (!menu_visible_) return;
         const bool owns_focus = GetForegroundWindow() == menu_window_;
         menu_visible_ = false;
+        radar_menu_active_.store(false);
         if (GetCapture() == menu_window_) ReleaseCapture();
         obs_source_send_focus(menu_browser_, false);
         ShowWindow(menu_window_, SW_HIDE); obs_display_set_enabled(menu_display_, false);
@@ -905,6 +936,7 @@ private:
             if (config.revision != last_configuration) {
                 model.reset(); cache_identity.clear(); reference = Json::object(); catalog = Json::array();
                 last_configuration = config.revision;
+                radar_failed_.store(false); radar_request_id_.store(0);
             }
             if (config.enabled) try {
                 const auto target = endpoint(config.url);
@@ -938,6 +970,22 @@ private:
                         ? std::move(resources.document) : Json::object();
                     next_reference = Clock::now() + std::chrono::seconds(1);
                 }
+                // 雷达请求只读context；任何解析/网络失败都不影响道具菜单与采集。
+                try {
+                    const auto context = get_json(session.value,connection.value,"/context.json");
+                    if (context.status == 200 && context.document.is_object()) {
+                        const auto map = string_field(context.document,"map");
+                        const auto team = string_field(context.document,"team");
+                        { std::lock_guard lock(mutex_); radar_map_ = map; radar_team_ = team; }
+                        const auto it = context.document.find("radar_request");
+                        if (it != context.document.end() && it->is_object()) {
+                            const auto request = it->value("id",static_cast<std::uint64_t>(0));
+                            const auto reason = it->value("reason",std::string{});
+                            if (request > 0 && (reason == "spawn" || reason == "coarse"))
+                                radar_request_id_.store(request);
+                        }
+                    }
+                } catch (...) {}
                 auto next = std::make_shared<Publication>();
                 next->view = model.update(selection.document, reference, catalog, target.base);
                 next->selection = selection.document;
@@ -961,6 +1009,63 @@ private:
         }
     }
 
+    // 独立雷达线程：不进入250ms状态轮询和OBS渲染线程，失败只关闭雷达功能。
+    void radar_loop() noexcept {
+        uint64_t last_request = 0, configuration = 0;
+        auto next_capture = Clock::time_point{};
+        bool logged_offline = false, logged_black = false;
+        while (!radar_stopping_) {
+            Configuration config;
+            {
+                std::lock_guard lock(mutex_);
+                config = configuration_;
+                if (config.revision != configuration) {
+                    configuration = config.revision;
+                    radar_failed_.store(false); last_request = 0; next_capture = Clock::time_point{};
+                    logged_offline = false; logged_black = false;
+                }
+            }
+            if (!config.radar_enabled || radar_failed_.load()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100)); continue;
+            }
+            const bool menu = radar_menu_active_.load();
+            const auto request = radar_request_id_.load();
+            const auto now = Clock::now();
+            bool due = false;
+            if (menu && now >= next_capture) {
+                due = true;
+                next_capture = now + std::chrono::milliseconds(
+                    std::clamp(config.radar_menu_interval_ms,100,2000));
+            }
+            if (request > last_request) due = true;
+            if (!due) { std::this_thread::sleep_for(std::chrono::milliseconds(50)); continue; }
+            std::string map, team;
+            { std::lock_guard lock(mutex_); map = radar_map_; team = radar_team_; }
+            const xen_obs::radar::Roi roi{config.radar_roi_x,config.radar_roi_y,
+                config.radar_roi_width,config.radar_roi_height};
+            const auto query = "?map=" + xen_obs::percent_encode(map) + "&team=" +
+                xen_obs::percent_encode(team) + "&request_id=" +
+                std::to_string(request > last_request ? request : 0) + "&captured_at_ns=" +
+                std::to_string(system_ns());
+            const auto result = xen_obs::radar::capture_and_upload(roi,config.url,query,
+                std::clamp(config.radar_jpeg_quality,40,100),250,system_ns());
+            if (request > last_request) last_request = request;
+            if (result.black) {
+                radar_failed_.store(true);
+                if (!logged_black) {
+                    blog(LOG_ERROR,"[xen-obs-overlay] 雷达抓帧黑屏，已关闭雷达功能；请检查独占全屏或ROI设置：%s",
+                        result.error.c_str());
+                    logged_black = true;
+                }
+            } else if (!result.ok) {
+                if (!logged_offline) {
+                    blog(LOG_WARNING,"[xen-obs-overlay] 雷达抓帧/上传失败：%s",result.error.c_str());
+                    logged_offline = true;
+                }
+            } else logged_offline = false;
+        }
+    }
+
     std::atomic<bool> stopping_{false};
     std::atomic<HWND> handle_{nullptr};
     bool started_ = false, visible_ = false;
@@ -974,6 +1079,10 @@ private:
     Configuration configuration_;
     std::shared_ptr<const Publication> publication_;
     std::thread worker_;
+    std::thread radar_worker_;
+    std::atomic<bool> radar_stopping_{false}, radar_failed_{false}, radar_menu_active_{false};
+    std::atomic<std::uint64_t> radar_request_id_{0};
+    std::string radar_map_, radar_team_;
     HWND menu_window_ = nullptr, return_window_ = nullptr, checked_foreground_ = nullptr, pending_capture_ = nullptr;
     HWND sync_window_ = nullptr;
     std::atomic<bool> sync_available_{false}, sync_inflight_{false};
@@ -1016,6 +1125,13 @@ void settings_update(void* data, obs_data_t* settings) {
 void settings_defaults(obs_data_t* settings) {
     obs_data_set_default_bool(settings, "enabled", true);
     obs_data_set_default_string(settings, "auxiliary_url", "http://127.0.0.1:5015");
+    obs_data_set_default_bool(settings, "radar_enabled", false);
+    obs_data_set_default_int(settings, "radar_roi_x", 10);
+    obs_data_set_default_int(settings, "radar_roi_y", 10);
+    obs_data_set_default_int(settings, "radar_roi_width", 479);
+    obs_data_set_default_int(settings, "radar_roi_height", 479);
+    obs_data_set_default_int(settings, "radar_menu_interval_ms", 300);
+    obs_data_set_default_int(settings, "radar_jpeg_quality", 85);
 }
 obs_properties_t* settings_properties(void*) {
     auto* properties = obs_properties_create();
@@ -1029,6 +1145,20 @@ obs_properties_t* settings_properties(void*) {
     obs_property_set_long_description(root, "保留原图、自动命名资源及待发送记录；沿用主机cache/grenade。");
     auto* destination = obs_properties_add_text(properties, "capture_destination", "辅机资源目录", OBS_TEXT_DEFAULT);
     obs_property_set_long_description(destination, "辅机cache/grenade的已有共享路径；PgUp/PgDn自动打包同步，不需要单独启动采集程序。");
+    auto* radar = obs_properties_add_bool(properties, "radar_enabled", "启用雷达抓帧（GDI + JPEG + HTTP）");
+    obs_property_set_long_description(radar, "独立线程抓取屏幕左上角雷达ROI并POST到辅机/radar/frame；不链OpenCV、不改OBS画布/NDI。独占全屏可能黑屏，首版只报错关闭雷达功能，不影响菜单/采集/同步。");
+    auto* roi_x = obs_properties_add_int(properties, "radar_roi_x", "雷达ROI X", -8192, 8192, 1);
+    obs_property_set_long_description(roi_x, "2560×1440、HUD 1.25、缩放0.40、方形雷达的实测左上角为10。");
+    auto* roi_y = obs_properties_add_int(properties, "radar_roi_y", "雷达ROI Y", -8192, 8192, 1);
+    obs_property_set_long_description(roi_y, "同上，实测为10。");
+    auto* roi_w = obs_properties_add_int(properties, "radar_roi_width", "雷达ROI 宽", 64, 2048, 1);
+    obs_property_set_long_description(roi_w, "实测雷达面板为479×479；HUD/缩放/分辨率变化后需重新测量。");
+    auto* roi_h = obs_properties_add_int(properties, "radar_roi_height", "雷达ROI 高", 64, 2048, 1);
+    obs_property_set_long_description(roi_h, "实测雷达面板为479×479。");
+    auto* interval = obs_properties_add_int(properties, "radar_menu_interval_ms", "菜单打开时抓帧间隔(ms)", 100, 2000, 10);
+    obs_property_set_long_description(interval, "菜单打开期间按该间隔抓帧，关闭立即停止；默认300ms。");
+    auto* quality = obs_properties_add_int(properties, "radar_jpeg_quality", "雷达JPEG质量", 40, 100, 1);
+    obs_property_set_long_description(quality, "默认85；479×479约20～40KB。");
     return properties;
 }
 void settings_menu(void*) { if (manager) manager->open_settings(); }

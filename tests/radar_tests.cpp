@@ -1,0 +1,397 @@
+#include "radar/anchors.h"
+#include "radar/calibration.h"
+#include "radar/detector.h"
+#include "radar/radar.h"
+#include "radar/service.h"
+#include "radar/yaw_assist.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+#include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
+
+namespace {
+using Json = nlohmann::json;
+using Clock = std::chrono::steady_clock;
+using namespace std::chrono_literals;
+int failures = 0;
+void expect(bool value,const std::string& message) {
+    if (!value) { ++failures; std::cerr << "[失败] " << message << '\n'; }
+}
+double circular_difference(double a,double b) {
+    double value = std::fmod(a - b,360.0);
+    if (value > 180) value -= 360;
+    if (value < -180) value += 360;
+    return std::abs(value);
+}
+void write_json(const std::filesystem::path& path,const Json& document) {
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream output(path,std::ios::binary | std::ios::trunc);
+    output << document.dump(1);
+}
+cv::Mat radar_panel(const std::filesystem::path& path) {
+    const auto frame = cv::imread(path.string());
+    if (frame.size() != cv::Size(2560,1440)) return {};
+    return frame(cv::Rect(10,10,479,479)).clone();
+}
+void detector_evidence(const std::filesystem::path& root) {
+    const auto directory = root / "docs/evidence/XEN-OBS-PLUGIN-EVAL-20261214-001";
+    struct Case { const char* file; double x, y, yaw; };
+    const Case cases[] = {
+        {"frame-2560x1440.jpg",181.9,435.3,0.6},
+        {"mirage-t.jpg",417.5,170.7,2.0},
+        {"mirage-ct.jpg",146.6,329.7,353.5}};
+    int passed = 0;
+    for (const auto& item : cases) {
+        const auto panel = radar_panel(directory / item.file);
+        expect(!panel.empty(),std::string("读取雷达证据帧失败：") + item.file);
+        if (panel.empty()) continue;
+        const auto detection = radar::detect_self(panel);
+        expect(detection.valid,std::string("已有样本必须唯一配对：") + item.file + " " + detection.reason);
+        expect(detection.pair_count == 1 && detection.circle_count >= 1,
+            std::string("已有样本配对数量：") + item.file);
+        if (!detection.valid) continue;
+        const bool close = std::hypot(detection.circle_x - item.x,detection.circle_y - item.y) <= 2.0 &&
+            circular_difference(detection.yaw_screen_deg,item.yaw) <= 5.0;
+        expect(close,std::string("已有样本检测位置/yaw超差：") + item.file +
+            " 实测=" + std::to_string(detection.circle_x) + "," + std::to_string(detection.circle_y) +
+            " yaw=" + std::to_string(detection.yaw_screen_deg));
+        if (close) ++passed;
+    }
+    expect(passed == 3,"三帧已有样本必须 3/3 通过，实际=" + std::to_string(passed));
+
+    cv::Mat sky(479,479,CV_8UC3,cv::Scalar(140,190,235));
+    const auto sky_detection = radar::detect_self(sky);
+    expect(!sky_detection.valid && sky_detection.pair_count == 0,"纯色天空不得检测出自身箭头");
+
+    cv::Mat two(479,479,CV_8UC3,cv::Scalar::all(30));
+    cv::circle(two,{100,100},8,cv::Scalar(40,220,60),-1);
+    cv::circle(two,{300,300},8,cv::Scalar(220,60,40),-1);
+    cv::rectangle(two,{96,84,8,8},cv::Scalar::all(255),-1);
+    cv::rectangle(two,{296,284,8,8},cv::Scalar::all(255),-1);
+    const auto two_detection = radar::detect_self(two);
+    expect(!two_detection.valid && two_detection.pair_count >= 2,"两对白尖+彩色圆必须返回不可用");
+}
+void calibration_unit() {
+    const radar::CalibrationPoint t{417.5,170.7,1216.0,-115.0};
+    const radar::CalibrationPoint ct{146.6,329.7,-1656.0,-1800.0};
+    const auto calibration = radar::solve_two_point(t,ct);
+    expect(calibration.valid,"Mirage T/CT 两点应解出轴对齐线性标定：" + calibration.error);
+    expect(calibration.a * calibration.c < 0,"标定必须满足 a*c<0");
+    const double mismatch = std::abs(std::abs(calibration.a) - std::abs(calibration.c)) /
+        ((std::abs(calibration.a) + std::abs(calibration.c)) * 0.5);
+    expect(mismatch < 0.02,"标定两轴比例差必须小于2%，实际=" + std::to_string(mismatch));
+    expect(std::abs(radar::radar_to_world_x(calibration,radar::world_to_radar_x(calibration,832.0)) - 832.0) < 1e-6,
+        "世界→雷达→世界应可逆");
+
+    const radar::CalibrationPoint generated{radar::world_to_radar_x(calibration,1000.0),
+        radar::world_to_radar_y(calibration,-500.0),1000.0,-500.0};
+    expect(radar::residual_pixels(calibration,generated) < 1e-6,"第三点在同一直线上残差应为0");
+    auto perturbed = generated;
+    perturbed.rx += 2.5;
+    expect(!radar::validate_third_point(calibration,perturbed),"第三点残差2.5px必须拒绝");
+
+    const auto degenerate = radar::solve_two_point({100,100,0,0},{120,300,100,300});
+    expect(!degenerate.valid,"x轴间距不足200单位必须拒绝");
+    const auto rotated = radar::solve_two_point({100,100,0,0},{300,300,1000,1000});
+    expect(!rotated.valid,"a*c>0（旋转/剪切）必须拒绝");
+    const auto scaled = radar::solve_two_point({100,100,0,0},{300,180,1000,1000});
+    expect(!scaled.valid,"两轴比例差超过2%必须拒绝");
+}
+radar::Library synthetic_library() {
+    radar::Library library;
+    radar::SpawnPoint one; one.slot = 1; one.x = 1216; one.y = -115; one.z = -164; one.samples = 3;
+    radar::SpawnPoint two; two.slot = 2; two.x = 1516; two.y = -415; two.z = -164; two.samples = 2;
+    radar::SpawnPoint three; three.slot = 3; three.x = 1800; three.y = -700; three.z = -164; three.samples = 2;
+    radar::SpawnPoint four; four.slot = 4; four.x = 1216; four.y = -15; four.z = -164; four.samples = 2;
+    library.spawns["de_mirage"]["T"] = {{1,one},{2,two},{3,three},{4,four}};
+    library.spawns["de_mirage"]["CT"] = {};
+    const auto add = [&](const char* id,int slot,double x,double y,double z,int priority,bool valid) {
+        radar::Anchor anchor;
+        anchor.id = id; anchor.source = "by-map"; anchor.map = "de_mirage"; anchor.team = "T";
+        anchor.x = x; anchor.y = y; anchor.z = z; anchor.spawn_slot = slot;
+        anchor.utility_type = "smoke"; anchor.spawn_priority = priority; anchor.valid = valid;
+        anchor.destination_name = id;
+        library.anchors.push_back(anchor);
+    };
+    add("T1 快烟",1,1246,-115,-164,1,true);
+    add("T2 快烟",2,1530,-420,-164,1,true);
+    add("远处烟",0,1400,200,-164,0,true);
+    add("上层烟",0,1230,-120,100,0,true);
+    add("无锚点",0,0,0,0,0,false);
+    return library;
+}
+void anchors_unit() {
+    const auto library = synthetic_library();
+    const auto inside = radar::match_spawn(library,"de_mirage","T",1220,-120);
+    expect(inside.valid && inside.slot == 1 && inside.confidence == "low","出生点T1匹配及低置信标记");
+    const auto ambiguous = radar::match_spawn(library,"de_mirage","T",1216,-65);
+    expect(!ambiguous.valid,"相邻出生点间距不足必须返回不确定");
+    const auto outside = radar::match_spawn(library,"de_mirage","T",500,500);
+    expect(!outside.valid,"超出出生点半径必须返回不可用");
+    const auto wrong_team = radar::match_spawn(library,"de_mirage","CT",1216,-115);
+    expect(!wrong_team.valid,"没有该阵营出生点表必须返回不可用");
+
+    const auto nearby = radar::find_nearby(library,"de_mirage","T",1216,-115,-164,1,150,5);
+    expect(!nearby.empty() && nearby.front().id == "T1 快烟" && nearby.front().same_slot,
+        "同号位锚点必须置顶");
+    expect(std::any_of(nearby.begin(),nearby.end(),[](const auto& item) {
+        return item.id == "上层烟" && item.different_layer; }),"z差超过200必须标记不同层");
+    expect(std::none_of(nearby.begin(),nearby.end(),[](const auto& item) {
+        return item.id == "无锚点" || item.id == "远处烟"; }),"无效或超出半径的锚点不得进入附近推荐");
+    const auto limited = radar::find_nearby(library,"de_mirage","T",1216,-115,-164,1,10000,2);
+    expect(limited.size() == 2,"附近推荐必须遵守数量上限");
+    expect(radar::normalize_map_name("mirage") == "de_mirage" &&
+        radar::normalize_map_name("de_dust2") == "de_dust2" &&
+        radar::normalize_team("t") == "T" && radar::normalize_team("CT") == "CT",
+        "地图/阵营归一化");
+}
+std::unique_ptr<radar::Service> make_service(const std::filesystem::path& root) {
+    const auto cache = root / "temp/XEN-RADAR-ALIGN-20261214-001/radar-tests/cache";
+    std::filesystem::remove_all(cache);
+    const auto library = synthetic_library();
+    Json anchors = Json::array(), spawns = Json::object();
+    for (const auto& anchor : library.anchors)
+        anchors.push_back({{"id",anchor.id},{"source",anchor.source},{"map",anchor.map},
+            {"team",anchor.team},{"x",anchor.x},{"y",anchor.y},{"z",anchor.z},
+            {"spawn_slot",anchor.spawn_slot},{"utility_type",anchor.utility_type},
+            {"spawn_priority",anchor.spawn_priority == -1 ? Json(nullptr) : Json(anchor.spawn_priority == 1)},
+            {"verification","source_read_not_game_tested"},{"valid",anchor.valid}});
+    for (const auto& [map,teams] : library.spawns)
+        for (const auto& [team,slots] : teams)
+            for (const auto& [slot,point] : slots)
+                spawns["maps"][map][team][std::to_string(slot)] =
+                    {{"x",point.x},{"y",point.y},{"z",point.z},{"samples",point.samples},
+                     {"verified",point.verified},{"confidence",point.confidence}};
+    write_json(cache / "anchors.json",{{"schema_version",1},{"anchors",anchors}});
+    write_json(cache / "spawns.json",{{"schema_version",1},{"maps",spawns["maps"]}});
+    radar::Config config;
+    config.enabled = true;
+    config.cache_root = cache.string();
+    auto service = std::make_unique<radar::Service>(config);
+    std::string error;
+    const auto loaded = service->load(error);
+    expect(loaded,"雷达服务加载合成索引失败：" + error);
+    return service;
+}
+std::vector<std::uint8_t> mirage_frame(const std::filesystem::path& root) {
+    const auto panel = radar_panel(root / "docs/evidence/XEN-OBS-PLUGIN-EVAL-20261214-001/mirage-t.jpg");
+    std::vector<std::uint8_t> bytes;
+    if (!panel.empty()) cv::imencode(".jpg",panel,bytes,{cv::IMWRITE_JPEG_QUALITY,90});
+    return bytes;
+}
+void service_unit(const std::filesystem::path& root) {
+    auto service = make_service(root);
+    radar::Calibration calibration;
+    std::string error;
+    const bool calibrated = service->calibrate("de_mirage","T",1,417.5,170.7,2,447.5,200.7,
+        std::make_optional(std::make_pair(3,std::make_pair(475.9,229.2))),calibration,error);
+    expect(calibrated,"服务两点标定（含第三点）应通过：" + error);
+    expect(calibration.valid && calibration.a * calibration.c < 0,"服务标定结果必须轴对齐");
+    radar::Calibration rejected;
+    const bool bad_third = service->calibrate("de_mirage","T",1,417.5,170.7,2,447.5,200.7,
+        std::make_optional(std::make_pair(3,std::make_pair(475.9,233.0))),rejected,error);
+    expect(!bad_third && error.find("残差") != std::string::npos,"第三点残差过大必须拒绝");
+
+    const auto frame = mirage_frame(root);
+    expect(!frame.empty(),"读取Mirage雷达帧失败");
+    radar::FrameMetadata metadata;
+    metadata.map = "de_mirage"; metadata.team = "T";
+    const auto reply = service->submit_frame(frame,metadata,Clock::now());
+    expect(reply.valid,"真实Mirage帧应解出有效位置：" + reply.reason);
+    expect(reply.spawn_slot == 1 && reply.confidence == "low","真实Mirage帧应匹配T1低置信出生点");
+    const auto position = service->latest(Clock::now());
+    expect(position && position->valid && std::abs(position->world_x - 1216) < 2 &&
+        std::abs(position->world_y + 115) < 2,"真实帧世界坐标应接近T1");
+    expect(position && std::abs(circular_difference(position->yaw_game_deg,88.0)) < 2,
+        "屏幕yaw≈2°应换算为game_yaw≈88°");
+    expect(position && !position->nearby.empty() && position->nearby.front().same_slot,
+        "位置结果应带同号位附近道具");
+    const auto position_json = Json::parse(service->position_json(Clock::now()));
+    expect(position_json.value("valid",false) && position_json.contains("nearby") &&
+        position_json.contains("age_ms") && position_json.value("spawn_slot",0) == 1,
+        "position.json 字段完整");
+
+    const auto context = Json::parse(service->context_json(Clock::now()));
+    expect(context.value("round_phase",std::string{}) == "unknown" &&
+        context.contains("radar_request"),"context.json 必须包含 round_phase/radar_request");
+
+    // coarse 请求/响应：只有带同一 request_id 的帧才能唤醒等待，菜单帧(id=0)不得冒充。
+    std::thread responder([&] {
+        radar::FrameMetadata reply_metadata;
+        reply_metadata.map = "de_mirage"; reply_metadata.team = "T";
+        for (int attempt = 0; attempt < 250; ++attempt) {
+            const auto request = service->active_request(Clock::now());
+            if (request && request->reason == "coarse") {
+                reply_metadata.request_id = request->id;
+                service->submit_frame(frame,reply_metadata,Clock::now());
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    });
+    const auto coarse_started = Clock::now();
+    const auto coarse_yaw = service->request_yaw(500ms);
+    responder.join();
+    const auto coarse_elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        Clock::now() - coarse_started).count();
+    expect(coarse_yaw.has_value() && coarse_elapsed < 500,
+        "coarse请求必须由同request_id帧唤醒并返回yaw");
+
+    const auto start = Clock::now();
+    service->update_game("de_mirage","T",radar::RoundPhase::FREEZETIME,start);
+    expect(!service->active_request(start + 400ms),"freezetime +0.4s 不应生成雷达请求");
+    const auto spawn_request = service->active_request(start + 500ms);
+    expect(spawn_request && spawn_request->reason == "spawn","freezetime +0.5s 必须生成spawn请求");
+    expect(!service->active_request(start + 4000ms),"超过3秒未抓帧的请求必须作废");
+    const auto late_context = Json::parse(service->context_json(start + 4100ms));
+    expect(late_context.value("round_phase",std::string{}) == "freezetime" &&
+        late_context["radar_request"].is_null(),"过期请求不应继续出现在context");
+
+    service->update_game("de_mirage","T",radar::RoundPhase::LIVE,start + 5s);
+    const auto live = Json::parse(service->context_json(start + 5s));
+    expect(live.value("round_phase",std::string{}) == "live","RoundPhase 必须独立于GamePhase输出");
+}
+void yaw_assist_unit() {
+    radar::YawAssistConfig config;
+    config.counts_per_degree = 12.0;
+    config.maximum_counts_per_step = 14.0;
+    config.maximum_steps = 3;
+    double screen_yaw = 3.0;
+    double simulated_ms = 0;
+    int moves = 0;
+    double target_game_yaw = 90.0; // target screen = 0°
+    radar::YawAssistCallbacks callbacks;
+    callbacks.measure = [&]() -> std::optional<radar::YawReading> {
+        radar::YawReading reading; reading.yaw_screen_deg = screen_yaw; return reading; };
+    callbacks.permitted = [] { return true; };
+    callbacks.move = [&](int counts) {
+        // 鼠标右移（正 counts）在屏幕上是顺时针，屏幕 yaw 增大。
+        ++moves; screen_yaw += counts / config.counts_per_degree; simulated_ms += 45; return true; };
+    callbacks.wait_after_move = [&] {};
+    const auto result = radar::assist_yaw(target_game_yaw,config,callbacks);
+    expect(result.attempted && result.available && result.aligned,"雷达粗转必须收敛到±1°");
+    expect(result.final_delta_deg <= 1.0,"粗转最终误差必须≤1°");
+    expect(result.steps >= 2 && result.steps <= 3 && moves == result.steps,"粗转应2～3步完成");
+    expect(result.total_counts <= 14 * 3,"每步不得超出现有向量上限");
+    expect(simulated_ms < 500,"模拟总耗时必须小于500ms");
+
+    int calls = 0;
+    radar::YawAssistCallbacks canceled;
+    canceled.measure = callbacks.measure;
+    canceled.permitted = [&] { return ++calls <= 1; };
+    canceled.move = callbacks.move;
+    canceled.wait_after_move = callbacks.wait_after_move;
+    screen_yaw = 3.0; moves = 0;
+    const auto canceled_result = radar::assist_yaw(target_game_yaw,config,canceled);
+    expect(canceled_result.canceled && !canceled_result.aligned && moves == 1,
+        "许可撤回必须立即停止且不再输出");
+
+    radar::YawAssistCallbacks unavailable;
+    unavailable.measure = []() -> std::optional<radar::YawReading> { return std::nullopt; };
+    unavailable.permitted = [] { return true; };
+    unavailable.move = [](int) { return true; };
+    const auto unavailable_result = radar::assist_yaw(target_game_yaw,config,unavailable);
+    expect(unavailable_result.attempted && !unavailable_result.available && !unavailable_result.aligned,
+        "没有雷达/标定必须跳过粗转并明确不可用");
+
+    screen_yaw = 120.0; moves = 0;
+    const auto limited = radar::assist_yaw(target_game_yaw,config,callbacks);
+    expect(!limited.aligned && limited.steps == 3 && limited.reason.find("步数上限") != std::string::npos,
+        "超出步数上限时必须停止并交由ECC，不无限输出");
+}
+void real_cache_evidence(const std::filesystem::path& root) {
+    const auto source = root / "cache/radar/spawns.json";
+    if (!std::filesystem::exists(source)) {
+        std::cout << "[跳过] 未找到真实出生点表，跳过真实缓存验证\n";
+        return;
+    }
+    const auto temp = root / "temp/XEN-RADAR-ALIGN-20261214-001/radar-tests/real-cache";
+    std::filesystem::remove_all(temp);
+    std::filesystem::create_directories(temp);
+    std::filesystem::copy_file(source,temp / "spawns.json");
+    if (const auto anchors = root / "cache/radar/anchors.json"; std::filesystem::exists(anchors))
+        std::filesystem::copy_file(anchors,temp / "anchors.json");
+    radar::Config config;
+    config.enabled = true;
+    config.cache_root = temp.string();
+    radar::Service service(config);
+    std::string error;
+    expect(service.load(error),"真实出生点表加载失败：" + error);
+    radar::SpawnPoint t4, ct4;
+    expect(service.spawn_point("de_mirage","T",4,t4) &&
+        std::abs(t4.x - 1216) < 0.5 && std::abs(t4.y + 115) < 0.5,
+        "真实Mirage T4出生点应为1216,-115");
+    expect(service.spawn_point("de_mirage","CT",4,ct4) &&
+        std::abs(ct4.x + 1656) < 0.5 && std::abs(ct4.y + 1800) < 0.5,
+        "真实Mirage CT4出生点应为-1656,-1800");
+    const auto t_panel = radar_panel(root / "docs/evidence/XEN-OBS-PLUGIN-EVAL-20261214-001/mirage-t.jpg");
+    const auto ct_panel = radar_panel(root / "docs/evidence/XEN-OBS-PLUGIN-EVAL-20261214-001/mirage-ct.jpg");
+    const auto t_detection = radar::detect_self(t_panel);
+    const auto ct_detection = radar::detect_self(ct_panel);
+    expect(t_detection.valid && ct_detection.valid,"真实Mirage T/CT帧必须唯一配对");
+    if (!t_detection.valid || !ct_detection.valid) return;
+    radar::Calibration calibration;
+    const bool calibrated = service.calibrate_points("de_mirage",
+        {t_detection.circle_x,t_detection.circle_y,t4.x,t4.y},
+        {ct_detection.circle_x,ct_detection.circle_y,ct4.x,ct4.y},
+        std::nullopt,calibration,error);
+    expect(calibrated,"真实T4/CT4两点标定失败：" + error);
+    expect(calibration.a * calibration.c < 0,"真实两点标定必须 a*c<0");
+    const double mismatch = std::abs(std::abs(calibration.a) - std::abs(calibration.c)) /
+        ((std::abs(calibration.a) + std::abs(calibration.c)) * 0.5);
+    expect(mismatch < 0.02,"真实两点标定两轴比例差必须小于2%，实际=" + std::to_string(mismatch));
+    const auto t_bytes = mirage_frame(root);
+    const auto ct_bytes = [&] {
+        const auto panel = radar_panel(root / "docs/evidence/XEN-OBS-PLUGIN-EVAL-20261214-001/mirage-ct.jpg");
+        std::vector<std::uint8_t> bytes;
+        if (!panel.empty()) cv::imencode(".jpg",panel,bytes,{cv::IMWRITE_JPEG_QUALITY,90});
+        return bytes;
+    }();
+    radar::FrameMetadata metadata;
+    metadata.map = "de_mirage";
+    metadata.team = "T";
+    const auto t_reply = service.submit_frame(t_bytes,metadata,Clock::now());
+    metadata.team = "CT";
+    const auto ct_reply = service.submit_frame(ct_bytes,metadata,Clock::now());
+    expect(t_reply.valid && t_reply.spawn_slot == 4,"真实Mirage T帧应匹配T4：" + t_reply.reason);
+    expect(ct_reply.valid && ct_reply.spawn_slot == 4,"真实Mirage CT帧应匹配CT4：" + ct_reply.reason);
+    const Json evidence{{"map","de_mirage"},{"calibration",{{"a",calibration.a},{"b",calibration.b},
+        {"c",calibration.c},{"d",calibration.d},{"scale_mismatch",mismatch}}},
+        {"t_spawn",{{"x",t4.x},{"y",t4.y},{"z",t4.z}}},
+        {"ct_spawn",{{"x",ct4.x},{"y",ct4.y},{"z",ct4.z}}},
+        {"t_detection",{{"circle_x",t_detection.circle_x},{"circle_y",t_detection.circle_y},
+            {"yaw_screen",t_detection.yaw_screen_deg}}},
+        {"ct_detection",{{"circle_x",ct_detection.circle_x},{"circle_y",ct_detection.circle_y},
+            {"yaw_screen",ct_detection.yaw_screen_deg}}},
+        {"t_reply",{{"valid",t_reply.valid},{"spawn_slot",t_reply.spawn_slot},
+            {"confidence",t_reply.confidence}}},
+        {"ct_reply",{{"valid",ct_reply.valid},{"spawn_slot",ct_reply.spawn_slot},
+            {"confidence",ct_reply.confidence}}}};
+    write_json(temp / "mirage-verification.json",evidence);
+}
+}
+int main(int argc,char** argv) {
+    try {
+        const auto root = argc > 1 ? std::filesystem::u8path(argv[1]) : std::filesystem::current_path();
+        detector_evidence(root);
+        calibration_unit();
+        anchors_unit();
+        service_unit(root);
+        yaw_assist_unit();
+        real_cache_evidence(root);
+    } catch (const std::exception& exception) { ++failures; std::cerr << "[异常] " << exception.what() << '\n'; }
+    if (!failures) std::cout << "radar tests passed\n";
+    return failures ? 1 : 0;
+}
