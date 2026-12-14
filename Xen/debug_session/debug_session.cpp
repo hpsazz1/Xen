@@ -979,7 +979,11 @@ bool Session::align_grenade(const Context& context) noexcept {
                         if (!(counts_per_degree > 0))
                             counts_per_degree = context.config.aim.counts_per_pixel_x * (2560.0 / 90.0);
                         yaw_config.counts_per_degree = counts_per_degree;
-                        yaw_config.maximum_counts_per_step = context.config.aim.max_counts_per_frame;
+                        // 粗转每步允许约 2°（受设备单次命令上限约束），比瞄准的
+                        // 7 counts/帧更适合“先靠近”，后续 ECC 再精修。
+                        yaw_config.maximum_counts_per_step = std::clamp(
+                            counts_per_degree * 2.0, static_cast<double>(context.config.aim.max_counts_per_frame),
+                            200.0);
                         yaw_config.maximum_steps = context.config.radar.coarse_max_steps;
                         yaw_config.tolerance_deg = context.config.radar.coarse_tolerance_deg;
                         InputReportCursor yaw_cursor;
