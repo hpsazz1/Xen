@@ -1480,7 +1480,7 @@ if(BUILD_TESTING)
     add_test(NAME kmbox_keyboard_tests COMMAND kmbox_keyboard_tests)
     # 硬件联合探针（不加入 CTest）：需辅机真实 KMBOX、显式确认令牌。
     add_executable(kmbox_shadow_probe tests/kmbox_shadow_probe.cpp)
-    target_link_libraries(kmbox_shadow_probe PRIVATE auto_stop_worker mouse ws2_32)
+    target_link_libraries(kmbox_shadow_probe PRIVATE auto_stop_worker trigger_worker mouse ws2_32)
 
     # 子进程仅调用公开 lease，不创建后端；分别设置 TMP/TEMP 验证生产独占。
     add_executable(mouse_output_owner_lease_tests
