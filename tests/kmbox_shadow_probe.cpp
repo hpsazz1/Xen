@@ -65,11 +65,12 @@ bool read_mouse_config(const std::string& path, MouseConfig& config) {
 }
 
 // 只用于 P4-B 影子联合探针：物理模式直接读真实 KMBOX monitor；合成模式把测试序列
-// 同时发给真实 KMBOX 输出和影子输入。它不进入生产配置或自动测试集合。
+// 同时发给真实 KMBOX 输出和影子输入；control 模式用同一合成输入触发生产 worker
+// 的真实有界自动急停输出。它不进入生产配置或自动测试集合。
 class ShadowProbeMouse final : public IMouseController {
 public:
-    ShadowProbeMouse(std::unique_ptr<IMouseController> real, bool synthetic)
-        : real_(std::move(real)), synthetic_(synthetic) {}
+    ShadowProbeMouse(std::unique_ptr<IMouseController> real, bool synthetic, bool control)
+        : real_(std::move(real)), synthetic_(synthetic), control_(control) {}
 
     bool open() noexcept override { return real_->open(); }
     MouseMoveReceipt move(const MouseMoveCommand& command) noexcept override {
@@ -102,29 +103,41 @@ public:
     bool supports_left_button() const noexcept override {
         return real_->supports_left_button();
     }
-    // 探针只验证影子：拒绝 worker 产生的一切真实输出并计数。真实输出只由
-    // 合成模式的 tick 直接调用 real_ 发出；close 负责最终释放。
+    // shadow/synthetic 模式只验证影子：拒绝 worker 输出并计数。control 模式
+    // 只用于有界自动急停回归，允许 worker 输出并统计真实设备回执。
     ButtonReceipt set_right_button(bool down) noexcept override {
         ++worker_outputs_;
-        return rejected_button();
+        if (!control_) return rejected_button();
+        const auto receipt = real_->set_right_button(down);
+        track_worker_button(receipt);
+        return receipt;
     }
     KeyboardReceipt set_space_key(bool down) noexcept override {
         ++worker_outputs_;
-        return rejected_keyboard();
+        if (!control_) return rejected_keyboard();
+        const auto receipt = real_->set_space_key(down);
+        track_worker_keyboard(receipt);
+        return receipt;
     }
     bool supports_left_ctrl_key() const noexcept override {
         return real_->supports_left_ctrl_key();
     }
     KeyboardReceipt set_left_ctrl_key(bool down) noexcept override {
         ++worker_outputs_;
-        return rejected_keyboard();
+        if (!control_) return rejected_keyboard();
+        const auto receipt = real_->set_left_ctrl_key(down);
+        track_worker_keyboard(receipt);
+        return receipt;
     }
     bool supports_left_shift_key() const noexcept override {
         return real_->supports_left_shift_key();
     }
     KeyboardReceipt set_left_shift_key(bool down) noexcept override {
         ++worker_outputs_;
-        return rejected_keyboard();
+        if (!control_) return rejected_keyboard();
+        const auto receipt = real_->set_left_shift_key(down);
+        track_worker_keyboard(receipt);
+        return receipt;
     }
     bool left_button_faulted() const noexcept override {
         return real_->left_button_faulted();
@@ -134,15 +147,24 @@ public:
     }
     ButtonReceipt set_left_button(bool down) noexcept override {
         ++worker_outputs_;
-        return rejected_button();
+        if (!control_) return rejected_button();
+        const auto receipt = real_->set_left_button(down);
+        track_worker_button(receipt);
+        return receipt;
     }
     KeyboardReceipt set_wasd_keyboard(std::uint8_t mask) noexcept override {
         ++worker_outputs_;
-        return rejected_keyboard();
+        if (!control_) return rejected_keyboard();
+        const auto receipt = real_->set_wasd_keyboard(mask);
+        track_worker_keyboard(receipt);
+        return receipt;
     }
     KeyboardReceipt set_wasd_mask(std::uint8_t key, bool masked) noexcept override {
         ++worker_outputs_;
-        return rejected_keyboard();
+        if (!control_) return rejected_keyboard();
+        const auto receipt = real_->set_wasd_mask(key, masked);
+        track_worker_keyboard(receipt);
+        return receipt;
     }
     KeyboardReceipt cleanup_wasd_keyboard() noexcept override {
         return real_->cleanup_wasd_keyboard();
@@ -230,6 +252,8 @@ public:
     std::uint64_t ctrl_acks() const noexcept { return ctrl_acks_.load(); }
     std::uint64_t output_failures() const noexcept { return output_failures_.load(); }
     std::uint64_t worker_outputs() const noexcept { return worker_outputs_.load(); }
+    std::uint64_t worker_output_acks() const noexcept { return worker_output_acks_.load(); }
+    std::uint64_t worker_output_failures() const noexcept { return worker_output_failures_.load(); }
     int close_cleanup_disposition() const noexcept { return close_cleanup_.load(); }
 
 private:
@@ -243,6 +267,14 @@ private:
         ButtonReceipt receipt;
         receipt.disposition = ButtonDisposition::REJECTED;
         return receipt;
+    }
+    void track_worker_keyboard(const KeyboardReceipt& receipt) noexcept {
+        if (receipt.disposition == KeyboardDisposition::ACKNOWLEDGED) ++worker_output_acks_;
+        else ++worker_output_failures_;
+    }
+    void track_worker_button(const ButtonReceipt& receipt) noexcept {
+        if (receipt.disposition == ButtonDisposition::ACKNOWLEDGED) ++worker_output_acks_;
+        else ++worker_output_failures_;
     }
     void append_event_locked(std::uint8_t mask) {
         WasdEvent event;
@@ -259,9 +291,10 @@ private:
         if (!subscribed_) return;
         const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - start_).count();
-        // 不在 worker 运行期间释放 W/Ctrl：AutoStopWorker 的人工松键路径可能启动
-        // 真实反向制动。探针结束由 worker.stop 后的 close 负责释放。
-        const int stage = elapsed < 1000 ? 0 : elapsed < 2000 ? 1 : 2;
+        // shadow/synthetic 模式保持到 stop，避免触发生产人工松键制动。
+        // control 模式在 2 s 释放 W，用于验证真实自动急停输出；结束时 close 释放。
+        const int stage = control_ ? (elapsed < 1000 ? 0 : elapsed < 2000 ? 1 : 3) :
+            (elapsed < 1000 ? 0 : elapsed < 2000 ? 1 : 2);
         if (stage == stage_) return;
         stage_ = stage;
         const std::uint8_t target = stage == 1 || stage == 2 ? 1 : 0;
@@ -286,6 +319,7 @@ private:
 
     std::unique_ptr<IMouseController> real_;
     bool synthetic_ = false;
+    bool control_ = false;
     mutable std::mutex mutex_;
     bool subscribed_ = false;
     std::uint64_t epoch_ = 0, sequence_ = 0;
@@ -295,6 +329,7 @@ private:
     bool ctrl_ = false;
     std::vector<WasdEvent> events_;
     std::atomic<std::uint64_t> wasd_acks_{0}, ctrl_acks_{0}, output_failures_{0}, worker_outputs_{0};
+    std::atomic<std::uint64_t> worker_output_acks_{0}, worker_output_failures_{0};
     std::atomic<int> close_cleanup_{-1};
 };
 
@@ -327,16 +362,22 @@ int main(int argc, char** argv) {
             else bad_arguments = true;
         }
     } catch (...) { bad_arguments = true; }
-    if (config_path.empty() || (mode != "synthetic" && mode != "physical") ||
+    if (config_path.empty() || (mode != "synthetic" && mode != "physical" && mode != "control") ||
         !allow_physical_output || confirmation != "XEN_P4_KMBOX_SHADOW_PROBE" || bad_arguments) {
-        std::cout << "usage: kmbox_shadow_probe --config INI --mode synthetic|physical "
+        std::cout << "usage: kmbox_shadow_probe --config INI --mode synthetic|physical|control "
                      "--allow-physical-output --confirm XEN_P4_KMBOX_SHADOW_PROBE "
                      "[--duration-ms N]\n";
         return 2;
     }
-    if (duration_ms <= 0) duration_ms = mode == "synthetic" ? kTotalMs + 1000 : 10000;
+    if (duration_ms <= 0) {
+        if (mode == "synthetic") duration_ms = kTotalMs + 1000;
+        else if (mode == "control") duration_ms = 4500;
+        else duration_ms = 10000;
+    }
     if (mode == "synthetic" && duration_ms < kTotalMs) duration_ms = kTotalMs;
-    const bool synthetic = mode == "synthetic";
+    if (mode == "control" && duration_ms < 3000) duration_ms = 3000;
+    const bool synthetic = mode == "synthetic" || mode == "control";
+    const bool control = mode == "control";
     MouseConfig mouse_config;
     if (!read_mouse_config(config_path, mouse_config)) {
         std::cout << "config_error=mouse_section_or_kmbox_fields\n";
@@ -347,16 +388,16 @@ int main(int argc, char** argv) {
         std::cout << "create_failed\n";
         return 3;
     }
-    auto mouse = std::make_shared<ShadowProbeMouse>(std::move(real), synthetic);
+    auto mouse = std::make_shared<ShadowProbeMouse>(std::move(real), synthetic, control);
     if (!mouse->open()) {
         std::cout << "open_failed status=" << static_cast<int>(mouse->status()) << '\n';
         return 3;
     }
     std::atomic<std::uint64_t> next_id{0};
     auto arbiter = std::make_shared<AutoStopOutputArbiter>();
-    // Worker 的许可恒为 false：它只负责更新只读影子遥测，绝不发起真实输出；
-    // 合成模式的真实输入只由探针 tick 发出。
-    AutoStopWorker worker(mouse, arbiter, [] { return false; },
+    // shadow 模式许可恒 false；control 模式只用于有界自动急停回归，允许 worker
+    // 通过真实 KMBOX 输出，仍由内部有界调度与 close 清理。
+    AutoStopWorker worker(mouse, arbiter, [control] { return control; },
         [&] { return ++next_id; }, [] { return true; },
         [] { return AutoStopWeaponContext{true, true, 1, "ak47", 67, true}; });
     AutoStopConfig config{true, kActivationKey};
@@ -385,6 +426,8 @@ int main(int argc, char** argv) {
     std::cout << "wasd_acks=" << mouse->wasd_acks() << " ctrl_acks=" << mouse->ctrl_acks()
               << " output_failures=" << mouse->output_failures()
               << " worker_output_attempts=" << mouse->worker_outputs()
+              << " worker_output_acks=" << mouse->worker_output_acks()
+              << " worker_output_failures=" << mouse->worker_output_failures()
               << " close_cleanup_disposition=" << mouse->close_cleanup_disposition() << '\n';
     return 0;
 }
