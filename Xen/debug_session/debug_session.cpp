@@ -46,8 +46,9 @@ Json parse_document(const std::string& text, std::size_t limit = kDocumentLimit)
 Json code_identity() {
     return {{"commit",XEN_DEBUG_BUILD_COMMIT},{"dirty",XEN_DEBUG_BUILD_DIRTY},{"runtime",XEN_DEBUG_RUNTIME_ID}};
 }
-// 方案notes里的“setpos ...; setang yaw pitch roll”是现役唯一结构化锚点；
-// 粗转只读yaw，缺失时跳过，不影响后续ECC。
+// 方案notes里的“setpos ...; setang pitch yaw roll”是现役唯一结构化锚点；
+// CS2/Source 的 setang 顺序是 pitch yaw roll；粗转必须读第二个数（yaw），
+// 不能把 pitch 当 yaw，否则会凭空产生约 130° 的错误目标差。
 std::optional<double> plan_setang_yaw(const Json& plan) {
     const auto notes = plan.find("notes");
     if (notes == plan.end() || !notes->is_string()) return std::nullopt;
@@ -56,6 +57,9 @@ std::optional<double> plan_setang_yaw(const Json& plan) {
     if (at == std::string::npos) return std::nullopt;
     const char* cursor = text.c_str() + at + 6;
     char* end = nullptr;
+    const double pitch = std::strtod(cursor,&end);
+    if (end == cursor || !std::isfinite(pitch)) return std::nullopt;
+    cursor = end;
     const double yaw = std::strtod(cursor,&end);
     if (end == cursor || !std::isfinite(yaw)) return std::nullopt;
     return yaw;
