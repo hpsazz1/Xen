@@ -156,6 +156,8 @@ struct Configuration {
     int radar_jpeg_quality = 85;
     // 训练模式一键传送：默认关闭，开启后只用合成键盘操作控制台，不产生鼠标输出。
     bool teleport_enabled = false;
+    // 仅调试时允许外部截图捕获 OBS 菜单；默认仍从截图/录屏中排除。
+    bool menu_capture_visible = false;
     int console_virtual_key = 0xC0; // VK_OEM_3，默认 ~
     int console_delay_ms = 180;
     int type_delay_ms = 8;
@@ -199,6 +201,7 @@ public:
             next.radar_menu_interval_ms = static_cast<int>(obs_data_get_int(settings, "radar_menu_interval_ms"));
             next.radar_jpeg_quality = static_cast<int>(obs_data_get_int(settings, "radar_jpeg_quality"));
             next.teleport_enabled = obs_data_get_bool(settings, "teleport_enabled");
+            next.menu_capture_visible = obs_data_get_bool(settings, "menu_capture_visible");
             next.console_virtual_key = static_cast<int>(obs_data_get_int(settings, "console_virtual_key"));
             next.console_delay_ms = static_cast<int>(obs_data_get_int(settings, "console_delay_ms"));
             next.type_delay_ms = static_cast<int>(obs_data_get_int(settings, "type_delay_ms"));
@@ -223,6 +226,7 @@ public:
                 obs_data_set_int(saved, "radar_menu_interval_ms", next.radar_menu_interval_ms);
                 obs_data_set_int(saved, "radar_jpeg_quality", next.radar_jpeg_quality);
                 obs_data_set_bool(saved, "teleport_enabled", next.teleport_enabled);
+                obs_data_set_bool(saved, "menu_capture_visible", next.menu_capture_visible);
                 obs_data_set_int(saved, "console_virtual_key", next.console_virtual_key);
                 obs_data_set_int(saved, "console_delay_ms", next.console_delay_ms);
                 obs_data_set_int(saved, "type_delay_ms", next.type_delay_ms);
@@ -254,6 +258,7 @@ public:
         obs_data_set_default_int(settings, "radar_menu_interval_ms", 300);
         obs_data_set_default_int(settings, "radar_jpeg_quality", 85);
         obs_data_set_default_bool(settings, "teleport_enabled", false);
+        obs_data_set_default_bool(settings, "menu_capture_visible", false);
         obs_data_set_default_int(settings, "console_virtual_key", 0xC0);
         obs_data_set_default_int(settings, "console_delay_ms", 180);
         obs_data_set_default_int(settings, "type_delay_ms", 8);
@@ -305,11 +310,13 @@ public:
         obs_display_add_draw_callback(display_, draw, this);
         obs_display_set_enabled(display_, false);
         verify_capture_exclusion(window);
+        Configuration menu_capture_config;
+        { std::lock_guard lock(mutex_); menu_capture_config = configuration_; }
         menu_window_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED,
             kWindowClass, L"Xen OBS 道具菜单", WS_POPUP, 0, 0, kMenuWidth, kMenuHeight,
             nullptr, nullptr, instance_, this);
         if (!menu_window_) throw std::runtime_error("OBS道具菜单创建失败");
-        prepare_window(menu_window_, 235);
+        prepare_window(menu_window_, 235, !menu_capture_config.menu_capture_visible);
         obs_data_t* menu_settings = obs_data_create();
         obs_data_set_string(menu_settings, "url", "about:blank");
         obs_data_set_int(menu_settings, "width", kMenuWidth);
@@ -326,7 +333,7 @@ public:
         if (!menu_display_) throw std::runtime_error("OBS菜单GPU显示创建失败");
         obs_display_add_draw_callback(menu_display_, draw_menu, this);
         obs_display_set_enabled(menu_display_, false);
-        verify_capture_exclusion(menu_window_);
+        verify_menu_capture_exclusion(menu_window_, menu_capture_config.menu_capture_visible);
         sync_window_=CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST |
             WS_EX_LAYERED | WS_EX_TRANSPARENT,kWindowClass,L"Xen 录像同步标记",WS_POPUP,
             0,0,560,64,nullptr,nullptr,instance_,this);
@@ -379,10 +386,10 @@ public:
     }
 
 private:
-    static void prepare_window(HWND window, BYTE opacity) noexcept {
-        const auto error = xen_obs::prepare_desktop_window(window, opacity);
+    static void prepare_window(HWND window, BYTE opacity, bool exclude_from_capture = true) noexcept {
+        const auto error = xen_obs::prepare_desktop_window(window, opacity, exclude_from_capture);
         if (error != ERROR_SUCCESS)
-            blog(LOG_WARNING, "[xen-obs-overlay] 系统截图隐藏未设置成功 error=%lu", error);
+            blog(LOG_WARNING, "[xen-obs-overlay] 窗口截图属性设置失败 error=%lu", error);
     }
 
     static void verify_capture_exclusion(HWND window) noexcept {
@@ -390,6 +397,24 @@ private:
         if (GetWindowDisplayAffinity(window, &affinity) && affinity == WDA_EXCLUDEFROMCAPTURE)
             blog(LOG_INFO, "[xen-obs-overlay] 实际显示窗口截图排除已回读：0x11");
         else blog(LOG_WARNING, "[xen-obs-overlay] 实际显示窗口截图排除未生效 value=0x%lx", affinity);
+    }
+
+    static void verify_menu_capture_exclusion(HWND window, bool capture_visible) noexcept {
+        DWORD affinity = WDA_NONE;
+        if (!GetWindowDisplayAffinity(window, &affinity)) {
+            blog(LOG_WARNING, "[xen-obs-overlay] 菜单窗口截图属性回读失败");
+            return;
+        }
+        if (capture_visible) {
+            if (affinity == WDA_NONE)
+                blog(LOG_INFO, "[xen-obs-overlay] 菜单窗口允许截图（调试）已回读：0x0");
+            else
+                blog(LOG_WARNING, "[xen-obs-overlay] 菜单窗口允许截图未生效 value=0x%lx", affinity);
+        } else if (affinity == WDA_EXCLUDEFROMCAPTURE) {
+            blog(LOG_INFO, "[xen-obs-overlay] 菜单窗口截图排除已回读：0x11");
+        } else {
+            blog(LOG_WARNING, "[xen-obs-overlay] 菜单窗口截图排除未生效 value=0x%lx", affinity);
+        }
     }
 
     static bool game_window(HWND window) noexcept {
@@ -499,10 +524,11 @@ private:
             obs_source_inc_showing(menu_browser_); obs_display_set_enabled(menu_display_, true);
             menu_visible_ = true;
             radar_menu_active_.store(true);
+            prepare_window(menu_window_, 235, !config.menu_capture_visible);
             SetWindowPos(menu_window_, HWND_TOPMOST, left, top, width, height, 0);
             xen_obs::round_desktop_window(menu_window_, width, height);
             ShowWindow(menu_window_, SW_SHOW);
-            verify_capture_exclusion(menu_window_);
+            verify_menu_capture_exclusion(menu_window_, config.menu_capture_visible);
             blog(LOG_INFO, "[xen-obs-overlay] 菜单窗口与Browser均为%ldx%ld，原尺寸渲染", width, height);
             if (SetForegroundWindow(menu_window_)) {
                 SetFocus(menu_window_); ClipCursor(nullptr);
@@ -1252,6 +1278,7 @@ void settings_defaults(obs_data_t* settings) {
     obs_data_set_default_int(settings, "radar_menu_interval_ms", 300);
     obs_data_set_default_int(settings, "radar_jpeg_quality", 85);
     obs_data_set_default_bool(settings, "teleport_enabled", false);
+    obs_data_set_default_bool(settings, "menu_capture_visible", false);
     obs_data_set_default_int(settings, "console_virtual_key", 0xC0);
     obs_data_set_default_int(settings, "console_delay_ms", 180);
     obs_data_set_default_int(settings, "type_delay_ms", 8);
@@ -1260,6 +1287,8 @@ obs_properties_t* settings_properties(void*) {
     auto* properties = obs_properties_create();
     auto* enabled = obs_properties_add_bool(properties, "enabled", "启用道具提示、采集和视频同步标记");
     obs_property_set_long_description(enabled, "小键盘右键开关道具菜单，PgUp/PgDn分别采集站位/瞄点。辅机Runtime和详细运行记录就绪且F7未被控制占用时，游戏前台Ctrl+F7显示两秒录像同步编号；不启停Runtime、不发送游戏输入。N卡需启用桌面录制，并先确认短样片录到编号。");
+    auto* menu_capture = obs_properties_add_bool(properties, "menu_capture_visible", "允许截图捕获 OBS 菜单（调试）");
+    obs_property_set_long_description(menu_capture, "默认关闭：OBS 菜单窗口不进入外部截图/录屏。调试时勾选后菜单窗口不再设置WDA_EXCLUDEFROMCAPTURE，可被系统截图捕获以核对预览；参考卡和同步标记的捕获策略不变。仅用于调试，常规使用请关闭。");
     auto* address = obs_properties_add_text(properties, "auxiliary_url", "辅机接口地址", OBS_TEXT_DEFAULT);
     obs_property_set_long_description(address, "填写辅机接口地址，例如http://192.168.3.20:5015。复用原地址读取道具和同步可用状态，提交点选方案及视频同步证据，不增加监听服务。");
     auto* python = obs_properties_add_path(properties, "capture_python", "采集Python", OBS_PATH_FILE, "Python (*.exe)", nullptr);

@@ -38,7 +38,7 @@ int main() {
             check(xen_obs::prepare_sync_window(window)==ERROR_SUCCESS,"同步窗口生产初始化允许捕获");
             DWORD affinity=WDA_EXCLUDEFROMCAPTURE;
             check(GetWindowDisplayAffinity(window,&affinity) && affinity==WDA_NONE,
-                "同步窗口回读WDA_NONE；菜单与参考卡仍独立截图排除");
+                "同步窗口回读WDA_NONE；参考卡默认仍独立截图排除");
             const auto style=GetWindowLongPtrW(window,GWL_EXSTYLE);
             check((style&WS_EX_NOACTIVATE) && (style&WS_EX_TRANSPARENT),"同步窗不抢焦点且鼠标穿透");
             const auto screen=GetDC(nullptr), bitmap_dc=CreateCompatibleDC(screen);
@@ -96,6 +96,12 @@ int main() {
             check(GetWindowDisplayAffinity(window, &affinity) && affinity == WDA_EXCLUDEFROMCAPTURE,
                 "调整尺寸和圆角后截图排除保持");
         }
+        check(xen_obs::prepare_desktop_window(window, 235, false) == ERROR_SUCCESS &&
+            GetWindowDisplayAffinity(window, &affinity) && affinity == WDA_NONE,
+            "调试允许捕获菜单时应回读WDA_NONE");
+        check(xen_obs::prepare_desktop_window(window, 235, true) == ERROR_SUCCESS &&
+            GetWindowDisplayAffinity(window, &affinity) && affinity == WDA_EXCLUDEFROMCAPTURE,
+            "关闭调试允许捕获后应恢复截图排除0x11");
         DestroyWindow(window);
     }
     return failures ? 1 : 0;

@@ -3,13 +3,14 @@
 #include <windows.h>
 
 namespace xen_obs {
-// 先初始化分层窗口透明属性，再设置截图排除；本机Win10在相反顺序下返回error=8。
-inline DWORD prepare_desktop_window(HWND window, BYTE opacity) {
+// 先初始化分层窗口透明属性，再设置截图排除或允许捕获；本机Win10在相反顺序下返回error=8。
+inline DWORD prepare_desktop_window(HWND window, BYTE opacity, bool exclude_from_capture = true) {
     if (!SetLayeredWindowAttributes(window, 0, opacity, LWA_ALPHA)) return GetLastError();
-    if (!SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE)) return GetLastError();
-    DWORD affinity = WDA_NONE;
+    const DWORD expected = exclude_from_capture ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE;
+    if (!SetWindowDisplayAffinity(window, expected)) return GetLastError();
+    DWORD affinity = exclude_from_capture ? WDA_NONE : WDA_EXCLUDEFROMCAPTURE;
     if (!GetWindowDisplayAffinity(window, &affinity)) return GetLastError();
-    return affinity == WDA_EXCLUDEFROMCAPTURE ? ERROR_SUCCESS : ERROR_INVALID_STATE;
+    return affinity == expected ? ERROR_SUCCESS : ERROR_INVALID_STATE;
 }
 
 // 同步标记专门允许桌面录制捕获；不复用道具窗口的截图排除属性。
