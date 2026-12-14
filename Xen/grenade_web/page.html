@@ -188,7 +188,7 @@ function renderRadar(value){
   $('radar-badge').textContent=slot+low;
   const nearby=(value.nearby||[]).slice(0,5);
   $('radar-nearby').textContent=nearby.length?'就在附近：'+nearby.map(item=>
-    `${item.name}（${Math.round(item.distance_units)}u${item.different_layer?'，不同层':''}）`).join(' · '):'';
+    `${item.name}（${Math.round(item.distance_units)}u${item.different_layer?'，不同层':''}${item.source==='by-map'?'，参考':''}${item.verified?'，已验证':''}）`).join(' · '):'';
   if(value.valid||hasSlot)bar.classList.remove('hidden');else bar.classList.add('hidden');
   const candidate=value.candidate||null;
   const rows=[];
@@ -197,6 +197,7 @@ function renderRadar(value){
   if(candidate)rows.push(`候选坐标：${Math.round(candidate.x)}, ${Math.round(candidate.y)}, ${Math.round(candidate.z)}`);
   if(hasSlot)rows.push(`距候选：${Math.round(value.spawn_distance_units||0)} u，号位余量：${Math.round(value.spawn_margin_units||0)} u`);
   if(value.valid)rows.push(`雷达像素：${Math.round(value.radar_x)}, ${Math.round(value.radar_y)}；age ${value.age_ms} ms`);
+  if(nearby.length)rows.push(`最近道具：${nearby[0].name}（${Math.round(nearby[0].distance_units)}u，${nearby[0].source==='plan'?'现役方案':'参考'}${nearby[0].verified?'，已验证':''}）`);
   if(!value.valid)rows.unshift(`不可用：${value.reason||'雷达位置无效'}`);
   $('rv-title').textContent=hasSlot?`雷达位置验证：${value.team||''}${value.spawn_slot}`:'雷达位置验证';
   $('rv-details').textContent=rows.join('　·　');

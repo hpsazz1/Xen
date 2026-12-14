@@ -10,12 +10,13 @@
 namespace radar {
 // 三态：-1=null（没有该数据）、0=false、1=true；null 不能当 false。
 struct Anchor {
-    std::string id, source, map, team, utility_type, verification, destination_name;
+    std::string id, source, map, team, utility_type, verification, destination_name, plan_id;
     double x = 0, y = 0, z = 0;
     double yaw = 0, pitch = 0;
     bool has_angles = false;
     int spawn_slot = 0;
     int spawn_priority = -1;
+    bool verified = false;
     bool valid = false;
 };
 struct SpawnPoint {
@@ -26,12 +27,13 @@ struct SpawnPoint {
     std::string confidence;
 };
 struct Nearby {
-    std::string id, name, utility_type;
+    std::string id, name, utility_type, source, plan_id;
     double distance_units = 0;
     double z = 0;
     int spawn_slot = 0;
     bool same_slot = false;
     bool different_layer = false;
+    bool verified = false;
 };
 struct SpawnMatch {
     bool valid = false;

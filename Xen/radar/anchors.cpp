@@ -55,6 +55,7 @@ bool load_library(const std::filesystem::path& cache_root, Library& library, std
             anchor.utility_type = string_or(item,"utility_type");
             anchor.verification = string_or(item,"verification");
             anchor.destination_name = string_or(item,"destination_name");
+            anchor.plan_id = string_or(item,"plan_id");
             anchor.x = number_or(item,"x");
             anchor.y = number_or(item,"y");
             anchor.z = number_or(item,"z");
@@ -65,6 +66,7 @@ bool load_library(const std::filesystem::path& cache_root, Library& library, std
             const auto priority = item.find("spawn_priority");
             anchor.spawn_priority = priority == item.end() || priority->is_null() ? -1 :
                 (priority->is_boolean() && priority->get<bool>() ? 1 : 0);
+            anchor.verified = item.value("verified",false);
             anchor.valid = item.value("valid",false) && !anchor.map.empty() && !anchor.id.empty() &&
                 std::isfinite(anchor.x) && std::isfinite(anchor.y);
             library.anchors.push_back(std::move(anchor));
@@ -170,6 +172,9 @@ std::vector<Nearby> find_nearby(const Library& library, const std::string& map,
         item.id = anchor.id;
         item.name = anchor.destination_name.empty() ? anchor.id : anchor.destination_name;
         item.utility_type = anchor.utility_type;
+        item.source = anchor.source;
+        item.plan_id = anchor.plan_id;
+        item.verified = anchor.verified;
         item.distance_units = distance;
         item.z = anchor.z;
         item.spawn_slot = anchor.spawn_slot;
@@ -180,6 +185,7 @@ std::vector<Nearby> find_nearby(const Library& library, const std::string& map,
     }
     std::sort(result.begin(),result.end(),[](const auto& a,const auto& b) {
         if (a.same_slot != b.same_slot) return a.same_slot;
+        if ((a.source == "plan") != (b.source == "plan")) return a.source == "plan";
         if (a.distance_units != b.distance_units) return a.distance_units < b.distance_units;
         return a.id < b.id;
     });

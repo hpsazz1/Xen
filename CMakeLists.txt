@@ -1618,6 +1618,9 @@ if(BUILD_TESTING)
     add_test(NAME rename_plan_spawn_slots_tests COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
         "${PROJECT_SOURCE_DIR}/scripts/rename_plan_spawn_slots.py" --self-test)
     set_tests_properties(rename_plan_spawn_slots_tests PROPERTIES TIMEOUT 60)
+    add_test(NAME import_plan_anchors_tests COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
+        "${PROJECT_SOURCE_DIR}/scripts/import_plan_anchors.py" --self-test)
+    set_tests_properties(import_plan_anchors_tests PROPERTIES TIMEOUT 60)
     add_test(NAME grenade_reference_tests COMMAND "${XEN_PYTHON_EXECUTABLE}" -X utf8 -B "${PROJECT_SOURCE_DIR}/tests/grenade_reference_tests.py")
     add_test(NAME grenade_capture_workflow_tests COMMAND "${XEN_PYTHON_EXECUTABLE}" -X utf8 -B "${PROJECT_SOURCE_DIR}/tests/grenade_capture_workflow_tests.py")
     set_tests_properties(grenade_capture_workflow_tests PROPERTIES TIMEOUT 30)

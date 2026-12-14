@@ -22,7 +22,8 @@ Json nearby_json(const std::vector<Nearby>& values) {
     for (const auto& value : values)
         result.push_back({{"id",value.id},{"name",value.name},{"utility_type",value.utility_type},
             {"distance_units",value.distance_units},{"spawn_slot",value.spawn_slot},
-            {"same_slot",value.same_slot},{"different_layer",value.different_layer}});
+            {"same_slot",value.same_slot},{"different_layer",value.different_layer},
+            {"source",value.source},{"plan_id",value.plan_id},{"verified",value.verified}});
     return result;
 }
 // Windows 的 std::filesystem::rename 不覆盖已有目标；先尝试原子改名，
