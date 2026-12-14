@@ -1405,6 +1405,19 @@ struct Server::Impl {
                             path = candidate; break;
                         }
                     }
+                    if (path.empty()) {
+                        std::error_code cwd_error;
+                        auto directory = std::filesystem::current_path(cwd_error);
+                        while (!cwd_error && !directory.empty()) {
+                            const auto candidate = directory / "cache" / "radar" / "spawn-images" / file;
+                            std::error_code exists_error;
+                            if (std::filesystem::exists(candidate,exists_error) && !exists_error) {
+                                path = candidate; break;
+                            }
+                            if (!directory.has_parent_path() || directory.parent_path() == directory) break;
+                            directory = directory.parent_path();
+                        }
+                    }
                     if (path.empty()) path = candidates[0];
                     const auto bytes = read_resource(path,8*1024*1024,deadline);
                     respond(client,200,"image/jpeg",
