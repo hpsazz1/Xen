@@ -203,7 +203,6 @@ function renderSpawnRadar(container,radar,slot,group){
   return true;
 }
 function renderSpawnImage(container,slot){
-  if(state.map!=='de_mirage')return false;
   if(state.spawnImageFailed===`${state.map}:${state.team}`)return false;
   const revision=`spawn-image:${state.map}:${state.team}:${slot}:${state.group}`;
   if(container.dataset.revision===revision)return true;
@@ -221,7 +220,7 @@ function renderImages(){
     const slot=station(plans[0]).number,container=$('standing');
     if(renderSpawnImage(container,slot)){
       $('standing-label').textContent=`${state.team||''}出生点图`;
-      $('standing-note').textContent=`图中编号为 ${state.team||''}1～${state.team==='CT'?'5':'10'} 号位；当前 ${state.team||''}${slot}。`;
+      $('standing-note').textContent=`图中编号为出生点号位；当前 ${state.team||''}${slot}。`;
       return;
     }
     container.innerHTML='<div class="placeholder">该地图出生点图尚未导入</div>';

@@ -16,8 +16,8 @@ const document = {hidden:false,getElementById(id){if(!nodes.has(id))nodes.set(id
 const context = {document,window:{addEventListener(){},scrollTo(){}},history:{replaceState(){},pushState(){}},
     location:{pathname:'/obs-menu'},performance:{now:()=>100},setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,
     fetch:()=>new Promise(()=>{}),AbortController,AbortSignal,console};
-vm.runInNewContext(script+'\nglobalThis.menu={state,title,station,target,groups,groupPlans,standingSource,sharedSpawn,setDebug};',context);
-const {state,title,station,target,groups,groupPlans,standingSource,sharedSpawn,setDebug} = context.menu;
+vm.runInNewContext(script+'\nglobalThis.menu={state,title,station,target,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage};',context);
+const {state,title,station,target,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage} = context.menu;
 const plan = (id,name,map='de_mirage',team='T') => ({id,name,map,team});
 const reset = (plans,mode='station',group=null,selected=null) => {
     state.plans=plans;state.map='de_mirage';state.team='T';state.deadline=10000;
@@ -101,6 +101,10 @@ check('调试菜单可独立开关且不改变主推荐模式',()=>{
     setDebug(true);assert.equal(state.debugOpen,true);
     setDebug(false);assert.equal(state.debugOpen,false);
     assert.equal(state.mode,mode);assert.equal(state.group,group);
+});
+check('Dust2出生点总图使用通用地图和阵营接口',()=>{
+    state.map='de_dust2';state.team='T';state.group='T11';state.spawnImageFailed='';
+    assert.equal(renderSpawnImage(node(),'T11'),true);
 });
 if(failures){console.error(`OBS道具菜单真实JS专项失败：${failures}/${checks}`);process.exitCode=1;}
 else console.log(`OBS道具菜单真实JS专项通过：${checks}/${checks}`);
