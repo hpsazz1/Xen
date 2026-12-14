@@ -31,6 +31,10 @@ struct YawAssistConfig {
     // 粗转输出比例；小于1时故意停在目标同侧，留出雷达量化误差余量避免过冲，
     // 剩余误差由图像/ECC继续收敛。
     double output_gain = 1.0;
+    // 大角度段减少雷达往返：超过 large_delta_deg 时使用 large_delta_gain；
+    // large_delta_deg=0 表示不启用。每步仍由调用方按单帧上限平滑分片。
+    double large_delta_deg = 0.0;
+    double large_delta_gain = 1.0;
     // 接近目标时降低增益，避免按满增益直出在测量量化/标定偏差下等幅振荡。
     double small_delta_deg = 3.0;
     double small_delta_gain = 0.5;

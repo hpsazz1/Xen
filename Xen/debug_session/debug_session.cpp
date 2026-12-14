@@ -1062,12 +1062,12 @@ bool Session::align_grenade(const Context& context) noexcept {
                         if (!(counts_per_degree > 0))
                             counts_per_degree = context.config.aim.counts_per_pixel_x * (2560.0 / 90.0);
                         yaw_config.counts_per_degree = counts_per_degree;
-                        // 粗转每步允许约 8°（受设备单次命令上限约束），24 步
-                        // 可覆盖约 190°；否则 130° 的初始偏差会在 6 步×2° 后
-                        // 停在 -113°，下一次又从 -130° 重来，形成向左死循环。
+                        // 单次命令上限已由 5ms 平滑分片落实，这里限制的是一次
+                        // 雷达测量之间的开放式转角；大角度允许一口气转完大部分，
+                        // 减少每 8° 一停、等一帧雷达造成的明显分段。
                         yaw_config.maximum_counts_per_step = std::clamp(
-                            counts_per_degree * 8.0, static_cast<double>(context.config.aim.max_counts_per_frame),
-                            600.0);
+                            counts_per_degree * 90.0,
+                            static_cast<double>(context.config.aim.max_counts_per_frame), 3000.0);
                         yaw_config.maximum_steps = context.config.radar.coarse_max_steps;
                         yaw_config.tolerance_deg = context.config.radar.coarse_tolerance_deg;
                         // 雷达白尖按整像素取最远点，实测角度量化约 3°；±1°容差下
@@ -1076,6 +1076,10 @@ bool Session::align_grenade(const Context& context) noexcept {
                         // 留出约30%余量：雷达量化/增益偏差下宁可停在目标同侧，
                         // 让图像ECC沿同一方向收尾，避免越过目标后反向修正。
                         yaw_config.output_gain = 0.7;
+                        // 大角度先走85%，留15%余量防止雷达量化/标定偏差造成
+                        // 反向过冲；剩余小角度仍按0.7交图像/ECC收尾。
+                        yaw_config.large_delta_deg = 20.0;
+                        yaw_config.large_delta_gain = 0.85;
                         InputReportCursor yaw_cursor;
                         InputReportBatch yaw_baseline;
                         const bool yaw_reports = context.device->read_movement_reports(yaw_cursor,yaw_baseline) &&
@@ -1179,6 +1183,8 @@ bool Session::align_grenade(const Context& context) noexcept {
                             {"tolerance_deg",yaw_config.tolerance_deg},
                             {"handoff_deadband_deg",yaw_config.handoff_deadband_deg},
                             {"output_gain",yaw_config.output_gain},
+                            {"large_delta_deg",yaw_config.large_delta_deg},
+                            {"large_delta_gain",yaw_config.large_delta_gain},
                             {"sign_flips",yaw_result.sign_flips},
                             {"gain_scale",yaw_result.gain_scale},
                             {"steps_log",yaw_steps},

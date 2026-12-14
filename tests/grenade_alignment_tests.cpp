@@ -377,6 +377,17 @@ void wide_reference_vertical() {
         samples.front().value("patch_mode",std::string{})=="wide_reference",
         "首帧必须由全屏参考图宽范围匹配建立纵向偏移");
 }
+void smooth_large_move() {
+    Scene scene;
+    scene.x=60;scene.y=0;
+    scene.response_counts_per_pixel_x=scene.response_counts_per_pixel_y=0.4;
+    scene.configured_counts_per_pixel_x=scene.configured_counts_per_pixel_y=0.4;
+    const auto result=run(scene);
+    expect(result.aligned&&!result.canceled,
+        "大范围图像移动必须保持原有闭环收敛："+result.error);
+    expect(scene.moves>result.evidence.value("commands",0),
+        "大范围图像移动必须拆成多片小步，不能每帧一次大跳");
+}
 void sparse_texture_coverage() {
     // 两处地图细节都落在原六块固定取样之间；模拟天空中天线/屋檐等稀疏纹理。
     Scene scene;scene.original.setTo(cv::Scalar::all(90));
@@ -971,7 +982,7 @@ int main(int argc,char** argv) {
             save(argv[4],image_coverage(image(cv::Rect(1120,560,320,320)).clone()).dump(2));
             return failures?1:0;
         }
-        aligned_and_control();precision_control();coupled_subpixel_precision();image_failures();image_probe_unit();wide_reference_vertical();sparse_texture_coverage();timing_geometry_and_cancellation();posture_startup_stability();delayed_network_response_no_pingpong();
+        aligned_and_control();precision_control();coupled_subpixel_precision();image_failures();image_probe_unit();wide_reference_vertical();smooth_large_move();sparse_texture_coverage();timing_geometry_and_cancellation();posture_startup_stability();delayed_network_response_no_pingpong();
         synthetic_cloud_consensus();pure_sky_rejected();
         const auto clock_evidence=clock_recovery();
         const auto root=argc==2?std::filesystem::path(argv[1]):

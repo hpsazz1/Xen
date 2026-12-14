@@ -565,7 +565,7 @@ target_link_libraries(debug_runner PUBLIC config mouse capture source_context in
     PRIVATE user32 gdi32)
 add_library(debug_session STATIC Xen/debug_session/debug_session.cpp Xen/debug_session/movement_library_internal.cpp Xen/recoil/recoil_debug_run.cpp
     Xen/recoil_tuner/wall_capture_run.cpp)
-add_library(grenade_alignment STATIC Xen/grenade_alignment/grenade_alignment.cpp Xen/grenade_alignment/reference.cpp)
+add_library(grenade_alignment STATIC Xen/grenade_alignment/grenade_alignment.cpp Xen/grenade_alignment/reference.cpp Xen/grenade_alignment/waitable_timer.cpp)
 target_include_directories(grenade_alignment PUBLIC ${PROJECT_SOURCE_DIR}/Xen ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(grenade_alignment PUBLIC capture movement source_context mouse nlohmann_json::nlohmann_json
     PRIVATE log ${OpenCV_LIBS} bcrypt)

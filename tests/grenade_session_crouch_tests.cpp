@@ -448,6 +448,11 @@ void radar_coarse(const std::filesystem::path& root,const std::filesystem::path&
         "生产找点必须声明雷达测量死区并交给ECC");
     require(std::abs(yaw.value("output_gain",0.0)-0.7)<1e-9,
         "生产找点必须使用阻尼输出避免越过目标");
+    require(std::abs(yaw.value("large_delta_deg",0.0)-20.0)<1e-9 &&
+        std::abs(yaw.value("large_delta_gain",0.0)-0.85)<1e-9,
+        "生产找点必须声明大角度增益以减少雷达分段");
+    require(yaw.value("max_counts_per_step",0.0)>14*8,
+        "大角度粗转单步上限不能再限制在旧8°");
     require(h.scene->max_abs_dx<=static_cast<int>(h.context.config.aim.max_counts_per_frame),
         "粗转输出必须按单帧上限平滑分片，不能单包大跳");
     require(yaw.value("steps_log",Json::array()).is_array() &&

@@ -1,4 +1,5 @@
 #include "grenade_alignment/grenade_alignment_internal.h"
+#include "grenade_alignment/waitable_timer.h"
 #include "log/log.h"
 
 #include <algorithm>
@@ -38,6 +39,10 @@ constexpr auto kRunDuration = 5s;
 // 图像直接接管时没有雷达横向大跳，X/Y两轴需在原有5秒窗口内一起收尾；
 // 仍保留有限步数和进度门，不允许无响应时无限输出。
 constexpr int kMaximumAlignmentCommands = 96;
+// 大范围图像闭环时把每帧向量拆成单 count 小步，避免一次7-count跳变；
+// 只在明显远离目标时启用，近目标仍保持原有细调节奏。
+constexpr double kSmoothMoveThreshold = 0.10;
+constexpr auto kSmoothMoveChunkInterval = 2ms;
 // 高频共识只信任“有硬边缘且彼此位移一致”的块；天空/云彩即使亮度标准差
 // 达标，也会因梯度能量低或位移不成簇被排除。阈值只决定是否进入回退，
 // 不参与最终精度判据。
@@ -879,8 +884,32 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
                 else iy+=iy>0?-1:1;
             }
             check_permission();
-            const auto receipt=device->move({ix,iy});++commands;
-            if (!receipt.succeeded) throw std::runtime_error("对齐鼠标命令未确认，已停止重试");
+            const int move_steps=std::max(std::abs(ix),std::abs(iy));
+            if (normalized>kSmoothMoveThreshold && move_steps>1) {
+                // 沿同一合成向量分片；单轴分量按 Bresenham 分配，保持总体
+                // 位移与原来 {ix,iy} 完全一致，不改变闭环增益或停点。
+                int sent_x=0,sent_y=0;
+                for (int step=1;step<=move_steps;++step) {
+                    const int target_x=static_cast<int>(std::llround(
+                        static_cast<double>(ix)*step/move_steps));
+                    const int target_y=static_cast<int>(std::llround(
+                        static_cast<double>(iy)*step/move_steps));
+                    const int chunk_x=target_x-sent_x,chunk_y=target_y-sent_y;
+                    if (step>1) {
+                        detail::wait_high_resolution(kSmoothMoveChunkInterval);
+                        check_permission();
+                    }
+                    if (chunk_x||chunk_y) {
+                        const auto receipt=device->move({chunk_x,chunk_y});
+                        if (!receipt.succeeded) throw std::runtime_error("对齐鼠标命令未确认，已停止重试");
+                    }
+                    sent_x=target_x;sent_y=target_y;
+                }
+            } else {
+                const auto receipt=device->move({ix,iy});
+                if (!receipt.succeeded) throw std::runtime_error("对齐鼠标命令未确认，已停止重试");
+            }
+            ++commands;
             auto& command_log=result.evidence["command_log"];
             if (command_log.size()<64) command_log.push_back({
                 {"sequence",timing.sequence},{"error_x",error.x},{"error_y",error.y},
