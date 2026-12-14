@@ -76,31 +76,71 @@ Detection detect_self(const cv::Mat& bgr) {
         if (blob.area >= 8 && blob.area <= 120 && blob.box.width >= 2 && blob.box.width <= 20 &&
             blob.box.height >= 2 && blob.box.height <= 20)
             tips.push_back(blob);
-    std::vector<Blob> circles;
-    for (const auto& blob : colors) {
-        if (blob.area < 80 || blob.area > 500) continue;
-        if (blob.box.width < 8 || blob.box.width > 30 || blob.box.height < 8 || blob.box.height > 30) continue;
-        const double fill = static_cast<double>(blob.area) /
-            static_cast<double>(std::max(1,blob.box.width * blob.box.height));
-        if (fill < 0.55 || fill > 1.0) continue;
-        const double aspect = static_cast<double>(blob.box.width) / static_cast<double>(blob.box.height);
-        if (aspect < 0.65 || aspect > 1.55) continue;
-        circles.push_back(blob);
-    }
-    struct Pair { const Blob* circle = nullptr; const Blob* tip = nullptr; double distance = 0; };
-    std::vector<Pair> pairs;
-    for (const auto& circle : circles)
-        for (const auto& tip : tips) {
-            const double distance = cv::norm(circle.center - tip.center);
-            if (distance < 26) pairs.push_back({&circle,&tip,distance});
+    const auto circles_from = [](const std::vector<Blob>& color_blobs) {
+        std::vector<Blob> circles;
+        for (const auto& blob : color_blobs) {
+            if (blob.area < 80 || blob.area > 500) continue;
+            if (blob.box.width < 8 || blob.box.width > 30 || blob.box.height < 8 || blob.box.height > 30) continue;
+            const double fill = static_cast<double>(blob.area) /
+                static_cast<double>(std::max(1,blob.box.width * blob.box.height));
+            if (fill < 0.55 || fill > 1.0) continue;
+            const double aspect = static_cast<double>(blob.box.width) / static_cast<double>(blob.box.height);
+            if (aspect < 0.65 || aspect > 1.55) continue;
+            circles.push_back(blob);
         }
+        return circles;
+    };
+    auto circles = circles_from(colors);
+    struct Pair { const Blob* circle = nullptr; const Blob* tip = nullptr; double distance = 0; };
+    const auto pairs_from = [](const std::vector<Blob>& candidate_circles,
+                              const std::vector<Blob>& candidate_tips) {
+        std::vector<Pair> pairs;
+        for (const auto& circle : candidate_circles)
+            for (const auto& tip : candidate_tips) {
+                const double distance = cv::norm(circle.center - tip.center);
+                if (distance < 26) pairs.push_back({&circle,&tip,distance});
+            }
+        return pairs;
+    };
+    auto pairs = pairs_from(circles,tips);
     result.circle_count = static_cast<int>(circles.size());
     result.white_count = static_cast<int>(tips.size());
     result.pair_count = static_cast<int>(pairs.size());
     if (pairs.size() != 1) {
-        result.reason = pairs.empty() ? "未找到唯一的自身白尖+彩色圆配对" :
-            "存在多个白尖+彩色圆配对，无法唯一锁定自身";
-        return result;
+        // 练习图在雷达上可能画绿色区域边框；它贴着黄色或蓝色自身圆时，
+        // 通用饱和度掩码会把两者合并，导致原本存在的唯一配对消失。仅在
+        // 原检测找不到配对时排除绿边再试一次，原始检测路径仍优先。
+        if (pairs.empty()) {
+            cv::Mat greenless(frame.size(),CV_8U,cv::Scalar(0));
+            for (int y = 0; y < frame.rows; ++y) {
+                const auto* source = frame.ptr<cv::Vec3b>(y);
+                auto* row = greenless.ptr<unsigned char>(y);
+                for (int x = 0; x < frame.cols; ++x) {
+                    const auto pixel = source[x];
+                    const int low = std::min({pixel[0],pixel[1],pixel[2]});
+                    const int high = std::max({pixel[0],pixel[1],pixel[2]});
+                    if (high - low <= 70 || high <= 120) continue;
+                    const int green = pixel[1];
+                    if (green * 4 > pixel[2] * 5 && green * 4 > pixel[0] * 5) continue;
+                    row[x] = 255;
+                }
+            }
+            cv::Mat greenless_labels;
+            const auto greenless_colors = components(greenless,greenless_labels);
+            auto greenless_circles = circles_from(greenless_colors);
+            auto greenless_pairs = pairs_from(greenless_circles,tips);
+            if (greenless_pairs.size() == 1) {
+                circles = std::move(greenless_circles);
+                pairs = std::move(greenless_pairs);
+                result.circle_count = static_cast<int>(circles.size());
+                result.pair_count = 1;
+            }
+        }
+        if (pairs.size() != 1) {
+            result.reason = pairs.empty() ? "未找到唯一的自身白尖+彩色圆配对" :
+                "存在多个白尖+彩色圆配对，无法唯一锁定自身";
+            return result;
+        }
     }
     const auto& pair = pairs.front();
     const auto tip = farthest_point(white_labels,pair.tip->label,pair.circle->center);

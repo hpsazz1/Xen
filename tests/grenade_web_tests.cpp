@@ -1006,7 +1006,8 @@ int main(int argc, char** argv) {
     expect(page.body.find("radar-bar") != std::string::npos &&
         page.body.find("/radar/position.json") != std::string::npos &&
         page.body.find("radar-verify") != std::string::npos &&
-        page.body.find("/radar/last-frame.jpg") != std::string::npos,
+        page.body.find("/radar/last-frame.jpg") != std::string::npos &&
+        page.body.find("const centerX=detected?Number(value.radar_x):width/2") != std::string::npos,
         "OBS内嵌菜单必须包含出生点/附近道具与雷达验证区");
     const auto waiting = get(started.port,"/context.json").json();
     expect(waiting.is_object() && !waiting.value("valid",true) && waiting.value("map",std::string("old")).empty() &&

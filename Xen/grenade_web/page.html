@@ -216,15 +216,18 @@ function radarShape(value){
   const image=new Image();
   image.onload=()=>{
     const width=image.naturalWidth||479,height=image.naturalHeight||479;
-    const px=Number(value.radar_x)||0,py=Number(value.radar_y)||0;
-    const zoom=value.valid===true&&px>0&&py>0?2:1;
+    const detected=value.valid===true&&Number(value.radar_x)>0&&Number(value.radar_y)>0;
+    const centerX=detected?Number(value.radar_x):width/2;
+    const centerY=detected?Number(value.radar_y):height/2;
+    const zoom=2;
     const cropW=Math.min(width,Math.round(180/zoom)),cropH=Math.min(height,Math.round(180/zoom));
-    const sx=Math.max(0,Math.min(width-cropW,Math.round(px-cropW/2)));
-    const sy=Math.max(0,Math.min(height-cropH,Math.round(py-cropH/2)));
+    const sx=Math.max(0,Math.min(width-cropW,Math.round(centerX-cropW/2)));
+    const sy=Math.max(0,Math.min(height-cropH,Math.round(centerY-cropH/2)));
     ctx.clearRect(0,0,canvas.width,canvas.height);
+    // 局部放大允许保留，但检测失败时必须回退到画面中心而不是左上角。
     ctx.drawImage(image,sx,sy,cropW,cropH,0,0,canvas.width,canvas.height);
-    if(value.valid===true&&px>0&&py>0){
-      const dx=(px-sx)*canvas.width/cropW,dy=(py-sy)*canvas.height/cropH;
+    if(detected){
+      const dx=(centerX-sx)*canvas.width/cropW,dy=(centerY-sy)*canvas.height/cropH;
       ctx.strokeStyle='#ff3b3b';ctx.lineWidth=3;
       ctx.beginPath();ctx.arc(dx,dy,12,0,Math.PI*2);ctx.stroke();
       ctx.beginPath();ctx.moveTo(dx-20,dy);ctx.lineTo(dx+20,dy);

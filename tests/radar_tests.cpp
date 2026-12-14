@@ -82,6 +82,16 @@ void detector_evidence(const std::filesystem::path& root) {
     cv::rectangle(two,{296,284,8,8},cv::Scalar::all(255),-1);
     const auto two_detection = radar::detect_self(two);
     expect(!two_detection.valid && two_detection.pair_count >= 2,"两对白尖+彩色圆必须返回不可用");
+
+    cv::Mat green_box(479,479,CV_8UC3,cv::Scalar::all(30));
+    cv::rectangle(green_box,{60,99,80,3},cv::Scalar(0,255,0),-1);
+    cv::circle(green_box,{100,100},10,cv::Scalar(0,255,255),-1);
+    cv::rectangle(green_box,{96,84,8,8},cv::Scalar::all(255),-1);
+    const auto green_detection = radar::detect_self(green_box);
+    expect(green_detection.valid,"雷达图绿框贴着黄色自身圆时仍应唯一锁定自身：" + green_detection.reason);
+    expect(green_detection.valid &&
+        std::hypot(green_detection.circle_x - 100.0,green_detection.circle_y - 100.0) <= 2.0,
+        "排除绿框后自身圆中心不得偏移");
 }
 void calibration_unit() {
     const radar::CalibrationPoint t{417.5,170.7,1216.0,-115.0};
