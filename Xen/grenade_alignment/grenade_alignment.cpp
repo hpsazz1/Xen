@@ -18,7 +18,10 @@ namespace grenade_alignment {
 namespace {
 using Clock = detail::Clock;
 using namespace std::chrono_literals;
-constexpr double kSearchRatio = 0.20;
+// 局部搜索范围：320 ROI 的 30%（约96px）。旧值20%在左侧偏移稍大时
+// 直接找不到相关峰，表现为必须“贴得很近”才能找点；扩大范围后仍由
+// 唯一相关峰、第二峰歧义门和多块位移共识约束，不会放宽精度判据。
+constexpr double kSearchRatio = 0.30;
 constexpr double kAgreementRatio = 1.5 / 320.0;
 // 精确瞄点不能在仍有一像素以上残差时结束；以ROI比例统一主动细调与投前复核。
 // 主动对齐落于悬崖带 (0.28, 0.35] 时尝试至多一次 1-count 试探步以落入更稳的相邻格点，
