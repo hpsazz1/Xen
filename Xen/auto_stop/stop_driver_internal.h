@@ -42,6 +42,15 @@ public:
         if (const auto* value=std::get_if<HudStopController>(&driver_)) return value->telemetry();
         return HudStopController{}.telemetry();
     }
+    void update_speed_shadow(const HudSpeedShadowContext& context, std::int64_t now) noexcept {
+        if (auto* value = std::get_if<HudStopController>(&driver_))
+            value->update_speed_shadow(context, now);
+    }
+    HudSpeedShadowTelemetry speed_shadow_telemetry() const noexcept {
+        if (const auto* value = std::get_if<HudStopController>(&driver_))
+            return value->speed_shadow_telemetry();
+        return {};
+    }
     bool idle_for_trigger(std::int64_t now) const noexcept {
         if (const auto* value=std::get_if<HudStopController>(&driver_)) return value->idle_for_trigger(now);
         return true;

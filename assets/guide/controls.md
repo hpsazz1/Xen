@@ -167,6 +167,7 @@ X轴先追上当前目标的横向安全内窗（沿用身体瞄点范围比例�
 每个Worker仅持有一个策略；逐轴计划按模型零交叉计算，释放后等待与目标、武器、许可、ACK、清理沿用原流程。
 这部分自动控制是Xen适配，原HUD只有输入评估；模型完成不代表游戏实际停稳。
 来源与适配区别见 [实机实验说明](../../assets/reference_assessment/HUD-EXPERIMENT.md)。
+只读速度影子默认关闭，配置键为 `[auto_stop] calibrated_speed_shadow`，且仅在 HUD 策略路径生效。它用校准后的输入模型和当前 GSI 武器阈值输出 `speed_shadow` 遥测（模型是否有效、模式是否稳定、当前模型速度、是否仅满足速度阈值），不改变 Aim、Trigger、急停动作、ACK 或清理，也不代表游戏内实际停稳或完整开火许可。Shift/Ctrl 变化后的过渡窗口会让影子失效；发现异常不能据此推断自动急停已安全完成。
 发布脚本 `scripts/publish_hud_experiment.ps1` 创建独立目录并保留当前配置和曲线；
 `scripts/invoke_hud_stop_acceptance.ps1 -Mode Prepare` 生成独立任务；按用户明确授权手动或自动执行该 Run 的 Launch，
 保留入口要求的物理确认参数，并按[安全与操作入口](#安全与操作入口)记录有界任务的停止与释放结果。

@@ -1,6 +1,7 @@
 #include "auto_stop/auto_stop_worker.h"
 #include "auto_stop/stop_driver_internal.h"
 #include "log/log.h"
+#include "weapon/weapon_movement.h"
 
 #include <algorithm>
 #include <chrono>
@@ -737,6 +738,44 @@ public:
         };
         try {
             while (!stopping.load(std::memory_order_acquire)) {
+                if (config.experimental_hud_model && config.calibrated_speed_shadow) {
+                    // 只读影子在每个 worker 轮询上更新；它不改变旧制动模型、ACK、
+                    // Trigger 或 Aim 的任何输出。上下文取上一轮输入快照，允许
+                    // 最多一个 1 ms 轮询周期的滞后再在下一轮修正。
+                    const bool input_ready = input.state_valid &&
+                        input.status == InputMonitorStatus::READY;
+                    const bool blocked = movement_blocked();
+                    HudSpeedShadowContext shadow_context;
+                    {
+                        std::lock_guard<std::mutex> lock(mutex);
+                        shadow_context.input_valid = input_ready &&
+                            state.source_focused && !state.recovery_pending &&
+                            !blocked && !paused.load(std::memory_order_acquire) &&
+                            !stopping.load(std::memory_order_acquire) &&
+                            !state.cleanup_unknown && state.status != AutoStopStatus::FAULT;
+                        shadow_context.weapon_valid = state.weapon_context.required &&
+                            state.weapon_context.valid && state.weapon_context.session_trusted &&
+                            state.weapon_context.stop_required;
+                        shadow_context.walking = input.virtual_keys[0x10];
+                        shadow_context.ducking = input.virtual_keys[0x11];
+                        shadow_context.jump = input.virtual_keys[0x20];
+                        if (shadow_context.weapon_valid) {
+                            shadow_context.max_player_speed =
+                                weapon::max_player_speed(state.weapon_context.canonical_id);
+                            shadow_context.accurate_speed =
+                                weapon::accurate_speed(state.weapon_context.canonical_id);
+                        }
+                    }
+                    controller.update_speed_shadow(shadow_context, now_ns());
+                    const auto shadow = controller.speed_shadow_telemetry();
+                    std::lock_guard<std::mutex> lock(mutex);
+                    state.speed_shadow_enabled = shadow.enabled;
+                    state.speed_shadow_model_valid = shadow.model_valid;
+                    state.speed_shadow_mode_stable = shadow.mode_stable;
+                    state.speed_shadow_would_allow = shadow.would_allow;
+                    state.speed_shadow_horizontal_speed = shadow.horizontal_speed;
+                    state.speed_shadow_accurate_speed = shadow.accurate_speed;
+                }
                 if (movement_blocked()) {
                     std::uint64_t generation;
                     { std::lock_guard lock(mutex); generation = movement_generation; }
@@ -1815,5 +1854,3 @@ std::uint64_t AutoStopWorker::estimated_completion_id() const noexcept {
             !impl_->movement_blocked() && !impl_->paused.load() && !impl_->stopping.load() ? impl_->estimated_id : 0;
     } catch (...) { return 0; }
 }
-
-

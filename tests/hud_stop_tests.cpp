@@ -83,9 +83,69 @@ void trigger_idle_model_contracts() {
         expect(h40.idle_for_trigger(base), "H40兼容路径保持原有免制动策略");
     }
 }
+
+void speed_shadow_contracts() {
+    {
+        AutoStopConfig config;
+        config.calibrated_speed_shadow = true;
+        HudStopController core(config);
+        WasdInputHistory history;
+        const auto neutral = history.observe(0, 1, 1, base);
+        core.observe(neutral, base);
+        HudSpeedShadowContext context;
+        context.input_valid = true;
+        context.weapon_valid = true;
+        context.max_player_speed = 215;
+        context.accurate_speed = 73;
+        core.update_speed_shadow(context, base);
+        core.update_speed_shadow(context, base + ms);
+        core.update_speed_shadow(context, base + 301 * ms);
+        auto idle = core.speed_shadow_telemetry();
+        expect(idle.enabled && idle.model_valid && idle.mode_stable &&
+                   idle.horizontal_speed == 0.0 && idle.would_allow,
+               "影子需等待初始模式窗口，随后静止速度满足阈值");
+        auto moving = history.observe(1, 1, 2, base + 302 * ms);
+        core.observe(moving, base + 302 * ms);
+        core.update_speed_shadow(context, base + 312 * ms);
+        const auto early = core.speed_shadow_telemetry();
+        expect(early.model_valid && early.horizontal_speed < 73 && early.would_allow,
+               "影子模型在阈值下给出只读速度资格");
+        core.update_speed_shadow(context, base + 1000 * ms);
+        const auto fast = core.speed_shadow_telemetry();
+        expect(fast.model_valid && fast.horizontal_speed > 200 && !fast.would_allow,
+               "影子模型超过阈值后不得给出速度资格");
+        context.ducking = true;
+        core.update_speed_shadow(context, base + 1001 * ms);
+        const auto transition = core.speed_shadow_telemetry();
+        expect(!transition.mode_stable && !transition.model_valid && !transition.would_allow &&
+                   transition.horizontal_speed > 200,
+               "Shift/Ctrl 边沿后的过渡窗口必须使影子失效且不瞬间钳速");
+        core.update_speed_shadow(context, base + 1302 * ms);
+        const auto settled = core.speed_shadow_telemetry();
+        expect(settled.mode_stable && settled.model_valid &&
+                   settled.horizontal_speed > 73.0 && settled.horizontal_speed <= 73.2 &&
+                   !settled.would_allow,
+               "Ctrl 稳定后影子速度仍高于整数阈值 73");
+    }
+    {
+        AutoStopConfig config;
+        HudStopController core(config);
+        WasdInputHistory history;
+        core.observe(history.observe(0, 1, 1, base), base);
+        HudSpeedShadowContext context;
+        context.input_valid = true;
+        context.weapon_valid = true;
+        context.max_player_speed = 215;
+        context.accurate_speed = 73;
+        core.update_speed_shadow(context, base + ms);
+        expect(!core.speed_shadow_telemetry().enabled,
+               "速度影子默认关闭且不影响旧急停路径");
+    }
+}
 }
 int main() {
     trigger_idle_model_contracts();
+    speed_shadow_contracts();
     constexpr double kMargin = 0.08;
     constexpr double kInvSqrt2 = 0.7071067811865475244;
     for (const int hold : {30, 50, 250}) {

@@ -919,6 +919,51 @@ void hud_trigger_idle_after_weapon_cleanup() {
     worker.stop();
 }
 
+void hud_speed_shadow_snapshot_contracts() {
+    using namespace std::chrono_literals;
+    auto fake = std::make_shared<Fake>();
+    std::atomic<std::uint64_t> id{0};
+    AutoStopWorker worker(fake, std::make_shared<AutoStopOutputArbiter>(), [] { return true; },
+        [&] { return ++id; }, [] { return true; }, [] {
+            return AutoStopWeaponContext{true, true, 1, "ak47", 67, true};
+        });
+    AutoStopConfig config{true, 5};
+    config.experimental_hud_model = true;
+    config.calibrated_speed_shadow = true;
+    require(worker.start(config), "P4速度影子worker启动失败");
+    fake->physical(0);
+    wait_for([&] { return worker.snapshot().speed_shadow_model_valid; });
+    const auto idle = worker.snapshot();
+    require(idle.speed_shadow_enabled && idle.speed_shadow_model_valid &&
+                idle.speed_shadow_mode_stable && idle.speed_shadow_horizontal_speed == 0.0 &&
+                idle.speed_shadow_would_allow,
+            "worker影子静止且模式稳定时显示只读速度资格");
+    fake->physical(1);
+    wait_for([&] {
+        const auto snapshot = worker.snapshot();
+        return snapshot.speed_shadow_model_valid && snapshot.speed_shadow_horizontal_speed > 100.0;
+    });
+    const auto moving = worker.snapshot();
+    require(!moving.speed_shadow_would_allow, "worker影子在W速度超阈值后不得给资格");
+    {
+        std::lock_guard lock(fake->mutex);
+        fake->extra_keys[0x11] = true;
+    }
+    wait_for([&] { return !worker.snapshot().speed_shadow_mode_stable; });
+    const auto transition = worker.snapshot();
+    require(!transition.speed_shadow_model_valid && !transition.speed_shadow_would_allow &&
+                transition.speed_shadow_horizontal_speed > 50.0,
+            "worker影子在Ctrl切换后立即失效且不瞬间钳速");
+    wait_for([&] { return worker.snapshot().speed_shadow_mode_stable; });
+    const auto settled = worker.snapshot();
+    require(settled.speed_shadow_model_valid && settled.speed_shadow_horizontal_speed > 72.9 &&
+                settled.speed_shadow_horizontal_speed <= 73.2 &&
+                !settled.speed_shadow_would_allow,
+            "worker影子稳定在蹲下速度且仍高于整数阈值");
+    worker.stop();
+    require(fake->reports().empty(), "只读影子不得产生键盘输出");
+}
+
 void weapon_session_recovery_contracts(bool hud_reference = false) {
     for (int scenario = 0; scenario < 9; ++scenario) {
         auto fake = std::make_shared<Fake>();
@@ -2075,6 +2120,7 @@ int main(int argc, char** argv) {
         }
         if (argc == 2 && std::string_view(argv[1]) == "--hud-reference") {
             hud_trigger_idle_after_weapon_cleanup();
+            hud_speed_shadow_snapshot_contracts();
             automatic_recovery_contracts(true);
             hud_reference_output_contracts();
             cycle_cleanup_direction_contracts(true);
@@ -2110,7 +2156,10 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--target-loss") return 0;
         weapon_session_recovery_contracts();
         trigger_idle_contracts();
-        if (argc == 1) hud_trigger_idle_after_weapon_cleanup();
+        if (argc == 1) {
+            hud_trigger_idle_after_weapon_cleanup();
+            hud_speed_shadow_snapshot_contracts();
+        }
         if (argc == 2 && std::string_view(argv[1]) == "--manual-fire") {
             manual_fire_retains_stop_contracts();
             std::cout << "人工开火保持急停专项通过\n";

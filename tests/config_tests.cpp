@@ -733,16 +733,20 @@ void test_auto_stop_config() {
     std::string error;
     expect(!config.auto_stop.enabled && config.auto_stop.activation_virtual_key == 0,
            "自动急停默认关闭且未绑定");
+    expect(!config.auto_stop.calibrated_speed_shadow,
+           "P4 速度影子默认关闭");
     expect(config.auto_stop.release_virtual_keys == std::vector<int>{'1', '2', '3', '4', '5', 'Q'},
            "急停释放键默认数字1至5及Q，任意键触发");
     const auto path = std::filesystem::temp_directory_path() / "xen_auto_stop_config.ini";
     config.auto_stop.enabled = true;
     config.auto_stop.activation_virtual_key = 0x76;
+    config.auto_stop.calibrated_speed_shadow = true;
     expect(save_app_config(path.string(), config, error), "自动急停独立节应可保存");
     AppConfig loaded;
     expect(load_app_config(path.string(), loaded, error) && loaded.auto_stop.enabled &&
-               loaded.auto_stop.activation_virtual_key == 0x76,
-           "自动急停开关和允许键必须往返保留");
+               loaded.auto_stop.activation_virtual_key == 0x76 &&
+               loaded.auto_stop.calibrated_speed_shadow,
+           "自动急停开关、允许键和速度影子必须往返保留");
     config.auto_stop.release_virtual_keys = {'6', 'E'};
     expect(save_app_config(path.string(), config, error) && load_app_config(path.string(), loaded, error) &&
                loaded.auto_stop.release_virtual_keys == config.auto_stop.release_virtual_keys,
@@ -791,7 +795,8 @@ void test_auto_stop_config() {
            "旧配置必须清除已开启的调用方状态");
     expect(loaded.auto_stop.release_virtual_keys == AutoStopConfig{}.release_virtual_keys,
            "旧配置补充默认释放键");
-    for (const char* value : {"enabled=perhaps", "activation_virtual_key=1.5",
+    for (const char* value : {"enabled=perhaps", "calibrated_speed_shadow=perhaps",
+                              "activation_virtual_key=1.5",
                               "activation_virtual_key=999999999999999999999999",
                               "activation_virtual_key=-999999999999999999999999",
                               "activation_virtual_key=0xFFFFFFFFFFFFFFFFFFFFFFFF",

@@ -59,14 +59,14 @@ int main() {
            "方向键和跳跃均释放后可同步");
     input.forward = true;
     result = estimator.update(0.01, input);
-    expect(close(result.horizontal_speed, 12.5),
+    expect(close(result.horizontal_speed, 13.75),
            "水平加速使用校准后的 Source 加速度步进");
     result = estimator.update(1.0, input);
     expect(close(result.horizontal_speed, 250.0),
            "持续同向输入限制在武器最大速度");
     input.forward = false;
     result = estimator.update(0.1, input);
-    expect(close(result.horizontal_speed, 158.57, 0.05),
+    expect(close(result.horizontal_speed, 145.47, 0.05),
            "松键按 Source 地面摩擦减速");
     result = estimator.update(1.0, input);
     expect(close(result.horizontal_speed, 0.0),
@@ -79,7 +79,7 @@ int main() {
     input.left = true;
     result = estimator.update(0.2, input);
     expect(result.right_speed < 0.0 &&
-               close(result.horizontal_speed, 64.71, 0.05),
+               close(result.horizontal_speed, 83.55, 0.05),
            "反向输入跨越零点后产生对侧速度");
     input.right = false;
     input.left = false;
@@ -148,6 +148,41 @@ int main() {
     expect(close(duck_walk_diagonal.horizontal_speed, 73.1, 0.05),
            "Shift+Ctrl+W+D 组合保持蹲下速度");
 
+    const auto first_step_speed = [](bool walk, bool duck) {
+        movement::InputMotionEstimator mode_estimator;
+        movement::InputMotionInput mode_input;
+        mode_input.valid = true;
+        mode_input.max_player_speed_u_per_s = 215;
+        mode_estimator.update(0.01, mode_input);
+        mode_input.forward = true;
+        mode_input.walk = walk;
+        mode_input.duck = duck;
+        return mode_estimator.update(0.01, mode_input).horizontal_speed;
+    };
+    expect(close(first_step_speed(false, false), 11.825, 0.01),
+           "正常首步使用 5.5 服务器加速参数");
+    expect(close(first_step_speed(true, false), 7.334, 0.01),
+           "Shift 首步使用校准的静步加速参数");
+    expect(close(first_step_speed(false, true), 4.678, 0.01) &&
+               close(first_step_speed(true, true), 4.678, 0.01),
+           "Ctrl 优先并使用校准的蹲下加速参数");
+
+    movement::InputMotionEstimator clamp_estimator;
+    movement::InputMotionInput clamp_input;
+    clamp_input.valid = true;
+    clamp_input.max_player_speed_u_per_s = 215;
+    clamp_estimator.update(0.01, clamp_input);
+    clamp_input.forward = true;
+    clamp_estimator.update(1.0, clamp_input);
+    clamp_input.duck = true;
+    const auto transition_start = clamp_estimator.update(0.01, clamp_input);
+    expect(transition_start.horizontal_speed > 73.1 &&
+               close(transition_start.horizontal_speed, 203.82, 0.05),
+           "进入 Ctrl 不会把速度瞬间钳到蹲下上限");
+    const auto transition_settled = clamp_estimator.update(0.3, clamp_input);
+    expect(close(transition_settled.horizontal_speed, 73.1, 0.05),
+           "持续按住 Ctrl 后最终稳定在蹲下速度");
+
     input = {};
     input.valid = true;
     input.max_player_speed_u_per_s = 250;
@@ -184,15 +219,15 @@ int main() {
     auto w = hud_input(MovementHudInputSource::MONITOR, "weapon_ak47", "AK-47");
     w.keys[0] = true;
     for (int i = 0; i < 10; ++i) frame = hud.step(w, 10ms);
-    expect(frame.horizontal_speed == 80,
+    expect(frame.horizontal_speed == 81,
            "HUD 每100ms采样一次，显示取整后的模型速度");
-    for (int i = 0; i < 40; ++i) frame = hud.step(w, 10ms);
+    for (int i = 0; i < 60; ++i) frame = hud.step(w, 10ms);
     expect(frame.horizontal_speed == 215 && frame.keys[0],
            "HUD 速度到达武器最大速度，按键保持按住");
     auto released = hud_input(MovementHudInputSource::MONITOR,
                               "weapon_ak47", "AK-47");
     frame = hud.step(released, 100ms);
-    expect(frame.horizontal_speed == 136 && !frame.keys[0],
+    expect(frame.horizontal_speed == 125 && !frame.keys[0],
            "松键后下一次100ms显示采样反映减速");
 
     HudHarness tap;
@@ -254,7 +289,7 @@ int main() {
     for (int i = 0; i < 30; ++i) dedupe.step(fire, 10ms);
     fire.shot_confirmed = true;
     auto confirmed = dedupe.step(fire, 10ms);
-    expect(confirmed.last_shot_speed == 48,
+    expect(confirmed.last_shot_speed == 24,
            "没有新边沿且超出关联窗口时使用GSI弹药确认");
 
     const auto combo_frame = [](bool walk, bool duck, bool diagonal) {

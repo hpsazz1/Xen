@@ -6,14 +6,18 @@
 
 namespace movement {
 // Display-only input model. The ground movement order follows Source's
-// friction -> accelerate -> speed clamp sequence. The acceleration/friction
-// values are the MIT-licensed cs2-movesim 0.2.1 OpenCS2 fit, which tracks CS2
-// demo trajectories more closely than raw convar values in an input-only
-// estimate. They are estimates, not game velocity or a policy for control
-// output.
-inline constexpr double kInputMotionAcceleration = 5.0;
-inline constexpr double kInputMotionFriction = 4.4;
-inline constexpr double kInputMotionStopSpeed = 70.0;
+// friction -> accelerate -> speed clamp sequence. The normal constants are
+// the server convars observed in the local setpos study (5.5/5.2/80). The
+// Shift/Ctrl acceleration terms are effective fits to our 240 fps cl_showpos
+// calibration; they are input-only estimates, not Valve constants or a
+// policy for control output. Walk/duck modifiers reduce wishspeed; they are
+// not an instantaneous velocity clamp (a key transition must be treated as
+// a model-uncertain interval by any future control consumer).
+inline constexpr double kInputMotionAcceleration = 5.5;
+inline constexpr double kInputMotionWalkAcceleration = 6.56;
+inline constexpr double kInputMotionDuckAcceleration = 6.40;
+inline constexpr double kInputMotionFriction = 5.2;
+inline constexpr double kInputMotionStopSpeed = 80.0;
 // CS2 walk/duck weapon-speed modifiers. Crouching takes precedence over
 // walking; holding both does not multiply the two modifiers.
 inline constexpr double kInputMotionWalkModifier = 0.52;
@@ -102,12 +106,14 @@ public:
                 wish_right = static_cast<double>(right) / magnitude;
                 wish_speed = effective_max;
             }
+            const double acceleration = input.duck ? kInputMotionDuckAcceleration :
+                (input.walk ? kInputMotionWalkAcceleration : kInputMotionAcceleration);
             double remaining = dt_seconds;
             while (remaining > 0.0) {
                 const double step =
                     std::min(remaining, kInputMotionMaxStepSeconds);
                 advance_ground(wish_forward, wish_right, wish_speed,
-                               effective_max, step);
+                               base_max, acceleration, step);
                 remaining -= step;
             }
         }
@@ -139,8 +145,8 @@ public:
 
 private:
     void advance_ground(double wish_forward, double wish_right,
-                        double wish_speed, double max_speed,
-                        double dt) noexcept {
+                        double wish_speed, double clamp_speed,
+                        double acceleration, double dt) noexcept {
         // Ground friction: apply on the whole horizontal vector, then the
         // Source Accelerate projection and the game's ground speed clamp.
         const double speed = std::hypot(forward_speed_, right_speed_);
@@ -158,14 +164,14 @@ private:
             const double add = wish_speed - current;
             if (add > 0.0) {
                 const double amount = std::min(
-                    kInputMotionAcceleration * dt * wish_speed, add);
+                    acceleration * dt * wish_speed, add);
                 forward_speed_ += amount * wish_forward;
                 right_speed_ += amount * wish_right;
             }
         }
         const double magnitude = std::hypot(forward_speed_, right_speed_);
-        if (magnitude > max_speed) {
-            const double scale = max_speed / magnitude;
+        if (magnitude > clamp_speed) {
+            const double scale = clamp_speed / magnitude;
             forward_speed_ *= scale;
             right_speed_ *= scale;
         }

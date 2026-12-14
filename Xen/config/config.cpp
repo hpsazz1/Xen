@@ -719,6 +719,7 @@ bool validate_typed_config_values(const CSimpleIniA& ini,
         {"movement", "large_ctrl_enabled"},
         {"auto_stop", "enabled"}, {"auto_stop", "cycle_enabled"},
         {"auto_stop", "use_counterpulse_timing"}, {"auto_stop", "experimental_hud_model"},
+        {"auto_stop", "calibrated_speed_shadow"},
         {"trigger", "enabled"}, {"trigger", "fire_enabled"}, {"trigger", "require_stop"},
         {"trigger", "allow_estimated_stop"}, {"trigger", "random_timing_enabled"},
         {"source_context", "enabled"}, {"gsi", "enabled"},
@@ -1290,6 +1291,8 @@ bool load_app_config(const std::string& path,
         // 缺键迁移到生产默认；保留显式H40选择，不继承调用方残留策略。
         candidate.auto_stop.experimental_hud_model = ini.GetBoolValue(
             "auto_stop", "experimental_hud_model", AppConfig{}.auto_stop.experimental_hud_model);
+        candidate.auto_stop.calibrated_speed_shadow = ini.GetBoolValue(
+            "auto_stop", "calibrated_speed_shadow", AppConfig{}.auto_stop.calibrated_speed_shadow);
         // 旧开关已弃用；上方仍严格校验旧键，所有合法配置统一迁移到正式时序。
         candidate.auto_stop.use_counterpulse_timing = true;
         candidate.auto_stop.counter_hold_ms = static_cast<int>(ini.GetLongValue("auto_stop", "counter_hold_ms", 40));
@@ -1968,6 +1971,7 @@ ConfigWriteResult save_config_file(const std::string& path,
         ini.SetBoolValue("auto_stop", "enabled", config.auto_stop.enabled);
         ini.SetBoolValue("auto_stop", "cycle_enabled", config.auto_stop.cycle_enabled);
         ini.SetBoolValue("auto_stop", "experimental_hud_model", config.auto_stop.experimental_hud_model);
+        ini.SetBoolValue("auto_stop", "calibrated_speed_shadow", config.auto_stop.calibrated_speed_shadow);
         ini.SetLongValue("auto_stop", "counter_hold_ms", config.auto_stop.counter_hold_ms);
         ini.SetLongValue("auto_stop", "shot_after_release_ms", config.auto_stop.shot_after_release_ms);
         ini.SetLongValue("auto_stop", "activation_virtual_key",

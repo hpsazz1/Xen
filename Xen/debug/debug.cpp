@@ -403,6 +403,14 @@ std::string auto_stop_metadata_json(const AutoStopConfig& config,
     output << ",\"cleanup_unknown\":";
     if (snapshot.telemetry_available) output << bool_name(snapshot.cleanup_unknown);
     else output << "null";
+    output << ",\"speed_shadow\":{\"configured\":"
+           << bool_name(config.calibrated_speed_shadow)
+           << ",\"enabled\":" << bool_name(snapshot.speed_shadow_enabled)
+           << ",\"model_valid\":" << bool_name(snapshot.speed_shadow_model_valid)
+           << ",\"mode_stable\":" << bool_name(snapshot.speed_shadow_mode_stable)
+           << ",\"would_allow\":" << bool_name(snapshot.speed_shadow_would_allow)
+           << ",\"horizontal_speed\":" << snapshot.speed_shadow_horizontal_speed
+           << ",\"accurate_speed\":" << snapshot.speed_shadow_accurate_speed << '}';
     output << '}';
     return output.str();
 }

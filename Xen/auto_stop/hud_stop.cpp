@@ -10,6 +10,8 @@ constexpr double kInvSqrt2 = 0.7071067811865475244;
 // 预留制动停止裕度（远低于 CS2 0.34 精准移速阈值），避免 ACK 锚点+唤醒过冲导致越零反向移动；
 // 残余 0.08 移速会在松键后 18ms SETTLING 窗口内随自然摩擦继续衰减归零。
 constexpr double kBrakeStopMargin = 0.08;
+// Shift/Ctrl 边沿后速度仍逐步收敛；在过渡窗口内速度影子不得给出放行结论。
+constexpr std::int64_t kSpeedShadowModeHoldNs = 300000000;
 std::array<int, 2> axes(std::uint8_t mask) noexcept {
     return {int(bool(mask & 1)) - int(bool(mask & 4)),
             int(bool(mask & 8)) - int(bool(mask & 2))};
@@ -18,7 +20,60 @@ bool conflict(std::uint8_t mask) noexcept { return (mask & 5) == 5 || (mask & 10
 }
 HudStopController::HudStopController(const AutoStopConfig& config) noexcept
     : after_release_ns_(std::int64_t(config.shot_after_release_ms) * 1000000),
-      timing_valid_(config.shot_after_release_ms >= 0 && config.shot_after_release_ms <= 200) {}
+      timing_valid_(config.shot_after_release_ms >= 0 && config.shot_after_release_ms <= 200),
+      shadow_enabled_(config.calibrated_speed_shadow) {}
+
+void HudStopController::update_speed_shadow(
+        const HudSpeedShadowContext& context, std::int64_t now) noexcept {
+    shadow_telemetry_ = {};
+    shadow_telemetry_.enabled = shadow_enabled_;
+    shadow_telemetry_.accurate_speed = context.accurate_speed;
+    if (!shadow_enabled_) return;
+    if (now <= 0 || now < shadow_time_ns_ || shadow_time_ns_ == 0) {
+        shadow_motion_.reset();
+        shadow_have_mode_ = false;
+        shadow_time_ns_ = now > 0 ? now : 0;
+        return;
+    }
+    const double dt = double(now - shadow_time_ns_) / 1e9;
+    shadow_time_ns_ = now;
+    const bool base_valid = context.input_valid && context.weapon_valid && !context.jump &&
+        synchronized_ && timing_valid_ && context.max_player_speed > 0 && context.accurate_speed > 0;
+    if (!base_valid) {
+        shadow_motion_.reset();
+        shadow_have_mode_ = false;
+        return;
+    }
+    if (!shadow_have_mode_) {
+        shadow_have_mode_ = true;
+        shadow_walk_ = context.walking;
+        shadow_duck_ = context.ducking;
+        shadow_mode_hold_until_ns_ = now + kSpeedShadowModeHoldNs;
+    } else if (shadow_walk_ != context.walking || shadow_duck_ != context.ducking) {
+        shadow_walk_ = context.walking;
+        shadow_duck_ = context.ducking;
+        shadow_mode_hold_until_ns_ = now + kSpeedShadowModeHoldNs;
+    }
+    const bool mode_stable = now >= shadow_mode_hold_until_ns_;
+    // 与旧模型使用同一个游戏有效 WASD 目标；软件接管后不能用物理按键。
+    const std::uint8_t target = output_started_ ? applied_mask_ : input_.held_mask;
+    movement::InputMotionInput motion_input;
+    motion_input.valid = true;
+    motion_input.forward = (target & 1U) != 0;
+    motion_input.back = (target & 4U) != 0;
+    motion_input.left = (target & 2U) != 0;
+    motion_input.right = (target & 8U) != 0;
+    motion_input.walk = context.walking;
+    motion_input.duck = context.ducking;
+    motion_input.jump = context.jump;
+    motion_input.max_player_speed_u_per_s = context.max_player_speed;
+    const auto motion = shadow_motion_.update(dt, motion_input);
+    shadow_telemetry_.mode_stable = mode_stable;
+    shadow_telemetry_.horizontal_speed = motion.horizontal_available ? motion.horizontal_speed : 0.0;
+    shadow_telemetry_.model_valid = motion.horizontal_available && mode_stable;
+    shadow_telemetry_.would_allow = shadow_telemetry_.model_valid &&
+        motion.horizontal_speed <= static_cast<double>(context.accurate_speed);
+}
 
 bool HudStopController::active() const noexcept {
     return decision_.phase == AutoStopPhase::WAITING_ACK || decision_.phase == AutoStopPhase::BRAKING ||

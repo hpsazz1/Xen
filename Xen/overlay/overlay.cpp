@@ -3182,6 +3182,13 @@ struct Overlay::Impl {
             ImGui::TextWrapped("按键释放未确认，请检查设备连接。");
         if (snapshot.auto_stop.status == AutoStopStatus::FAULT)
             ImGui::TextWrapped("检查设备后停止并重新启动。");
+        if (snapshot.auto_stop.speed_shadow_enabled)
+            ImGui::TextWrapped("速度影子：%s，模式%s，速度 %.1f / 阈值 %d u/s，would_allow=%s；只读，不参与开火。",
+                snapshot.auto_stop.speed_shadow_model_valid ? "有效" : "无效",
+                snapshot.auto_stop.speed_shadow_mode_stable ? "稳定" : "过渡/未同步",
+                snapshot.auto_stop.speed_shadow_horizontal_speed,
+                snapshot.auto_stop.speed_shadow_accurate_speed,
+                snapshot.auto_stop.speed_shadow_would_allow ? "是" : "否");
         ImGui::Separator();
         ImGui::BeginDisabled(!can_edit);
         const auto key_active = current_virtual_key_state();
@@ -3222,6 +3229,10 @@ struct Overlay::Impl {
                 show_help_tooltip("HUD参考实验按输入模型逐轴计算制动时长，此固定参数不参与实验制动。");
             form_row("反向释放后等待 / ms", "从反向释放确认起算；默认 18 ms，仅表示预计完成。");
             slider_int_control("auto_stop_after_release", &app_config.auto_stop.shot_after_release_ms, 0, 200);
+            form_row("速度影子（只读）", "用标定输入模型输出速度阈值资格和模式过渡失效；默认关闭，不改变 Aim、Trigger 或急停输出，仅在 HUD 制动路径有效。");
+            ImGui::BeginDisabled(!app_config.auto_stop.experimental_hud_model);
+            toggle_switch("##calibrated_speed_shadow", &app_config.auto_stop.calibrated_speed_shadow);
+            ImGui::EndDisabled();
             ImGui::EndTable();
         }
         ImGui::EndDisabled();

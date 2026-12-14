@@ -17,6 +17,8 @@ struct AutoStopConfig {
     bool cycle_enabled = false;
     // 独立模块默认保留H40回归路径；生产AppConfig默认HUD，启动后固定策略。
     bool experimental_hud_model = false;
+    // 只读影子：用标定后的输入模型计算速度阈值资格；默认关闭，不改变触发/急停输出。
+    bool calibrated_speed_shadow = false;
 };
 
 enum class AutoStopStatus {
@@ -76,6 +78,12 @@ struct AutoStopSnapshot {
     bool experimental_hud_model = false;
     std::array<double, 2> hud_velocity{}, hud_plan_ms{};
     bool hud_seeded = false;
+    bool speed_shadow_enabled = false;
+    bool speed_shadow_model_valid = false;
+    bool speed_shadow_mode_stable = false;
+    bool speed_shadow_would_allow = false;
+    double speed_shadow_horizontal_speed = 0.0;
+    int speed_shadow_accurate_speed = 0;
     AutoStopWeaponContext weapon_context;
     bool cycle_moving = false;
     std::uint64_t cycle_count = 0;
