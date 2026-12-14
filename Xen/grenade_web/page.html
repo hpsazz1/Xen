@@ -108,7 +108,7 @@ function applyContext(value,started){
   if(typeof value.map!=='string'||!value.map||value.map.length>256||!['T','CT',''].includes(value.team)||!validIdentity(value.epoch)||!validIdentity(value.generation)||!Number.isInteger(value.remaining_ms)||value.remaining_ms<=0||value.remaining_ms>10000)throw Error('状态字段无效');
   const now=performance.now(),deadline=started+value.remaining_ms;if(!Number.isFinite(started)||started>now||deadline<=now){clearContext();return;}
   const key=JSON.stringify([value.map,value.team,String(value.epoch),String(value.generation)]),changed=key!==state.contextKey||state.deadline<=now;
-  if(changed)resetSelection();state.map=value.map;state.team=value.team;state.contextKey=key;state.serviceGeneration=String(value.generation);state.deadline=deadline;
+ if(changed){resetSelection();state.spawnImageFailed='';}state.map=value.map;state.team=value.team;state.contextKey=key;state.serviceGeneration=String(value.generation);state.deadline=deadline;
   clearTimeout(expiryTimer);expiryTimer=setTimeout(clearContext,deadline-now);if(changed)render();
 }
 $('list').addEventListener('click',event=>{const row=event.target.closest('[data-group]');if(row)showGroup(row.dataset.group);});
@@ -147,10 +147,10 @@ function standingSource(){
 function renderSpawnRadar(container,radar,slot,group){
   const points=Array.isArray(radar.spawn_map)?radar.spawn_map:[];
   if(!points.length)return false;
-  const revision=`spawn-radar:${state.map}:${state.team}:${group}:${slot}:${radar.age_ms}`;
+  const revision=`spawn-radar:${state.map}:${state.team}:${group}:${slot}`;
   if(container.dataset.revision===revision)return true;
   container.dataset.revision=revision;
-  const image=document.createElement('img');image.alt='出生点雷达图';image.src='/radar/last-frame.jpg?t='+Date.now();
+  const image=document.createElement('img');image.alt='出生点雷达图';image.src='/radar/last-frame.jpg';
   const svg=svgElement('svg',{viewBox:'0 0 479 479'});
   for(const point of points){
     const current=Number(point.slot)===Number(slot);
@@ -165,12 +165,13 @@ function renderSpawnRadar(container,radar,slot,group){
 }
 function renderSpawnImage(container,slot){
   if(state.map!=='de_mirage')return false;
+  if(state.spawnImageFailed===`${state.map}:${state.team}`)return false;
   const revision=`spawn-image:${state.map}:${state.team}:${slot}:${state.group}`;
   if(container.dataset.revision===revision)return true;
   container.dataset.revision=revision;
   const image=document.createElement('img');image.alt=`${state.team}出生点图`;
-  image.src=`/spawn-image.jpg?map=${encodeURIComponent(state.map)}&team=${encodeURIComponent(state.team)}&t=${Date.now()}`;
-  image.onerror=()=>{container.dataset.revision='';if(state.radar)renderSpawnRadar(container,state.radar,slot,state.group);};
+  image.src=`/spawn-image.jpg?map=${encodeURIComponent(state.map)}&team=${encodeURIComponent(state.team)}`;
+  image.onerror=()=>{state.spawnImageFailed=`${state.map}:${state.team}`;container.dataset.revision='';if(state.radar)renderSpawnRadar(container,state.radar,slot,state.group);};
   container.replaceChildren(image);
   return true;
 }
