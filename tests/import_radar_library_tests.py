@@ -69,6 +69,7 @@ class RadarLibraryImportTests(unittest.TestCase):
             "spawn_number_source": 1,
             "destination_name": "A Default",
             "source_url": "https://example.invalid/mirage/smoke/self-test",
+            "instructions": ["传送到投掷位置并面向瞄点，原地按 LMB 投掷。"],
             "keys_text": "LMB",
             "movement": "原地投",
             "verification": "source_read_not_game_tested",
@@ -96,9 +97,134 @@ class RadarLibraryImportTests(unittest.TestCase):
             entry_out = library["entries"][0]
             self.assertEqual((entry_out["yaw"], entry_out["pitch"]), (-25.26, -150.28))
             self.assertTrue(entry_out["valid"])
+            self.assertEqual(entry_out["name_en"], "T1 A Default Smoke")
+            self.assertEqual(entry_out["side_en"], "T")
+            self.assertEqual(entry_out["utility_type_en"], "Smoke")
+            self.assertEqual(entry_out["keys_text_en"], "LMB")
+            self.assertEqual(entry_out["movement_en"], "Standing Throw")
+            self.assertEqual(
+                entry_out["instructions_en"],
+                ["Teleport to the throw position, face the aim point, then press "
+                 "LMB to throw from standstill."],
+            )
+            self.assertEqual(entry_out["source_file"], "mirage.json")
+            self.assertEqual(entry_out["source_index"], 0)
+            self.assertIsNone(entry_out["input_timeline"])
+            coverage_out = json.loads((output / "coverage.json").read_text(encoding="utf-8"))
+            self.assertEqual(coverage_out["duplicates"]["by_id"]["extra_rows"], 0)
+            self.assertEqual(coverage_out["fields"]["input_timeline"]["missing"], 1)
+            self.assertEqual(coverage_out["verification"]["not_game_tested"], 1)
+            self.assertEqual(coverage_out["naming"]["unique_names"], 1)
+            self.assertEqual(coverage_out["source_files"][0]["entries"], 1)
+            self.assertTrue(coverage_out["source_files"][0]["sha256"])
             slots = json.loads((output / "spawn_slots.json").read_text(encoding="utf-8"))
             self.assertEqual(slots["maps"]["mirage"]["teams"]["t"]["1"], 1)
             self.assertNotIn("x", json.dumps(slots["maps"]))
+
+    def test_active_reference_and_english_naming(self):
+        """现役匹配只作命名参考，使用现役英文 location 与实际号位，不转移验证。"""
+        entries = [
+            {
+                "map": "mirage",
+                "id": "lineup:active",
+                "utility_type": "smoke",
+                "position": [1.0, 2.0, 3.0],
+                "angles": [10.0, 20.0, 0.0],
+                "command": "setpos 1 2 3; setang 10 20 0",
+                "side": "t",
+                "spawn_priority": True,
+                "spawn_number_source": 1,
+                "destination_name": "Top Mid",
+                "source_url": "https://example.invalid/mirage/smoke/top-mid-from-t-spawn-1",
+                "keys_text": "跳跃 + LMB",
+                "movement": "跳投",
+                "instructions": ["传送到投掷位置并面向瞄点，执行 跳跃 + LMB。"],
+                "verification": "source_read_not_game_tested",
+            },
+            {
+                "map": "mirage",
+                "id": "lineup:other",
+                "utility_type": "smoke",
+                "position": [100.0, 200.0, 300.0],
+                "angles": [30.0, 40.0, 0.0],
+                "command": "setpos 100 200 300; setang 30 40 0",
+                "side": "t",
+                "spawn_priority": True,
+                "spawn_number_source": 2,
+                "destination_name": "Window",
+                "source_url": "https://example.invalid/mirage/smoke/window-from-t-spawn-2",
+                "keys_text": "LMB",
+                "movement": "原地投",
+                "verification": "source_read_not_game_tested",
+            },
+        ]
+        active_anchors = {
+            "schema_version": 1,
+            "anchors": [
+                {
+                    "id": "plan:p1", "source": "plan", "plan_id": "p1.json",
+                    "map": "de_mirage", "team": "T",
+                    "x": 1.0, "y": 2.0, "z": 3.0, "yaw": 10.0, "pitch": 20.0,
+                    "spawn_slot": 4, "destination_name": "T4 VIP烟",
+                    "verified": True,
+                },
+                {
+                    "id": "plan:p2", "source": "plan", "plan_id": "p2.json",
+                    "map": "de_mirage", "team": "T",
+                    "x": 50.0, "y": 50.0, "z": 50.0, "yaw": 0.0, "pitch": 0.0,
+                    "spawn_slot": 9, "destination_name": "T9 无匹配烟",
+                    "verified": True,
+                },
+            ],
+        }
+        with tempfile.TemporaryDirectory(prefix="xen_radar_active_") as root:
+            root_path = Path(root)
+            source = root_path / "source"
+            output = root_path / "cache/radar"
+            plans = root_path / "plans"
+            source.mkdir()
+            plans.mkdir()
+            (source / "mirage.json").write_text(
+                json.dumps(entries, ensure_ascii=False), encoding="utf-8", newline="\n"
+            )
+            (root_path / "anchors.json").write_text(
+                json.dumps(active_anchors, ensure_ascii=False), encoding="utf-8", newline="\n"
+            )
+            (plans / "p1.json").write_text(
+                json.dumps({
+                    "name": "T4 VIP烟", "map": "de_mirage",
+                    "team": "T", "location": "Window",
+                }, ensure_ascii=False),
+                encoding="utf-8", newline="\n",
+            )
+            result = run_script(
+                "--source", str(source), "--output", str(output),
+                "--active-anchors", str(root_path / "anchors.json"),
+                "--plans-root", str(plans),
+            )
+            self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+            library = json.loads((output / "library.json").read_text(encoding="utf-8"))
+            by_id = {entry["id"]: entry for entry in library["entries"]}
+            active = by_id["lineup:active"]
+            self.assertEqual(active["name_en"], "T4 Window Smoke")
+            self.assertEqual(active["name_basis"], "active_plan_reference")
+            self.assertEqual(active["active_reference"][0]["name"], "T4 VIP烟")
+            self.assertEqual(active["active_reference"][0]["location"], "Window")
+            self.assertEqual(active["active_reference"][0]["spawn_slot"], 4)
+            self.assertEqual(active["verification"], "source_read_not_game_tested")
+            self.assertEqual(active["keys_text_en"], "Jump + LMB")
+            self.assertEqual(active["movement_en"], "Jump Throw")
+            other = by_id["lineup:other"]
+            self.assertEqual(other["name_en"], "T2 Window Smoke")
+            self.assertEqual(other["active_reference"], [])
+            coverage = json.loads((output / "coverage.json").read_text(encoding="utf-8"))
+            self.assertEqual(coverage["active_reference"]["matched_entries"], 1)
+            self.assertEqual(coverage["active_reference"]["matched_plan_count"], 1)
+            self.assertEqual(
+                coverage["active_reference"]["unmatched_plans"],
+                ["mirage/T/T9 无匹配烟"],
+            )
+            self.assertEqual(coverage["naming"]["name_basis"]["active_plan_reference"], 1)
 
 
 if __name__ == "__main__":
