@@ -108,7 +108,7 @@ function applyContext(value,started){
   if(typeof value.map!=='string'||!value.map||value.map.length>256||!['T','CT',''].includes(value.team)||!validIdentity(value.epoch)||!validIdentity(value.generation)||!Number.isInteger(value.remaining_ms)||value.remaining_ms<=0||value.remaining_ms>10000)throw Error('状态字段无效');
   const now=performance.now(),deadline=started+value.remaining_ms;if(!Number.isFinite(started)||started>now||deadline<=now){clearContext();return;}
   const key=JSON.stringify([value.map,value.team,String(value.epoch),String(value.generation)]),changed=key!==state.contextKey||state.deadline<=now;
- if(changed){resetSelection();state.spawnImageFailed='';}state.map=value.map;state.team=value.team;state.contextKey=key;state.serviceGeneration=String(value.generation);state.deadline=deadline;
+ if(changed){resetSelection();state.spawnImageFailed='';state.radarPaintedFor='';}state.map=value.map;state.team=value.team;state.contextKey=key;state.serviceGeneration=String(value.generation);state.deadline=deadline;
   clearTimeout(expiryTimer);expiryTimer=setTimeout(clearContext,deadline-now);if(changed)render();
 }
 $('list').addEventListener('click',event=>{const row=event.target.closest('[data-group]');if(row)showGroup(row.dataset.group);});
@@ -237,7 +237,10 @@ function radarShape(value){
 function renderRadar(value){
   const bar=$('radar-bar'),panel=$('radar-verify');
   state.radar=value||null;
-  if(state.mode==='station'&&state.group)renderImages();
+  if(state.mode==='station'&&state.group&&state.radar){
+    const key=`${state.map}:${state.team}:${state.group}`;
+    if(state.radarPaintedFor!==key){state.radarPaintedFor=key;renderImages();}
+  }
   if(!value||(!value.valid&&!(value.age_ms>=0))){bar.classList.add('hidden');panel.classList.add('hidden');return;}
   const hasSlot=Number(value.spawn_slot)>0;
   const slot=hasSlot?`${value.team||''}${value.spawn_slot} 出生点`:'未识别号位';

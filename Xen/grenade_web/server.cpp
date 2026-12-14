@@ -1389,14 +1389,29 @@ struct Server::Impl {
                     respond(client,400,"text/plain; charset=utf-8","出生点图参数无效",deadline);
                     return;
                 }
+                std::filesystem::path path;
                 try {
-                    const auto path = std::filesystem::u8path(config.plans_root).parent_path().parent_path() /
-                        "radar" / "spawn-images" / (map + "-" + team + ".jpg");
+                    const auto plans = std::filesystem::u8path(config.plans_root);
+                    const auto short_map = map.starts_with("de_") ? map.substr(3) : map;
+                    const auto file = short_map + "-" + team + ".jpg";
+                    const std::filesystem::path candidates[] = {
+                        plans.parent_path().parent_path() / "radar" / "spawn-images" / file,
+                        plans.parent_path() / "radar" / "spawn-images" / file,
+                        plans.parent_path().parent_path().parent_path() / "radar" / "spawn-images" / file,
+                    };
+                    for (const auto& candidate : candidates) {
+                        std::error_code exists_error;
+                        if (std::filesystem::exists(candidate,exists_error) && !exists_error) {
+                            path = candidate; break;
+                        }
+                    }
+                    if (path.empty()) path = candidates[0];
                     const auto bytes = read_resource(path,8*1024*1024,deadline);
                     respond(client,200,"image/jpeg",
                         std::string_view(reinterpret_cast<const char*>(bytes.data()),bytes.size()),deadline);
-                } catch (const std::exception&) {
-                    respond(client,404,"text/plain; charset=utf-8","该地图尚未导入出生点图",deadline);
+                } catch (const std::exception& error) {
+                    respond(client,404,"text/plain; charset=utf-8",
+                        "该地图尚未导入出生点图\npath=" + path.string() + "\nerror=" + error.what(),deadline);
                 }
             }
             else if (target == "/radar/position.json") {
