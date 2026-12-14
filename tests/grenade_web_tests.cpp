@@ -246,6 +246,23 @@ void selection_tests(const std::filesystem::path& root) {
     const auto completed=get(port,"/selection.json").json();
     expect(completed.value("state",std::string{})=="selected" && completed.value("actual_plan_id",std::string{})=="t.json" &&
         completed["guidance"]["state"]=="selected","成功回执原子带回实际方案与引导，不等待下一帧心跳");
+    {
+        Json transmittable = plan;
+        transmittable["notes"] = "setpos 0 0 0; setang 0 0 0";
+        { std::ofstream file(path); file << transmittable.dump(); }
+        const auto teleport = post_json(port,"/teleport.json",{{"plan_id","t.json"},{"capture",false}});
+        expect(teleport.status==200 && teleport.json().value("state",std::string{})=="pending",
+            "传送请求必须在成功响应前释放服务锁，不能因响应内更新状态而报409");
+        const auto request = get(port,"/context.json").json().value("teleport_request",Json(nullptr));
+        expect(request.is_object() && request.value("plan_id",std::string{})=="t.json",
+            "传送请求必须进入context等待App消费");
+        if (request.is_object()) {
+            const auto ack = post_json(port,"/teleport/ack.json",{{"id",request.value("id",std::uint64_t{0})}});
+            expect(ack.status==200 && ack.json().value("ok",false)==true,
+                "传送回执必须直接返回200");
+        }
+        { std::ofstream file(path); file << plan.dump(); }
+    }
     for (const auto* previous_state:{"hidden","aligned"}) {
         selected.grenade_guidance_state=previous_state;
         server.publish_capture(std::make_shared<const debug_session::Snapshot>(selected),AppConfig{},true);

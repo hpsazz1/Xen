@@ -1160,8 +1160,10 @@ struct Server::Impl {
                     try {
                         if (batch_stop) {
                             batch_stopping.store(true);
-                            std::lock_guard lock(mutex);
-                            batch.running = false;
+                            {
+                                std::lock_guard lock(mutex);
+                                batch.running = false;
+                            }
                             respond(client,200,"application/json; charset=utf-8",
                                 Json{{"ok",true},{"state","stopping"}}.dump(),deadline);
                         } else {
@@ -1197,22 +1199,28 @@ struct Server::Impl {
                             command << std::fixed << std::setprecision(3)
                                 << "setpos " << pose.x << ' ' << pose.y << ' ' << pose.z
                                 << "; setang " << pose.yaw << ' ' << pose.pitch << ' ' << pose.roll;
-                            std::lock_guard lock(mutex);
-                            if (teleport_sequence == std::numeric_limits<std::uint64_t>::max())
-                                throw std::runtime_error("传送请求代际已耗尽");
-                            TeleportRequest request{++teleport_sequence,plan_id,command.str(),
-                                document.value("capture",true),Clock::now()};
-                            teleport_request = request;
+                            std::uint64_t request_id = 0;
+                            {
+                                std::lock_guard lock(mutex);
+                                if (teleport_sequence == std::numeric_limits<std::uint64_t>::max())
+                                    throw std::runtime_error("传送请求代际已耗尽");
+                                TeleportRequest request{++teleport_sequence,plan_id,command.str(),
+                                    document.value("capture",true),Clock::now()};
+                                teleport_request = request;
+                                request_id = request.id;
+                            }
                             respond(client,200,"application/json; charset=utf-8",
-                                Json{{"state","pending"},{"request_id",request.id},
+                                Json{{"state","pending"},{"request_id",request_id},
                                     {"plan_id",plan_id}}.dump(),deadline);
                         } else if (teleport_ack) {
                             if (!document.is_object() || !document.contains("id") ||
                                 !document["id"].is_number_integer())
                                 throw std::runtime_error("传送回执格式无效");
                             const auto id = document["id"].get<std::uint64_t>();
-                            std::lock_guard lock(mutex);
-                            if (teleport_request && teleport_request->id == id) teleport_request.reset();
+                            {
+                                std::lock_guard lock(mutex);
+                                if (teleport_request && teleport_request->id == id) teleport_request.reset();
+                            }
                             respond(client,200,"application/json; charset=utf-8",
                                 Json{{"ok",true}}.dump(),deadline);
                         } else {
