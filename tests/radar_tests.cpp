@@ -144,14 +144,26 @@ void anchors_unit() {
     expect(!wrong_team.valid,"没有该阵营出生点表必须返回不可用");
 
     const auto nearby = radar::find_nearby(library,"de_mirage","T",1216,-115,-164,1,150,5);
-    expect(!nearby.empty() && nearby.front().id == "T1 快烟" && nearby.front().same_slot,
-        "同号位锚点必须置顶");
+    expect(!nearby.empty() && nearby.front().id == "上层烟" && !nearby.front().same_slot,
+        "by-map 的号位不是游戏号位，不得参与同号位置顶");
     expect(std::any_of(nearby.begin(),nearby.end(),[](const auto& item) {
         return item.id == "上层烟" && item.different_layer; }),"z差超过200必须标记不同层");
     expect(std::none_of(nearby.begin(),nearby.end(),[](const auto& item) {
         return item.id == "无锚点" || item.id == "远处烟"; }),"无效或超出半径的锚点不得进入附近推荐");
     const auto limited = radar::find_nearby(library,"de_mirage","T",1216,-115,-164,1,10000,2);
     expect(limited.size() == 2,"附近推荐必须遵守数量上限");
+    auto plan_library = library;
+    radar::Anchor plan_anchor;
+    plan_anchor.id = "plan:T1"; plan_anchor.source = "plan"; plan_anchor.plan_id = "t1.json";
+    plan_anchor.map = "de_mirage"; plan_anchor.team = "T"; plan_anchor.x = 1216; plan_anchor.y = -115;
+    plan_anchor.z = -164; plan_anchor.spawn_slot = 1; plan_anchor.destination_name = "T1 现役方案";
+    plan_anchor.valid = true; plan_anchor.verified = true;
+    plan_library.anchors.push_back(plan_anchor);
+    const auto prioritized = radar::find_nearby(plan_library,"de_mirage","T",1216,-115,-164,1,150,5);
+    expect(!prioritized.empty() && prioritized.front().id == "plan:T1" &&
+        prioritized.front().same_slot && prioritized.front().verified &&
+        prioritized.front().source == "plan",
+        "现役方案必须优先于by-map并标记已验证");
     expect(radar::normalize_map_name("mirage") == "de_mirage" &&
         radar::normalize_map_name("de_dust2") == "de_dust2" &&
         radar::normalize_team("t") == "T" && radar::normalize_team("CT") == "CT",
@@ -216,8 +228,9 @@ void service_unit(const std::filesystem::path& root) {
         std::abs(position->world_y + 115) < 2,"真实帧世界坐标应接近T1");
     expect(position && std::abs(circular_difference(position->yaw_game_deg,88.0)) < 2,
         "屏幕yaw≈2°应换算为game_yaw≈88°");
-    expect(position && !position->nearby.empty() && position->nearby.front().same_slot,
-        "位置结果应带同号位附近道具");
+    expect(position && !position->nearby.empty() && position->nearby.front().source == "by-map" &&
+        !position->nearby.front().same_slot,
+        "位置结果应带附近参考道具并标明by-map来源（不冒充游戏号位）");
     std::string verify_error;
     expect(service->set_spawn_verified("de_mirage","T",1,true,verify_error),
         "确认出生点必须写回spawns.json：" + verify_error);
