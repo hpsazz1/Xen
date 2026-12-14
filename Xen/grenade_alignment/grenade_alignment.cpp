@@ -478,6 +478,28 @@ Match match(const cv::Mat& reference, const cv::Mat& current_bgr, cv::Point2d ce
         // 其中心仍在建筑纹理内，避免边缘内容把相关峰拉偏。
         if (const auto measured = measure_patch(reference,current,candidate.patch,candidate.hf,center,side,0.78,8))
             matches.push_back(*measured);
+    // 低纹理墙面/窗户可能只产生 1～3 个高频候选；只靠这些候选一旦相关峰
+    // 轻微下降就会全军覆没。补入旧版固定纹理块作为“稳健基线”，让共识在
+    // 高频候选不足时仍有多块建筑纹理可用；固定块仍走相同的相关峰、歧义和
+    // ECC 门，不会绕过精度判据。
+    if (selected.size() < 4) {
+        const std::array<cv::Point,6> origins{{{24,24},{128,24},{232,24},{24,120},{232,120},{24,208}}};
+        for (const auto origin : origins) {
+            const cv::Rect patch(origin.x,origin.y,width,width);
+            if (!safe_patch(patch,center,side)) continue;
+            cv::Scalar mean, deviation;
+            cv::meanStdDev(reference(patch),mean,deviation);
+            if (deviation[0] < 6.0) continue;
+            bool duplicate = false;
+            for (const auto& existing : matches)
+                if (cv::norm(existing.center - cv::Point2d(origin.x + width*0.5,origin.y + width*0.5)) < width*0.5) {
+                    duplicate = true; break;
+                }
+            if (duplicate) continue;
+            if (const auto measured = measure_patch(reference,current,patch,0,center,side,0.78))
+                matches.push_back(*measured);
+        }
+    }
     auto combined = combine_consensus(matches,side);
     combined.candidate_count = candidate_count;
     combined.selected_count = static_cast<int>(selected.size());
