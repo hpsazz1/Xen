@@ -968,9 +968,17 @@ bool Session::align_grenade(const Context& context) noexcept {
                 if (context.radar) {
                     if (const auto target_yaw = plan_setang_yaw(source->plan)) {
                         radar::YawAssistConfig yaw_config;
-                        yaw_config.counts_per_degree = context.config.radar.counts_per_degree > 0
-                            ? context.config.radar.counts_per_degree
-                            : context.config.aim.counts_per_pixel_x * (2560.0 / 90.0);
+                        // 粗转是“角度→鼠标 counts”，必须用 movement 的 yaw 标定；
+                        // 旧回退误用了 aim 的“像素→counts”，两者可相差数倍，导致
+                        // 2～3 步只移动不到 1°，看起来像没有自动粗移。
+                        double counts_per_degree = context.config.radar.counts_per_degree;
+                        if (!(counts_per_degree > 0) &&
+                            std::isfinite(context.config.movement.yaw_degrees_per_count) &&
+                            context.config.movement.yaw_degrees_per_count > 0)
+                            counts_per_degree = 1.0 / context.config.movement.yaw_degrees_per_count;
+                        if (!(counts_per_degree > 0))
+                            counts_per_degree = context.config.aim.counts_per_pixel_x * (2560.0 / 90.0);
+                        yaw_config.counts_per_degree = counts_per_degree;
                         yaw_config.maximum_counts_per_step = context.config.aim.max_counts_per_frame;
                         yaw_config.maximum_steps = context.config.radar.coarse_max_steps;
                         yaw_config.tolerance_deg = context.config.radar.coarse_tolerance_deg;
@@ -1037,6 +1045,12 @@ bool Session::align_grenade(const Context& context) noexcept {
                             {"max_counts_per_step",yaw_config.maximum_counts_per_step},
                             {"tolerance_deg",yaw_config.tolerance_deg},
                             {"target_game_yaw",*target_yaw}};
+                        LOG_INFO("grenade_alignment",
+                            "雷达粗转 state={} steps={} counts={} initial_deg={} final_deg={} counts_per_degree={} max_step={} reason={}",
+                            yaw_result.aligned ? "aligned" : (yaw_result.available ? "attempted" : "unavailable"),
+                            yaw_result.steps,yaw_result.total_counts,yaw_result.initial_delta_deg,
+                            yaw_result.final_delta_deg,yaw_config.counts_per_degree,
+                            yaw_config.maximum_counts_per_step,yaw_result.reason);
                     } else {
                         yaw_evidence = {{"state","unavailable"},{"reason","方案没有setang yaw，跳过粗转"}};
                     }
