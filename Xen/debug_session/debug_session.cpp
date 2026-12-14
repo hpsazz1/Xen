@@ -1018,7 +1018,29 @@ bool Session::align_grenade(const Context& context) noexcept {
                 auto stream = shared_stream(control);
                 stream.settle_before_alignment = crouch;
                 Json yaw_evidence = {{"state","unavailable"},{"reason","雷达未启用或没有标定"}};
-                if (context.radar) {
+                // 图像已经能直接定位时先由ECC同时修正X/Y，避免“雷达只转X、ECC再补Y”
+                // 的两段路径；图像看不到目标或偏移过大时才用雷达粗转兜底。
+                const auto image_probe=grenade_alignment::probe_image(reference,context.config,stream);
+                // 100px内按现有ECC速度可在96步/5秒窗口内一起收尾；超出保留雷达粗转。
+                constexpr double kImageProbeDiagonalLimit=100.0;
+                const bool image_probe_usable=image_probe.valid &&
+                    std::max(std::abs(image_probe.error.x),std::abs(image_probe.error.y))<=
+                    kImageProbeDiagonalLimit;
+                const Json image_probe_evidence={{"valid",image_probe.valid},
+                    {"shift_x",image_probe.shift.x},{"shift_y",image_probe.shift.y},
+                    {"error_x",image_probe.error.x},{"error_y",image_probe.error.y},
+                    {"patch_mode",image_probe.patch_mode},{"score",image_probe.score}};
+                LOG_INFO("grenade_alignment",
+                    "图像预匹配 valid={} mode={} error=({},{}) score={}；{}",
+                    image_probe.valid,image_probe.patch_mode,image_probe.error.x,image_probe.error.y,
+                    image_probe.score,
+                    image_probe_usable?"ECC同时修正X/Y并跳过雷达粗转":
+                    (image_probe.valid?"偏移超过对角交接门限，保留雷达粗转":"图像无法直接定位，使用雷达粗转"));
+                if (image_probe_usable) {
+                    yaw_evidence={{"state","skipped"},
+                        {"reason","图像预匹配有效，ECC同时修正X/Y，跳过雷达粗转"},
+                        {"steps",0},{"image_probe",image_probe_evidence}};
+                } else if (context.radar) {
                     if (const auto target_yaw = plan_setang_yaw(source->plan)) {
                         radar::YawAssistConfig yaw_config;
                         // 粗转是“角度→鼠标 counts”，必须用 movement 的 yaw 标定；
@@ -1172,6 +1194,7 @@ bool Session::align_grenade(const Context& context) noexcept {
                         yaw_evidence = {{"state","unavailable"},{"reason","方案没有setang yaw，跳过粗转"}};
                     }
                 }
+                if (!image_probe_usable) yaw_evidence["image_probe"]=image_probe_evidence;
                 const auto result = grenade_alignment::run(reference,context.config,context.device,impl_->canceled,false,permitted,std::move(stream));
                 if (result.emergency_stop) cancel("急停键已取消对齐并撤销测试许可");
                 auto evidence = result.evidence;

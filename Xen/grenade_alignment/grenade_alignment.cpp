@@ -35,6 +35,9 @@ constexpr auto kStableDuration = 80ms;
 constexpr auto kFrameAge = 200ms;
 constexpr auto kNoFrameDuration = 350ms;
 constexpr auto kRunDuration = 5s;
+// 图像直接接管时没有雷达横向大跳，X/Y两轴需在原有5秒窗口内一起收尾；
+// 仍保留有限步数和进度门，不允许无响应时无限输出。
+constexpr int kMaximumAlignmentCommands = 96;
 // 高频共识只信任“有硬边缘且彼此位移一致”的块；天空/云彩即使亮度标准差
 // 达标，也会因梯度能量低或位移不成簇被排除。阈值只决定是否进入回退，
 // 不参与最终精度判据。
@@ -810,7 +813,7 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
             if (dependencies.now()>=deadline) break;
             if (normalized<=kAlignedRatio) {
                 if (verify_only || normalized<=kComfortableAlignedRatio || cliff_probe_attempted ||
-                    commands>=47) {
+                    commands>=kMaximumAlignmentCommands-1) {
                     awaiting_move_effect = false;
                     if (stable_frames++==0) stable_since=observed_at;
                     if (stable_frames>=3 && observed_at-stable_since>=kStableDuration) {
@@ -854,7 +857,7 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
             if (normalized<best_error-0.5/320.0) {best_error=normalized;last_progress=now;}
             if (commands && now-last_progress>500ms)
                 throw std::runtime_error("鼠标输出后未观察到持续接近瞄点，已停止");
-            if (commands>=48) throw std::runtime_error("本次对齐已达到步数上限");
+            if (commands>=kMaximumAlignmentCommands) throw std::runtime_error("本次对齐已达到步数上限");
             const auto remaining=deadline-dependencies.now();
             if (remaining<std::chrono::milliseconds(config.mouse.kmbox_command_timeout_ms+100)) break;
             double dx=error.x*g.scale_x*config.aim.counts_per_pixel_x*0.5;
@@ -1113,5 +1116,64 @@ Result run(const Reference& reference, const AppConfig& config,
         log_result(result);
         return result;
     } catch (...) { return {false,false,"道具对齐初始化失败",nlohmann::json::object()}; }
+}
+ImageProbe probe_image(const Reference& reference,const AppConfig& config,
+                       SharedStream stream) noexcept {
+    ImageProbe result;
+    try {
+        if (!stream.grab) return result;
+        const auto reference_gray = reference_roi(reference);
+        const auto wide_reference = prepare_wide_reference(reference);
+        const auto& g = reference.geometry;
+        const cv::Point2d center((g.source_width*0.5-g.roi_x)/g.scale_x,
+                                 (g.source_height*0.5-g.roi_y)/g.scale_y);
+        if (!std::isfinite(center.x) || !std::isfinite(center.y) ||
+            center.x < 0 || center.y < 0 || center.x >= 320 || center.y >= 320)
+            return result;
+        // 先丢弃调用时已存在的旧帧，再等一帧新的：用户/姿态刚改变画面时，
+        // 不能拿上一帧的位移决定是否跳过雷达粗转。
+        { CapturedFrame ignored; (void)stream.grab(ignored); }
+        const auto wait_until=Clock::now()+kFrameAge;
+        CapturedFrame frame;
+        bool got=false;
+        while (Clock::now()<wait_until) {
+            CapturedFrame candidate;
+            if (stream.grab(candidate)==CaptureStatus::FRAME) {
+                frame=std::move(candidate);got=true;break;
+            }
+            std::this_thread::sleep_for(2ms);
+        }
+        if (!got || !geometry_matches(reference,frame)) return result;
+        const auto now=Clock::now();
+        const auto& timing=frame.timing;
+        const bool network=config.capture.backend!=CaptureBackend::DESKTOP_DUPLICATION;
+        const bool source_clock_valid=network && !config.capture.ndi_clock_sync_url.empty() &&
+            timing.source_time_timing_valid && timing.source_clock_status==SourceClockStatus::VALID &&
+            timing.source_timestamp_valid && timing.source_clock_session_id!=0 &&
+            std::isfinite(timing.source_clock_uncertainty_ms) &&
+            timing.source_clock_uncertainty_ms>=0 && timing.source_clock_uncertainty_ms<=50;
+        const auto observed_at=source_clock_valid?timing.source_time_at:timing.captured_at;
+        const auto uncertainty=source_clock_valid?
+            std::chrono::duration_cast<Clock::duration>(
+                std::chrono::duration<double,std::milli>(timing.source_clock_uncertainty_ms)):
+            Clock::duration::zero();
+        if (timing.captured_at==Clock::time_point{} || timing.captured_at>now ||
+            now-timing.captured_at>kFrameAge || observed_at==Clock::time_point{} ||
+            observed_at>now || now-observed_at+uncertainty>kFrameAge)
+            return result;
+        Match measured=match(reference_gray,frame.bgr,center,reference.target-center,
+            config.grenade_alignment.hf_consensus);
+        if (!measured.valid && !wide_reference.empty()) {
+            auto wide=match_wide_reference(wide_reference,reference,frame.bgr);
+            if (wide.valid) measured=std::move(wide);
+        }
+        if (!measured.valid) return result;
+        result.valid=true;
+        result.shift=measured.shift;
+        result.error=reference.target+measured.shift-center;
+        result.patch_mode=measured.patch_mode;
+        result.score=measured.score;
+    } catch (...) {}
+    return result;
 }
 }

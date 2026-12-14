@@ -426,7 +426,9 @@ private:
 };
 void radar_coarse(const std::filesystem::path& root,const std::filesystem::path& model) {
     Harness h(root,model);
-    h.scene->radar_yaw=std::make_shared<std::atomic<double>>(93.1);
+    // 初始画面偏出局部/宽搜范围，必须先由雷达粗转把视角带回来。
+    h.scene->radar_yaw=std::make_shared<std::atomic<double>>(101.13);
+    h.scene->x=-150.0;
     h.context.radar=std::make_shared<FakeRadar>(h.scene->radar_yaw);
     h.context.config.radar.counts_per_degree=14.0;
     h.context.config.radar.coarse_max_steps=3;
@@ -458,7 +460,9 @@ void radar_coarse(const std::filesystem::path& root,const std::filesystem::path&
     h.context.config.radar.counts_per_degree=0.0;
     h.context.config.movement.sensitivity=2.0;
     h.context.config.movement.yaw_degrees_per_count=0.05;
-    h.scene->radar_yaw->store(95.0);
+    h.scene->x=-150.0;
+    h.scene->y=-2.0;
+    h.scene->radar_yaw->store(102.05);
     h.align();
     const auto scaled=h.session.snapshot();
     require(scaled->result && scaled->result->contains("yaw_assist"),
@@ -478,18 +482,19 @@ void radar_coarse(const std::filesystem::path& root,const std::filesystem::path&
         "灵敏度夹具移动后应停在测量死区并交给ECC");
     h.session.cancel_grenade("结束灵敏度粗转夹具"); h.session.poll(); h.assert_released();
 
-    // 初始误差已在测量死区内：不产生任何粗转鼠标输出，直接进入ECC。
+    // 图像预匹配已经能直接定位时跳过雷达粗转，由ECC同时修正两轴，避免先X后Y。
     const auto deadband_moves_before=h.scene->moves;
+    h.scene->x=10.0;
+    h.scene->y=-10.0;
     h.scene->radar_yaw->store(92.5);
     h.align();
     const auto deadband=h.session.snapshot();
     require(deadband->result && deadband->result->contains("yaw_assist"),
-        "测量死区夹具缺少yaw_assist证据");
+        "图像直接定位夹具缺少yaw_assist证据");
     const auto& deadband_yaw=(*deadband->result)["yaw_assist"];
-    require(deadband_yaw.value("state",std::string{})=="attempted" &&
-        deadband_yaw.value("steps",0)==0 &&
-        deadband_yaw.value("reason",std::string{}).find("死区")!=std::string::npos,
-        "初始测量死区必须零粗转输出并交给ECC");
+    require(deadband_yaw.value("state",std::string{})=="skipped" &&
+        deadband_yaw.value("steps",0)==0,
+        "图像可直接定位时必须跳过雷达粗转，由ECC同时修正两轴");
     // 此时只允许ECC自身移动；粗转阶段不产生额外单帧大跳。
     require(h.scene->moves>=deadband_moves_before,
         "测量死区夹具状态异常");

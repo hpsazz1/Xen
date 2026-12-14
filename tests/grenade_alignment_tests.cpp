@@ -214,6 +214,24 @@ grenade_alignment::Result run(Scene& scene,bool verify=false,std::function<bool(
     return grenade_alignment::detail::run_with_dependencies(reference(scene),config(scene),
         std::make_shared<Device>(scene),scene.canceled,verify,std::move(permission),dependencies);
 }
+grenade_alignment::ImageProbe probe_scene(Scene& scene) {
+    scene.now=std::chrono::steady_clock::now()-100ms;
+    Capture capture(scene);
+    capture.open();
+    grenade_alignment::SharedStream stream;
+    stream.grab=[&](CapturedFrame& frame){return capture.grab(frame);};
+    return grenade_alignment::probe_image(reference(scene),config(scene),stream);
+}
+void image_probe_unit() {
+    Scene scene;scene.x=20;scene.y=-15;
+    const auto probe=probe_scene(scene);
+    expect(probe.valid&&std::abs(probe.error.x-scene.x)<=0.5&&
+        std::abs(probe.error.y-scene.y)<=0.5,
+        "只读图像预匹配必须给出与真实画面一致的X/Y偏移");
+    expect(scene.moves==0,"只读图像预匹配不得输出鼠标");
+    Scene too_far;too_far.x=150;
+    expect(!probe_scene(too_far).valid,"超出局部/宽搜范围的画面不得被预匹配冒充可用");
+}
 void aligned_and_control() {
     for (const auto offset:std::array<cv::Point2d,6>{{{0,0},{24,-17},{-13,29},{1.1,-1.2},{1.5,0.5},{-0.5,1.5}}}) {
         Scene scene;scene.x=offset.x;scene.y=offset.y;
@@ -953,7 +971,7 @@ int main(int argc,char** argv) {
             save(argv[4],image_coverage(image(cv::Rect(1120,560,320,320)).clone()).dump(2));
             return failures?1:0;
         }
-        aligned_and_control();precision_control();coupled_subpixel_precision();image_failures();wide_reference_vertical();sparse_texture_coverage();timing_geometry_and_cancellation();posture_startup_stability();delayed_network_response_no_pingpong();
+        aligned_and_control();precision_control();coupled_subpixel_precision();image_failures();image_probe_unit();wide_reference_vertical();sparse_texture_coverage();timing_geometry_and_cancellation();posture_startup_stability();delayed_network_response_no_pingpong();
         synthetic_cloud_consensus();pure_sky_rejected();
         const auto clock_evidence=clock_recovery();
         const auto root=argc==2?std::filesystem::path(argv[1]):

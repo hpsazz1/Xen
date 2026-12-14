@@ -57,6 +57,18 @@ struct SharedStream {
     bool settle_before_alignment = false; // 蹲姿起步只观察，画面稳定后再细调。
 };
 
+// 只读预匹配：借用一次现有画面尝试局部/宽范围定位，不输出鼠标。
+// 用于在雷达粗转前判断图像是否已经能直接建立两轴偏差，避免先X后Y。
+struct ImageProbe {
+    bool valid = false;
+    cv::Point2d shift{};
+    cv::Point2d error{};
+    std::string patch_mode;
+    double score = 0;
+};
+ImageProbe probe_image(const Reference& reference, const AppConfig& config,
+                       SharedStream stream = {}) noexcept;
+
 // 同步有界任务，由Session独占调度；复用已有Mouse，不创建或关闭设备。
 // verify_only只取新帧验证，不输出。permitted须可并发读取，每次输出前复核。
 Result run(const Reference& reference, const AppConfig& config,
