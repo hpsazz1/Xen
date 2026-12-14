@@ -399,6 +399,8 @@ struct Server::Impl {
     std::string selection_state = "idle", selection_reason, selection_context;
     Clock::time_point selection_deadline{};
     std::map<std::string,std::pair<std::string,std::string>> reference_cache;
+    struct PreviewCacheEntry { std::string identity, revision, bytes; };
+    std::map<std::string,PreviewCacheEntry> preview_cache;
     Clock::time_point sync_heartbeat{};
     bool sync_available = false, sync_conflict = false;
     std::string sync_reason;
@@ -657,6 +659,14 @@ struct Server::Impl {
             identity += ":" + std::to_string(std::filesystem::last_write_time(file).time_since_epoch().count()) +
                 ":" + std::to_string(std::filesystem::file_size(file));
         }
+        if (kind == "aim-preview") {
+            if (const auto preview = preview_cache.find(id);
+                preview != preview_cache.end() && preview->second.identity == identity) {
+                if (!expected_revision.empty() && preview->second.revision != expected_revision)
+                    throw std::runtime_error("参考图版本已更新，请重新读取标记");
+                return {"image/jpeg",preview->second.bytes};
+            }
+        }
         const auto cached = reference_cache.find(id);
         if (kind == "manifest" && cached != reference_cache.end() && identity == cached->second.first)
             return {"application/json; charset=utf-8",cached->second.second};
@@ -668,26 +678,7 @@ struct Server::Impl {
             throw std::runtime_error("参考图版本已更新，请重新读取标记");
         if (read_resource(directory / "reference.json",1024*1024,deadline) != manifest_bytes)
             throw std::runtime_error("参考资源已更新，请重试");
-        if (kind == "manifest") {
-            Json value{{"ready",!reference.aim_image.empty()},
-                {"aim_ready",!reference.aim_image.empty()},{"standing_ready",!reference.standing_image.empty()},
-                {"plan_id",id},{"revision",reference.revision},
-                {"standing_width",reference.standing_image.cols},{"standing_height",reference.standing_image.rows},
-                {"standing_note",manifest.value("standing_note",std::string{})}};
-            if (plan.contains("tactics") && plan["tactics"].is_string()) {
-                const auto& tactics = plan["tactics"].get_ref<const std::string&>();
-                if (!tactics.empty()) value["tactics"] = tactics;
-            }
-            if (!reference.aim_image.empty()) {
-                value["geometry"] = manifest.at("geometry");
-                value["target_x"] = reference.target.x; value["target_y"] = reference.target.y;
-            }
-            if (manifest.contains("standing_marker")) value["standing_marker"] = manifest["standing_marker"];
-            if (reference_cache.size() >= 32 && !reference_cache.contains(id)) reference_cache.clear();
-            auto metadata=value.dump(); reference_cache[id]={identity,metadata};
-            return {"application/json; charset=utf-8",std::move(metadata)};
-        }
-        if (kind == "aim-preview") {
+        const auto encode_aim_preview = [&]() -> std::string {
             if (!manifest.contains("aim_image") || reference.aim_image.empty())
                 throw std::runtime_error("瞄点图尚未采集");
             const auto& geometry = reference.geometry;
@@ -713,7 +704,38 @@ struct Server::Impl {
             if (!cv::imencode(".jpg", reference.aim_image(cv::Rect(x,y,width,height)),
                     encoded, {cv::IMWRITE_JPEG_QUALITY, 85}) || encoded.empty())
                 throw std::runtime_error("瞄点预览编码失败");
-            return {"image/jpeg",std::string(encoded.begin(),encoded.end())};
+            return std::string(encoded.begin(),encoded.end());
+        };
+        const auto remember_aim_preview = [&]() {
+            if (!manifest.contains("aim_image") || reference.aim_image.empty()) return;
+            if (preview_cache.size() >= 64 && !preview_cache.contains(id)) preview_cache.clear();
+            preview_cache[id] = {identity,reference.revision,encode_aim_preview()};
+        };
+        if (kind == "manifest") {
+            Json value{{"ready",!reference.aim_image.empty()},
+                {"aim_ready",!reference.aim_image.empty()},{"standing_ready",!reference.standing_image.empty()},
+                {"plan_id",id},{"revision",reference.revision},
+                {"standing_width",reference.standing_image.cols},{"standing_height",reference.standing_image.rows},
+                {"standing_note",manifest.value("standing_note",std::string{})}};
+            if (plan.contains("tactics") && plan["tactics"].is_string()) {
+                const auto& tactics = plan["tactics"].get_ref<const std::string&>();
+                if (!tactics.empty()) value["tactics"] = tactics;
+            }
+            if (!reference.aim_image.empty()) {
+                value["geometry"] = manifest.at("geometry");
+                value["target_x"] = reference.target.x; value["target_y"] = reference.target.y;
+            }
+            if (manifest.contains("standing_marker")) value["standing_marker"] = manifest["standing_marker"];
+            if (reference_cache.size() >= 32 && !reference_cache.contains(id)) reference_cache.clear();
+            auto metadata=value.dump(); reference_cache[id]={identity,metadata};
+            remember_aim_preview();
+            return {"application/json; charset=utf-8",std::move(metadata)};
+        }
+        if (kind == "aim-preview") {
+            if (!manifest.contains("aim_image") || reference.aim_image.empty())
+                throw std::runtime_error("瞄点图尚未采集");
+            remember_aim_preview();
+            return {"image/jpeg",preview_cache.at(id).bytes};
         }
         if (!manifest.contains(kind + "_image")) throw std::runtime_error("该图片尚未采集");
         const auto image_path = std::filesystem::canonical(directory / (kind + ".png"));
@@ -1562,6 +1584,7 @@ bool Server::start(const Config& config, std::shared_ptr<weapon::GsiReceiver> gs
             std::to_string(Clock::now().time_since_epoch().count());
         impl_->identity.reset(); impl_->generation = 0; impl_->catalog.clear(); impl_->next_catalog = {};
         impl_->reference_cache.clear();
+        impl_->preview_cache.clear();
         impl_->capture_identity.reset(); impl_->capture_generation = 0;
         {
             std::lock_guard lock(impl_->mutex);
