@@ -186,6 +186,8 @@ void anchors_unit() {
         "现役方案必须优先于by-map并标记已验证");
     expect(radar::normalize_map_name("mirage") == "de_mirage" &&
         radar::normalize_map_name("de_dust2") == "de_dust2" &&
+        radar::normalize_map_name("train") == "de_train" &&
+        radar::normalize_map_name("vertigo") == "de_vertigo" &&
         radar::normalize_team("t") == "T" && radar::normalize_team("CT") == "CT",
         "地图/阵营归一化");
 }

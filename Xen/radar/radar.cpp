@@ -16,8 +16,8 @@ std::string normalize_map_name(std::string_view map) {
     std::transform(value.begin(),value.end(),value.begin(),
         [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     if (value.empty()) return value;
-    static constexpr std::array<const char*,8> kMaps{
-        {"ancient","anubis","cache","dust2","inferno","mirage","nuke","overpass"}};
+    static constexpr std::array<const char*,10> kMaps{
+        {"ancient","anubis","cache","dust2","inferno","mirage","nuke","overpass","train","vertigo"}};
     for (const auto* known : kMaps)
         if (value == known) return std::string("de_") + known;
     if (value == "dust_2") return "de_dust2";
