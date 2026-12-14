@@ -539,11 +539,14 @@ std::optional<YawReading> Service::request_yaw(std::chrono::milliseconds timeout
     pending_ = Request{id,"coarse",created};
     const auto deadline = created + std::max(std::chrono::milliseconds(1),timeout);
     while (Clock::now() < deadline) {
+        // 菜单打开时 OBS 以 300ms 周期主动出帧，这些帧的 request_id 为 0；
+        // 粗转只需要“请求之后的新鲜雷达帧”，不能再要求帧必须回显本次 id，
+        // 否则画面明明在刷新也会被误判为抓帧超时。
         if (condition_.wait_until(lock,deadline,[&] {
-                return has_latest_ && latest_received_ > created && latest_request_id_ == id;
+                return has_latest_ && latest_received_ > created;
             })) break;
     }
-    if (!has_latest_ || latest_received_ <= created || latest_request_id_ != id) {
+    if (!has_latest_ || latest_received_ <= created) {
         // 粗转是低频请求，雷达 worker 可能刚好在请求窗口内没有新帧；只要
         // 最近一帧仍然很新，就允许用它做一次粗转，避免 300/600ms 的轮询
         // 相位差把整次找点判成“雷达不可用”。超过 750ms 仍按过期拒绝。
