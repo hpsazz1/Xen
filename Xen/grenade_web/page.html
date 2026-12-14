@@ -171,7 +171,7 @@ function renderSpawnImage(container,slot){
   container.dataset.revision=revision;
   const image=document.createElement('img');image.alt=`${state.team}出生点图`;
   image.src=`/spawn-image.jpg?map=${encodeURIComponent(state.map)}&team=${encodeURIComponent(state.team)}`;
-  image.onerror=()=>{state.spawnImageFailed=`${state.map}:${state.team}`;container.dataset.revision='';if(state.radar)renderSpawnRadar(container,state.radar,slot,state.group);};
+  image.onerror=()=>{state.spawnImageFailed=`${state.map}:${state.team}`;container.dataset.revision='';container.innerHTML='<div class="placeholder">出生点图读取失败，请检查 spawn-images</div>';};
   container.replaceChildren(image);
   return true;
 }
@@ -185,11 +185,10 @@ function renderImages(){
       $('standing-note').textContent=`图中编号为 ${state.team||''}1～${state.team==='CT'?'5':'10'} 号位；当前 ${state.team||''}${slot}。`;
       return;
     }
-    if(state.radar&&renderSpawnRadar(container,state.radar,slot,state.group)){
-      $('standing-label').textContent=`${state.team||''}${slot}号位 · 雷达图`;
-      $('standing-note').textContent='雷达图展示全部出生点；黄圈为当前号位。';
-      return;
-    }
+    container.innerHTML='<div class="placeholder">该地图出生点图尚未导入</div>';
+    $('standing-label').textContent=`${state.team||''}出生点图`;
+    $('standing-note').textContent='请先把 T/CT 出生点总图放到 cache/radar/spawn-images。';
+    return;
   }
   const source=standingSource(),shared=plans.every(sharedSpawn)&&Boolean(state.refs.get(source?.id)?.standing_marker),container=$('standing');$('standing-label').textContent=shared?'出生点共用一张图':'先站到这里';
   if(!source){if(container.dataset.revision!=='missing'){container.innerHTML='<div class="placeholder">站位图待采集</div>';container.dataset.revision='missing';}$('standing-note').textContent='PgUp 采集站位图后会自动显示。';return;}
