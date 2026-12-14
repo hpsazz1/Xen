@@ -42,7 +42,7 @@ constexpr double kMinimumCornerHf = 8.0;
 // 硬边缘像素占比：柔和云层即使有低频亮度起伏，强梯度像素也很少。
 constexpr double kStrongGradient = 60.0;
 constexpr double kMinimumStrongFraction = 0.10;
-constexpr double kHighFrequencyQuantile = 0.60;
+constexpr double kHighFrequencyQuantile = 0.40;
 constexpr int kMaximumPatchCandidates = 12;
 
 struct Match {
@@ -244,7 +244,7 @@ std::vector<PatchCandidate> select_high_frequency(std::vector<PatchCandidate> ca
             if (cv::norm(value.center - accepted.center) < width / 2) { suppressed = true; break; }
         if (suppressed) continue;
         auto& count = per_cell[{static_cast<int>(value.center.x) / 80,static_cast<int>(value.center.y) / 80}];
-        if (count >= 2) continue;
+        if (count >= 3) continue;
         ++count;
         selected.push_back(value);
         if (static_cast<int>(selected.size()) >= kMaximumPatchCandidates) break;
@@ -472,6 +472,16 @@ Match match(const cv::Mat& reference, const cv::Mat& current_bgr, cv::Point2d ce
         fallback.hf_mean = maximum_hf;
         fallback.candidate_count = candidate_count;
         return fallback;
+    }
+    // 只有两块主证据时，固定基线块很容易把位移拉到另一簇；这种低置信
+    // 高频结果不能直接驱动鼠标。先让旧路径给出稳定结果，旧路径也失败时
+    // 才继续尝试下面的多块补强。
+    if (selected.size() < 3) {
+        auto fallback = match_legacy(reference,current,center,target_offset,"fallback_texture");
+        fallback.hf_mean = maximum_hf;
+        fallback.candidate_count = candidate_count;
+        fallback.selected_count = static_cast<int>(selected.size());
+        if (fallback.valid) return fallback;
     }
     std::vector<PatchMatch> matches;
     for (const auto& candidate : selected)
