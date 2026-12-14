@@ -888,8 +888,12 @@ Result run(const Reference& reference, const AppConfig& config,
             stream.settle_before_alignment};
         auto result=detail::run_with_dependencies(reference,config,std::move(device),canceled,
             verify_only,std::move(permitted),dependencies);
-        LOG_INFO("grenade_alignment","道具对齐结束 aligned={} canceled={} verify_only={}",
-            result.aligned,result.canceled,verify_only);
+        const auto match = result.evidence.contains("match") && result.evidence["match"].is_object()
+            ? result.evidence["match"] : nlohmann::json::object();
+        LOG_INFO("grenade_alignment",
+            "道具对齐结束 aligned={} canceled={} verify_only={} patch_mode={} candidates={} selected={} inliers={}",
+            result.aligned,result.canceled,verify_only,match.value("patch_mode",std::string{}),
+            match.value("candidate_count",0),match.value("selected_count",0),match.value("inlier_count",0));
         return result;
     } catch (...) { return {false,false,"道具对齐初始化失败",nlohmann::json::object()}; }
 }
