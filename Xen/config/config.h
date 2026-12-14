@@ -57,6 +57,8 @@ struct GrenadeAlignmentConfig {
 struct RadarConfig {
     bool enabled = false;
     std::string cache_root = "cache/radar";
+    // 分辨率/ROI/HUD/雷达缩放指纹；变化后旧标定必须失效并要求重标。
+    std::string hud_fingerprint = "2560x1440;roi=10,10,479,479;hud=1.25;scale=0.40";
     double spawn_radius_units = 80.0;
     double spawn_margin_units = 25.0;
     double nearby_radius_units = 150.0;

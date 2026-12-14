@@ -73,10 +73,17 @@ bool Service::load(std::string& error) {
                     calibration.c = value.value("c",0.0);
                     calibration.d = value.value("d",0.0);
                     calibration.residual_px = value.value("residual_px",0.0);
+                    calibration.hud_fingerprint = value.value("hud_fingerprint",std::string{});
                     if (!std::isfinite(calibration.a) || !std::isfinite(calibration.b) ||
                         !std::isfinite(calibration.c) || !std::isfinite(calibration.d) ||
                         std::abs(calibration.a) < 1e-9 || std::abs(calibration.c) < 1e-9)
                         calibration.valid = false;
+                    if (calibration.valid && !calibration.hud_fingerprint.empty() &&
+                        !config_.hud_fingerprint.empty() &&
+                        calibration.hud_fingerprint != config_.hud_fingerprint) {
+                        calibration.valid = false;
+                        calibration.error = "标定指纹与当前分辨率/ROI/HUD/缩放不一致，请重新标定";
+                    }
                     const auto key = normalize_map_name(map);
                     if (!key.empty()) calibrations_[key] = calibration;
                 }
@@ -159,7 +166,8 @@ UploadReply Service::submit_frame(const std::vector<std::uint8_t>& jpeg, const F
     }
     const auto calibration = calibrations_.find(position.map);
     if (calibration == calibrations_.end() || !calibration->second.valid) {
-        position.reason = "该地图尚未标定雷达，请先在OBS菜单完成两点标定";
+        position.reason = calibration != calibrations_.end() && !calibration->second.error.empty()
+            ? calibration->second.error : "该地图尚未标定雷达，请先在OBS菜单完成两点标定";
         latest_ = std::move(position);
         latest_received_ = now;
         latest_request_id_ = metadata.request_id;
@@ -323,6 +331,7 @@ bool Service::calibrate_points(const std::string& map, const CalibrationPoint& f
         }
     }
     result.valid = true;
+    result.hud_fingerprint = config_.hud_fingerprint;
     std::lock_guard lock(mutex_);
     calibrations_[map_key] = result;
     save_calibrations_locked();
@@ -335,6 +344,7 @@ void Service::save_calibrations_locked() const {
             if (!calibration.valid) continue;
             document["calibrations"][map] = {{"a",calibration.a},{"b",calibration.b},
                 {"c",calibration.c},{"d",calibration.d},{"residual_px",calibration.residual_px},
+                {"hud_fingerprint",calibration.hud_fingerprint},
                 {"valid",true},{"verified",false},
                 {"updated_at_unix_ms",std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::system_clock::now().time_since_epoch()).count()}};

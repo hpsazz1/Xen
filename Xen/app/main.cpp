@@ -276,6 +276,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         radar::Config radar_config;
         radar_config.enabled = true;
         radar_config.cache_root = config.radar.cache_root;
+        radar_config.hud_fingerprint = config.radar.hud_fingerprint;
         radar_config.spawn_radius_units = config.radar.spawn_radius_units;
         radar_config.spawn_margin_units = config.radar.spawn_margin_units;
         radar_config.nearby_radius_units = config.radar.nearby_radius_units;

@@ -14,6 +14,8 @@ struct Calibration {
     bool valid = false;
     double a = 0, b = 0, c = 0, d = 0;
     double residual_px = 0;
+    // 分辨率/ROI/HUD/缩放指纹；变化后旧标定必须失效。
+    std::string hud_fingerprint;
     std::string error;
 };
 

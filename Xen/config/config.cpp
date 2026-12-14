@@ -1073,6 +1073,7 @@ bool validate_app_config(const AppConfig& config,
         }
         if (config.radar.enabled) {
             if (config.radar.cache_root.empty() || config.radar.cache_root.size() > 1024 ||
+                config.radar.hud_fingerprint.empty() || config.radar.hud_fingerprint.size() > 256 ||
                 !std::isfinite(config.radar.spawn_radius_units) ||
                 config.radar.spawn_radius_units < 20 || config.radar.spawn_radius_units > 300 ||
                 !std::isfinite(config.radar.spawn_margin_units) ||
@@ -1305,6 +1306,8 @@ bool load_app_config(const std::string& path,
         candidate.radar = {};
         candidate.radar.enabled = ini.GetBoolValue("radar", "enabled", false);
         candidate.radar.cache_root = ini.GetValue("radar", "cache_root", "cache/radar");
+        candidate.radar.hud_fingerprint = ini.GetValue("radar", "hud_fingerprint",
+            candidate.radar.hud_fingerprint.c_str());
         candidate.radar.spawn_radius_units =
             ini.GetDoubleValue("radar", "spawn_radius_units", candidate.radar.spawn_radius_units);
         candidate.radar.spawn_margin_units =
@@ -1932,6 +1935,7 @@ ConfigWriteResult save_config_file(const std::string& path,
         ini.SetBoolValue("grenade_alignment", "hf_consensus", config.grenade_alignment.hf_consensus);
         ini.SetBoolValue("radar", "enabled", config.radar.enabled);
         ini.SetValue("radar", "cache_root", config.radar.cache_root.c_str());
+        ini.SetValue("radar", "hud_fingerprint", config.radar.hud_fingerprint.c_str());
         ini.SetDoubleValue("radar", "spawn_radius_units", config.radar.spawn_radius_units);
         ini.SetDoubleValue("radar", "spawn_margin_units", config.radar.spawn_margin_units);
         ini.SetDoubleValue("radar", "nearby_radius_units", config.radar.nearby_radius_units);

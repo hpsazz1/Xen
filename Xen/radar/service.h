@@ -25,6 +25,7 @@ RoundPhase round_phase_from_name(const std::string& name) noexcept;
 struct Config {
     bool enabled = false;
     std::string cache_root = "cache/radar";
+    std::string hud_fingerprint = "2560x1440;roi=10,10,479,479;hud=1.25;scale=0.40";
     double spawn_radius_units = 80.0;
     double spawn_margin_units = 25.0;
     double nearby_radius_units = 150.0;
