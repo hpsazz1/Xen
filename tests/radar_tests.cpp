@@ -352,6 +352,101 @@ void yaw_assist_unit() {
     expect(!limited.aligned && limited.steps == 3 && limited.reason.find("步数上限") != std::string::npos,
         "超出步数上限时必须停止并交由ECC，不无限输出");
 }
+void yaw_assist_damping_unit() {
+    radar::YawAssistConfig config;
+    config.counts_per_degree = 12.0;
+    config.maximum_counts_per_step = 200.0;
+    config.maximum_steps = 24;
+    config.tolerance_deg = 1.0;
+    const double target_game_yaw = 90.0; // 屏幕目标 0°
+
+    // 过冲：实际灵敏度是配置的 2 倍，首步越过目标；减半步长后回到 ±1° 容差。
+    {
+        double screen_yaw = 6.0;
+        const double actual_counts_per_degree = 6.0;
+        int moves = 0;
+        int first_counts = 0;
+        std::vector<radar::YawAssistStep> steps;
+        radar::YawAssistCallbacks callbacks;
+        callbacks.measure = [&]() -> std::optional<radar::YawReading> {
+            radar::YawReading reading; reading.yaw_screen_deg = screen_yaw; return reading; };
+        callbacks.permitted = [] { return true; };
+        callbacks.move = [&](int counts) {
+            if (!moves) first_counts = counts;
+            ++moves; screen_yaw += counts / actual_counts_per_degree; return true; };
+        callbacks.on_step = [&](const radar::YawAssistStep& step) { steps.push_back(step); };
+        const auto result = radar::assist_yaw(target_game_yaw,config,callbacks);
+        expect(result.aligned && result.steps >= 2 && result.steps < config.maximum_steps,
+            "粗转过冲后必须提前收敛，不得耗尽24步");
+        expect(result.sign_flips >= 1 && std::abs(result.final_delta_deg) <= 1.0,
+            "粗转过冲必须记录符号翻转并最终回到±1°容差");
+        expect(!steps.empty() && steps.front().sign_flip &&
+            steps.front().delta_before_deg * steps.front().delta_after_deg < 0,
+            "逐步遥测必须记录 delta_before/delta_after 与符号翻转");
+        expect(first_counts == -72,"过冲用例首步应按配置增益输出-72 counts");
+        expect(moves == result.steps,"粗转移动次数必须与结果步数一致");
+    }
+
+    // 连续符号翻转：实际灵敏度是配置的 3 倍，减半步长后仍连续过冲；必须立即停止。
+    {
+        double screen_yaw = 10.0;
+        const double actual_counts_per_degree = 4.0;
+        int moves = 0;
+        std::vector<radar::YawAssistStep> steps;
+        radar::YawAssistCallbacks callbacks;
+        callbacks.measure = [&]() -> std::optional<radar::YawReading> {
+            radar::YawReading reading; reading.yaw_screen_deg = screen_yaw; return reading; };
+        callbacks.permitted = [] { return true; };
+        callbacks.move = [&](int counts) {
+            ++moves; screen_yaw += counts / actual_counts_per_degree; return true; };
+        callbacks.on_step = [&](const radar::YawAssistStep& step) { steps.push_back(step); };
+        const auto result = radar::assist_yaw(target_game_yaw,config,callbacks);
+        expect(!result.aligned && result.steps == 2 && result.steps < config.maximum_steps,
+            "连续符号翻转必须在2步内停止，不得耗尽24步");
+        expect(result.sign_flips >= 2 && result.reason.find("符号翻转") != std::string::npos,
+            "连续符号翻转必须给出明确停止原因");
+        expect(steps.size() == 2 && steps.back().stopped && steps.back().sign_flip &&
+            !steps.back().stop_reason.empty(),
+            "停止步骤的逐步遥测必须带 stopped/stop_reason");
+        expect(moves == result.steps,"连续翻转用例移动次数必须与结果步数一致");
+    }
+
+    // 小偏差降增益：接近目标时按半增益输出，避免在测量量化附近来回跨目标。
+    {
+        double screen_yaw = 2.0;
+        const double actual_counts_per_degree = 12.0;
+        int first_counts = 0;
+        radar::YawAssistCallbacks callbacks;
+        callbacks.measure = [&]() -> std::optional<radar::YawReading> {
+            radar::YawReading reading; reading.yaw_screen_deg = screen_yaw; return reading; };
+        callbacks.permitted = [] { return true; };
+        callbacks.move = [&](int counts) {
+            if (!first_counts) first_counts = counts;
+            screen_yaw += counts / actual_counts_per_degree; return true; };
+        const auto result = radar::assist_yaw(target_game_yaw,config,callbacks);
+        expect(result.aligned && std::abs(result.final_delta_deg) <= 1.0,
+            "小偏差半增益必须仍能回到±1°容差");
+        expect(first_counts == -12,
+            "2°偏差在小偏差区必须按半增益输出-12 counts，实际=" + std::to_string(first_counts));
+    }
+
+    // 无进展：雷达读数不变化时在有限步内停止，不把24步预算全部用完。
+    {
+        double screen_yaw = 5.0;
+        int moves = 0;
+        radar::YawAssistCallbacks callbacks;
+        callbacks.measure = [&]() -> std::optional<radar::YawReading> {
+            radar::YawReading reading; reading.yaw_screen_deg = screen_yaw; return reading; };
+        callbacks.permitted = [] { return true; };
+        callbacks.move = [&](int) { ++moves; return true; };
+        const auto result = radar::assist_yaw(target_game_yaw,config,callbacks);
+        expect(!result.aligned && result.steps == config.maximum_no_progress_steps &&
+            result.steps < config.maximum_steps &&
+            result.reason.find("无进展") != std::string::npos,
+            "误差连续无进展必须提前停止并说明原因");
+        expect(moves == result.steps,"无进展停止前不得产生额外输出");
+    }
+}
 void real_cache_evidence(const std::filesystem::path& root) {
     const auto source = root / "cache/radar/spawns.json";
     if (!std::filesystem::exists(source)) {
@@ -431,6 +526,7 @@ int main(int argc,char** argv) {
         anchors_unit();
         service_unit(root);
         yaw_assist_unit();
+        yaw_assist_damping_unit();
         real_cache_evidence(root);
     } catch (const std::exception& exception) { ++failures; std::cerr << "[异常] " << exception.what() << '\n'; }
     if (!failures) std::cout << "radar tests passed\n";

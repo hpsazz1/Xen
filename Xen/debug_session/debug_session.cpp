@@ -973,13 +973,21 @@ bool Session::align_grenade(const Context& context) noexcept {
                     if (const auto target_yaw = plan_setang_yaw(source->plan)) {
                         radar::YawAssistConfig yaw_config;
                         // 粗转是“角度→鼠标 counts”，必须用 movement 的 yaw 标定；
-                        // 旧回退误用了 aim 的“像素→counts”，两者可相差数倍，导致
-                        // 2～3 步只移动不到 1°，看起来像没有自动粗移。
+                        // movement 的每 count 角度 = sensitivity * yaw_degrees_per_count
+                        // （与 movement/timeline 保持一致）；漏乘 sensitivity 会把
+                        // counts/degree 高估 1.4 倍，形成等幅过冲振荡。
                         double counts_per_degree = context.config.radar.counts_per_degree;
                         if (!(counts_per_degree > 0) &&
+                            std::isfinite(context.config.movement.sensitivity) &&
+                            context.config.movement.sensitivity > 0 &&
                             std::isfinite(context.config.movement.yaw_degrees_per_count) &&
-                            context.config.movement.yaw_degrees_per_count > 0)
-                            counts_per_degree = 1.0 / context.config.movement.yaw_degrees_per_count;
+                            context.config.movement.yaw_degrees_per_count > 0) {
+                            const double degrees_per_count =
+                                context.config.movement.sensitivity *
+                                context.config.movement.yaw_degrees_per_count;
+                            if (std::isfinite(degrees_per_count) && degrees_per_count > 0)
+                                counts_per_degree = 1.0 / degrees_per_count;
+                        }
                         if (!(counts_per_degree > 0))
                             counts_per_degree = context.config.aim.counts_per_pixel_x * (2560.0 / 90.0);
                         yaw_config.counts_per_degree = counts_per_degree;
@@ -1028,6 +1036,7 @@ bool Session::align_grenade(const Context& context) noexcept {
                             return true;
                         };
                         radar::YawAssistCallbacks yaw_callbacks;
+                        Json yaw_steps = Json::array();
                         yaw_callbacks.measure = [&]() -> std::optional<radar::YawReading> {
                             return context.radar->request_yaw(std::chrono::milliseconds(
                                 context.config.radar.coarse_frame_timeout_ms));
@@ -1041,6 +1050,24 @@ bool Session::align_grenade(const Context& context) noexcept {
                             std::this_thread::sleep_for(std::chrono::milliseconds(
                                 static_cast<int>(std::lround(context.config.aim.control_delay_ms)) + 30));
                         };
+                        yaw_callbacks.on_step = [&](const radar::YawAssistStep& step) {
+                            if (yaw_steps.size() < 64) yaw_steps.push_back({
+                                {"index",step.index},
+                                {"delta_before_deg",step.delta_before_deg},
+                                {"counts",step.counts},
+                                {"delta_after_deg",step.delta_after_deg},
+                                {"sign_flip",step.sign_flip},
+                                {"in_tolerance",step.in_tolerance},
+                                {"gain_scale",step.gain_scale},
+                                {"gain_scale_after",step.gain_scale_after},
+                                {"stopped",step.stopped},
+                                {"stop_reason",step.stop_reason}});
+                            LOG_INFO("grenade_alignment",
+                                "雷达粗转步骤 index={} delta_before={} counts={} delta_after={} sign_flip={} in_tolerance={} gain_scale={} gain_after={} stop_reason={}",
+                                step.index,step.delta_before_deg,step.counts,step.delta_after_deg,
+                                step.sign_flip,step.in_tolerance,step.gain_scale,step.gain_scale_after,
+                                step.stop_reason);
+                        };
                         const auto yaw_result = radar::assist_yaw(*target_yaw,yaw_config,yaw_callbacks);
                         yaw_evidence = {{"state",yaw_result.aligned ? "aligned" :
                                 yaw_result.available ? "attempted" : "unavailable"},
@@ -1053,13 +1080,17 @@ bool Session::align_grenade(const Context& context) noexcept {
                             {"counts_per_degree",yaw_config.counts_per_degree},
                             {"max_counts_per_step",yaw_config.maximum_counts_per_step},
                             {"tolerance_deg",yaw_config.tolerance_deg},
+                            {"sign_flips",yaw_result.sign_flips},
+                            {"gain_scale",yaw_result.gain_scale},
+                            {"steps_log",yaw_steps},
                             {"target_game_yaw",*target_yaw}};
                         LOG_INFO("grenade_alignment",
-                            "雷达粗转 state={} steps={} counts={} initial_deg={} final_deg={} counts_per_degree={} max_step={} reason={}",
+                            "雷达粗转 state={} steps={} counts={} initial_deg={} final_deg={} counts_per_degree={} max_step={} sign_flips={} gain_scale={} reason={}",
                             yaw_result.aligned ? "aligned" : (yaw_result.available ? "attempted" : "unavailable"),
                             yaw_result.steps,yaw_result.total_counts,yaw_result.initial_delta_deg,
                             yaw_result.final_delta_deg,yaw_config.counts_per_degree,
-                            yaw_config.maximum_counts_per_step,yaw_result.reason);
+                            yaw_config.maximum_counts_per_step,yaw_result.sign_flips,
+                            yaw_result.gain_scale,yaw_result.reason);
                     } else {
                         yaw_evidence = {{"state","unavailable"},{"reason","方案没有setang yaw，跳过粗转"}};
                     }

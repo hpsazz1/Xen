@@ -440,7 +440,32 @@ void radar_coarse(const std::filesystem::path& root,const std::filesystem::path&
         "雷达粗转步数必须为1～3步");
     require(std::abs(yaw.value("final_delta_deg",999.0))<=1.0,
         "雷达粗转最终误差必须≤1°");
+    require(yaw.value("steps_log",Json::array()).is_array() &&
+        !yaw.value("steps_log",Json::array()).empty(),
+        "雷达粗转证据必须包含逐步 steps_log");
     h.session.cancel_grenade("结束粗转夹具"); h.session.poll(); h.assert_released();
+
+    // counts_per_degree=0 时必须按 movement 的 sensitivity*yaw_degrees_per_count 估算，
+    // 不能漏乘 sensitivity；逐步证据必须带步进四要素。
+    h.context.config.radar.counts_per_degree=0.0;
+    h.context.config.movement.sensitivity=2.0;
+    h.context.config.movement.yaw_degrees_per_count=0.05;
+    h.scene->radar_yaw->store(92.5);
+    h.align();
+    const auto scaled=h.session.snapshot();
+    require(scaled->result && scaled->result->contains("yaw_assist"),
+        "灵敏度估算夹具缺少yaw_assist证据");
+    const auto& scaled_yaw=(*scaled->result)["yaw_assist"];
+    require(std::abs(scaled_yaw.value("counts_per_degree",0.0)-10.0)<1e-9,
+        "counts_per_degree 必须包含 movement.sensitivity 因子");
+    const auto& scaled_steps=scaled_yaw.value("steps_log",Json::array());
+    require(scaled_steps.is_array() && !scaled_steps.empty() &&
+        scaled_steps.front().contains("delta_before_deg") &&
+        scaled_steps.front().contains("counts") &&
+        scaled_steps.front().contains("delta_after_deg") &&
+        scaled_steps.front().contains("sign_flip"),
+        "逐步日志必须包含 delta_before/counts/delta_after/sign_flip");
+    h.session.cancel_grenade("结束灵敏度粗转夹具"); h.session.poll(); h.assert_released();
 
     // 急停必须沿用原语义：粗转阶段也不得输出，最终由ECC入口返回急停取消。
     const auto moves_before=h.scene->moves;

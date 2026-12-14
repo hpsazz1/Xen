@@ -25,6 +25,29 @@ struct YawAssistConfig {
     double maximum_counts_per_step = 14.0;
     int maximum_steps = 3;
     double tolerance_deg = 1.0;
+    // 接近目标时降低增益，避免按满增益直出在测量量化/标定偏差下等幅振荡。
+    double small_delta_deg = 3.0;
+    double small_delta_gain = 0.5;
+    // 检测到越过目标（符号翻转）后减半步长；连续翻转达到上限即停止并交给ECC。
+    double overshoot_gain_factor = 0.5;
+    int maximum_consecutive_sign_flips = 2;
+    double minimum_gain = 0.25;
+    // 连续多步误差幅值没有实质下降时停止，避免耗尽步数预算。
+    int maximum_no_progress_steps = 3;
+    double progress_epsilon_deg = 0.05;
+};
+
+struct YawAssistStep {
+    int index = 0; // 第几次鼠标输出（从1开始）
+    double delta_before_deg = 0;
+    double delta_after_deg = 0;
+    int counts = 0;
+    double gain_scale = 1.0;       // 本步实际使用的总增益
+    double gain_scale_after = 1.0; // 本步结束后的持续增益倍数
+    bool sign_flip = false;        // 本步移动后误差越过目标
+    bool in_tolerance = false;
+    bool stopped = false;
+    std::string stop_reason;
 };
 
 struct YawAssistCallbacks {
@@ -36,6 +59,8 @@ struct YawAssistCallbacks {
     std::function<bool(int counts)> move;
     // 命令后等待控制延时与画面回传。
     std::function<void()> wait_after_move;
+    // 可选：每一步测量后的遥测；应用层据此写逐步日志和 evidence。
+    std::function<void(const YawAssistStep&)> on_step;
 };
 
 struct YawAssistResult {
@@ -45,6 +70,8 @@ struct YawAssistResult {
     bool aligned = false;
     int steps = 0;
     int total_counts = 0;
+    int sign_flips = 0;
+    double gain_scale = 1.0;
     double initial_delta_deg = 0;
     double final_delta_deg = 0;
     std::string reason;

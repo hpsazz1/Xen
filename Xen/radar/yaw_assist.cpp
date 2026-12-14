@@ -20,7 +20,16 @@ YawAssistResult assist_yaw(double target_game_yaw, const YawAssistConfig& config
     if (!callbacks.measure || !callbacks.permitted || !callbacks.move ||
         !std::isfinite(config.counts_per_degree) || config.counts_per_degree <= 0 ||
         !std::isfinite(config.maximum_counts_per_step) || config.maximum_counts_per_step < 1 ||
-        config.maximum_steps <= 0 || !std::isfinite(config.tolerance_deg) || config.tolerance_deg < 0) {
+        config.maximum_steps <= 0 || !std::isfinite(config.tolerance_deg) || config.tolerance_deg < 0 ||
+        !std::isfinite(config.small_delta_deg) || config.small_delta_deg < 0 ||
+        !std::isfinite(config.small_delta_gain) ||
+        config.small_delta_gain <= 0 || config.small_delta_gain > 1 ||
+        !std::isfinite(config.overshoot_gain_factor) ||
+        config.overshoot_gain_factor <= 0 || config.overshoot_gain_factor > 1 ||
+        config.maximum_consecutive_sign_flips < 1 ||
+        !std::isfinite(config.minimum_gain) || config.minimum_gain <= 0 || config.minimum_gain > 1 ||
+        config.maximum_no_progress_steps < 1 ||
+        !std::isfinite(config.progress_epsilon_deg) || config.progress_epsilon_deg < 0) {
         result.reason = "雷达粗转参数无效";
         return result;
     }
@@ -33,6 +42,9 @@ YawAssistResult assist_yaw(double target_game_yaw, const YawAssistConfig& config
     auto delta = yaw_delta(target,reading->yaw_screen_deg);
     result.initial_delta_deg = delta;
     result.final_delta_deg = delta;
+    double gain_scale = 1.0;
+    int consecutive_flips = 0;
+    int no_progress = 0;
     for (int step = 0; step < config.maximum_steps; ++step) {
         // 每步输出前重查许可；急停/取消/物理输入由调用方统一判定。
         if (!callbacks.permitted()) {
@@ -46,10 +58,19 @@ YawAssistResult assist_yaw(double target_game_yaw, const YawAssistConfig& config
             result.reason.clear();
             return result;
         }
-        int counts = static_cast<int>(std::lround(delta * config.counts_per_degree));
+        YawAssistStep record;
+        record.index = step + 1;
+        record.delta_before_deg = delta;
+        // 小偏差降增益：接近目标时用半增益，给过冲和测量量化留出余量。
+        double effective_gain = gain_scale;
+        if (std::abs(delta) <= config.small_delta_deg)
+            effective_gain *= config.small_delta_gain;
+        record.gain_scale = effective_gain;
+        int counts = static_cast<int>(std::lround(delta * config.counts_per_degree * effective_gain));
         const int limit = static_cast<int>(std::floor(config.maximum_counts_per_step));
         counts = std::clamp(counts,-limit,limit);
         if (counts == 0) counts = delta > 0 ? 1 : -1;
+        record.counts = counts;
         if (!callbacks.move(counts)) {
             result.reason = "雷达粗转鼠标命令未确认，跳过粗转";
             return result;
@@ -62,10 +83,55 @@ YawAssistResult assist_yaw(double target_game_yaw, const YawAssistConfig& config
             result.reason = "粗转后雷达帧超时，跳过剩余粗转";
             return result;
         }
-        delta = yaw_delta(target,reading->yaw_screen_deg);
+        const auto next_delta = yaw_delta(target,reading->yaw_screen_deg);
+        record.delta_after_deg = next_delta;
+        record.in_tolerance = std::abs(next_delta) <= config.tolerance_deg;
+        const bool sign_flip = (delta > 0 && next_delta < 0) || (delta < 0 && next_delta > 0);
+        record.sign_flip = sign_flip;
+        bool stop = false;
+        std::string stop_reason;
+        if (record.in_tolerance) {
+            // 已进入容差：下一轮先重查许可再确认aligned，不在这里跳过许可检查。
+            consecutive_flips = 0;
+            no_progress = 0;
+        } else if (sign_flip) {
+            ++result.sign_flips;
+            ++consecutive_flips;
+            // 越过目标说明步长偏大：减半步长再试；连续翻转则停止在稳定状态交给ECC。
+            gain_scale = std::max(config.minimum_gain, gain_scale * config.overshoot_gain_factor);
+            no_progress = 0;
+            if (consecutive_flips >= config.maximum_consecutive_sign_flips) {
+                stop = true;
+                stop_reason = "雷达粗转连续符号翻转，已停止并交由ECC精瞄";
+            }
+        } else {
+            consecutive_flips = 0;
+            if (std::abs(next_delta) >= std::abs(delta) - config.progress_epsilon_deg) {
+                ++no_progress;
+                if (no_progress >= config.maximum_no_progress_steps) {
+                    stop = true;
+                    stop_reason = "雷达粗转误差无进展，已停止并交由ECC精瞄";
+                }
+            } else {
+                no_progress = 0;
+            }
+        }
+        delta = next_delta;
         result.final_delta_deg = delta;
+        result.gain_scale = gain_scale;
+        record.gain_scale_after = gain_scale;
+        if (stop) {
+            record.stopped = true;
+            record.stop_reason = stop_reason;
+        }
+        if (callbacks.on_step) callbacks.on_step(record);
+        if (stop) {
+            result.reason = stop_reason;
+            return result;
+        }
     }
     result.final_delta_deg = delta;
+    result.gain_scale = gain_scale;
     result.reason = "雷达粗转达到步数上限，仍交由ECC继续收敛";
     return result;
 }

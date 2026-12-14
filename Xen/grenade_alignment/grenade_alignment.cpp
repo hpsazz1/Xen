@@ -585,7 +585,7 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
         started = dependencies.now();
         const auto deadline = started + kRunDuration;
         result.evidence = {{"reference_revision",reference.revision},{"verify_only",verify_only},
-            {"samples",nlohmann::json::array()}};
+            {"samples",nlohmann::json::array()},{"command_log",nlohmann::json::array()}};
         if (!device || !device->output_owner_exclusive() || device->status() != MouseStatus::READY ||
             config.mouse.backend != MouseBackend::KMBOX_NET || !config.mouse.allow_send_input)
             throw std::runtime_error("对齐需要现有独占KMBOX设备及有效输出许可");
@@ -784,7 +784,9 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
             auto& samples=result.evidence["samples"];
             if (samples.size()<128) samples.push_back({{"sequence",timing.sequence},{"error_x",error.x},
                 {"error_y",error.y},{"error_roi_ratio",normalized},{"score",measured.score},
-                {"patches",measured.patches},{"source_timing_valid",timing.source_time_timing_valid}});
+                {"patches",measured.patches},{"patch_mode",measured.patch_mode},
+                {"inlier_count",measured.inlier_count},
+                {"source_timing_valid",timing.source_time_timing_valid}});
             check_permission();
             if (dependencies.now()>=deadline) break;
             if (normalized<=kAlignedRatio) {
@@ -857,6 +859,11 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
             check_permission();
             const auto receipt=device->move({ix,iy});++commands;
             if (!receipt.succeeded) throw std::runtime_error("对齐鼠标命令未确认，已停止重试");
+            auto& command_log=result.evidence["command_log"];
+            if (command_log.size()<64) command_log.push_back({
+                {"sequence",timing.sequence},{"error_x",error.x},{"error_y",error.y},
+                {"command_x",ix},{"command_y",iy},{"patch_mode",measured.patch_mode},
+                {"inlier_count",measured.inlier_count}});
             awaiting_move_effect = true;
             move_origin_error = error;
             move_sent_at = dependencies.now();

@@ -1333,6 +1333,33 @@ void test_d3d11_directml_interop_config() {
            "CUDA 与 DirectML 互操作开关不得同时启用");
 }
 
+void test_radar_config() {
+    AppConfig config;
+    config.radar.enabled = true;
+    std::string error;
+    config.radar.coarse_max_steps = 24;
+    expect(validate_app_config(config, error),
+           "雷达粗转步数上限必须允许24: " + error);
+    config.radar.coarse_max_steps = 25;
+    expect(!validate_app_config(config, error),
+           "雷达粗转步数超过24必须拒绝");
+    config.radar.coarse_max_steps = 0;
+    expect(!validate_app_config(config, error),
+           "雷达粗转步数小于1必须拒绝");
+    config.radar.coarse_max_steps = 24;
+    const auto directory = make_temp_test_directory("radar_coarse");
+    if (!directory.empty()) {
+        const auto path = directory / "config.ini";
+        expect(save_app_config(path.string(), config, error) &&
+                   load_app_config(path.string(), config, error) &&
+                   config.radar.coarse_max_steps == 24 &&
+                   config.radar.coarse_frame_timeout_ms == 250,
+               "雷达粗转步数24必须完整往返并保持原帧超时: " + error);
+        std::error_code ignored;
+        std::filesystem::remove_all(directory, ignored);
+    }
+}
+
 void test_aim_soft_zone_config() {
     const auto directory = make_temp_test_directory("aim_soft_zone");
     if (directory.empty()) { expect(false, "软化区配置隔离目录"); return; }
@@ -2228,6 +2255,7 @@ int main(int argc, char** argv) {
     test_xudp_backend_round_trip();
     test_d3d11_cuda_interop_config();
     test_d3d11_directml_interop_config();
+    test_radar_config();
     test_openvino_config_validation();
     test_makcu_config_round_trip();
     if (failures != 0) {

@@ -65,7 +65,8 @@ struct RadarConfig {
     int freezetime_delay_ms = 500;
     int request_timeout_ms = 3000;
     int position_max_age_ms = 3000;
-    // 0 表示按 counts_per_pixel_x * 2560/90 估算；实际以一次一维标定为准。
+    // 0 表示按 movement 的 sensitivity * yaw_degrees_per_count 估算，
+    // 再退回 counts_per_pixel_x * 2560/90；实际以一次一维标定为准。
     double counts_per_degree = 0.0;
     int coarse_max_steps = 3;
     double coarse_tolerance_deg = 1.0;
