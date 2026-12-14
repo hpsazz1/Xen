@@ -106,6 +106,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     } else if (config_created) {
         app_message = "未找到 config.ini，已按代码默认值生成；物理输出保持禁用。";
     }
+    LOG_INFO("app","配置路径={} created={} error={} detector_backend={} capture_backend={} mouse_backend={} model={}",
+        config_path,config_created,config_error,
+        static_cast<int>(config.detector.backend),static_cast<int>(config.capture.backend),
+        static_cast<int>(config.mouse.backend),config.detector.model_path);
     bool diagnostics_preference = config.runtime.diagnostics_enabled;
     wchar_t diagnostics_override[2]{};
     bool temporary_diagnostics = GetEnvironmentVariableW(
