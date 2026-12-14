@@ -178,7 +178,10 @@ std::vector<Nearby> find_nearby(const Library& library, const std::string& map,
         item.distance_units = distance;
         item.z = anchor.z;
         item.spawn_slot = anchor.spawn_slot;
-        item.same_slot = spawn_slot > 0 && anchor.spawn_slot == spawn_slot;
+        // by-map 的 spawn_slot 是 nades.ai 编号，不是游戏实际号位；只让现役方案
+        // 参与同号位置顶，避免备用库把实际号位推荐压下去。
+        item.same_slot = anchor.source == "plan" && spawn_slot > 0 &&
+            anchor.spawn_slot == spawn_slot;
         // 2D 雷达不能证明上下层；只有拿到当前 z 时才提示“不同层”。
         item.different_layer = std::isfinite(z) && std::abs(anchor.z - z) > 200.0;
         result.push_back(std::move(item));
