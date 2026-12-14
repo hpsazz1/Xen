@@ -67,6 +67,8 @@ struct PatchCandidate {
     double hf = 0, sd = 0, score = 0;
 };
 bool near(double a, double b) { return std::isfinite(a) && std::isfinite(b) && std::abs(a - b) < 1e-6; }
+Match match_wide(const cv::Mat& reference, const cv::Mat& current, cv::Point2d center,
+                 cv::Point2d target_offset);
 
 bool geometry_matches(const Reference& reference, const CapturedFrame& frame) {
     const auto& g = reference.geometry;
@@ -474,6 +476,9 @@ Match match(const cv::Mat& reference, const cv::Mat& current_bgr, cv::Point2d ce
         auto fallback = match_legacy(reference,current,center,target_offset,"fallback_texture");
         fallback.hf_mean = maximum_hf;
         fallback.candidate_count = candidate_count;
+        if (fallback.valid) return fallback;
+        auto wide = match_wide(reference,current,center,target_offset);
+        if (wide.valid) return wide;
         return fallback;
     }
     // 只有两块主证据时，固定基线块很容易把位移拉到另一簇；这种低置信
@@ -485,6 +490,8 @@ Match match(const cv::Mat& reference, const cv::Mat& current_bgr, cv::Point2d ce
         fallback.candidate_count = candidate_count;
         fallback.selected_count = static_cast<int>(selected.size());
         if (fallback.valid) return fallback;
+        auto wide = match_wide(reference,current,center,target_offset);
+        if (wide.valid) return wide;
     }
     std::vector<PatchMatch> matches;
     for (const auto& candidate : selected)
@@ -528,6 +535,9 @@ Match match(const cv::Mat& reference, const cv::Mat& current_bgr, cv::Point2d ce
         fallback.hf_mean = combined.hf_mean;
         fallback.candidate_count = candidate_count;
         fallback.selected_count = static_cast<int>(selected.size());
+        if (fallback.valid) return fallback;
+        auto wide = match_wide(reference,current,center,target_offset);
+        if (wide.valid) return wide;
         return fallback;
     }
     combined = refine_match(reference,current,combined,center,target_offset);
@@ -538,6 +548,8 @@ Match match(const cv::Mat& reference, const cv::Mat& current_bgr, cv::Point2d ce
         fallback.candidate_count = candidate_count;
         fallback.selected_count = static_cast<int>(selected.size());
         if (fallback.valid) return fallback;
+        auto wide = match_wide(reference,current,center,target_offset);
+        if (wide.valid) return wide;
     }
     return combined;
 }
@@ -869,6 +881,72 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
         if (dependencies.now) result.evidence["elapsed_ms"]=std::chrono::duration<double,std::milli>(dependencies.now()-started).count();
     } catch (...) {}
     return result;
+}
+namespace {
+// 粗捕获：局部 96px 搜索失败时，用 4 块 128px 建筑纹理在更大范围内找
+// 唯一一致位移。它只负责把视角带到可精修范围，输出仍受唯一峰、多块一致
+// 和位移上限约束；进入范围后由原有 ECC/局部相关接管，不替代精瞄。
+Match match_wide(const cv::Mat& reference, const cv::Mat& current, cv::Point2d center,
+                 cv::Point2d target_offset) {
+    const int side = reference.cols, width = side * 2 / 5;
+    if (width < 32) return {};
+    struct Coarse { cv::Point2d shift; double score = 0; };
+    std::vector<Coarse> found;
+    for (const auto origin : {cv::Point(16,16),cv::Point(176,16),cv::Point(16,144),cv::Point(176,144)}) {
+        const cv::Rect patch(origin.x,origin.y,width,width);
+        if (!safe_patch(patch,center,side)) continue;
+        cv::Scalar mean, deviation;
+        cv::meanStdDev(reference(patch),mean,deviation);
+        if (deviation[0] < 6.0) continue;
+        const int radius = static_cast<int>(side * 0.45);
+        const int min_x = std::max(0,patch.x - radius), min_y = std::max(0,patch.y - radius);
+        const int max_x = std::min(side - width,patch.x + radius);
+        const int max_y = std::min(side - width,patch.y + radius);
+        cv::Mat scores;
+        cv::matchTemplate(current(cv::Rect(min_x,min_y,max_x-min_x+width,max_y-min_y+width)),
+            reference(patch),scores,cv::TM_CCOEFF_NORMED);
+        double best = -1, second = -1; cv::Point best_at;
+        for (int y = 0; y < scores.rows; ++y)
+            for (int x = 0; x < scores.cols; ++x) {
+                const auto value = scores.at<float>(y,x);
+                if (!std::isfinite(value) || !safe_patch({min_x+x,min_y+y,width,width},center,side)) continue;
+                if (value > best) { second = best; best = value; best_at = {x,y}; }
+                else if (value > second) second = value;
+            }
+        if (best < 0.60 || best - second < 0.06) continue;
+        const cv::Point2d shift(min_x + best_at.x - patch.x, min_y + best_at.y - patch.y);
+        if (std::abs(shift.x) >= side * 0.45 || std::abs(shift.y) >= side * 0.45) continue;
+        found.push_back({shift,best});
+    }
+    if (found.size() < 2) return {};
+    std::vector<Coarse> best_cluster;
+    for (std::size_t seed = 0; seed < found.size(); ++seed) {
+        std::vector<Coarse> cluster;
+        for (const auto& value : found)
+            if (std::max(std::abs(value.shift.x - found[seed].shift.x),
+                         std::abs(value.shift.y - found[seed].shift.y)) <= 6.0)
+                cluster.push_back(value);
+        if (cluster.size() > best_cluster.size()) best_cluster = std::move(cluster);
+    }
+    if (best_cluster.size() < 2) return {};
+    Match result;
+    result.valid = true;
+    result.shift = {};
+    result.score = 0;
+    for (const auto& value : best_cluster) {
+        result.shift += value.shift;
+        result.score += value.score;
+    }
+    result.shift *= 1.0 / static_cast<double>(best_cluster.size());
+    result.score /= static_cast<double>(best_cluster.size());
+    result.patch_mode = "wide_coarse";
+    result.patch_count = static_cast<int>(found.size());
+    result.inlier_count = static_cast<int>(best_cluster.size());
+    result.inlier_ratio = static_cast<double>(best_cluster.size()) / static_cast<double>(found.size());
+    result.patches = static_cast<int>(best_cluster.size());
+    (void)target_offset;
+    return result;
+}
 }
 
 Result run(const Reference& reference, const AppConfig& config,
