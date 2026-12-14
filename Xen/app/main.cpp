@@ -27,6 +27,7 @@
 #endif
 
 #include <filesystem>
+#include <fstream>
 #include <chrono>
 #include <memory>
 #include <optional>
@@ -110,6 +111,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         config_path,config_created,config_error,
         static_cast<int>(config.detector.backend),static_cast<int>(config.capture.backend),
         static_cast<int>(config.mouse.backend),config.detector.model_path);
+    try {
+        std::ofstream diagnostic(std::filesystem::u8path(config_path).parent_path() / "config-loaded.txt",
+            std::ios::binary | std::ios::trunc);
+        diagnostic << "config_path=" << config_path << "\n"
+            << "created=" << config_created << "\n"
+            << "error=" << config_error << "\n"
+            << "detector_backend=" << static_cast<int>(config.detector.backend) << "\n"
+            << "capture_backend=" << static_cast<int>(config.capture.backend) << "\n"
+            << "mouse_backend=" << static_cast<int>(config.mouse.backend) << "\n"
+            << "model=" << config.detector.model_path << "\n";
+    } catch (...) {}
     bool diagnostics_preference = config.runtime.diagnostics_enabled;
     wchar_t diagnostics_override[2]{};
     bool temporary_diagnostics = GetEnvironmentVariableW(
