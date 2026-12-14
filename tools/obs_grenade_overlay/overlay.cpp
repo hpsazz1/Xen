@@ -38,7 +38,8 @@ using Json = xen_obs::Json;
 // 瞄点参考卡只保留“看得清瞄点”的尺寸；过大会遮挡右侧画面。
 constexpr uint32_t kDefaultCardWidth = 760, kDefaultCardHeight = 566;
 constexpr uint32_t kNoticeWidth = 360, kNoticeHeight = 112;
-constexpr uint32_t kMenuWidth = 1760, kMenuHeight = 960;
+// 主菜单不再铺满屏幕：默认 1280×800，并在雷达开启时优先放到雷达右侧。
+constexpr uint32_t kMenuWidth = 1280, kMenuHeight = 800;
 constexpr long kCenterRoiSide = 320;
 constexpr UINT kApplySettings = WM_APP + 21;
 constexpr UINT kShowSyncMarker = WM_APP + 22, kSyncFailure = WM_APP + 23;
@@ -427,10 +428,19 @@ private:
             const auto screen_height = info.rcMonitor.bottom - info.rcMonitor.top;
             const auto available_width = std::max(1L,screen_width-32);
             const auto available_height = std::max(1L,screen_height-32);
-            const auto width = std::min(std::clamp(screen_width * 11 / 16,960L,static_cast<long>(kMenuWidth)),
+            const long avoid_left = info.rcMonitor.left + std::max(0L,static_cast<long>(config.radar_roi_x)) +
+                std::max(64L,static_cast<long>(config.radar_roi_width)) + 24;
+            const long radar_available = info.rcMonitor.right - 16 - avoid_left;
+            long width = std::min(std::clamp(screen_width * 11 / 16,960L,static_cast<long>(kMenuWidth)),
                 std::min(available_width,available_height * static_cast<long>(kMenuWidth) / static_cast<long>(kMenuHeight)));
-            const auto height = std::min(available_height,std::max(1L,
+            long left = info.rcMonitor.left + (screen_width - width) / 2;
+            if (config.radar_enabled && radar_available >= 900) {
+                width = std::min(width,radar_available);
+                left = avoid_left;
+            }
+            const long height = std::min(available_height,std::max(1L,
                 width * static_cast<long>(kMenuHeight) / static_cast<long>(kMenuWidth)));
+            const long top = info.rcMonitor.top + std::max(16L,(screen_height - height) / 2);
             // 每次呼出刷新GSI与清单；旧选择只作基线，不能立即关闭刚打开的菜单。
             obs_data_t* settings = obs_source_get_settings(menu_browser_);
             const auto url = target.base + "/obs-menu#open-" + std::to_string(++menu_open_count_);
@@ -444,8 +454,7 @@ private:
             obs_source_inc_showing(menu_browser_); obs_display_set_enabled(menu_display_, true);
             menu_visible_ = true;
             radar_menu_active_.store(true);
-            SetWindowPos(menu_window_, HWND_TOPMOST, info.rcMonitor.left + (info.rcMonitor.right-info.rcMonitor.left-width)/2,
-                info.rcMonitor.top+(info.rcMonitor.bottom-info.rcMonitor.top-height)/2, width, height, 0);
+            SetWindowPos(menu_window_, HWND_TOPMOST, left, top, width, height, 0);
             xen_obs::round_desktop_window(menu_window_, width, height);
             ShowWindow(menu_window_, SW_SHOW);
             verify_capture_exclusion(menu_window_);
