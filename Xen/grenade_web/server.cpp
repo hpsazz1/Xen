@@ -1377,6 +1377,28 @@ struct Server::Impl {
                     }
                 }
             }
+            else if (target == "/spawn-image.jpg" || target.starts_with("/spawn-image.jpg?")) {
+                const auto map = std::string(query_value(target,"map"));
+                const auto team = std::string(query_value(target,"team"));
+                bool valid_map = !map.empty() && map.size() <= 32;
+                for (const char c : map) {
+                    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                          (c >= '0' && c <= '9') || c == '_')) { valid_map = false; break; }
+                }
+                if (!valid_map || (team != "T" && team != "CT")) {
+                    respond(client,400,"text/plain; charset=utf-8","出生点图参数无效",deadline);
+                    return;
+                }
+                try {
+                    const auto path = std::filesystem::u8path(config.plans_root).parent_path().parent_path() /
+                        "radar" / "spawn-images" / (map + "-" + team + ".jpg");
+                    const auto bytes = read_resource(path,8*1024*1024,deadline);
+                    respond(client,200,"image/jpeg",
+                        std::string_view(reinterpret_cast<const char*>(bytes.data()),bytes.size()),deadline);
+                } catch (const std::exception&) {
+                    respond(client,404,"text/plain; charset=utf-8","该地图尚未导入出生点图",deadline);
+                }
+            }
             else if (target == "/radar/position.json") {
                 if (!radar) respond(client,503,"application/json; charset=utf-8",
                     Json{{"valid",false},{"reason","雷达服务未启用"}}.dump(),deadline);

@@ -163,12 +163,28 @@ function renderSpawnRadar(container,radar,slot,group){
   container.replaceChildren(image,svg);
   return true;
 }
+function renderSpawnImage(container,slot){
+  if(state.map!=='de_mirage')return false;
+  const revision=`spawn-image:${state.map}:${state.team}:${slot}:${state.group}`;
+  if(container.dataset.revision===revision)return true;
+  container.dataset.revision=revision;
+  const image=document.createElement('img');image.alt=`${state.team}出生点图`;
+  image.src=`/spawn-image.jpg?map=${encodeURIComponent(state.map)}&team=${encodeURIComponent(state.team)}&t=${Date.now()}`;
+  image.onerror=()=>{container.dataset.revision='';if(state.radar)renderSpawnRadar(container,state.radar,slot,state.group);};
+  container.replaceChildren(image);
+  return true;
+}
 function renderImages(){
   const plans=groupPlans();if(!plans.length)return;
   for(const container of $('cards').querySelectorAll('[data-image]')){const plan=plans.find(item=>item.id===container.dataset.image);if(plan)renderAim(container,plan,state.refs.get(plan.id));}
-  if(state.mode==='station'&&state.group&&plans.every(plan=>station(plan).number>0)&&state.radar){
+  if(state.mode==='station'&&state.group&&plans.every(plan=>station(plan).number>0)){
     const slot=station(plans[0]).number,container=$('standing');
-    if(renderSpawnRadar(container,state.radar,slot,state.group)){
+    if(renderSpawnImage(container,slot)){
+      $('standing-label').textContent=`${state.team||''}出生点图`;
+      $('standing-note').textContent=`图中编号为 ${state.team||''}1～${state.team==='CT'?'5':'10'} 号位；当前 ${state.team||''}${slot}。`;
+      return;
+    }
+    if(state.radar&&renderSpawnRadar(container,state.radar,slot,state.group)){
       $('standing-label').textContent=`${state.team||''}${slot}号位 · 雷达图`;
       $('standing-note').textContent='雷达图展示全部出生点；黄圈为当前号位。';
       return;
