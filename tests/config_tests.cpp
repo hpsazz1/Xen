@@ -923,6 +923,43 @@ void test_trigger_and_source_context_config() {
     std::filesystem::remove_all(directory, ignored);
 }
 
+void test_calibrated_speed_allow_config() {
+    AppConfig config;
+    configure_test_kmbox(config);
+    std::string error;
+    expect(!config.trigger.calibrated_speed_allow, "P4-C 允许门禁默认关闭");
+    const auto directory = make_temp_test_directory("p4c_speed_gate");
+    expect(!directory.empty(), "P4-C 配置测试应创建隔离目录");
+    if (directory.empty()) return;
+    const auto path = directory / "config.ini";
+    config.trigger.enabled = true;
+    config.gsi.enabled = true;
+    config.trigger.fire_enabled = true;
+    config.trigger.require_stop = false;
+    config.trigger.allow_estimated_stop = false;
+    config.trigger.hold_virtual_key = config.keyboard.aim_hold_virtual_keys.front();
+    config.trigger.calibrated_speed_allow = true;
+    expect(!validate_app_config(config, error),
+           "P4-C 允许门禁必须依赖启用 HUD 急停和速度影子");
+    config.auto_stop.enabled = true;
+    config.auto_stop.experimental_hud_model = true;
+    config.auto_stop.calibrated_speed_shadow = true;
+    expect(validate_app_config(config, error), "P4-C 依赖齐全时配置合法");
+    expect(save_app_config(path.string(), config, error), "P4-C 配置应可保存");
+    AppConfig loaded;
+    expect(load_app_config(path.string(), loaded, error) && loaded.trigger.calibrated_speed_allow,
+           "P4-C 允许门禁必须往返保留");
+    config.auto_stop.calibrated_speed_shadow = false;
+    expect(!validate_app_config(config, error),
+           "P4-C 允许门禁在速度影子关闭时必须拒绝");
+    {
+        std::ofstream output(path, std::ios::binary | std::ios::trunc);
+        output << "[trigger]\ncalibrated_speed_allow=perhaps\n";
+    }
+    expect(!load_app_config(path.string(), loaded, error),
+           "P4-C 允许门禁必须严格检查布尔类型");
+}
+
 void test_legacy_keyboard_config() {
     const auto path = std::filesystem::temp_directory_path() /
                       "xen_legacy_keyboard_config.ini";
@@ -2271,6 +2308,7 @@ int main(int argc, char** argv) {
     test_atomic_save_preserves_existing_file_on_replace_failure();
     test_auto_stop_config();
     test_trigger_and_source_context_config();
+    test_calibrated_speed_allow_config();
     test_shared_weapon_timing_config();
     test_auxiliary_cycle_config();
     test_legacy_keyboard_config();

@@ -119,6 +119,7 @@ struct Fixture {
     std::atomic<bool> timing_required{false}, timing_valid{false};
     std::atomic<int> shot_hold_ms{60}, fire_interval_ms{600};
     std::atomic<std::uint64_t> estimated_id{0};
+    std::atomic<bool> speed_gate_allowed{true};
     std::function<void()> context_hook;
     std::function<void()> estimated_hook;
     std::atomic<bool> stop_idle{false};
@@ -133,14 +134,16 @@ struct Fixture {
                 0, {}, trust_generation.load(), session_trusted.load(),
                 team_filter_required.load(), team_filter_valid.load(), team_epoch.load()};
         }, [&] { if (estimated_hook) estimated_hook(); return estimated_id.load(); }, {}, {},
-        [&](const InputSnapshot&) { if (idle_hook) idle_hook(); return stop_idle.load(); }};
+        [&](const InputSnapshot&) { if (idle_hook) idle_hook(); return stop_idle.load(); },
+        [&] { return speed_gate_allowed.load(); }};
     bool start(bool stop=false, int age=50, int cleanup_budget_ms=1000, int press_ms=10, bool fire_enabled=true,
-        bool estimated=false) {
+        bool estimated=false, bool speed_gate=false) {
         TriggerConfig cfg;
         cfg.enabled=true; cfg.hold_virtual_key=5; cfg.fire_delay_ms=0;
         cfg.fire_enabled = fire_enabled;
         cfg.max_observation_age_ms=age; cfg.require_stop=stop;
         cfg.allow_estimated_stop = estimated;
+        cfg.calibrated_speed_allow = speed_gate;
         cfg.press_duration_ms=press_ms; cfg.shot_interval_ms=120;
         if (!worker.start(cfg, cleanup_budget_ms)) return false;
         // 必须先取得健康的真实释放，不能启动即按住开火。
@@ -168,6 +171,30 @@ void measurement_epoch_keeps_held_permission() {
         "恢复不能依赖测试伪造侧键松开，也不能清理掉硬故障");
     f.worker.stop();
     expect(!f.mouse->dirty, "测量重建回归收尾必须确认按钮释放");
+}
+
+void calibrated_speed_gate_worker_contracts() {
+    Fixture gated;
+    gated.speed_gate_allowed.store(false);
+    expect(gated.start(false, 200, 1000, 10, true, false, true), "P4-C Worker 门禁启动");
+    gated.fire();
+    expect(until([&] { return gated.worker.snapshot().reason == TriggerReason::SPEED_GATE; }),
+           "P4-C Worker 在速度门禁未允许时不产生开火命令");
+    expect(gated.mouse->count(true) == 0 && gated.mouse->count(false) == 0,
+           "P4-C 门禁阻断期间不得调用左键后端");
+    gated.speed_gate_allowed.store(true);
+    gated.worker.publish(observation(2));
+    expect(until([&] { return gated.mouse->count(true) == 1; }),
+           "P4-C 门禁转允许后应恢复原有开火条件");
+    gated.worker.stop();
+
+    Fixture ungated;
+    expect(ungated.start(false, 200, 1000, 10, true, false, false), "未启用 P4-C 的 Worker 启动");
+    ungated.speed_gate_allowed.store(false);
+    ungated.fire();
+    expect(until([&] { return ungated.mouse->count(true) == 1; }),
+           "未启用 P4-C 时回调值不得改变旧开火语义");
+    ungated.worker.stop();
 }
 
 void cycle_resume_after_safe_up() {
@@ -1143,6 +1170,7 @@ int main() {
     target_change_up_revalidates_safety();
     estimated_stop_callback_and_revalidation(); timing_change_at_down_revalidation();
     fire_disabled_no_output_or_receipt();
+    calibrated_speed_gate_worker_contracts();
     autonomous_cleanup(); unknown_and_late_ack(); final_revalidation(); unverified_stop_and_contention();
     context_change_at_down_revalidation(); ordinary_context_change_at_dispatch(); context_change_releases_held_button();
     not_sent_up_receipt_regression();

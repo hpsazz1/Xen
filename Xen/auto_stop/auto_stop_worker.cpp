@@ -752,10 +752,10 @@ public:
                             state.source_focused && !state.recovery_pending &&
                             !blocked && !paused.load(std::memory_order_acquire) &&
                             !stopping.load(std::memory_order_acquire) &&
-                            !state.cleanup_unknown && state.status != AutoStopStatus::FAULT;
+                            !state.cleanup_unknown && state.status != AutoStopStatus::FAULT &&
+                            intent.history_valid;
                         shadow_context.weapon_valid = state.weapon_context.required &&
-                            state.weapon_context.valid && state.weapon_context.session_trusted &&
-                            state.weapon_context.stop_required;
+                            state.weapon_context.valid && state.weapon_context.session_trusted;
                         shadow_context.walking = input.virtual_keys[0x10];
                         shadow_context.ducking = input.virtual_keys[0x11];
                         shadow_context.jump = input.virtual_keys[0x20];
@@ -828,7 +828,14 @@ public:
                                 if (!event.state_valid) { history.reset(); intent = {}; break; }
                                 intent = history.observe(event.held_mask, event.epoch, event.sequence,
                                     event.received_at_steady_ns, event.state_valid);
+                                if (config.experimental_hud_model && config.calibrated_speed_shadow &&
+                                    !estimated && !independent_acquired && !manual_release)
+                                    controller.observe(intent, now_ns());
                             }
+                        }
+                        if (config.experimental_hud_model && config.calibrated_speed_shadow) {
+                            (void)mouse->poll_input(input);
+                            (void)source_permission();
                         }
                         {
                             std::lock_guard<std::mutex> lock(mutex);

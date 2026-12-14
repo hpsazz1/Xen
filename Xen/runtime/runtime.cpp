@@ -473,6 +473,12 @@ struct Runtime::Impl {
                 }, [this](const InputSnapshot& input) {
                     auto stop = auto_stop_worker.load();
                     return stop && stop->idle_for_trigger(input);
+                }, [this] {
+                    auto stop = auto_stop_worker.load();
+                    if (!stop) return false;
+                    const auto snapshot = stop->snapshot();
+                    return snapshot.speed_shadow_enabled && snapshot.speed_shadow_model_valid &&
+                        snapshot.speed_shadow_would_allow;
                 });
             if (!worker->start(trigger_config)) { set_error("自动扳机启动失败或设备不支持左键"); return false; }
             trigger_worker.store(std::move(worker));

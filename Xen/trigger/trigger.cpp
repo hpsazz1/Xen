@@ -107,7 +107,7 @@ const char* TriggerReasonName(TriggerReason reason) noexcept {
         TRIGGER_REASON(STOP_EXPIRED); TRIGGER_REASON(COMMAND_PENDING); TRIGGER_REASON(RELEASED);
         TRIGGER_REASON(UNKNOWN_RECEIPT); TRIGGER_REASON(CANCELED); TRIGGER_REASON(COUNTER_EXHAUSTED);
         TRIGGER_REASON(CONTEXT_CHANGED); TRIGGER_REASON(CONTEXT_UNAVAILABLE);
-        TRIGGER_REASON(FIRE_DISABLED);
+        TRIGGER_REASON(FIRE_DISABLED); TRIGGER_REASON(SPEED_GATE);
 #undef TRIGGER_REASON
     }
     return "UNKNOWN";
@@ -127,6 +127,8 @@ bool TriggerController::configure(const TriggerConfig& config) noexcept {
     state_.sampled_fire_delay_ms = config.fire_delay_ms;
     state_.sampled_release_interval_ms = 0;
     state_.filtered_giant_head_count = 0;
+    state_.speed_gate_required = config.calibrated_speed_allow;
+    state_.speed_gate_observed_allow = !config.calibrated_speed_allow;
     state_.phase = config.enabled ? TriggerPhase::WAITING : TriggerPhase::DISABLED;
     state_.reason = config.enabled ? TriggerReason::WAIT_RELEASE : TriggerReason::DISABLED;
     return true;
@@ -354,6 +356,8 @@ bool TriggerController::select_candidate(const TriggerObservation& observation, 
 TriggerDecision TriggerController::observe(const TriggerObservation& observation, const TriggerPermit& permit, TriggerTime now) noexcept {
     if (now < last_now_) return cancel(TriggerReason::INVALID_OBSERVATION, last_now_);
     last_now_ = now;
+    state_.speed_gate_required = config_.calibrated_speed_allow;
+    state_.speed_gate_observed_allow = !config_.calibrated_speed_allow || permit.speed_gate_allow;
     // 暂停期间仍观察安全许可，不能让武器不可用遮蔽失焦或人工接管。
     if (const auto canceled = check_permission(permit, now)) return *canceled;
     if (const auto canceled = check_context(permit, now)) return *canceled;
@@ -424,6 +428,8 @@ void TriggerController::note_wait_stop(TriggerTime now) noexcept {
 TriggerDecision TriggerController::tick(const TriggerPermit& permit, TriggerTime now) noexcept {
     if (now < last_now_) return cancel(TriggerReason::INVALID_OBSERVATION, last_now_);
     last_now_ = now;
+    state_.speed_gate_required = config_.calibrated_speed_allow;
+    state_.speed_gate_observed_allow = !config_.calibrated_speed_allow || permit.speed_gate_allow;
     if (const auto canceled = check_permission(permit, now)) return *canceled;
     if (const auto canceled = check_context(permit, now)) return *canceled;
     if (!permit.held) {
@@ -506,6 +512,11 @@ TriggerDecision TriggerController::tick(const TriggerPermit& permit, TriggerTime
     if (!config_.fire_enabled) {
         state_.phase = TriggerPhase::QUALIFYING;
         state_.reason = TriggerReason::FIRE_DISABLED;
+        return result(now);
+    }
+    if (config_.calibrated_speed_allow && !permit.speed_gate_allow) {
+        state_.phase = TriggerPhase::QUALIFYING;
+        state_.reason = TriggerReason::SPEED_GATE;
         return result(now);
     }
     if (next_command_id_ == std::numeric_limits<std::uint64_t>::max()) {

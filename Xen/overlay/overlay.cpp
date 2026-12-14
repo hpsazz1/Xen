@@ -3279,6 +3279,12 @@ struct Overlay::Impl {
             form_row("移动急停联动", "按住移动键或存在制动事务时等待急停完成；无WASD且无制动事务时直接按目标范围判断，不等待停稳资格。");
             if (toggle_switch("##trigger_require_stop", &trigger.require_stop) && trigger.require_stop)
                 trigger.allow_estimated_stop = true;
+            form_row("校准速度门禁（P4-C）", "默认关闭；启用后自动扳机开火还要求当前 HUD 速度影子模型有效且预测水平速度不高于武器 34% 阈值。保留全部现有停止/安全门；必须同时启用 HUD 急停和 calibrated_speed_shadow。模型失效、Shift/Ctrl 过渡、未知武器或状态不同步时拒绝开火；不是真实停稳证据。");
+            toggle_switch("##trigger_calibrated_speed_allow", &trigger.calibrated_speed_allow);
+            if (trigger.calibrated_speed_allow &&
+                (!app_config.auto_stop.enabled || !app_config.auto_stop.experimental_hud_model ||
+                 !app_config.auto_stop.calibrated_speed_shadow))
+                ImGui::TextWrapped("P4-C 需要同时启用自动急停、HUD 急停和 calibrated_speed_shadow；当前依赖未满足，保存会被拒绝。");
             form_row("触发范围 / %", "以检测框中心等比缩小宽高，100%为完整目标框；1%到100%，只允许框内触发。随机时序关闭时不追加首发等待，急停联动与有效输入条件仍须满足。停止运行后修改生效。");
             slider_float_control("trigger_range", &trigger.range_percent, 1.0f, 100.0f, "%.0f");
             form_row("随机开火时序", "默认关闭；仅影响自动左键：开火条件满足后随机等待45–65毫秒；释放确认后到下一次按下至少等待120–180毫秒。加入不超过±15毫秒的随机抖动，最终仍在各自区间内。按住时长不变，实际开火仍受目标、武器和急停条件限制；松开许可键、End或故障立即取消等待，不延迟安全释放。停止运行后修改生效。");
@@ -3294,6 +3300,7 @@ struct Overlay::Impl {
             case TriggerReason::NONE: reason = "当前条件满足"; break;
             case TriggerReason::DISABLED: reason = "已关闭"; break;
             case TriggerReason::FIRE_DISABLED: reason = "条件满足，开枪开关已关闭"; break;
+            case TriggerReason::SPEED_GATE: reason = "校准速度门禁未放行（模型无效、过渡或超过阈值）"; break;
             case TriggerReason::INVALID_CONFIG: reason = "配置无效"; break;
             case TriggerReason::WAIT_RELEASE: reason = "请先松开许可键再按下"; break;
             case TriggerReason::PERMISSION:

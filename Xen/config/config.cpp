@@ -722,6 +722,7 @@ bool validate_typed_config_values(const CSimpleIniA& ini,
         {"auto_stop", "calibrated_speed_shadow"},
         {"trigger", "enabled"}, {"trigger", "fire_enabled"}, {"trigger", "require_stop"},
         {"trigger", "allow_estimated_stop"}, {"trigger", "random_timing_enabled"},
+        {"trigger", "calibrated_speed_allow"},
         {"source_context", "enabled"}, {"gsi", "enabled"},
         {"team_filter", "enabled"},
         {"recoil", "enabled"}, {"recoil", "mixed_aim"},
@@ -1110,6 +1111,12 @@ bool validate_app_config(const AppConfig& config,
             error = "自动扳机参数、绑定键、后端、GSI或急停依赖非法";
             return false;
         }
+        if (config.trigger.enabled && config.trigger.calibrated_speed_allow &&
+            (!config.auto_stop.enabled || !config.auto_stop.experimental_hud_model ||
+             !config.auto_stop.calibrated_speed_shadow)) {
+            error = "P4-C 校准速度门禁需要启用HUD急停并开启速度影子";
+            return false;
+        }
         if (config.trigger.enabled && (config.trigger.fire_mode != TriggerFireMode::SINGLE ||
             config.trigger.fire_delay_ms != 0 || config.trigger.head_width_percent != 100.0f ||
             config.trigger.head_height_percent != 100.0f || config.trigger.body_width_percent != 100.0f ||
@@ -1375,6 +1382,8 @@ bool load_app_config(const std::string& path,
         candidate.trigger.random_timing_enabled = ini.GetBoolValue("trigger", "random_timing_enabled", false);
         candidate.trigger.require_stop = ini.GetBoolValue("trigger", "require_stop", false);
         candidate.trigger.allow_estimated_stop = ini.GetBoolValue("trigger", "allow_estimated_stop", false);
+        candidate.trigger.calibrated_speed_allow = ini.GetBoolValue(
+            "trigger", "calibrated_speed_allow", false);
         // 生产没有严格停稳观察来源；旧联动配置统一使用移动急停完成策略。
         if (candidate.trigger.require_stop) candidate.trigger.allow_estimated_stop = true;
         candidate.trigger.hold_virtual_key = static_cast<int>(ini.GetLongValue("trigger", "hold_virtual_key", candidate.trigger.hold_virtual_key));
@@ -1948,6 +1957,7 @@ ConfigWriteResult save_config_file(const std::string& path,
         ini.SetBoolValue("trigger", "random_timing_enabled", config.trigger.random_timing_enabled);
         ini.SetBoolValue("trigger", "require_stop", config.trigger.require_stop);
         ini.SetBoolValue("trigger", "allow_estimated_stop", config.trigger.allow_estimated_stop);
+        ini.SetBoolValue("trigger", "calibrated_speed_allow", config.trigger.calibrated_speed_allow);
         ini.SetValue("weapon_timing", "file", config.weapon_timing_file.c_str());
         ini.SetBoolValue("grenade_alignment", "hf_consensus", config.grenade_alignment.hf_consensus);
         ini.SetBoolValue("radar", "enabled", config.radar.enabled);

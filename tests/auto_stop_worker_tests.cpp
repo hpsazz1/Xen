@@ -964,6 +964,47 @@ void hud_speed_shadow_snapshot_contracts() {
     require(fake->reports().empty(), "只读影子不得产生键盘输出");
 }
 
+void hud_speed_shadow_non_stop_and_gap_contracts() {
+    using namespace std::chrono_literals;
+    auto fake = std::make_shared<Fake>();
+    std::atomic<std::uint64_t> id{0};
+    AutoStopWorker worker(fake, std::make_shared<AutoStopOutputArbiter>(), [] { return true; },
+        [&] { return ++id; }, [] { return true; }, [] {
+            return AutoStopWeaponContext{true, true, 1, "p90", 67, true, false};
+        });
+    AutoStopConfig config{true, 5};
+    config.experimental_hud_model = true;
+    config.calibrated_speed_shadow = true;
+    require(worker.start(config), "P4速度影子非急停类worker启动失败");
+    fake->physical(0);
+    wait_for([&] { return worker.snapshot().speed_shadow_model_valid; });
+    require(worker.snapshot().speed_shadow_accurate_speed == 78,
+            "P4 影子对P90使用230×34%的整数阈值78");
+    fake->physical(1);
+    wait_for([&] {
+        const auto snapshot = worker.snapshot();
+        return snapshot.speed_shadow_model_valid && snapshot.speed_shadow_horizontal_speed > 100.0;
+    });
+    require(!worker.snapshot().speed_shadow_would_allow,
+            "跑打类武器超过阈值时P4影子也不得给资格");
+    {
+        std::lock_guard lock(fake->mutex);
+        fake->gap = true;
+    }
+    wait_for([&] { return !worker.snapshot().speed_shadow_model_valid; });
+    require(worker.snapshot().speed_shadow_enabled &&
+                !worker.snapshot().speed_shadow_would_allow,
+            "事件缺口必须使P4影子失效且不保留旧资格");
+    {
+        std::lock_guard lock(fake->mutex);
+        fake->gap = false;
+    }
+    fake->physical(0);
+    wait_for([&] { return worker.snapshot().speed_shadow_model_valid; });
+    worker.stop();
+    require(fake->reports().empty(), "非急停类影子探针不得产生键盘输出");
+}
+
 void weapon_session_recovery_contracts(bool hud_reference = false) {
     for (int scenario = 0; scenario < 9; ++scenario) {
         auto fake = std::make_shared<Fake>();
@@ -2121,6 +2162,7 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--hud-reference") {
             hud_trigger_idle_after_weapon_cleanup();
             hud_speed_shadow_snapshot_contracts();
+            hud_speed_shadow_non_stop_and_gap_contracts();
             automatic_recovery_contracts(true);
             hud_reference_output_contracts();
             cycle_cleanup_direction_contracts(true);
@@ -2159,6 +2201,7 @@ int main(int argc, char** argv) {
         if (argc == 1) {
             hud_trigger_idle_after_weapon_cleanup();
             hud_speed_shadow_snapshot_contracts();
+            hud_speed_shadow_non_stop_and_gap_contracts();
         }
         if (argc == 2 && std::string_view(argv[1]) == "--manual-fire") {
             manual_fire_retains_stop_contracts();

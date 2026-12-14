@@ -485,6 +485,42 @@ void fire_disabled_preserves_qualification_and_stop() {
     expect(active.configure(cfg), "UP明确确认后才能应用不开枪配置");
 }
 
+void calibrated_speed_gate_contracts() {
+    auto cfg = config();
+    cfg.fire_delay_ms = 0;
+    cfg.calibrated_speed_allow = true;
+    TriggerController gated;
+    arm(gated, cfg);
+    auto permit_value = permit();
+    permit_value.speed_gate_allow = false;
+    auto blocked = gated.observe(frame(1), permit_value, at(1));
+    expect(blocked.button_action == TriggerButtonAction::NONE &&
+               blocked.snapshot.reason == TriggerReason::SPEED_GATE &&
+               blocked.snapshot.speed_gate_required &&
+               !blocked.snapshot.speed_gate_observed_allow,
+           "P4-C 速度门禁未允许时不得开火并明确报告阻断原因");
+    expect(gated.snapshot().candidate_id != 0,
+           "速度门禁未放行只阻塞开火，不丢弃已取得的候选观察");
+    permit_value.speed_gate_allow = true;
+    auto allowed = gated.tick(permit_value, at(2));
+    expect(allowed.button_action == TriggerButtonAction::DOWN &&
+               allowed.snapshot.speed_gate_required &&
+               allowed.snapshot.speed_gate_observed_allow,
+           "速度门禁转为允许后沿用原候选开火");
+
+    auto ungated_config = config();
+    ungated_config.fire_delay_ms = 0;
+    TriggerController ungated;
+    arm(ungated, ungated_config);
+    auto untracked = permit();
+    untracked.speed_gate_allow = false;
+    auto fired = ungated.observe(frame(1), untracked, at(1));
+    expect(fired.button_action == TriggerButtonAction::DOWN &&
+               !fired.snapshot.speed_gate_required &&
+               fired.snapshot.speed_gate_observed_allow,
+           "默认关闭 P4-C 时不得改变旧扳机开火语义");
+}
+
 void weapon_timing_submission_and_cleanup() {
     auto cfg = config(); cfg.fire_delay_ms = 0; cfg.max_observation_age_ms = 5000;
     auto p = context_permit(1); p.context.timing_required = p.context.timing_valid = true;
@@ -1027,6 +1063,7 @@ int main() {
     blocked_status_does_not_alternate_with_observations();
     weapon_timing_submission_and_cleanup(); estimated_stop_is_explicit_and_parallel();
     fire_disabled_preserves_qualification_and_stop();
+    calibrated_speed_gate_contracts();
     geometry_and_timing(); full_detection_bounds(); configured_range(); association(); permissions_and_receipts(); stop_and_automatic();
     weapon_context_cancels_qualification(); weapon_context_invalidity_and_held_cleanup();
     auto bad = config(); bad.person_class_ids.push_back(1);

@@ -18,6 +18,7 @@ public:
     std::function<TriggerContext()> context;
     std::function<std::uint64_t()> estimated_stop;
     std::function<bool(const InputSnapshot&)> stop_idle;
+    std::function<bool()> speed_gate;
     // 只在本次LEFT UP确认后通知键盘owner归还；绝不由扳机线程直接操作WASD。
     std::function<void(std::uint64_t, TriggerTime)> resume_movement;
     std::function<bool(std::uint64_t)> retain_manual_stop;
@@ -89,6 +90,7 @@ public:
         p.physical_left_down = input.virtual_keys[1];
         p.armed = permission() && !stopping.load();
         p.focused = focused();
+        p.speed_gate_allow = config.calibrated_speed_allow ? (speed_gate && speed_gate()) : true;
         if (context) p.context = context();
         const auto current = controller.snapshot();
         if (config.require_stop && config.allow_estimated_stop && estimated_stop) {
@@ -237,7 +239,8 @@ public:
                             fresh.context.session_trusted == decided_context.session_trusted));
                     context_changed = !context_valid;
                     if (context_changed || !fresh.enabled || !fresh.healthy || !fresh.armed ||
-                        !fresh.focused || fresh.physical_left_down || !fresh.held) rejected_permit = fresh;
+                        !fresh.focused || fresh.physical_left_down || !fresh.held ||
+                        (config.calibrated_speed_allow && !fresh.speed_gate_allow)) rejected_permit = fresh;
                     const bool stop_valid = !config.require_stop || (config.allow_estimated_stop ?
                         (decision.snapshot.stop_not_needed ? fresh.stop_not_needed :
                          (fresh.stop_estimated_qualified && fresh.estimated_stop_request_id != 0 &&
@@ -246,11 +249,14 @@ public:
                         fresh.stop_request_id == decision.snapshot.stop_request_id &&
                         fresh.stop_observation_epoch == decision.snapshot.observation_epoch &&
                         fresh.stop_expires_at > revalidated_at && fresh.stop_release_deadline > revalidated_at));
+                    const bool speed_gate_valid = !config.calibrated_speed_allow || fresh.speed_gate_allow;
                     eligible = config.fire_enabled && fresh.enabled && fresh.armed && fresh.healthy && fresh.held && fresh.focused &&
                         !fresh.physical_left_down && !canceled.load() && !stopping.load() &&
-                        context_valid && stop_valid && observation_still_current(decision, revalidated_at);
+                        context_valid && stop_valid && speed_gate_valid &&
+                        observation_still_current(decision, revalidated_at);
                     event.rejection_reason = !config.fire_enabled ? "fire_disabled" : !context_valid ? "context_changed" :
-                        !stop_valid ? "stop_unverified" : "permission_or_observation_changed";
+                        !stop_valid ? "stop_unverified" : !speed_gate_valid ? "speed_gate" :
+                        "permission_or_observation_changed";
                 } else event.rejection_reason = "cleanup_deadline_expired";
                 if (eligible) {
                     event.backend_called = true;
@@ -489,7 +495,8 @@ TriggerWorker::TriggerWorker(std::shared_ptr<IMouseController> mouse,
     std::function<TriggerContext()> context, std::function<std::uint64_t()> estimated_stop,
     std::function<void(std::uint64_t, TriggerTime)> resume_movement,
     std::function<bool(std::uint64_t)> retain_manual_stop,
-    std::function<bool(const InputSnapshot&)> stop_idle)
+    std::function<bool(const InputSnapshot&)> stop_idle,
+    std::function<bool()> speed_gate)
     : impl_(std::make_unique<Impl>()) {
     impl_->mouse = std::move(mouse); impl_->arbiter = std::move(arbiter);
     impl_->permission = std::move(permission); impl_->focused = std::move(focused);
@@ -500,12 +507,14 @@ TriggerWorker::TriggerWorker(std::shared_ptr<IMouseController> mouse,
     impl_->resume_movement = std::move(resume_movement);
     impl_->retain_manual_stop = std::move(retain_manual_stop);
     impl_->stop_idle = std::move(stop_idle);
+    impl_->speed_gate = std::move(speed_gate);
 }
 TriggerWorker::~TriggerWorker() { stop(); }
 bool TriggerWorker::start(const TriggerConfig& config, int cleanup_budget_ms) noexcept {
     try {
         if (impl_->thread.joinable() || !impl_->mouse || !impl_->arbiter ||
             !impl_->permission || !impl_->focused || !impl_->next_id || !impl_->request_stop || !impl_->cancel_stop ||
+            (config.calibrated_speed_allow && !impl_->speed_gate) ||
             !impl_->mouse->supports_left_button() || impl_->mouse->left_button_faulted() ||
             impl_->mouse->left_button_cleanup_required() || cleanup_budget_ms <= 0 || cleanup_budget_ms > 5000 ||
             (impl_->resume_movement && (!config.require_stop || !config.allow_estimated_stop ||
@@ -559,4 +568,3 @@ TriggerExecutionLog TriggerWorker::execution_log(std::uint64_t after_sequence) c
     }
     return result;
 }
-

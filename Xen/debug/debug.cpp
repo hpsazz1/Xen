@@ -459,6 +459,7 @@ std::string trigger_metadata_json(const TriggerConfig& config,
     field("random_timing_enabled", config.random_timing_enabled);
     field("require_stop", config.require_stop);
     field("allow_estimated_stop", config.allow_estimated_stop);
+    field("calibrated_speed_allow", config.calibrated_speed_allow);
     field("fire_delay_ms", config.fire_delay_ms);
     field("shot_interval_ms", config.shot_interval_ms);
     field("press_duration_ms", config.press_duration_ms);
@@ -522,6 +523,8 @@ std::string trigger_metadata_json(const TriggerConfig& config,
         field("button_may_be_down", snapshot.button_may_be_down);
         field("sampled_fire_delay_ms", snapshot.sampled_fire_delay_ms);
         field("sampled_release_interval_ms", snapshot.sampled_release_interval_ms);
+        field("speed_gate_required", snapshot.speed_gate_required);
+        field("speed_gate_observed_allow", snapshot.speed_gate_observed_allow);
         output << '}';
     }
     // 只读取公开状态；报告接口不接触源端token、host或环境变量。

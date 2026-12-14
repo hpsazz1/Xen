@@ -21,7 +21,8 @@ enum class TriggerReason {
     NONE, DISABLED, INVALID_CONFIG, WAIT_RELEASE, PERMISSION, INVALID_OBSERVATION,
     TIMING_UNAVAILABLE, STALE, NO_CANDIDATE, TARGET_CHANGED, DELAY, COOLDOWN,
     WAIT_NEW_FRAME, STOP_UNVERIFIED, STOP_EXPIRED, COMMAND_PENDING, RELEASED,
-    UNKNOWN_RECEIPT, CANCELED, COUNTER_EXHAUSTED, CONTEXT_CHANGED, CONTEXT_UNAVAILABLE, FIRE_DISABLED
+    UNKNOWN_RECEIPT, CANCELED, COUNTER_EXHAUSTED, CONTEXT_CHANGED, CONTEXT_UNAVAILABLE, FIRE_DISABLED,
+    SPEED_GATE
 };
 
 using TriggerClock = std::chrono::steady_clock;
@@ -43,6 +44,9 @@ struct TriggerConfig {
     bool require_stop = false;
     // 显式估计策略不替代严格观察资格，也不创建观察租约。
     bool allow_estimated_stop = false;
+    // P4-C：在校准速度模型有效且当前速度不高于武器34%阈值时，才允许自动扳机开火。
+    // 只追加条件，不缩短既有停止/安全门；默认关闭。
+    bool calibrated_speed_allow = false;
     TriggerFireMode fire_mode = TriggerFireMode::SINGLE;
     std::vector<int> person_class_ids{0}, head_class_ids{1}, general_class_ids;
     std::vector<int> ct_class_ids, t_class_ids;
@@ -96,6 +100,8 @@ struct TriggerPermit {
     bool stop_estimated_qualified = false;
     // 无移动键且急停所有者空闲；只免除联动等待，不声明游戏内已停稳。
     bool stop_not_needed = false;
+    // P4-C 只读门禁观测；真实开火仍须全部既有 stopping/安全条件。
+    bool speed_gate_allow = false;
     std::uint64_t estimated_stop_request_id = 0;
     TriggerTime stop_expires_at{};
     // Runtime 已预留清理预算的期限；并非物理硬实时归还保证。
@@ -122,6 +128,8 @@ struct TriggerSnapshot {
     TriggerContext firing_context;
     bool firing_context_available = false;
     int sampled_fire_delay_ms = 0, sampled_release_interval_ms = 0;
+    bool speed_gate_required = false;
+    bool speed_gate_observed_allow = false;
 };
 
 struct TriggerDecision {
