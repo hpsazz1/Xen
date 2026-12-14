@@ -262,6 +262,8 @@ int request_target(std::string_view request, std::string& method, std::string& t
     const bool teleport = path == "/teleport.json";
     const bool teleport_ack = path == "/teleport/ack.json";
     const bool capture_note = path == "/radar/capture-note.json";
+    const bool batch_start = path == "/acquire/batch.json";
+    const bool batch_stop = path == "/acquire/stop.json";
     bool length_seen = false;
     std::size_t length = 0;
     std::string content_type, host, origin;
@@ -282,6 +284,8 @@ int request_target(std::string_view request, std::string& method, std::string& t
                 teleport ? kMaximumTeleportBody :
                 teleport_ack ? kMaximumTeleportBody :
                 capture_note ? kMaximumTeleportBody :
+                batch_start ? kMaximumTeleportBody :
+                batch_stop ? kMaximumTeleportBody :
                 path == "/sync-marker.json" ? kMaximumSyncBody : kMaximumBody;
             if (length_seen || parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || length > maximum) return 400;
             length_seen = true;
@@ -294,7 +298,7 @@ int request_target(std::string_view request, std::string& method, std::string& t
     target = path;
     if (method == "POST" && target != "/select.json" && target != "/sync-marker.json" &&
         !radar_frame && !radar_calibration && !radar_verify && !teleport &&
-        !teleport_ack && !capture_note) return 405;
+        !teleport_ack && !capture_note && !batch_start && !batch_stop) return 405;
     if (method == "GET" && length != 0) return 400;
     const auto expected_type = radar_frame ? std::string("image/jpeg") : std::string("application/json");
     if (method == "POST" && (!length_seen || length == 0 || content_type != expected_type ||
@@ -413,6 +417,14 @@ struct Server::Impl {
     };
     std::optional<TeleportRequest> teleport_request;
     std::uint64_t teleport_sequence = 0;
+    struct BatchState {
+        bool running = false;
+        std::size_t total = 0, done = 0;
+        std::string current_plan, error;
+    } batch;
+    std::vector<std::string> batch_queue;
+    std::atomic<bool> batch_stopping{false};
+    std::thread batch_worker;
 
     void clear_sync_locked() noexcept {
         const auto discarded = static_cast<std::uint64_t>(sync_queue.size());
@@ -715,6 +727,173 @@ struct Server::Impl {
         return {202,Json{{"state","pending"},{"request_id",std::to_string(selection_request->id)},
             {"plan_id",plan_id},{"generation",selection_context}}.dump()};
     }
+
+    static bool plan_teleport_command(const std::filesystem::path& path,std::string& command) {
+        try {
+            std::ifstream file(path,std::ios::binary);
+            if (!file) return false;
+            Json document; file >> document;
+            movement::timeline::Plan plan;
+            std::string error;
+            if (!movement::timeline::parse_plan(document,plan,error)) return false;
+            const auto pose = parse_console_pose(plan.notes);
+            if (!pose.has_position || !pose.has_angles) return false;
+            std::ostringstream value;
+            value << std::fixed << std::setprecision(3)
+                << "setpos " << pose.x << ' ' << pose.y << ' ' << pose.z
+                << "; setang " << pose.yaw << ' ' << pose.pitch << ' ' << pose.roll;
+            command = value.str();
+            return true;
+        } catch (...) { return false; }
+    }
+    std::filesystem::path plan_reference_path(const std::filesystem::path& plan_path) const {
+        return plan_path.parent_path().parent_path() / "references" / plan_path.stem() / "reference.json";
+    }
+    bool reference_updated_since(const std::filesystem::path& path,
+                                 std::optional<std::filesystem::file_time_type> before_time,
+                                 std::uintmax_t before_size,Clock::time_point deadline) {
+        while (!stopping && !batch_stopping && Clock::now() < deadline) {
+            std::error_code error;
+            if (std::filesystem::exists(path,error) && !error) {
+                try {
+                    std::ifstream input(path,std::ios::binary);
+                    Json manifest; input >> manifest;
+                    if (manifest.value("capture_complete",false)) return true;
+                } catch (...) {}
+                const auto time = std::filesystem::last_write_time(path,error);
+                const auto size = std::filesystem::file_size(path,error);
+                if (!error && (!before_time || time != *before_time || size != before_size)) return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        return false;
+    }
+    bool wait_selected_plan(const std::string& plan_id,Clock::time_point deadline) {
+        while (!stopping && !batch_stopping && Clock::now() < deadline) {
+            try {
+                const auto value = Json::parse(selection_json(),nullptr,false);
+                if (value.value("actual_plan_id",std::string{}) == plan_id) return true;
+            } catch (...) {}
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        return false;
+    }
+    void batch_fail(const std::string& reason) {
+        std::lock_guard lock(mutex);
+        batch.error = reason;
+        batch.running = false;
+    }
+    void batch_loop() noexcept {
+        try {
+            for (std::size_t index = 0; index < batch_queue.size(); ++index) {
+                if (stopping || batch_stopping) break;
+                const auto plan_id = batch_queue[index];
+                {
+                    std::lock_guard lock(mutex);
+                    batch.current_plan = plan_id;
+                    if (!batch.running) return;
+                }
+                const auto root = std::filesystem::canonical(std::filesystem::u8path(config.plans_root));
+                const auto plan_path = std::filesystem::canonical(root / std::filesystem::u8path(plan_id));
+                std::string command;
+                if (!plan_teleport_command(plan_path,command)) {
+                    batch_fail("方案缺少setpos/setang：" + plan_id); return;
+                }
+                const auto reference = plan_reference_path(plan_path);
+                std::optional<std::filesystem::file_time_type> before_time;
+                std::uintmax_t before_size = 0;
+                std::error_code error;
+                if (std::filesystem::exists(reference,error) && !error) {
+                    before_time = std::filesystem::last_write_time(reference,error);
+                    before_size = std::filesystem::file_size(reference,error);
+                }
+                std::string generation;
+                {
+                    std::lock_guard lock(mutex);
+                    generation = selection_context;
+                }
+                const auto selection_body = Json{{"plan_id",plan_id},{"generation",generation}}.dump();
+                const auto [code,result] = select_plan(selection_body,Clock::now() + std::chrono::seconds(3));
+                if (code != 202) {
+                    std::string reason = "选择方案失败";
+                    try { reason = Json::parse(result).value("reason",reason); } catch (...) {}
+                    batch_fail(reason + "：" + plan_id); return;
+                }
+                if (!wait_selected_plan(plan_id,Clock::now() + std::chrono::seconds(12))) {
+                    batch_fail("等待方案载入超时：" + plan_id); return;
+                }
+                {
+                    std::lock_guard lock(mutex);
+                    if (stopping || batch_stopping || !batch.running) return;
+                    teleport_request = TeleportRequest{++teleport_sequence,plan_id,command,true,Clock::now()};
+                }
+                if (!reference_updated_since(reference,before_time,before_size,
+                    Clock::now() + std::chrono::seconds(30))) {
+                    batch_fail("等待采集完成超时：" + plan_id); return;
+                }
+                std::lock_guard lock(mutex);
+                ++batch.done;
+            }
+            std::lock_guard lock(mutex);
+            batch.running = false;
+            batch.current_plan.clear();
+        } catch (const std::exception& error) {
+            batch_fail(std::string("批量采集异常：") + error.what());
+        }
+    }
+    std::pair<int,std::string> start_batch(Clock::time_point deadline) {
+        update_context();
+        if (!current.valid || current.local_team == weapon::Team::UNKNOWN)
+            return {409,Json{{"ok",false},{"reason","GSI地图/阵营未就绪"}}.dump()};
+        {
+            std::lock_guard lock(mutex);
+            if (batch.running) return {409,Json{{"ok",false},{"reason","已有批量采集在进行"}}.dump()};
+        }
+        if (!refresh_catalog(deadline))
+            return {409,Json{{"ok",false},{"reason","道具清单不可用"}}.dump()};
+        const auto entries = Json::parse(catalog);
+        std::vector<std::string> queue;
+        const auto root = std::filesystem::canonical(std::filesystem::u8path(config.plans_root));
+        for (const auto& item : entries) {
+            if (!item.is_object() || item.value("map",std::string{}) != current.map_name ||
+                item.value("team",std::string{}) != weapon::team_name(current.local_team)) continue;
+            const auto id = item.value("id",std::string{});
+            if (id.empty()) continue;
+            const auto plan_path = std::filesystem::canonical(root / std::filesystem::u8path(id));
+            const auto reference = plan_reference_path(plan_path);
+            bool complete = false;
+            try {
+                if (std::filesystem::exists(reference)) {
+                    std::ifstream input(reference,std::ios::binary);
+                    Json manifest; input >> manifest;
+                    complete = manifest.value("capture_complete",false);
+                }
+            } catch (...) {}
+            if (complete) continue;
+            std::string command;
+            if (!plan_teleport_command(plan_path,command)) continue;
+            queue.push_back(id);
+        }
+        if (queue.empty())
+            return {409,Json{{"ok",false},{"reason","当前地图/阵营没有待采集方案"}}.dump()};
+        if (batch_worker.joinable()) batch_worker.join();
+        {
+            std::lock_guard lock(mutex);
+            batch = {};
+            batch.running = true;
+            batch.total = queue.size();
+            batch_queue = std::move(queue);
+            batch_stopping.store(false);
+        }
+        const auto total = [&] { std::lock_guard lock(mutex); return batch.total; }();
+        batch_worker = std::thread([this] { batch_loop(); });
+        return {202,Json{{"ok",true},{"state","running"},{"total",total}}.dump()};
+    }
+    std::string batch_status_json() {
+        std::lock_guard lock(mutex);
+        return Json{{"running",batch.running},{"total",batch.total},{"done",batch.done},
+            {"current_plan",batch.current_plan},{"error",batch.error}}.dump();
+    }
     bool wait_socket(SOCKET socket, bool writing, Clock::time_point deadline) {
         while (!stopping && Clock::now() < deadline) {
             update_context();
@@ -975,6 +1154,26 @@ struct Server::Impl {
                 const bool teleport = target == "/teleport.json";
                 const bool teleport_ack = target == "/teleport/ack.json";
                 const bool capture_note = target == "/radar/capture-note.json";
+                const bool batch_start = target == "/acquire/batch.json";
+                const bool batch_stop = target == "/acquire/stop.json";
+                if (batch_start || batch_stop) {
+                    try {
+                        if (batch_stop) {
+                            batch_stopping.store(true);
+                            std::lock_guard lock(mutex);
+                            batch.running = false;
+                            respond(client,200,"application/json; charset=utf-8",
+                                Json{{"ok",true},{"state","stopping"}}.dump(),deadline);
+                        } else {
+                            const auto [code,result] = start_batch(deadline);
+                            respond(client,code,"application/json; charset=utf-8",result,deadline);
+                        }
+                    } catch (const std::exception& error) {
+                        respond(client,409,"application/json; charset=utf-8",
+                            Json{{"ok",false},{"reason",error.what()}}.dump(),deadline);
+                    }
+                    return;
+                }
                 if (teleport || teleport_ack || capture_note) {
                     try {
                         const auto document = Json::parse(body,nullptr,false);
@@ -1164,6 +1363,7 @@ struct Server::Impl {
             else if (target == "/obs-menu") respond(client,200,"text/html; charset=utf-8",kObsMenuPage,deadline);
             else if (target == "/sync-status.json") respond(client,200,"application/json; charset=utf-8",sync_status_json(),deadline);
             else if (target == "/context.json") respond(client,200,"application/json; charset=utf-8",context_json(),deadline);
+            else if (target == "/acquire/status.json") respond(client,200,"application/json; charset=utf-8",batch_status_json(),deadline);
             else if (target == "/radar/last-frame.jpg" || target.starts_with("/radar/last-frame.jpg?")) {
                 if (!radar) respond(client,503,"application/json; charset=utf-8",
                     Json{{"valid",false},{"reason","雷达服务未启用"}}.dump(),deadline);
@@ -1372,6 +1572,8 @@ void Server::finish_selection(const SelectionRequest& request,
 }
 void Server::stop() noexcept {
     impl_->stopping = true;
+    impl_->batch_stopping = true;
+    if (impl_->batch_worker.joinable()) impl_->batch_worker.join();
     if (impl_->worker.joinable()) impl_->worker.join();
     // 工作线程已退出，关闭监听不会与 accept/select 竞争或复用句柄。
     if (impl_->listener != INVALID_SOCKET) closesocket(impl_->listener);
@@ -1379,6 +1581,7 @@ void Server::stop() noexcept {
     if (impl_->winsock) WSACleanup();
     impl_->winsock = false; impl_->gsi.reset();
     std::lock_guard lock(impl_->mutex); impl_->state.running = false;
+    impl_->batch = {};
     impl_->capture_selection.reset(); impl_->capture_available = false; impl_->capture_received = {};
     impl_->selection_request.reset(); impl_->selection_state = "idle"; impl_->selection_context.clear();
     impl_->sync_heartbeat = {}; impl_->sync_available = false; impl_->sync_conflict = false;
