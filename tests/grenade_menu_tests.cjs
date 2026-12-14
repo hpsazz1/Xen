@@ -16,8 +16,8 @@ const document = {hidden:false,getElementById(id){if(!nodes.has(id))nodes.set(id
 const context = {document,window:{addEventListener(){},scrollTo(){}},history:{replaceState(){},pushState(){}},
     location:{pathname:'/obs-menu'},performance:{now:()=>100},setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,
     fetch:()=>new Promise(()=>{}),AbortController,AbortSignal,console};
-vm.runInNewContext(script+'\nglobalThis.menu={state,title,station,target,groups,groupPlans,standingSource,sharedSpawn};',context);
-const {state,title,station,target,groups,groupPlans,standingSource,sharedSpawn} = context.menu;
+vm.runInNewContext(script+'\nglobalThis.menu={state,title,station,target,groups,groupPlans,standingSource,sharedSpawn,setDebug};',context);
+const {state,title,station,target,groups,groupPlans,standingSource,sharedSpawn,setDebug} = context.menu;
 const plan = (id,name,map='de_mirage',team='T') => ({id,name,map,team});
 const reset = (plans,mode='station',group=null,selected=null) => {
     state.plans=plans;state.map='de_mirage';state.team='T';state.deadline=10000;
@@ -93,6 +93,14 @@ check('普通站位和CT不能误入Mirage T出生点共图',()=>{
     const a=plan('a','T垃圾桶左 快跳台烟'),b=plan('b','T2 过点烟');
     reset([a,b],'station',station(a).key,'a');standing('b',true);assert.equal(standingSource(),null);
     state.team='CT';assert.equal(sharedSpawn(b),false);
+});
+check('调试菜单可独立开关且不改变主推荐模式',()=>{
+    reset([plan('a','Mirage T1 VIP烟 R2')],'station','T1','a');
+    const mode=state.mode,group=state.group;
+    assert.equal(state.debugOpen,false);
+    setDebug(true);assert.equal(state.debugOpen,true);
+    setDebug(false);assert.equal(state.debugOpen,false);
+    assert.equal(state.mode,mode);assert.equal(state.group,group);
 });
 if(failures){console.error(`OBS道具菜单真实JS专项失败：${failures}/${checks}`);process.exitCode=1;}
 else console.log(`OBS道具菜单真实JS专项通过：${checks}/${checks}`);

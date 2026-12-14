@@ -286,6 +286,13 @@ void selection_tests(const std::filesystem::path& root) {
     expect(get(port,"/reference/standing.png?plan_id=t.json").headers.find("Content-Type: image/png")!=std::string::npos &&
         get(port,"/reference/aim.png?plan_id=t.json&revision="+info.json().value("revision",std::string{})).status==200,
         "双图固定入口返回PNG并支持版本参数");
+    const auto preview=get(port,"/reference/aim-preview.jpg?plan_id=t.json&revision="+
+        info.json().value("revision",std::string{}));
+    expect(preview.status==200 && preview.headers.find("Content-Type: image/jpeg")!=std::string::npos &&
+        preview.headers.find("private, max-age=31536000, immutable")!=std::string::npos &&
+        preview.body.size()>4 && static_cast<unsigned char>(preview.body[0])==0xFF &&
+        static_cast<unsigned char>(preview.body[1])==0xD8,
+        "OBS瞄点卡片预览返回小尺寸JPEG并按修订号允许浏览器缓存");
     reference["standing_note"]="新采集站位";
     {std::ofstream file(resources/"reference.json");file<<reference.dump();}
     const auto refreshed=get(port,"/reference.json?plan_id=t.json").json();
@@ -301,8 +308,10 @@ void selection_tests(const std::filesystem::path& root) {
         {std::ofstream file(plans/"t.json"); file<<plan.dump();}
     }
     expect(get(port,"/reference/aim.png?plan_id=t.json&revision="+info.json().value("revision",std::string{})).status==404 &&
-        get(port,"/reference/aim.png?plan_id=t.json&revision="+refreshed.value("revision",std::string{})).status==200,
-        "图片与标记使用同一资源版本，旧版本地址不返回新图");
+        get(port,"/reference/aim.png?plan_id=t.json&revision="+refreshed.value("revision",std::string{})).status==200 &&
+        get(port,"/reference/aim-preview.jpg?plan_id=t.json&revision="+info.json().value("revision",std::string{})).status==404 &&
+        get(port,"/reference/aim-preview.jpg?plan_id=t.json&revision="+refreshed.value("revision",std::string{})).status==200,
+        "图片、预览与标记使用同一资源版本，旧版本地址不返回新图");
     expect(get(port,"/reference.json?plan_id=%2e%2e%2ft.json").status==404 &&
         get(port,"/reference/config.ini?plan_id=t.json").status==404,"参考图片路由不能读任意路径");
     auto single=reference; single.erase("aim_image"); single.erase("geometry");
@@ -1026,6 +1035,19 @@ int main(int argc, char** argv) {
         page.body.find("/radar/last-frame.jpg") != std::string::npos &&
         page.body.find("const centerX=detected?Number(value.radar_x):width/2") != std::string::npos,
         "OBS内嵌菜单必须包含出生点/附近道具与雷达验证区");
+    {
+        const auto debug = page.body.find("id=\"debug-backdrop\"");
+        const auto radar = page.body.find("id=\"radar-verify\"");
+        const auto batch = page.body.find("id=\"batch-acquire\"");
+        const auto calibration = page.body.find("id=\"cal-open\"");
+        expect(page.body.find("id=\"debug-open\"") != std::string::npos &&
+            page.body.find("id=\"debug-panel\"") != std::string::npos &&
+            debug != std::string::npos && radar != std::string::npos && debug < radar &&
+            batch != std::string::npos && batch > debug &&
+            calibration != std::string::npos && calibration > debug &&
+            page.body.find("/reference/aim-preview.jpg") != std::string::npos,
+            "OBS内嵌菜单的雷达验证与采集标定进入调试菜单，主界面保留推荐，瞄点卡片使用预览图");
+    }
     const auto waiting = get(started.port,"/context.json").json();
     expect(waiting.is_object() && !waiting.value("valid",true) && waiting.value("map",std::string("old")).empty() &&
         waiting.value("team",std::string("old")).empty() && waiting.value("remaining_ms",1)==0,"无GSI时明确等待，不猜地图或阵营");

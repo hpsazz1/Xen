@@ -16,12 +16,14 @@
 #include "radar/service.h"
 #include "log/log.h"
 #include <nlohmann/json.hpp>
+#include <opencv2/imgcodecs.hpp>
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cctype>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <deque>
 #include <filesystem>
@@ -685,6 +687,34 @@ struct Server::Impl {
             auto metadata=value.dump(); reference_cache[id]={identity,metadata};
             return {"application/json; charset=utf-8",std::move(metadata)};
         }
+        if (kind == "aim-preview") {
+            if (!manifest.contains("aim_image") || reference.aim_image.empty())
+                throw std::runtime_error("瞄点图尚未采集");
+            const auto& geometry = reference.geometry;
+            const double crop_width = std::min<double>(
+                geometry.source_width, geometry.roi_width * geometry.scale_x * 2.0);
+            const double crop_height = std::min<double>(
+                geometry.source_height, geometry.roi_height * geometry.scale_y * 2.0);
+            const double center_x = geometry.roi_x + geometry.roi_width * geometry.scale_x / 2.0;
+            const double center_y = geometry.roi_y + geometry.roi_height * geometry.scale_y / 2.0;
+            const double left = std::clamp(center_x - crop_width / 2.0, 0.0,
+                geometry.source_width - crop_width);
+            const double top = std::clamp(center_y - crop_height / 2.0, 0.0,
+                geometry.source_height - crop_height);
+            const int width = std::clamp(static_cast<int>(std::lround(crop_width)), 1,
+                reference.aim_image.cols);
+            const int height = std::clamp(static_cast<int>(std::lround(crop_height)), 1,
+                reference.aim_image.rows);
+            const int x = std::clamp(static_cast<int>(std::lround(left)), 0,
+                reference.aim_image.cols - width);
+            const int y = std::clamp(static_cast<int>(std::lround(top)), 0,
+                reference.aim_image.rows - height);
+            std::vector<unsigned char> encoded;
+            if (!cv::imencode(".jpg", reference.aim_image(cv::Rect(x,y,width,height)),
+                    encoded, {cv::IMWRITE_JPEG_QUALITY, 85}) || encoded.empty())
+                throw std::runtime_error("瞄点预览编码失败");
+            return {"image/jpeg",std::string(encoded.begin(),encoded.end())};
+        }
         if (!manifest.contains(kind + "_image")) throw std::runtime_error("该图片尚未采集");
         const auto image_path = std::filesystem::canonical(directory / (kind + ".png"));
         if (image_path.parent_path() != directory) throw std::runtime_error("参考图片位置无效");
@@ -1118,13 +1148,15 @@ struct Server::Impl {
             return false;
         }
     }
-    void respond(SOCKET client, int status, std::string_view content_type, std::string_view body, Clock::time_point deadline) {
+    void respond(SOCKET client, int status, std::string_view content_type, std::string_view body,
+                 Clock::time_point deadline, std::string_view cache_control = "no-store") {
         const auto reason = status == 200 ? "OK" : status == 202 ? "Accepted" : status == 409 ? "Conflict" :
             status == 404 ? "Not Found" : status == 405 ? "Method Not Allowed" :
             status == 431 ? "Request Header Fields Too Large" : status == 503 ? "Service Unavailable" : "Bad Request";
         const auto response = "HTTP/1.1 " + std::to_string(status) + " " + reason + "\r\nContent-Type: " +
             std::string(content_type) + "\r\nContent-Length: " + std::to_string(body.size()) +
-            "\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n" +
+            "\r\nCache-Control: " + std::string(cache_control) +
+            "\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n" +
             (status == 405 ? "Allow: GET, POST\r\n" : "") + "\r\n" + std::string(body);
         std::size_t sent = 0;
         while (sent < response.size() && wait_socket(client, true, deadline)) {
@@ -1442,7 +1474,8 @@ struct Server::Impl {
             }
             else if (target == "/selection.json") respond(client,200,"application/json; charset=utf-8",selection_json(),deadline);
             else if (target.starts_with("/reference.json?plan_id=") || target.starts_with("/reference/standing.png?plan_id=") ||
-                     target.starts_with("/reference/aim.png?plan_id=")) {
+                     target.starts_with("/reference/aim.png?plan_id=") ||
+                     target.starts_with("/reference/aim-preview.jpg?plan_id=")) {
                 try {
                     const auto query = std::string_view(target).substr(target.find("?plan_id=") + 9);
                     const auto separator = query.find('&');
@@ -1456,9 +1489,13 @@ struct Server::Impl {
                     }
                     const auto id = decode_plan_id(query.substr(0,separator));
                     const auto kind = target.starts_with("/reference.json") ? "manifest" :
-                        target.starts_with("/reference/standing") ? "standing" : "aim";
+                        target.starts_with("/reference/standing") ? "standing" :
+                        target.starts_with("/reference/aim-preview") ? "aim-preview" : "aim";
+                    const auto image_kind = !target.starts_with("/reference.json");
                     const auto [type,bytes] = reference_resource(id,kind,deadline,expected_revision);
-                    respond(client,200,type,bytes,deadline);
+                    respond(client,200,type,bytes,deadline,
+                        (!expected_revision.empty() && image_kind)
+                            ? std::string_view("private, max-age=31536000, immutable") : std::string_view("no-store"));
                 } catch (const std::exception&) {
                     respond(client,404,"application/json; charset=utf-8",Json{{"ready",false},
                         {"reason","这套方案的参考图尚未就绪，请在正确站位和瞄角按PgDn采集"}}.dump(),deadline);
