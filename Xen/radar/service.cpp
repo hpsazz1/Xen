@@ -544,7 +544,17 @@ std::optional<YawReading> Service::request_yaw(std::chrono::milliseconds timeout
             })) break;
     }
     if (!has_latest_ || latest_received_ <= created || latest_request_id_ != id) {
+        // 粗转是低频请求，雷达 worker 可能刚好在请求窗口内没有新帧；只要
+        // 最近一帧仍然很新，就允许用它做一次粗转，避免 300/600ms 的轮询
+        // 相位差把整次找点判成“雷达不可用”。超过 750ms 仍按过期拒绝。
         if (pending_ && pending_->id == id) clear_pending_locked();
+        const auto now = Clock::now();
+        if (has_latest_ && now - latest_received_ <= std::chrono::milliseconds(750)) {
+            const auto position = latest_locked(now);
+            if (position && position->valid)
+                return YawReading{position->yaw_screen_deg,position->yaw_game_deg,position->map,
+                    position->team,position->age_ms};
+        }
         return std::nullopt;
     }
     if (pending_ && pending_->id == id) clear_pending_locked();
