@@ -54,7 +54,14 @@ RoundPhase round_phase_from_name(const std::string& name) noexcept {
     if (name == "over") return RoundPhase::OVER;
     return RoundPhase::UNKNOWN;
 }
-Service::Service(Config config) : config_(std::move(config)) {}
+Service::Service(Config config) : config_(std::move(config)) {
+    // OBS插件用request_id是否大于上次已抓请求来决定是否抓帧；Xen进程重启若从0
+    // 重新编号，插件会长期忽略新请求，导致"雷达不可用或抓帧超时"。
+    // 以steady_clock微秒作为同一系统启动内的单调起点，保证跨进程重启仍递增。
+    request_sequence_ = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+}
 bool Service::load(std::string& error) {
     error.clear();
     const std::filesystem::path root = std::filesystem::u8path(config_.cache_root);

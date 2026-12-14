@@ -494,6 +494,22 @@ void yaw_assist_handoff_unit() {
             "落入测量死区的步骤必须带停止原因");
     }
 }
+void request_id_monotonic_unit() {
+    radar::Config config;
+    config.enabled = true;
+    const auto now = Clock::now();
+    radar::Service first(config);
+    first.update_game("de_mirage","T",radar::RoundPhase::FREEZETIME,now);
+    const auto first_request = first.active_request(now + 600ms);
+    expect(first_request && first_request->id > 0,
+        "雷达服务必须生成正的请求ID");
+    std::this_thread::sleep_for(2ms);
+    radar::Service restarted(config);
+    restarted.update_game("de_mirage","T",radar::RoundPhase::FREEZETIME,now);
+    const auto restarted_request = restarted.active_request(now + 600ms);
+    expect(restarted_request && first_request && restarted_request->id > first_request->id,
+        "雷达请求ID必须跨Xen进程重启保持递增，避免OBS插件忽略新请求");
+}
 void real_cache_evidence(const std::filesystem::path& root) {
     const auto source = root / "cache/radar/spawns.json";
     if (!std::filesystem::exists(source)) {
@@ -575,6 +591,7 @@ int main(int argc,char** argv) {
         yaw_assist_unit();
         yaw_assist_damping_unit();
         yaw_assist_handoff_unit();
+        request_id_monotonic_unit();
         real_cache_evidence(root);
     } catch (const std::exception& exception) { ++failures; std::cerr << "[异常] " << exception.what() << '\n'; }
     if (!failures) std::cout << "radar tests passed\n";
