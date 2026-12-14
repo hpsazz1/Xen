@@ -206,6 +206,7 @@ class LibraryEntry:
             "spawn_slot": self.spawn_slot,
             "utility_type": self.utility_type,
             "spawn_priority": self.spawn_priority,
+            "destination_name": self.destination_name,
             "verification": self.verification,
             "valid": self.valid,
         }

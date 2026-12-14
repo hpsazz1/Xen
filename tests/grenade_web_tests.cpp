@@ -925,6 +925,20 @@ void radar_endpoints(const std::filesystem::path& root,
         std::abs(position.value("y",0.0) + 115) < 2 &&
         position.contains("nearby") && position.value("age_ms",-1) >= 0,
         "position.json必须返回世界坐标、号位、nearby和age_ms");
+    const auto last_frame = get(port,"/radar/last-frame.jpg");
+    expect(last_frame.status == 200 &&
+        last_frame.headers.find("Content-Type: image/jpeg") != std::string::npos &&
+        last_frame.body.size() > 2 && static_cast<unsigned char>(last_frame.body[0]) == 0xFF &&
+        static_cast<unsigned char>(last_frame.body[1]) == 0xD8,
+        "验证面板必须能读取最近一帧原始JPEG");
+    const auto verify = post_json(port,"/radar/verify-spawn.json",
+        Json{{"map","de_mirage"},{"team","T"},{"slot",4},{"verified",true}});
+    expect(verify.status == 200 && verify.json().value("ok",false),
+        "确认号位必须写回verified=true");
+    const auto confirmed_position = get(port,"/radar/position.json").json();
+    expect(confirmed_position.value("spawn_slot",0) == 4 &&
+        confirmed_position.value("confidence",std::string{}) == "high",
+        "确认后position必须返回高置信");
 
     expect(post_freezetime(gsi_port,"de_mirage","T"),
         "发送freezetime GSI失败");
@@ -990,8 +1004,10 @@ int main(int argc, char** argv) {
         page.headers.find("Content-Length: " + std::to_string(page.body.size())) != std::string::npos,
         "OBS内嵌菜单GET成功，响应无缓存且长度按实际字节计算");
     expect(page.body.find("radar-bar") != std::string::npos &&
-        page.body.find("/radar/position.json") != std::string::npos,
-        "OBS内嵌菜单必须包含出生点/附近道具雷达区");
+        page.body.find("/radar/position.json") != std::string::npos &&
+        page.body.find("radar-verify") != std::string::npos &&
+        page.body.find("/radar/last-frame.jpg") != std::string::npos,
+        "OBS内嵌菜单必须包含出生点/附近道具与雷达验证区");
     const auto waiting = get(started.port,"/context.json").json();
     expect(waiting.is_object() && !waiting.value("valid",true) && waiting.value("map",std::string("old")).empty() &&
         waiting.value("team",std::string("old")).empty() && waiting.value("remaining_ms",1)==0,"无GSI时明确等待，不猜地图或阵营");

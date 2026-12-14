@@ -18,6 +18,10 @@ struct Position {
     int spawn_slot = 0;
     std::string spawn_confidence;
     std::string spawn_reason;
+    double spawn_distance_units = 0;
+    double spawn_margin_units = 0;
+    bool has_candidate = false;
+    double candidate_x = 0, candidate_y = 0, candidate_z = 0;
     std::int64_t age_ms = 0;
     std::vector<Nearby> nearby;
 };

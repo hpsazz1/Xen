@@ -35,7 +35,8 @@ MODULE_EXPORT const char* obs_module_author(void) { return "Xen"; }
 namespace {
 using Clock = std::chrono::steady_clock;
 using Json = xen_obs::Json;
-constexpr uint32_t kDefaultCardWidth = 984, kDefaultCardHeight = 692;
+// 瞄点参考卡只保留“看得清瞄点”的尺寸；过大会遮挡右侧画面。
+constexpr uint32_t kDefaultCardWidth = 760, kDefaultCardHeight = 566;
 constexpr uint32_t kNoticeWidth = 360, kNoticeHeight = 112;
 constexpr uint32_t kMenuWidth = 1760, kMenuHeight = 960;
 constexpr long kCenterRoiSide = 320;
@@ -841,7 +842,7 @@ private:
         const long tactics_extra = has_tactics ? 84L : 0L;
         // 中央 ROI 右界为 sw/2 + 160；预留 16px 右边距 + 至少 24px 与 ROI 隔离缝。
         const long right_strip = std::max(344L, (sw - kCenterRoiSide) / 2 - 40);
-        // 卡片总宽 = 瞄点图宽 + 24px 内边距；上限 984（瞄点图 960×540，面积扩大 4 倍）。
+        // 卡片总宽 = 瞄点图宽 + 24px 内边距；上限 760（瞄点图约 736×414，约 3 倍放大）。
         const long max_w_by_height = std::max(344L, (sh - 32 - 152 - tactics_extra) * 16 / 9 + 24);
         const long card_w = std::clamp(std::min(right_strip, max_w_by_height), 344L, static_cast<long>(kDefaultCardWidth));
         const long aim_w = std::max(320L, card_w - 24);

@@ -78,6 +78,11 @@ public:
     std::optional<Position> latest(std::chrono::steady_clock::time_point now) const;
     std::string position_json(std::chrono::steady_clock::time_point now) const;
     std::string context_json(std::chrono::steady_clock::time_point now);
+    // 最近一次上传的原始JPEG；用于OBS菜单验证时显示检测点，不写日志、不落盘。
+    std::vector<std::uint8_t> last_frame() const;
+    // 用户确认/否定当前号位后写回 spawns.json，并更新内存出生点表。
+    bool set_spawn_verified(const std::string& map, const std::string& team, int slot,
+                            bool verified, std::string& error);
 
     // 两点标定：slot 从内置出生点表取世界坐标，rx/ry 来自雷达帧检测。
     bool calibrate(const std::string& map, const std::string& team,
@@ -117,6 +122,7 @@ private:
     Position latest_;
     std::chrono::steady_clock::time_point latest_received_{};
     std::uint64_t latest_request_id_ = 0;
+    std::vector<std::uint8_t> last_frame_;
     bool has_latest_ = false;
 };
 }

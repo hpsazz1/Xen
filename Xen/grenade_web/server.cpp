@@ -45,6 +45,7 @@ constexpr std::size_t kMaximumBody = 1024;
 constexpr std::size_t kMaximumSyncBody = 4096;
 constexpr std::size_t kMaximumRadarFrameBody = 256 * 1024;
 constexpr std::size_t kMaximumRadarCalibrationBody = 4096;
+constexpr std::size_t kMaximumRadarVerifyBody = 4096;
 constexpr std::size_t kMaximumResponse = 1024 * 1024;
 constexpr std::size_t kMaximumCatalogEntries = 512;
 constexpr std::size_t kMaximumPlanBytes = 16 * 1024 * 1024;
@@ -254,6 +255,7 @@ int request_target(std::string_view request, std::string& method, std::string& t
     if (path.empty() || path.size() > 1024 || path.front() != '/') return 400;
     const bool radar_frame = path == "/radar/frame" || path.starts_with("/radar/frame?");
     const bool radar_calibration = path == "/radar/calibrate.json";
+    const bool radar_verify = path == "/radar/verify-spawn.json";
     bool length_seen = false;
     std::size_t length = 0;
     std::string content_type, host, origin;
@@ -270,6 +272,7 @@ int request_target(std::string_view request, std::string& method, std::string& t
             const auto parsed = std::from_chars(value.data(), value.data() + value.size(), length);
             const auto maximum = radar_frame ? kMaximumRadarFrameBody :
                 radar_calibration ? kMaximumRadarCalibrationBody :
+                radar_verify ? kMaximumRadarVerifyBody :
                 path == "/sync-marker.json" ? kMaximumSyncBody : kMaximumBody;
             if (length_seen || parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || length > maximum) return 400;
             length_seen = true;
@@ -281,7 +284,7 @@ int request_target(std::string_view request, std::string& method, std::string& t
     }
     target = path;
     if (method == "POST" && target != "/select.json" && target != "/sync-marker.json" &&
-        !radar_frame && !radar_calibration) return 405;
+        !radar_frame && !radar_calibration && !radar_verify) return 405;
     if (method == "GET" && length != 0) return 400;
     const auto expected_type = radar_frame ? std::string("image/jpeg") : std::string("application/json");
     if (method == "POST" && (!length_seen || length == 0 || content_type != expected_type ||
@@ -939,7 +942,8 @@ struct Server::Impl {
             else if (method == "POST") {
                 const bool radar_frame = target == "/radar/frame" || target.starts_with("/radar/frame?");
                 const bool radar_calibration = target == "/radar/calibrate.json";
-                if (radar_frame || radar_calibration) {
+                const bool radar_verify = target == "/radar/verify-spawn.json";
+                if (radar_frame || radar_calibration || radar_verify) {
                     if (!radar) {
                         respond(client,503,"application/json; charset=utf-8",
                             Json{{"valid",false},{"reason","雷达服务未启用"}}.dump(),deadline);
@@ -958,6 +962,24 @@ struct Server::Impl {
                         respond(client,200,"application/json; charset=utf-8",
                             Json{{"valid",reply.valid},{"reason",reply.reason},
                                 {"spawn_slot",reply.spawn_slot},{"confidence",reply.confidence}}.dump(),deadline);
+                    } else if (radar_verify) {
+                        const auto document = Json::parse(body,nullptr,false);
+                        std::string reason;
+                        bool valid = document.is_object() && document.contains("map") &&
+                            document["map"].is_string() && document.contains("team") &&
+                            document["team"].is_string() && document.contains("slot") &&
+                            document["slot"].is_number_integer() && document.contains("verified") &&
+                            document["verified"].is_boolean();
+                        const int slot = valid ? document["slot"].get<int>() : 0;
+                        if (valid) valid = radar->set_spawn_verified(
+                            document["map"].get<std::string>(),document["team"].get<std::string>(),
+                            slot,document["verified"].get<bool>(),reason);
+                        else reason = "雷达号位验证消息格式无效";
+                        if (!valid) respond(client,409,"application/json; charset=utf-8",
+                            Json{{"ok",false},{"reason",reason}}.dump(),deadline);
+                        else respond(client,200,"application/json; charset=utf-8",
+                            Json{{"ok",true},{"slot",slot},
+                                {"verified",document["verified"].get<bool>()}}.dump(),deadline);
                     } else {
                         const auto document = Json::parse(body,nullptr,false);
                         struct ParsedPoint {
@@ -1051,6 +1073,19 @@ struct Server::Impl {
             else if (target == "/obs-menu") respond(client,200,"text/html; charset=utf-8",kObsMenuPage,deadline);
             else if (target == "/sync-status.json") respond(client,200,"application/json; charset=utf-8",sync_status_json(),deadline);
             else if (target == "/context.json") respond(client,200,"application/json; charset=utf-8",context_json(),deadline);
+            else if (target == "/radar/last-frame.jpg" || target.starts_with("/radar/last-frame.jpg?")) {
+                if (!radar) respond(client,503,"application/json; charset=utf-8",
+                    Json{{"valid",false},{"reason","雷达服务未启用"}}.dump(),deadline);
+                else {
+                    const auto bytes = radar->last_frame();
+                    if (bytes.empty()) respond(client,404,"application/json; charset=utf-8",
+                        Json{{"valid",false},{"reason","尚无雷达帧"}}.dump(),deadline);
+                    else {
+                        const std::string body(bytes.begin(),bytes.end());
+                        respond(client,200,"image/jpeg",body,deadline);
+                    }
+                }
+            }
             else if (target == "/radar/position.json") {
                 if (!radar) respond(client,503,"application/json; charset=utf-8",
                     Json{{"valid",false},{"reason","雷达服务未启用"}}.dump(),deadline);

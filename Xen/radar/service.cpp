@@ -25,6 +25,17 @@ Json nearby_json(const std::vector<Nearby>& values) {
             {"same_slot",value.same_slot},{"different_layer",value.different_layer}});
     return result;
 }
+// Windows 的 std::filesystem::rename 不覆盖已有目标；先尝试原子改名，
+// 目标存在时再删除旧文件后改名。雷达缓存是可重建数据，允许这个极小窗口。
+bool replace_file(const std::filesystem::path& source, const std::filesystem::path& target) {
+    std::error_code code;
+    std::filesystem::rename(source,target,code);
+    if (!code) return true;
+    std::filesystem::remove(target,code);
+    code.clear();
+    std::filesystem::rename(source,target,code);
+    return !code;
+}
 }
 const char* round_phase_name(RoundPhase phase) noexcept {
     switch (phase) {
@@ -133,6 +144,10 @@ std::optional<Request> Service::active_request(Clock::time_point now) {
 UploadReply Service::submit_frame(const std::vector<std::uint8_t>& jpeg, const FrameMetadata& metadata,
                                   Clock::time_point now) {
     UploadReply reply;
+    if (!jpeg.empty()) {
+        std::lock_guard lock(mutex_);
+        last_frame_ = jpeg;
+    }
     Position position;
     position.map = normalize_map_name(metadata.map);
     position.team = normalize_team(metadata.team);
@@ -188,11 +203,19 @@ UploadReply Service::submit_frame(const std::vector<std::uint8_t>& jpeg, const F
     position.spawn_slot = spawn.valid ? spawn.slot : 0;
     position.spawn_confidence = spawn.confidence;
     position.spawn_reason = spawn.reason;
+    position.spawn_distance_units = spawn.distance_units;
+    position.spawn_margin_units = spawn.margin_units;
     double current_z = std::numeric_limits<double>::quiet_NaN();
     if (spawn.valid) {
         const auto& slots = library_.spawns[position.map][position.team];
         const auto point = slots.find(spawn.slot);
-        if (point != slots.end()) current_z = point->second.z;
+        if (point != slots.end()) {
+            current_z = point->second.z;
+            position.has_candidate = true;
+            position.candidate_x = point->second.x;
+            position.candidate_y = point->second.y;
+            position.candidate_z = point->second.z;
+        }
     }
     position.nearby = find_nearby(library_,position.map,position.team,position.world_x,
         position.world_y,current_z,position.spawn_slot,config_.nearby_radius_units,5);
@@ -240,6 +263,10 @@ std::string Service::position_json(Clock::time_point now) const {
         {"spawn_slot",position ? position->spawn_slot : 0},
         {"confidence",position ? position->spawn_confidence : std::string{}},
         {"spawn_reason",position ? position->spawn_reason : std::string{}},
+        {"spawn_distance_units",position ? position->spawn_distance_units : 0.0},
+        {"spawn_margin_units",position ? position->spawn_margin_units : 0.0},
+        {"candidate",position && position->has_candidate ? Json{{"x",position->candidate_x},
+            {"y",position->candidate_y},{"z",position->candidate_z}} : Json(nullptr)},
         {"age_ms",position ? position->age_ms : 0},
         {"nearby",position ? nearby_json(position->nearby) : Json::array()}};
     return result.dump();
@@ -358,7 +385,7 @@ void Service::save_calibrations_locked() const {
         output << document.dump(1);
         output.close();
         if (!output) return;
-        std::filesystem::rename(temporary,target,code);
+        if (!replace_file(temporary,target)) std::filesystem::remove(temporary,code);
     } catch (...) {}
 }
 std::optional<YawReading> Service::latest_yaw() {
@@ -368,6 +395,75 @@ std::optional<YawReading> Service::latest_yaw() {
     if (!position || !position->valid) return std::nullopt;
     return YawReading{position->yaw_screen_deg,position->yaw_game_deg,position->map,
         position->team,position->age_ms};
+}
+std::vector<std::uint8_t> Service::last_frame() const {
+    std::lock_guard lock(mutex_);
+    return last_frame_;
+}
+bool Service::set_spawn_verified(const std::string& map, const std::string& team, int slot,
+                                 bool verified, std::string& error) {
+    error.clear();
+    const auto map_key = normalize_map_name(map);
+    const auto team_key = normalize_team(team);
+    if (map_key.empty() || team_key.empty() || slot <= 0) {
+        error = "验证号位参数无效"; return false;
+    }
+    const auto short_map = map_key.starts_with("de_") ? map_key.substr(3) : map_key;
+    std::lock_guard lock(mutex_);
+    const auto path = std::filesystem::u8path(config_.cache_root) / "spawns.json";
+    try {
+        std::ifstream input(path,std::ios::binary);
+        if (!input) { error = "出生点表不存在，无法写回验证结果"; return false; }
+        Json document; input >> document;
+        input.close();
+        if (!document.is_object() || !document.contains("maps") || !document["maps"].is_object()) {
+            error = "出生点表结构无效"; return false;
+        }
+        Json* maps = &document["maps"];
+        std::string actual_map;
+        if (maps->contains(map_key)) actual_map = map_key;
+        else if (maps->contains(short_map)) actual_map = short_map;
+        else { error = "出生点表没有该地图"; return false; }
+        Json* teams = &(*maps)[actual_map];
+        if (!teams->is_object()) { error = "出生点表地图结构无效"; return false; }
+        std::string actual_team;
+        for (const auto& candidate : {team_key, team_key == "T" ? std::string("t") : std::string("ct")}) {
+            if (teams->contains(candidate)) { actual_team = candidate; break; }
+        }
+        if (actual_team.empty()) { error = "出生点表没有该阵营"; return false; }
+        Json* slots = &(*teams)[actual_team];
+        if (!slots->is_object()) { error = "出生点表阵营结构无效"; return false; }
+        const auto slot_key = std::to_string(slot);
+        if (!slots->contains(slot_key)) { error = "出生点表没有该号位"; return false; }
+        auto& entry = (*slots)[slot_key];
+        entry["verified"] = verified;
+        entry["confidence"] = verified ? "high" : "low";
+        entry["verified_by"] = "user";
+        entry["verified_at_unix_ms"] = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        if (!verified) entry["verification_failed"] = true;
+        else entry.erase("verification_failed");
+        const auto temporary = std::filesystem::u8path(config_.cache_root) / "spawns.json.tmp";
+        {
+            std::ofstream output(temporary,std::ios::binary | std::ios::trunc);
+            output << document.dump(1) << '\n';
+            output.close();
+            if (!output) { error = "出生点表写回失败"; return false; }
+        }
+        std::error_code code;
+        std::filesystem::rename(temporary,path,code);
+        if (code) { error = "出生点表替换失败"; return false; }
+        auto& memory = library_.spawns[map_key][team_key][slot];
+        memory.verified = verified;
+        memory.confidence = verified ? "high" : "low";
+        if (has_latest_ && latest_.valid && latest_.map == map_key &&
+            latest_.team == team_key && latest_.spawn_slot == slot)
+            latest_.spawn_confidence = memory.confidence;
+        return true;
+    } catch (const std::exception& exception) {
+        error = std::string("出生点表写回失败：") + exception.what();
+        return false;
+    }
 }
 std::optional<YawReading> Service::request_yaw(std::chrono::milliseconds timeout) {
     const auto created = Clock::now();

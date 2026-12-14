@@ -218,6 +218,30 @@ void service_unit(const std::filesystem::path& root) {
         "屏幕yaw≈2°应换算为game_yaw≈88°");
     expect(position && !position->nearby.empty() && position->nearby.front().same_slot,
         "位置结果应带同号位附近道具");
+    std::string verify_error;
+    expect(service->set_spawn_verified("de_mirage","T",1,true,verify_error),
+        "确认出生点必须写回spawns.json：" + verify_error);
+    radar::SpawnPoint confirmed_point;
+    expect(service->spawn_point("de_mirage","T",1,confirmed_point) &&
+        confirmed_point.verified && confirmed_point.confidence == "high",
+        "确认后内存出生点必须为verified/high：verified="+std::to_string(confirmed_point.verified)+
+        " confidence="+confirmed_point.confidence);
+    {
+        std::ifstream input(root / "temp/XEN-RADAR-ALIGN-20261214-001/radar-tests/cache/spawns.json");
+        Json document; input >> document;
+        const auto& entry = document["maps"]["de_mirage"]["T"]["1"];
+        expect(entry.value("verified",false) && entry.value("confidence",std::string{}) == "high",
+            "确认后spawns.json必须为verified=true/high");
+    }
+    const auto confirmed = service->submit_frame(frame,metadata,Clock::now());
+    expect(confirmed.valid && confirmed.confidence == "high",
+        "确认后再次检测必须返回高置信：valid="+std::to_string(confirmed.valid)+
+        " confidence="+confirmed.confidence+" slot="+std::to_string(confirmed.spawn_slot)+
+        " memory="+confirmed_point.confidence+
+        " reason="+confirmed.reason);
+    const auto last_frame = service->last_frame();
+    expect(last_frame.size() > 2 && last_frame[0] == 0xFF && last_frame[1] == 0xD8,
+        "最近帧必须保留原始JPEG供验证面板显示");
     const auto position_json = Json::parse(service->position_json(Clock::now()));
     expect(position_json.value("valid",false) && position_json.contains("nearby") &&
         position_json.contains("age_ms") && position_json.value("spawn_slot",0) == 1,
