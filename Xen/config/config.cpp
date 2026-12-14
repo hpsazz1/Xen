@@ -1085,7 +1085,7 @@ bool validate_app_config(const AppConfig& config,
                 config.radar.position_max_age_ms < 200 || config.radar.position_max_age_ms > 10000 ||
                 !std::isfinite(config.radar.counts_per_degree) ||
                 config.radar.counts_per_degree < 0 || config.radar.counts_per_degree > 1000 ||
-                config.radar.coarse_max_steps < 1 || config.radar.coarse_max_steps > 6 ||
+        config.radar.coarse_max_steps < 1 || config.radar.coarse_max_steps > 24 ||
                 !std::isfinite(config.radar.coarse_tolerance_deg) ||
                 config.radar.coarse_tolerance_deg < 0.2 || config.radar.coarse_tolerance_deg > 10 ||
                 config.radar.coarse_frame_timeout_ms < 50 || config.radar.coarse_frame_timeout_ms > 1000) {
