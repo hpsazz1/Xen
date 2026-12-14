@@ -482,9 +482,25 @@ Match match(const cv::Mat& reference, const cv::Mat& current_bgr, cv::Point2d ce
     combined.candidate_count = candidate_count;
     combined.selected_count = static_cast<int>(selected.size());
     if (combined.patch_mode == "legacy") combined.patch_mode = "hf_consensus";
-    if (!combined.valid) return combined;
+    // 高频路径只负责“更好的选块”；一旦候选块无法形成唯一共识，必须回到
+    // 已验证的旧纹理匹配，而不是让一次选块失败直接把整个找点判死。旧路径
+    // 仍会经过原有相关峰/歧义/ECC 门，云彩场景若旧路径也歧义仍会失败。
+    if (!combined.valid) {
+        auto fallback = match_legacy(reference,current,center,target_offset,"fallback_texture");
+        fallback.hf_mean = combined.hf_mean;
+        fallback.candidate_count = candidate_count;
+        fallback.selected_count = static_cast<int>(selected.size());
+        return fallback;
+    }
     combined = refine_match(reference,current,combined,center,target_offset);
     if (combined.valid) combined.patch_mode = "hf_consensus";
+    else {
+        auto fallback = match_legacy(reference,current,center,target_offset,"fallback_texture");
+        fallback.hf_mean = combined.hf_mean;
+        fallback.candidate_count = candidate_count;
+        fallback.selected_count = static_cast<int>(selected.size());
+        if (fallback.valid) return fallback;
+    }
     return combined;
 }
 struct CaptureCloser {
