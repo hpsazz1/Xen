@@ -28,6 +28,9 @@ struct YawAssistConfig {
     // 雷达角度按整像素量化，实测相邻格约 3°；进入该死区后不再做小幅
     // 往返修正，直接交给图像/ECC精瞄。0 表示沿用 tolerance_deg。
     double handoff_deadband_deg = 0.0;
+    // 粗转输出比例；小于1时故意停在目标同侧，留出雷达量化误差余量避免过冲，
+    // 剩余误差由图像/ECC继续收敛。
+    double output_gain = 1.0;
     // 接近目标时降低增益，避免按满增益直出在测量量化/标定偏差下等幅振荡。
     double small_delta_deg = 3.0;
     double small_delta_gain = 0.5;

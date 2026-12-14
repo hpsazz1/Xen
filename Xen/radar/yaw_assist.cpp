@@ -22,6 +22,7 @@ YawAssistResult assist_yaw(double target_game_yaw, const YawAssistConfig& config
         !std::isfinite(config.maximum_counts_per_step) || config.maximum_counts_per_step < 1 ||
         config.maximum_steps <= 0 || !std::isfinite(config.tolerance_deg) || config.tolerance_deg < 0 ||
         !std::isfinite(config.handoff_deadband_deg) || config.handoff_deadband_deg < 0 ||
+        !std::isfinite(config.output_gain) || config.output_gain <= 0 || config.output_gain > 1 ||
         !std::isfinite(config.small_delta_deg) || config.small_delta_deg < 0 ||
         !std::isfinite(config.small_delta_gain) ||
         config.small_delta_gain <= 0 || config.small_delta_gain > 1 ||
@@ -69,7 +70,7 @@ YawAssistResult assist_yaw(double target_game_yaw, const YawAssistConfig& config
         record.index = step + 1;
         record.delta_before_deg = delta;
         // 小偏差降增益：接近目标时用半增益，给过冲和测量量化留出余量。
-        double effective_gain = gain_scale;
+        double effective_gain = gain_scale * config.output_gain;
         if (std::abs(delta) <= config.small_delta_deg)
             effective_gain *= config.small_delta_gain;
         record.gain_scale = effective_gain;

@@ -1051,6 +1051,9 @@ bool Session::align_grenade(const Context& context) noexcept {
                         // 雷达白尖按整像素取最远点，实测角度量化约 3°；±1°容差下
                         // 继续用雷达微调只会等幅来回，进入死区后交给图像/ECC更准。
                         yaw_config.handoff_deadband_deg = 2.5;
+                        // 留出约30%余量：雷达量化/增益偏差下宁可停在目标同侧，
+                        // 让图像ECC沿同一方向收尾，避免越过目标后反向修正。
+                        yaw_config.output_gain = 0.7;
                         InputReportCursor yaw_cursor;
                         InputReportBatch yaw_baseline;
                         const bool yaw_reports = context.device->read_movement_reports(yaw_cursor,yaw_baseline) &&
@@ -1153,6 +1156,7 @@ bool Session::align_grenade(const Context& context) noexcept {
                             {"max_counts_per_step",yaw_config.maximum_counts_per_step},
                             {"tolerance_deg",yaw_config.tolerance_deg},
                             {"handoff_deadband_deg",yaw_config.handoff_deadband_deg},
+                            {"output_gain",yaw_config.output_gain},
                             {"sign_flips",yaw_result.sign_flips},
                             {"gain_scale",yaw_result.gain_scale},
                             {"steps_log",yaw_steps},

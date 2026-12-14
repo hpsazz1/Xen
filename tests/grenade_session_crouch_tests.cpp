@@ -426,7 +426,7 @@ private:
 };
 void radar_coarse(const std::filesystem::path& root,const std::filesystem::path& model) {
     Harness h(root,model);
-    h.scene->radar_yaw=std::make_shared<std::atomic<double>>(95.0);
+    h.scene->radar_yaw=std::make_shared<std::atomic<double>>(93.1);
     h.context.radar=std::make_shared<FakeRadar>(h.scene->radar_yaw);
     h.context.config.radar.counts_per_degree=14.0;
     h.context.config.radar.coarse_max_steps=3;
@@ -444,6 +444,8 @@ void radar_coarse(const std::filesystem::path& root,const std::filesystem::path&
         "雷达粗转最终误差必须≤1°");
     require(std::abs(yaw.value("handoff_deadband_deg",0.0)-2.5)<1e-9,
         "生产找点必须声明雷达测量死区并交给ECC");
+    require(std::abs(yaw.value("output_gain",0.0)-0.7)<1e-9,
+        "生产找点必须使用阻尼输出避免越过目标");
     require(h.scene->max_abs_dx<=static_cast<int>(h.context.config.aim.max_counts_per_frame),
         "粗转输出必须按单帧上限平滑分片，不能单包大跳");
     require(yaw.value("steps_log",Json::array()).is_array() &&

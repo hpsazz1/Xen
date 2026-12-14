@@ -27,11 +27,14 @@ int failures=0;
 void expect(bool value,const std::string& message) {
     if (!value) {++failures;std::cerr<<"[失败] "<<message<<'\n';}
 }
-cv::Mat texture(std::uint64_t seed=1347) {
-    cv::Mat result(320,320,CV_8UC3);
+cv::Mat texture_size(int width,int height,std::uint64_t seed=1347) {
+    cv::Mat result(height,width,CV_8UC3);
     cv::RNG random(seed);random.fill(result,cv::RNG::UNIFORM,0,255);
     cv::GaussianBlur(result,result,{3,3},0.65);
     return result;
+}
+cv::Mat texture(std::uint64_t seed=1347) {
+    return texture_size(320,320,seed);
 }
 cv::Mat translated(const cv::Mat& value,double x,double y) {
     cv::Mat result;
@@ -42,6 +45,9 @@ cv::Mat translated(const cv::Mat& value,double x,double y) {
 struct Scene {
     Clock::time_point now=Clock::time_point(10s);
     cv::Mat original=texture();
+    cv::Mat full_original;
+    int source_width=320, source_height=320;
+    double roi_x=0, roi_y=0;
     cv::Mat observed;
     double x=0,y=0;
     // 分开表达配置换算与实际鼠标响应，覆盖实机末段的细步进和不可达量化点。
@@ -130,9 +136,18 @@ public:
                 }
             }
         }
-        frame={};frame.width=frame.height=frame.source_width=frame.source_height=320;
+        frame={};frame.width=frame.height=320;
+        frame.source_width=scene_.source_width;
+        frame.source_height=scene_.source_height;
+        frame.roi_x=scene_.roi_x;
+        frame.roi_y=scene_.roi_y;
         frame.encoded_width=frame.encoded_height=320;
-        frame.bgr=scene_.unrelated?texture(7788):translated(
+        if (!scene_.full_original.empty()) {
+            const cv::Mat warp=(cv::Mat_<double>(2,3)<<1,0,scene_.x-scene_.roi_x,
+                0,1,scene_.y-scene_.roi_y);
+            cv::warpAffine(scene_.full_original,frame.bgr,warp,{320,320},
+                cv::INTER_LINEAR,cv::BORDER_REFLECT_101);
+        } else frame.bgr=scene_.unrelated?texture(7788):translated(
             scene_.observed.empty()?scene_.original:scene_.observed,scene_.x,scene_.y);
         if(scene_.compressed) {
             std::vector<unsigned char> bytes;
@@ -173,8 +188,10 @@ private:Scene& scene_;
 };
 grenade_alignment::Reference reference(const Scene& scene) {
     grenade_alignment::Reference result;
-    result.aim_image=scene.original.clone();result.standing_image=scene.original.clone();
-    result.geometry={320,320,0,0,320,320,1,1};result.revision="synthetic-reference";
+    result.aim_image=(scene.full_original.empty()?scene.original:scene.full_original).clone();
+    result.standing_image=result.aim_image.clone();
+    result.geometry={scene.source_width,scene.source_height,scene.roi_x,scene.roi_y,320,320,1,1};
+    result.revision="synthetic-reference";
     return result;
 }
 AppConfig config(const Scene& scene) {
@@ -322,6 +339,25 @@ void image_failures() {
     expect(!result.aligned&&stuck.moves>0&&stuck.moves<=48,"没有视角响应不得无限输出");
     Scene failure;failure.x=20;failure.command_failed=true;
     expect(!run(failure).aligned&&failure.moves==1,"设备命令失败不得重试");
+}
+void wide_reference_vertical() {
+    Scene scene;
+    scene.full_original=texture_size(960,720,20261214);
+    scene.source_width=960;scene.source_height=720;
+    scene.roi_x=320;scene.roi_y=200;
+    scene.original=scene.full_original(cv::Rect(320,200,320,320)).clone();
+    scene.x=0;scene.y=180;
+    scene.response_counts_per_pixel_x=scene.response_counts_per_pixel_y=0.4;
+    scene.configured_counts_per_pixel_x=scene.configured_counts_per_pixel_y=0.4;
+    const auto result=run(scene);
+    expect(result.aligned&&!result.canceled,
+        "超出局部范围的纵向偏差必须由全屏参考图匹配接管并收敛："+result.error);
+    expect(std::max(std::abs(scene.x),std::abs(scene.y))<=0.4,
+        "全屏参考纵向收敛后必须实际到达目标，不能只报告aligned");
+    const auto& samples=result.evidence["samples"];
+    expect(samples.is_array()&&!samples.empty()&&
+        samples.front().value("patch_mode",std::string{})=="wide_reference",
+        "首帧必须由全屏参考图宽范围匹配建立纵向偏移");
 }
 void sparse_texture_coverage() {
     // 两处地图细节都落在原六块固定取样之间；模拟天空中天线/屋檐等稀疏纹理。
@@ -917,7 +953,7 @@ int main(int argc,char** argv) {
             save(argv[4],image_coverage(image(cv::Rect(1120,560,320,320)).clone()).dump(2));
             return failures?1:0;
         }
-        aligned_and_control();precision_control();coupled_subpixel_precision();image_failures();sparse_texture_coverage();timing_geometry_and_cancellation();posture_startup_stability();delayed_network_response_no_pingpong();
+        aligned_and_control();precision_control();coupled_subpixel_precision();image_failures();wide_reference_vertical();sparse_texture_coverage();timing_geometry_and_cancellation();posture_startup_stability();delayed_network_response_no_pingpong();
         synthetic_cloud_consensus();pure_sky_rejected();
         const auto clock_evidence=clock_recovery();
         const auto root=argc==2?std::filesystem::path(argv[1]):

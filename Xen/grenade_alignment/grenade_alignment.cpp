@@ -69,6 +69,9 @@ struct PatchCandidate {
 bool near(double a, double b) { return std::isfinite(a) && std::isfinite(b) && std::abs(a - b) < 1e-6; }
 Match match_wide(const cv::Mat& reference, const cv::Mat& current, cv::Point2d center,
                  cv::Point2d target_offset);
+cv::Mat prepare_wide_reference(const Reference& reference);
+Match match_wide_reference(const cv::Mat& wide_reference,const Reference& reference,
+                           const cv::Mat& current_bgr);
 
 bool geometry_matches(const Reference& reference, const CapturedFrame& frame) {
     const auto& g = reference.geometry;
@@ -598,6 +601,7 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
             config.mouse.kmbox_command_timeout_ms > 1000)
             throw std::runtime_error("对齐所需的像素换算、限幅或延时参数无效");
         const auto reference_gray = reference_roi(reference);
+        const auto wide_reference = prepare_wide_reference(reference);
         const auto& g = reference.geometry;
         const cv::Point2d center((g.source_width*0.5-g.roi_x)/g.scale_x,
                                  (g.source_height*0.5-g.roi_y)/g.scale_y);
@@ -685,6 +689,7 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
         const auto in_flight_wait_limit = config.capture.backend != CaptureBackend::DESKTOP_DUPLICATION
             ? kNetworkInFlightWaitLimit : kLocalInFlightWaitLimit;
         bool awaiting_move_effect = false;
+        bool wide_reference_used = false;
         bool cliff_probe_attempted = false;
         cv::Point2d move_origin_error{};
         Clock::time_point move_sent_at{};
@@ -747,8 +752,22 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
             if (source_clock_valid) last_source_timestamp=timing.source_timestamp;
             last_fresh=now;++frames;
             Match measured;
-            try { measured=match(reference_gray,frame.bgr,center,reference.target-center,
-                config.grenade_alignment.hf_consensus); }
+            try {
+                measured=match(reference_gray,frame.bgr,center,reference.target-center,
+                    config.grenade_alignment.hf_consensus);
+                if (!measured.valid && !wide_reference.empty()) {
+                    auto wide=match_wide_reference(wide_reference,reference,frame.bgr);
+                    if (wide.valid) {
+                        measured=std::move(wide);
+                        if (!wide_reference_used) {
+                            wide_reference_used=true;
+                            LOG_INFO("grenade_alignment",
+                                "宽参考匹配接管 shift=({},{}) score={} patches={}",
+                                measured.shift.x,measured.shift.y,measured.score,measured.inlier_count);
+                        }
+                    }
+                }
+            }
             catch (const cv::Exception&) {
                 if (!settling) throw;
                 settling_frames=0;settling_since={};dependencies.sleep(2ms);continue;
@@ -952,6 +971,98 @@ Match match_wide(const cv::Mat& reference, const cv::Mat& current, cv::Point2d c
     result.inlier_ratio = static_cast<double>(best_cluster.size()) / static_cast<double>(found.size());
     result.patches = static_cast<int>(best_cluster.size());
     (void)target_offset;
+    return result;
+}
+// 纵向大偏差回退：用已保存的全屏瞄点图做当前320 ROI的宽范围定位。
+// 只扩大搜索范围，不扩大实时截图；当前帧仍来自现有320×320采集。
+cv::Mat prepare_wide_reference(const Reference& reference) {
+    cv::Mat result;
+    const auto& g = reference.geometry;
+    if (g.roi_width != 320 || g.roi_height != 320 ||
+        !near(g.scale_x,1.0) || !near(g.scale_y,1.0) ||
+        g.source_width < g.roi_width * 2 || g.source_height < g.roi_height * 2 ||
+        reference.aim_image.empty() || reference.aim_image.type() != CV_8UC3 ||
+        reference.aim_image.cols != g.source_width || reference.aim_image.rows != g.source_height)
+        return {};
+    cv::Mat gray;
+    cv::cvtColor(reference.aim_image,gray,cv::COLOR_BGR2GRAY);
+    cv::GaussianBlur(gray,gray,{5,5},1.0);
+    const cv::Size small(std::max(1,gray.cols/4),std::max(1,gray.rows/4));
+    if (small.width < 80 || small.height < 80) return {};
+    cv::resize(gray,result,small,0,0,cv::INTER_AREA);
+    return result;
+}
+Match match_wide_reference(const cv::Mat& wide,const Reference& reference,
+                           const cv::Mat& current_bgr) {
+    Match failure;
+    if (wide.empty() || current_bgr.empty() || current_bgr.type() != CV_8UC3 ||
+        current_bgr.cols != 320 || current_bgr.rows != 320) return failure;
+    const auto& g = reference.geometry;
+    cv::Mat gray, small;
+    cv::cvtColor(current_bgr,gray,cv::COLOR_BGR2GRAY);
+    cv::GaussianBlur(gray,gray,{5,5},1.0);
+    cv::resize(gray,small,{80,80},0,0,cv::INTER_AREA);
+    constexpr int kScale = 4, kPatchSide = 64;
+    const std::array<cv::Point,4> origins = {cv::Point{16,16},cv::Point{240,16},
+                                             cv::Point{16,200},cv::Point{240,200}};
+    struct Found { cv::Point2d shift; double score; };
+    std::vector<Found> found;
+    for (const auto& origin : origins) {
+        const cv::Rect patch(origin.x/kScale,origin.y/kScale,kPatchSide/kScale,kPatchSide/kScale);
+        cv::Scalar mean, deviation;
+        cv::meanStdDev(small(patch),mean,deviation);
+        if (!std::isfinite(deviation[0]) || deviation[0] < 3.0) continue;
+        cv::Mat scores;
+        cv::matchTemplate(wide,small(patch),scores,cv::TM_CCOEFF_NORMED);
+        if (scores.empty()) continue;
+        double best = -1, second = -1; cv::Point best_at;
+        for (int y = 0; y < scores.rows; ++y)
+            for (int x = 0; x < scores.cols; ++x) {
+                const auto value = scores.at<float>(y,x);
+                if (std::isfinite(value) && value > best) { best = value; best_at = {x,y}; }
+            }
+        if (best < 0.60) continue;
+        constexpr int kExclusion = 6;
+        for (int y = 0; y < scores.rows; ++y)
+            for (int x = 0; x < scores.cols; ++x) {
+                if (std::abs(x-best_at.x) <= kExclusion && std::abs(y-best_at.y) <= kExclusion) continue;
+                const auto value = scores.at<float>(y,x);
+                if (std::isfinite(value) && value > second) second = value;
+            }
+        if (best - second < 0.06) continue;
+        const double found_x = static_cast<double>(best_at.x * kScale);
+        const double found_y = static_cast<double>(best_at.y * kScale);
+        found.push_back({cv::Point2d(static_cast<double>(origin.x)+g.roi_x-found_x,
+                                     static_cast<double>(origin.y)+g.roi_y-found_y),best});
+    }
+    if (found.size() < 2) return failure;
+    std::vector<Found> best_cluster;
+    for (std::size_t seed = 0; seed < found.size(); ++seed) {
+        std::vector<Found> cluster;
+        for (const auto& value : found)
+            if (std::max(std::abs(value.shift.x-found[seed].shift.x),
+                         std::abs(value.shift.y-found[seed].shift.y)) <= 8.0)
+                cluster.push_back(value);
+        if (cluster.size() > best_cluster.size()) best_cluster = std::move(cluster);
+    }
+    if (best_cluster.size() < 2) return failure;
+    Match result;
+    result.valid = true;
+    result.score = 0;
+    for (const auto& value : best_cluster) { result.shift += value.shift; result.score += value.score; }
+    result.shift *= 1.0/static_cast<double>(best_cluster.size());
+    result.score /= static_cast<double>(best_cluster.size());
+    double residual = 0;
+    for (const auto& value : best_cluster)
+        residual += (value.shift-result.shift).dot(value.shift-result.shift);
+    result.cluster_residual = residual/static_cast<double>(best_cluster.size());
+    result.patch_mode = "wide_reference";
+    result.candidate_count = static_cast<int>(origins.size());
+    result.selected_count = static_cast<int>(found.size());
+    result.patch_count = static_cast<int>(found.size());
+    result.inlier_count = static_cast<int>(best_cluster.size());
+    result.inlier_ratio = static_cast<double>(best_cluster.size())/static_cast<double>(found.size());
+    result.patches = static_cast<int>(best_cluster.size());
     return result;
 }
 }

@@ -494,6 +494,33 @@ void yaw_assist_handoff_unit() {
             "落入测量死区的步骤必须带停止原因");
     }
 }
+void yaw_assist_output_gain_unit() {
+    radar::YawAssistConfig config;
+    config.counts_per_degree = 12.0;
+    config.maximum_counts_per_step = 200.0;
+    config.maximum_steps = 24;
+    config.tolerance_deg = 1.0;
+    config.handoff_deadband_deg = 2.5;
+    config.output_gain = 0.7;
+    const double target_game_yaw = 90.0; // 屏幕目标 0°
+    double screen_yaw = 5.0;
+    std::vector<radar::YawAssistStep> steps;
+    radar::YawAssistCallbacks callbacks;
+    callbacks.measure = [&]() -> std::optional<radar::YawReading> {
+        radar::YawReading reading; reading.yaw_screen_deg = screen_yaw; return reading; };
+    callbacks.permitted = [] { return true; };
+    callbacks.move = [&](int counts) { screen_yaw += counts / 12.0; return true; };
+    callbacks.on_step = [&](const radar::YawAssistStep& step) { steps.push_back(step); };
+    const auto result = radar::assist_yaw(target_game_yaw,config,callbacks);
+    expect(!result.aligned && result.available && result.steps == 1 &&
+        std::abs(result.final_delta_deg) <= 2.5,
+        "阻尼粗转必须一步停在测量死区并交给ECC");
+    expect(result.final_delta_deg * result.initial_delta_deg > 0,
+        "阻尼粗转必须留在目标同侧，不能越过目标形成反向修正");
+    expect(steps.size() == 1 && !steps.front().sign_flip && steps.front().stopped &&
+        steps.front().stop_reason.find("死区") != std::string::npos,
+        "阻尼粗转步骤必须记录未翻转及死区停止原因");
+}
 void request_id_monotonic_unit() {
     radar::Config config;
     config.enabled = true;
@@ -591,6 +618,7 @@ int main(int argc,char** argv) {
         yaw_assist_unit();
         yaw_assist_damping_unit();
         yaw_assist_handoff_unit();
+        yaw_assist_output_gain_unit();
         request_id_monotonic_unit();
         real_cache_evidence(root);
     } catch (const std::exception& exception) { ++failures; std::cerr << "[异常] " << exception.what() << '\n'; }
