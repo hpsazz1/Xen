@@ -10,6 +10,8 @@
 namespace radar {
 struct Position {
     bool valid = false;
+    // 即使尚未标定，也保留检测到的雷达像素，供标定页取点。
+    bool detected = false;
     std::string reason;
     std::string map, team;
     double radar_x = 0, radar_y = 0;

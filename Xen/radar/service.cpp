@@ -180,6 +180,11 @@ UploadReply Service::submit_frame(const std::vector<std::uint8_t>& jpeg, const F
         reply.reason = latest_.reason;
         return reply;
     }
+    position.detected = true;
+    position.radar_x = detection.circle_x;
+    position.radar_y = detection.circle_y;
+    position.yaw_screen_deg = detection.yaw_screen_deg;
+    position.yaw_game_deg = wrap_degrees(90.0 - detection.yaw_screen_deg);
     const auto calibration = calibrations_.find(position.map);
     if (calibration == calibrations_.end() || !calibration->second.valid) {
         position.reason = calibration != calibrations_.end() && !calibration->second.error.empty()
@@ -193,12 +198,8 @@ UploadReply Service::submit_frame(const std::vector<std::uint8_t>& jpeg, const F
         return reply;
     }
     position.valid = true;
-    position.radar_x = detection.circle_x;
-    position.radar_y = detection.circle_y;
     position.world_x = radar_to_world_x(calibration->second,position.radar_x);
     position.world_y = radar_to_world_y(calibration->second,position.radar_y);
-    position.yaw_screen_deg = detection.yaw_screen_deg;
-    position.yaw_game_deg = wrap_degrees(90.0 - detection.yaw_screen_deg);
     const auto spawn = match_spawn(library_,position.map,position.team,position.world_x,
         position.world_y,config_.spawn_radius_units,config_.spawn_margin_units);
     position.spawn_slot = spawn.valid ? spawn.slot : 0;
@@ -253,6 +254,7 @@ std::string Service::position_json(Clock::time_point now) const {
     std::lock_guard lock(mutex_);
     const auto position = latest_locked(now);
     Json result{{"valid",position && position->valid},
+        {"detected",position && position->detected},
         {"reason",position ? position->reason : std::string("尚无雷达位置")},
         {"map",position ? position->map : std::string{}},
         {"team",position ? position->team : std::string{}},
