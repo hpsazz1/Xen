@@ -137,9 +137,39 @@ Detection detect_self(const cv::Mat& bgr) {
             }
         }
         if (pairs.size() != 1) {
-            result.reason = pairs.empty() ? "未找到唯一的自身白尖+彩色圆配对" :
-                "存在多个白尖+彩色圆配对，无法唯一锁定自身";
-            return result;
+            // 有些地图的雷达底图本身就是高饱和彩色（如 Anubis 的黄褐/青绿），
+            // 通用色块会和自身箭头连成大面积区域。再按自身箭头常见的黄/蓝
+            // 高饱和窄色域补检一次；仍要求唯一的白尖+彩色圆配对。
+            if (pairs.empty()) {
+                cv::Mat arrow_colors(frame.size(),CV_8U,cv::Scalar(0));
+                cv::Mat hsv;
+                cv::cvtColor(frame,hsv,cv::COLOR_BGR2HSV);
+                for (int y = 0; y < hsv.rows; ++y) {
+                    const auto* source = hsv.ptr<cv::Vec3b>(y);
+                    auto* row = arrow_colors.ptr<unsigned char>(y);
+                    for (int x = 0; x < hsv.cols; ++x) {
+                        const auto pixel = source[x];
+                        const bool yellow = pixel[0] >= 15 && pixel[0] <= 40;
+                        const bool blue = pixel[0] >= 90 && pixel[0] <= 140;
+                        if (pixel[1] > 150 && pixel[2] > 150 && (yellow || blue)) row[x] = 255;
+                    }
+                }
+                cv::Mat arrow_labels;
+                const auto arrow_blobs = components(arrow_colors,arrow_labels);
+                auto arrow_circles = circles_from(arrow_blobs);
+                auto arrow_pairs = pairs_from(arrow_circles,tips);
+                if (arrow_pairs.size() == 1) {
+                    circles = std::move(arrow_circles);
+                    pairs = std::move(arrow_pairs);
+                    result.circle_count = static_cast<int>(circles.size());
+                    result.pair_count = 1;
+                }
+            }
+            if (pairs.size() != 1) {
+                result.reason = pairs.empty() ? "未找到唯一的自身白尖+彩色圆配对" :
+                    "存在多个白尖+彩色圆配对，无法唯一锁定自身";
+                return result;
+            }
         }
     }
     const auto& pair = pairs.front();

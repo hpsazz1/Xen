@@ -7,7 +7,8 @@
 
 namespace radar {
 // 雷达面板内“纯白尖角 + 紧邻高饱和彩色实心圆”的唯一配对。
-// 不按阵营颜色判定；0 对或 ≥2 对都返回 valid=false，不猜测。
+// 先走通用高饱和色块；失败时可排除绿色覆盖或按常见自身箭头黄/蓝色域补检。
+// 不依赖阵营字段；0 对或 ≥2 对都返回 valid=false，不猜测。
 struct Detection {
     bool valid = false;
     std::string reason;

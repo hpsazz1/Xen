@@ -92,6 +92,16 @@ void detector_evidence(const std::filesystem::path& root) {
     expect(green_detection.valid &&
         std::hypot(green_detection.circle_x - 100.0,green_detection.circle_y - 100.0) <= 2.0,
         "排除绿框后自身圆中心不得偏移");
+
+    cv::Mat colored_radar(479,479,CV_8UC3,cv::Scalar::all(30));
+    cv::rectangle(colored_radar,{40,60,150,160},cv::Scalar(100,160,200),-1);
+    cv::circle(colored_radar,{100,100},10,cv::Scalar(0,255,255),-1);
+    cv::rectangle(colored_radar,{96,84,8,8},cv::Scalar::all(255),-1);
+    const auto colored_detection = radar::detect_self(colored_radar);
+    expect(colored_detection.valid,"彩色雷达底图与黄色自身圆相连时仍应唯一锁定自身：" + colored_detection.reason);
+    expect(colored_detection.valid &&
+        std::hypot(colored_detection.circle_x - 100.0,colored_detection.circle_y - 100.0) <= 2.0,
+        "彩色底图补检后自身圆中心不得偏移");
 }
 void calibration_unit() {
     const radar::CalibrationPoint t{417.5,170.7,1216.0,-115.0};
