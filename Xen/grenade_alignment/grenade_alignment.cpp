@@ -207,7 +207,8 @@ std::vector<PatchCandidate> collect_candidates(const cv::Mat& reference, const c
     return result;
 }
 // 取hf 60分位以上候选，按 0.7*hf_z+0.3*sd_z 排序；64px非极大抑制、
-// 每80px网格最多2块、至少覆盖2个象限。候选不足时返回空，由调用方回退。
+// 每80px网格最多2块，并要求空间分散（不强制跨象限）。候选不足时返回空，
+// 由调用方回退。
 std::vector<PatchCandidate> select_high_frequency(std::vector<PatchCandidate> candidates, int side) {
     if (candidates.size() < 2) return {};
     std::vector<double> hf_values;
@@ -247,14 +248,15 @@ std::vector<PatchCandidate> select_high_frequency(std::vector<PatchCandidate> ca
         selected.push_back(value);
         if (static_cast<int>(selected.size()) >= kMaximumPatchCandidates) break;
     }
-    int quadrants = 0;
-    for (const auto& value : selected) {
-        const int quadrant = (value.center.x >= side * 0.5 ? 1 : 0) + (value.center.y >= side * 0.5 ? 2 : 0);
-        quadrants |= 1 << quadrant;
-    }
-    int covered = 0;
-    for (int bit = 0; bit < 4; ++bit) if (quadrants & (1 << bit)) ++covered;
-    if (selected.size() < 2 || covered < 2) return {};
+    // 不能强制跨象限：真实找点画面常把高频纹理集中在一扇窗户/一侧墙面，
+    // 18 个有效候选如果都在右上象限会被全部丢弃，导致 selected=0 并永久
+    // 回退旧路径。这里改为要求“至少两块且空间上有足够分散”，同象限内
+    // 窗框/窗格的多块纹理仍然可用；重复纹理仍由相关峰歧义门负责。
+    double spread = 0;
+    for (std::size_t i = 0; i < selected.size(); ++i)
+        for (std::size_t j = i + 1; j < selected.size(); ++j)
+            spread = std::max(spread,cv::norm(selected[i].center - selected[j].center));
+    if (selected.size() < 2 || spread < std::max(48.0,side * 0.18)) return {};
     return selected;
 }
 // 确定性穷举种子：块数≤12，无需随机采样。先比内点数，再比残差平方和，
