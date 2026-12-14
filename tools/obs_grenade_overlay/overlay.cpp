@@ -154,6 +154,11 @@ struct Configuration {
     int radar_roi_x = 10, radar_roi_y = 10, radar_roi_width = 479, radar_roi_height = 479;
     int radar_menu_interval_ms = 300;
     int radar_jpeg_quality = 85;
+    // 训练模式一键传送：默认关闭，开启后只用合成键盘操作控制台，不产生鼠标输出。
+    bool teleport_enabled = false;
+    int console_virtual_key = 0xC0; // VK_OEM_3，默认 ~
+    int console_delay_ms = 180;
+    int type_delay_ms = 8;
     uint64_t revision = 0;
 };
 
@@ -193,6 +198,10 @@ public:
             next.radar_roi_height = static_cast<int>(obs_data_get_int(settings, "radar_roi_height"));
             next.radar_menu_interval_ms = static_cast<int>(obs_data_get_int(settings, "radar_menu_interval_ms"));
             next.radar_jpeg_quality = static_cast<int>(obs_data_get_int(settings, "radar_jpeg_quality"));
+            next.teleport_enabled = obs_data_get_bool(settings, "teleport_enabled");
+            next.console_virtual_key = static_cast<int>(obs_data_get_int(settings, "console_virtual_key"));
+            next.console_delay_ms = static_cast<int>(obs_data_get_int(settings, "console_delay_ms"));
+            next.type_delay_ms = static_cast<int>(obs_data_get_int(settings, "type_delay_ms"));
             {
                 std::lock_guard lock(mutex_);
                 next.revision = configuration_.revision + 1;
@@ -213,6 +222,10 @@ public:
                 obs_data_set_int(saved, "radar_roi_height", next.radar_roi_height);
                 obs_data_set_int(saved, "radar_menu_interval_ms", next.radar_menu_interval_ms);
                 obs_data_set_int(saved, "radar_jpeg_quality", next.radar_jpeg_quality);
+                obs_data_set_bool(saved, "teleport_enabled", next.teleport_enabled);
+                obs_data_set_int(saved, "console_virtual_key", next.console_virtual_key);
+                obs_data_set_int(saved, "console_delay_ms", next.console_delay_ms);
+                obs_data_set_int(saved, "type_delay_ms", next.type_delay_ms);
                 if (!obs_data_save_json_safe(saved, config_file_.c_str(), "tmp", "bak"))
                     blog(LOG_WARNING, "[xen-obs-overlay] 配置未能保存");
                 obs_data_release(saved);
@@ -240,6 +253,10 @@ public:
         obs_data_set_default_int(settings, "radar_roi_height", 479);
         obs_data_set_default_int(settings, "radar_menu_interval_ms", 300);
         obs_data_set_default_int(settings, "radar_jpeg_quality", 85);
+        obs_data_set_default_bool(settings, "teleport_enabled", false);
+        obs_data_set_default_int(settings, "console_virtual_key", 0xC0);
+        obs_data_set_default_int(settings, "console_delay_ms", 180);
+        obs_data_set_default_int(settings, "type_delay_ms", 8);
         settings_source_ = obs_source_create_private(kSettingsSource, "Xen 道具提示设置", settings);
         obs_data_release(settings);
         if (!settings_source_) throw std::runtime_error("OBS提示设置源创建失败");
@@ -385,6 +402,28 @@ private:
         if (!queried) return false;
         const auto file = std::filesystem::path(std::wstring(path, length)).filename().wstring();
         return _wcsicmp(file.c_str(), L"cs2.exe") == 0;
+    }
+
+    static bool send_virtual_key(WORD key) noexcept {
+        INPUT inputs[2]{};
+        for (auto& input : inputs) { input.type = INPUT_KEYBOARD; input.ki.wVk = key; }
+        inputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
+        return SendInput(2,inputs,sizeof(INPUT)) == 2;
+    }
+
+    static bool type_ascii_text(const std::string& text,int delay_ms) noexcept {
+        for (const unsigned char value : text) {
+            INPUT inputs[2]{};
+            for (auto& input : inputs) {
+                input.type = INPUT_KEYBOARD;
+                input.ki.wScan = static_cast<WORD>(value);
+                input.ki.dwFlags = KEYEVENTF_UNICODE;
+            }
+            inputs[1].ki.dwFlags |= KEYEVENTF_KEYUP;
+            if (SendInput(2,inputs,sizeof(INPUT)) != 2) return false;
+            if (delay_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
+        }
+        return true;
     }
 
     void update_hotkeys(bool enabled) noexcept {
@@ -538,6 +577,59 @@ private:
         set_visible(false); notice_until_ = {};
         // 全屏采集前让桌面合成移除插件窗口，不把提示卡写进原图。
         capture_after_ = Clock::now() + std::chrono::milliseconds(150);
+    }
+
+    // 仅训练模式：合成键盘打开控制台、输入setpos/setang、关闭控制台，必要时触发采集。
+    // 不产生鼠标输出，不读取游戏内存；任何焦点/SendInput失败只记录并停止。
+    void execute_teleport(const Configuration& config,const Json& request,
+                          HINTERNET session,HINTERNET connection) noexcept {
+        try {
+            if (!config.teleport_enabled) {
+                blog(LOG_INFO,"[xen-obs-overlay] 收到传送请求，但训练模式一键传送未启用");
+                return;
+            }
+            const auto command = string_field(request,"command");
+            const auto plan_id = string_field(request,"plan_id");
+            const auto request_id = request.value("id",static_cast<std::uint64_t>(0));
+            if (command.empty() || plan_id.empty()) return;
+            if (capture_process_ || pending_capture_) {
+                blog(LOG_WARNING,"[xen-obs-overlay] 传送请求被跳过：已有采集任务");
+                return;
+            }
+            if (menu_visible_) close_menu();
+            std::this_thread::sleep_for(std::chrono::milliseconds(
+                std::max(200,config.console_delay_ms)));
+            if (!game_window(GetForegroundWindow())) {
+                blog(LOG_WARNING,"[xen-obs-overlay] 传送请求被跳过：游戏不在前台");
+                return;
+            }
+            const WORD console_key = static_cast<WORD>(config.console_virtual_key > 0
+                ? config.console_virtual_key : 0xC0);
+            bool sent = send_virtual_key(console_key);
+            std::this_thread::sleep_for(std::chrono::milliseconds(config.console_delay_ms));
+            sent = sent && type_ascii_text(command,std::max(2,config.type_delay_ms));
+            std::this_thread::sleep_for(std::chrono::milliseconds(60));
+            sent = sent && send_virtual_key(VK_RETURN);
+            std::this_thread::sleep_for(std::chrono::milliseconds(180));
+            sent = sent && send_virtual_key(console_key);
+            std::this_thread::sleep_for(std::chrono::milliseconds(120));
+            // 已执行或已失败都回执，避免5秒内重复注入。
+            const Json ack{{"id",request_id}};
+            try { request_json(session,connection,"/teleport/ack.json",&ack); } catch (...) {}
+            if (!sent) {
+                blog(LOG_WARNING,"[xen-obs-overlay] 传送键盘注入失败 plan=%s",plan_id.c_str());
+                return;
+            }
+            blog(LOG_INFO,"[xen-obs-overlay] 已发送传送指令 plan=%s",plan_id.c_str());
+            // 记录采集时的雷达快照；失败不影响采集。
+            try {
+                const Json note{{"plan_id",plan_id}};
+                request_json(session,connection,"/radar/capture-note.json",&note);
+            } catch (...) {}
+            if (request.value("capture",true)) request_capture("aim");
+        } catch (const std::exception& error) {
+            blog(LOG_WARNING,"[xen-obs-overlay] 传送异常：%s",error.what());
+        }
     }
 
     static std::wstring quote_argument(const std::wstring& value) {
@@ -938,6 +1030,7 @@ private:
         Json reference = Json::object(), catalog = Json::array();
         Clock::time_point next_reference{};
         bool online = false;
+        std::uint64_t last_teleport_id = 0;
         while (!stopping_) {
             Configuration config;
             { std::lock_guard lock(mutex_); config = configuration_; }
@@ -947,6 +1040,7 @@ private:
                 model.reset(); cache_identity.clear(); reference = Json::object(); catalog = Json::array();
                 last_configuration = config.revision;
                 radar_failed_.store(false); radar_request_id_.store(0);
+                last_teleport_id = 0;
             }
             if (config.enabled) try {
                 const auto target = endpoint(config.url);
@@ -993,6 +1087,14 @@ private:
                             const auto reason = it->value("reason",std::string{});
                             if (request > 0 && (reason == "spawn" || reason == "coarse"))
                                 radar_request_id_.store(request);
+                        }
+                        const auto teleport = context.document.find("teleport_request");
+                        if (teleport != context.document.end() && teleport->is_object()) {
+                            const auto id = teleport->value("id",static_cast<std::uint64_t>(0));
+                            if (id > 0 && id != last_teleport_id) {
+                                last_teleport_id = id;
+                                execute_teleport(config,*teleport,session.value,connection.value);
+                            }
                         }
                     }
                 } catch (...) {}
@@ -1142,6 +1244,10 @@ void settings_defaults(obs_data_t* settings) {
     obs_data_set_default_int(settings, "radar_roi_height", 479);
     obs_data_set_default_int(settings, "radar_menu_interval_ms", 300);
     obs_data_set_default_int(settings, "radar_jpeg_quality", 85);
+    obs_data_set_default_bool(settings, "teleport_enabled", false);
+    obs_data_set_default_int(settings, "console_virtual_key", 0xC0);
+    obs_data_set_default_int(settings, "console_delay_ms", 180);
+    obs_data_set_default_int(settings, "type_delay_ms", 8);
 }
 obs_properties_t* settings_properties(void*) {
     auto* properties = obs_properties_create();
@@ -1169,6 +1275,14 @@ obs_properties_t* settings_properties(void*) {
     obs_property_set_long_description(interval, "菜单打开期间按该间隔抓帧，关闭立即停止；默认300ms。");
     auto* quality = obs_properties_add_int(properties, "radar_jpeg_quality", "雷达JPEG质量", 40, 100, 1);
     obs_property_set_long_description(quality, "默认85；479×479约20～40KB。");
+    auto* teleport = obs_properties_add_bool(properties, "teleport_enabled", "训练模式一键传送（合成键盘）");
+    obs_property_set_long_description(teleport, "页面点“一键传送并采集”后，插件关闭菜单、恢复游戏焦点、按控制台键输入setpos/setang并自动触发PgDn采集。仅训练模式使用；会产生游戏键盘输入，失败不重试。默认关闭。");
+    auto* console_key = obs_properties_add_int(properties, "console_virtual_key", "控制台键VK码", 0, 255, 1);
+    obs_property_set_long_description(console_key, "默认192（~键）。只有改过CS2控制台键时才需要修改。");
+    auto* console_delay = obs_properties_add_int(properties, "console_delay_ms", "控制台开/关等待(ms)", 50, 1000, 10);
+    obs_property_set_long_description(console_delay, "默认180ms；游戏卡顿时可调大。");
+    auto* type_delay = obs_properties_add_int(properties, "type_delay_ms", "逐字符输入间隔(ms)", 2, 50, 1);
+    obs_property_set_long_description(type_delay, "默认8ms；命令约50字符，单次传送约0.6～0.9秒。");
     return properties;
 }
 void settings_menu(void*) { if (manager) manager->open_settings(); }

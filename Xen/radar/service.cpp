@@ -466,6 +466,52 @@ bool Service::set_spawn_verified(const std::string& map, const std::string& team
         return false;
     }
 }
+bool Service::record_capture_note(const std::string& plan_id, std::string& error) {
+    error.clear();
+    if (plan_id.empty() || plan_id.size() > 256) { error = "采集记录缺少有效方案ID"; return false; }
+    std::lock_guard lock(mutex_);
+    const auto now = Clock::now();
+    const auto position = latest_locked(now);
+    if (!position || !position->valid) {
+        error = position ? position->reason : "尚无雷达位置";
+        return false;
+    }
+    try {
+        const auto root = std::filesystem::u8path(config_.cache_root);
+        std::filesystem::create_directories(root);
+        const auto path = root / "capture-notes.json";
+        Json document = Json::array();
+        if (std::filesystem::exists(path)) {
+            std::ifstream input(path,std::ios::binary);
+            if (input) {
+                input >> document;
+                if (!document.is_array()) document = Json::array();
+            }
+        }
+        document.push_back({{"plan_id",plan_id},
+            {"captured_at_unix_ms",std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count()},
+            {"map",position->map},{"team",position->team},
+            {"x",position->world_x},{"y",position->world_y},
+            {"radar_x",position->radar_x},{"radar_y",position->radar_y},
+            {"yaw_screen",position->yaw_screen_deg},{"yaw_game",position->yaw_game_deg},
+            {"spawn_slot",position->spawn_slot},
+            {"spawn_distance_units",position->spawn_distance_units},
+            {"confidence",position->spawn_confidence},
+            {"age_ms",position->age_ms},{"hud_fingerprint",config_.hud_fingerprint}});
+        if (document.size() > 1000) document.erase(document.begin(),document.begin() + (document.size() - 1000));
+        const auto temporary = root / "capture-notes.json.tmp";
+        std::ofstream output(temporary,std::ios::binary | std::ios::trunc);
+        output << document.dump(1) << '\n';
+        output.close();
+        if (!output) { error = "采集记录写入失败"; return false; }
+        if (!replace_file(temporary,path)) { error = "采集记录替换失败"; return false; }
+        return true;
+    } catch (const std::exception& exception) {
+        error = std::string("采集记录失败：") + exception.what();
+        return false;
+    }
+}
 std::optional<YawReading> Service::request_yaw(std::chrono::milliseconds timeout) {
     const auto created = Clock::now();
     std::unique_lock lock(mutex_);

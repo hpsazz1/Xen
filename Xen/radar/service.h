@@ -83,6 +83,8 @@ public:
     // 用户确认/否定当前号位后写回 spawns.json，并更新内存出生点表。
     bool set_spawn_verified(const std::string& map, const std::string& team, int slot,
                             bool verified, std::string& error);
+    // 采集瞄点图时记录当时的雷达位置，供后续自动推荐/回溯；只读快照，不产生输入。
+    bool record_capture_note(const std::string& plan_id, std::string& error);
 
     // 两点标定：slot 从内置出生点表取世界坐标，rx/ry 来自雷达帧检测。
     bool calibrate(const std::string& map, const std::string& team,

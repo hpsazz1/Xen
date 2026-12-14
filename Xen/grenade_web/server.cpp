@@ -26,10 +26,12 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <limits>
 #include <map>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <set>
 #include <stdexcept>
 #include <string_view>
@@ -46,6 +48,7 @@ constexpr std::size_t kMaximumSyncBody = 4096;
 constexpr std::size_t kMaximumRadarFrameBody = 256 * 1024;
 constexpr std::size_t kMaximumRadarCalibrationBody = 4096;
 constexpr std::size_t kMaximumRadarVerifyBody = 4096;
+constexpr std::size_t kMaximumTeleportBody = 4096;
 constexpr std::size_t kMaximumResponse = 1024 * 1024;
 constexpr std::size_t kMaximumCatalogEntries = 512;
 constexpr std::size_t kMaximumPlanBytes = 16 * 1024 * 1024;
@@ -256,6 +259,9 @@ int request_target(std::string_view request, std::string& method, std::string& t
     const bool radar_frame = path == "/radar/frame" || path.starts_with("/radar/frame?");
     const bool radar_calibration = path == "/radar/calibrate.json";
     const bool radar_verify = path == "/radar/verify-spawn.json";
+    const bool teleport = path == "/teleport.json";
+    const bool teleport_ack = path == "/teleport/ack.json";
+    const bool capture_note = path == "/radar/capture-note.json";
     bool length_seen = false;
     std::size_t length = 0;
     std::string content_type, host, origin;
@@ -273,6 +279,9 @@ int request_target(std::string_view request, std::string& method, std::string& t
             const auto maximum = radar_frame ? kMaximumRadarFrameBody :
                 radar_calibration ? kMaximumRadarCalibrationBody :
                 radar_verify ? kMaximumRadarVerifyBody :
+                teleport ? kMaximumTeleportBody :
+                teleport_ack ? kMaximumTeleportBody :
+                capture_note ? kMaximumTeleportBody :
                 path == "/sync-marker.json" ? kMaximumSyncBody : kMaximumBody;
             if (length_seen || parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || length > maximum) return 400;
             length_seen = true;
@@ -284,7 +293,8 @@ int request_target(std::string_view request, std::string& method, std::string& t
     }
     target = path;
     if (method == "POST" && target != "/select.json" && target != "/sync-marker.json" &&
-        !radar_frame && !radar_calibration && !radar_verify) return 405;
+        !radar_frame && !radar_calibration && !radar_verify && !teleport &&
+        !teleport_ack && !capture_note) return 405;
     if (method == "GET" && length != 0) return 400;
     const auto expected_type = radar_frame ? std::string("image/jpeg") : std::string("application/json");
     if (method == "POST" && (!length_seen || length == 0 || content_type != expected_type ||
@@ -395,6 +405,14 @@ struct Server::Impl {
     };
     // 会话内最多64个唯一编号，重启清空；拒绝超量而不驱逐后复活旧编号。
     std::map<std::string,SyncMarker> sync_markers;
+    struct TeleportRequest {
+        std::uint64_t id = 0;
+        std::string plan_id, command;
+        bool capture = false;
+        Clock::time_point created{};
+    };
+    std::optional<TeleportRequest> teleport_request;
+    std::uint64_t teleport_sequence = 0;
 
     void clear_sync_locked() noexcept {
         const auto discarded = static_cast<std::uint64_t>(sync_queue.size());
@@ -729,6 +747,17 @@ struct Server::Impl {
                 }
             } catch (...) {}
         }
+        {
+            std::lock_guard lock(mutex);
+            if (teleport_request && Clock::now() - teleport_request->created >
+                std::chrono::seconds(5)) teleport_request.reset();
+            if (teleport_request) {
+                result["teleport_request"] = {{"id",teleport_request->id},
+                    {"plan_id",teleport_request->plan_id},
+                    {"command",teleport_request->command},
+                    {"capture",teleport_request->capture}};
+            } else result["teleport_request"] = Json(nullptr);
+        }
         return result.dump();
     }
     std::string capture_context_json(Clock::time_point request_deadline, bool standing = false) {
@@ -943,6 +972,68 @@ struct Server::Impl {
                 const bool radar_frame = target == "/radar/frame" || target.starts_with("/radar/frame?");
                 const bool radar_calibration = target == "/radar/calibrate.json";
                 const bool radar_verify = target == "/radar/verify-spawn.json";
+                const bool teleport = target == "/teleport.json";
+                const bool teleport_ack = target == "/teleport/ack.json";
+                const bool capture_note = target == "/radar/capture-note.json";
+                if (teleport || teleport_ack || capture_note) {
+                    try {
+                        const auto document = Json::parse(body,nullptr,false);
+                        if (teleport) {
+                            if (!document.is_object() || !document.contains("plan_id") ||
+                                !document["plan_id"].is_string())
+                                throw std::runtime_error("传送请求缺少方案ID");
+                            const auto plan_id = document["plan_id"].get<std::string>();
+                            const auto path = catalog_path(plan_id,deadline);
+                            std::ifstream file(path,std::ios::binary);
+                            if (!file) throw std::runtime_error("方案文件不可读");
+                            Json plan_document; file >> plan_document;
+                            movement::timeline::Plan plan;
+                            std::string parse_error;
+                            if (!movement::timeline::parse_plan(plan_document,plan,parse_error))
+                                throw std::runtime_error(parse_error);
+                            const auto pose = parse_console_pose(plan.notes);
+                            if (!pose.has_position || !pose.has_angles)
+                                throw std::runtime_error("方案缺少setpos/setang，不能自动传送");
+                            std::ostringstream command;
+                            command << std::fixed << std::setprecision(3)
+                                << "setpos " << pose.x << ' ' << pose.y << ' ' << pose.z
+                                << "; setang " << pose.yaw << ' ' << pose.pitch << ' ' << pose.roll;
+                            std::lock_guard lock(mutex);
+                            if (teleport_sequence == std::numeric_limits<std::uint64_t>::max())
+                                throw std::runtime_error("传送请求代际已耗尽");
+                            TeleportRequest request{++teleport_sequence,plan_id,command.str(),
+                                document.value("capture",true),Clock::now()};
+                            teleport_request = request;
+                            respond(client,200,"application/json; charset=utf-8",
+                                Json{{"state","pending"},{"request_id",request.id},
+                                    {"plan_id",plan_id}}.dump(),deadline);
+                        } else if (teleport_ack) {
+                            if (!document.is_object() || !document.contains("id") ||
+                                !document["id"].is_number_integer())
+                                throw std::runtime_error("传送回执格式无效");
+                            const auto id = document["id"].get<std::uint64_t>();
+                            std::lock_guard lock(mutex);
+                            if (teleport_request && teleport_request->id == id) teleport_request.reset();
+                            respond(client,200,"application/json; charset=utf-8",
+                                Json{{"ok",true}}.dump(),deadline);
+                        } else {
+                            if (!document.is_object() || !document.contains("plan_id") ||
+                                !document["plan_id"].is_string())
+                                throw std::runtime_error("采集记录缺少方案ID");
+                            std::string reason;
+                            const bool ok = radar && radar->record_capture_note(
+                                document["plan_id"].get<std::string>(),reason);
+                            if (!ok) respond(client,409,"application/json; charset=utf-8",
+                                Json{{"ok",false},{"reason",reason}}.dump(),deadline);
+                            else respond(client,200,"application/json; charset=utf-8",
+                                Json{{"ok",true}}.dump(),deadline);
+                        }
+                    } catch (const std::exception& error) {
+                        respond(client,409,"application/json; charset=utf-8",
+                            Json{{"ok",false},{"reason",error.what()}}.dump(),deadline);
+                    }
+                    return;
+                }
                 if (radar_frame || radar_calibration || radar_verify) {
                     if (!radar) {
                         respond(client,503,"application/json; charset=utf-8",
