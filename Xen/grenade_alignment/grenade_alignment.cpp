@@ -238,9 +238,10 @@ std::vector<PatchCandidate> select_high_frequency(std::vector<PatchCandidate> ca
     for (const auto& value : kept) {
         bool suppressed = false;
         for (const auto& accepted : selected)
-            // 同区域保留最多两块（48px非极大抑制），给最大一致簇留出剔除
-            // 半覆盖块偏置的冗余；跨区域分散仍由后续 spread>=0.25*side 约束。
-            if (cv::norm(value.center - accepted.center) < width * 3 / 4) { suppressed = true; break; }
+            // 同区域保留最多两块（32px非极大抑制）；真实画面高频纹理常集中在
+            // 一扇 100px 左右的窗户，48px 会把 18 个候选压成 1 块。32px 仍能
+            // 避免同一窗格重复，跨块一致性由后续位移共识负责。
+            if (cv::norm(value.center - accepted.center) < width / 2) { suppressed = true; break; }
         if (suppressed) continue;
         auto& count = per_cell[{static_cast<int>(value.center.x) / 80,static_cast<int>(value.center.y) / 80}];
         if (count >= 2) continue;
@@ -256,7 +257,7 @@ std::vector<PatchCandidate> select_high_frequency(std::vector<PatchCandidate> ca
     for (std::size_t i = 0; i < selected.size(); ++i)
         for (std::size_t j = i + 1; j < selected.size(); ++j)
             spread = std::max(spread,cv::norm(selected[i].center - selected[j].center));
-    if (selected.size() < 2 || spread < std::max(48.0,side * 0.18)) return {};
+    if (selected.size() < 2 || spread < width / 2) return {};
     return selected;
 }
 // 确定性穷举种子：块数≤12，无需随机采样。先比内点数，再比残差平方和，
