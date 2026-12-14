@@ -482,8 +482,14 @@ private:
             const long top = info.rcMonitor.top + std::max(16L,(screen_height - height) / 2);
             // 每次呼出刷新GSI与清单；旧选择只作基线，不能立即关闭刚打开的菜单。
             obs_data_t* settings = obs_source_get_settings(menu_browser_);
-            const auto url = target.base + "/obs-menu#open-" + std::to_string(++menu_open_count_);
-            obs_data_set_string(settings, "url", url.c_str());
+            // 页面只在首次加载/地址变化时导航；菜单反复开关不能重载页面，否则两点标定的
+            // 未保存点1会丢失，切换阵营后无法继续记录点2。
+            const auto url = target.base + "/obs-menu";
+            if (!menu_page_loaded_ || menu_page_url_ != url) {
+                obs_data_set_string(settings, "url", url.c_str());
+                menu_page_loaded_ = true;
+                menu_page_url_ = url;
+            }
             // 以真实客户区像素排版，不能将固定小纹理拉伸到大窗口造成文字发虚。
             obs_data_set_int(settings, "width", width);
             obs_data_set_int(settings, "height", height);
@@ -1214,7 +1220,8 @@ private:
     std::array<ATOM,xen_obs::kHotkeys.size()> hotkey_ids_{};
     std::string capture_role_ = "aim";
     uint64_t menu_configuration_ = 0;
-    uint64_t menu_open_count_ = 0;
+    bool menu_page_loaded_ = false;
+    std::string menu_page_url_;
     uint32_t card_width_ = kDefaultCardWidth;
     uint32_t card_height_ = kDefaultCardHeight;
     xen_obs::MenuSelectionState menu_selection_;

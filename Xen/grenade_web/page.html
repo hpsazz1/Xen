@@ -287,6 +287,22 @@ $('batch-stop').addEventListener('click',async()=>{
   try{const response=await fetch('/acquire/stop.json',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',signal:AbortSignal.timeout(2000)});const result=await response.json();$('batch-note').textContent=response.ok&&result.ok?'已请求停止；当前项结束后停止':'停止失败：'+(result.reason||'未知错误');}catch(error){$('batch-note').textContent='停止失败：'+(error.message||'未知错误');}
 });
 const cal={p1:null,p2:null,p3:null};
+const CAL_DRAFT_PREFIX='xen-cal-draft:';
+function saveCalDraft(){
+  if(!state.map)return;
+  try{localStorage.setItem(CAL_DRAFT_PREFIX+state.map,JSON.stringify({...cal,savedAt:Date.now()}));}catch{}
+}
+function restoreCalDraft(){
+  if(!state.map)return false;
+  try{
+    const value=JSON.parse(localStorage.getItem(CAL_DRAFT_PREFIX+state.map)||'null');
+    if(!value||!value.savedAt||Date.now()-value.savedAt>30*60*1000)return false;
+    cal.p1=value.p1||null;cal.p2=value.p2||null;cal.p3=value.p3||null;
+    for(const n of [1,2,3])$(`cal-p${n}`).textContent=cal[`p${n}`]?calLabel(n,cal[`p${n}`]):(n===3?'可选':'未记录');
+    $('cal-note').textContent='已恢复上次未保存的标定点；保存后会清除。';
+    return true;
+  }catch{return false;}
+}
 function calLabel(n,p){return p?`${p.team}${p.slot} → 雷达 ${p.rx.toFixed(1)}, ${p.ry.toFixed(1)}`:'未记录';}
 async function recordCalPoint(n){
   if(!state.map||!state.team){$('cal-note').textContent='等待 GSI 地图/阵营';return;}
@@ -299,10 +315,11 @@ async function recordCalPoint(n){
     if(!value.detected||!Number.isFinite(value.radar_x)||!Number.isFinite(value.radar_y))throw Error(value.reason||'当前帧没有检测到雷达箭头');
     cal[`p${n}`]={team,slot,rx:value.radar_x,ry:value.radar_y};
     $(`cal-p${n}`).textContent=calLabel(n,cal[`p${n}`]);
+    saveCalDraft();
     $('cal-note').textContent='已记录，换到另一个号位再记录下一点';
   }catch(error){$('cal-note').textContent='记录失败：'+(error.message||'未知错误');}
 }
-$('cal-open').addEventListener('click',()=>{$('cal-panel').classList.remove('hidden');$('cal-context').textContent=state.map?`${mapNames[state.map]||state.map} · ${state.team||'?'}`:'等待 GSI';$('cal-note').textContent='';const team=state.team==='CT'?'CT':'T';for(const n of [1,2,3])$(`cal-team${n}`).value=team;});
+$('cal-open').addEventListener('click',()=>{$('cal-panel').classList.remove('hidden');$('cal-context').textContent=state.map?`${mapNames[state.map]||state.map} · ${state.team||'?'}`:'等待 GSI';$('cal-note').textContent='';const team=state.team==='CT'?'CT':'T';for(const n of [1,2,3])$(`cal-team${n}`).value=team;restoreCalDraft();});
 $('cal-close').addEventListener('click',()=>$('cal-panel').classList.add('hidden'));
 $('cal-point1').addEventListener('click',()=>recordCalPoint(1));
 $('cal-point2').addEventListener('click',()=>recordCalPoint(2));
@@ -318,6 +335,7 @@ $('cal-save').addEventListener('click',async()=>{
     if(!response.ok||value.valid!==true)throw Error(value.reason||'标定未通过');
     $('cal-note').textContent=`已保存：residual ${Number(value.residual_px).toFixed(2)} px；后续帧按新标定计算`;
     cal.p1=cal.p2=cal.p3=null;for(const n of [1,2,3])$(`cal-p${n}`).textContent=n===3?'可选':'未记录';
+    try{localStorage.removeItem(CAL_DRAFT_PREFIX+state.map);}catch{}
   }catch(error){$('cal-note').textContent='保存失败：'+(error.message||'未知错误');}
 });
 history.replaceState(null,'',location.pathname);render();pollContext();pollRadar();setInterval(refreshReferences,1500);
