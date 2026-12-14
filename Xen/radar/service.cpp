@@ -253,6 +253,23 @@ std::optional<Position> Service::latest(Clock::time_point now) const {
 std::string Service::position_json(Clock::time_point now) const {
     std::lock_guard lock(mutex_);
     const auto position = latest_locked(now);
+    Json spawn_map = Json::array();
+    if (position) {
+        const auto calibration = calibrations_.find(position->map);
+        const auto map_it = library_.spawns.find(position->map);
+        if (calibration != calibrations_.end() && calibration->second.valid &&
+            map_it != library_.spawns.end()) {
+            const auto team_it = map_it->second.find(position->team);
+            if (team_it != map_it->second.end()) {
+                for (const auto& [slot,point] : team_it->second) {
+                    const auto rx = world_to_radar_x(calibration->second,point.x);
+                    const auto ry = world_to_radar_y(calibration->second,point.y);
+                    if (std::isfinite(rx) && std::isfinite(ry))
+                        spawn_map.push_back({{"slot",slot},{"x",rx},{"y",ry}});
+                }
+            }
+        }
+    }
     Json result{{"valid",position && position->valid},
         {"detected",position && position->detected},
         {"reason",position ? position->reason : std::string("尚无雷达位置")},
@@ -270,6 +287,7 @@ std::string Service::position_json(Clock::time_point now) const {
         {"spawn_margin_units",position ? position->spawn_margin_units : 0.0},
         {"candidate",position && position->has_candidate ? Json{{"x",position->candidate_x},
             {"y",position->candidate_y},{"z",position->candidate_z}} : Json(nullptr)},
+        {"spawn_map",std::move(spawn_map)},
         {"age_ms",position ? position->age_ms : 0},
         {"nearby",position ? nearby_json(position->nearby) : Json::array()}};
     return result.dump();

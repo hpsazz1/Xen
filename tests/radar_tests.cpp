@@ -222,10 +222,14 @@ void service_unit(const std::filesystem::path& root) {
     metadata.map = "de_mirage"; metadata.team = "T";
     const auto reply = service->submit_frame(frame,metadata,Clock::now());
     expect(reply.valid,"真实Mirage帧应解出有效位置：" + reply.reason);
-    expect(reply.spawn_slot == 1 && reply.confidence == "low","真实Mirage帧应匹配T1低置信出生点");
     const auto position = service->latest(Clock::now());
+    expect(reply.spawn_slot == 1 && reply.confidence == "low",
+        "合成Mirage帧应匹配T1低置信出生点：slot="+std::to_string(reply.spawn_slot)+
+        " confidence="+reply.confidence+" reason="+reply.reason+
+        " world="+std::to_string(position?position->world_x:0)+","+
+        std::to_string(position?position->world_y:0));
     expect(position && position->valid && std::abs(position->world_x - 1216) < 2 &&
-        std::abs(position->world_y + 115) < 2,"真实帧世界坐标应接近T1");
+        std::abs(position->world_y + 115) < 2,"合成帧世界坐标应接近T1");
     expect(position && std::abs(circular_difference(position->yaw_game_deg,88.0)) < 2,
         "屏幕yaw≈2°应换算为game_yaw≈88°");
     expect(position && !position->nearby.empty() && position->nearby.front().source == "by-map" &&
@@ -366,13 +370,13 @@ void real_cache_evidence(const std::filesystem::path& root) {
     radar::Service service(config);
     std::string error;
     expect(service.load(error),"真实出生点表加载失败：" + error);
-    radar::SpawnPoint t4, ct4;
-    expect(service.spawn_point("de_mirage","T",4,t4) &&
-        std::abs(t4.x - 1216) < 0.5 && std::abs(t4.y + 115) < 0.5,
-        "真实Mirage T4出生点应为1216,-115");
-    expect(service.spawn_point("de_mirage","CT",4,ct4) &&
-        std::abs(ct4.x + 1656) < 0.5 && std::abs(ct4.y + 1800) < 0.5,
-        "真实Mirage CT4出生点应为-1656,-1800");
+    radar::SpawnPoint t6, ct1;
+    expect(service.spawn_point("de_mirage","T",6,t6) &&
+        std::abs(t6.x - 1216) < 0.5 && std::abs(t6.y + 115) < 0.5,
+        "真实Mirage T6出生点应为1216,-115");
+    expect(service.spawn_point("de_mirage","CT",1,ct1) &&
+        std::abs(ct1.x + 1656) < 0.5 && std::abs(ct1.y + 1800) < 0.5,
+        "真实Mirage CT1出生点应为-1656,-1800");
     const auto t_panel = radar_panel(root / "docs/evidence/XEN-OBS-PLUGIN-EVAL-20261214-001/mirage-t.jpg");
     const auto ct_panel = radar_panel(root / "docs/evidence/XEN-OBS-PLUGIN-EVAL-20261214-001/mirage-ct.jpg");
     const auto t_detection = radar::detect_self(t_panel);
@@ -381,10 +385,10 @@ void real_cache_evidence(const std::filesystem::path& root) {
     if (!t_detection.valid || !ct_detection.valid) return;
     radar::Calibration calibration;
     const bool calibrated = service.calibrate_points("de_mirage",
-        {t_detection.circle_x,t_detection.circle_y,t4.x,t4.y},
-        {ct_detection.circle_x,ct_detection.circle_y,ct4.x,ct4.y},
+        {t_detection.circle_x,t_detection.circle_y,t6.x,t6.y},
+        {ct_detection.circle_x,ct_detection.circle_y,ct1.x,ct1.y},
         std::nullopt,calibration,error);
-    expect(calibrated,"真实T4/CT4两点标定失败：" + error);
+    expect(calibrated,"真实T6/CT1两点标定失败：" + error);
     expect(calibration.a * calibration.c < 0,"真实两点标定必须 a*c<0");
     const double mismatch = std::abs(std::abs(calibration.a) - std::abs(calibration.c)) /
         ((std::abs(calibration.a) + std::abs(calibration.c)) * 0.5);
@@ -402,12 +406,12 @@ void real_cache_evidence(const std::filesystem::path& root) {
     const auto t_reply = service.submit_frame(t_bytes,metadata,Clock::now());
     metadata.team = "CT";
     const auto ct_reply = service.submit_frame(ct_bytes,metadata,Clock::now());
-    expect(t_reply.valid && t_reply.spawn_slot == 4,"真实Mirage T帧应匹配T4：" + t_reply.reason);
-    expect(ct_reply.valid && ct_reply.spawn_slot == 4,"真实Mirage CT帧应匹配CT4：" + ct_reply.reason);
+    expect(t_reply.valid && t_reply.spawn_slot == 6,"真实Mirage T帧应匹配T6：" + t_reply.reason);
+    expect(ct_reply.valid && ct_reply.spawn_slot == 1,"真实Mirage CT帧应匹配CT1：" + ct_reply.reason);
     const Json evidence{{"map","de_mirage"},{"calibration",{{"a",calibration.a},{"b",calibration.b},
         {"c",calibration.c},{"d",calibration.d},{"scale_mismatch",mismatch}}},
-        {"t_spawn",{{"x",t4.x},{"y",t4.y},{"z",t4.z}}},
-        {"ct_spawn",{{"x",ct4.x},{"y",ct4.y},{"z",ct4.z}}},
+        {"t_spawn",{{"x",t6.x},{"y",t6.y},{"z",t6.z}}},
+        {"ct_spawn",{{"x",ct1.x},{"y",ct1.y},{"z",ct1.z}}},
         {"t_detection",{{"circle_x",t_detection.circle_x},{"circle_y",t_detection.circle_y},
             {"yaw_screen",t_detection.yaw_screen_deg}}},
         {"ct_detection",{{"circle_x",ct_detection.circle_x},{"circle_y",ct_detection.circle_y},

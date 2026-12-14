@@ -144,9 +144,36 @@ function standingSource(){
   if(candidates.length&&candidates.every(sharedSpawn))return visiblePlans().find(plan=>sharedSpawn(plan)&&imageReady(state.refs.get(plan.id),'standing')&&state.refs.get(plan.id).standing_marker)||null;
   return null;
 }
+function renderSpawnRadar(container,radar,slot,group){
+  const points=Array.isArray(radar.spawn_map)?radar.spawn_map:[];
+  if(!points.length)return false;
+  const revision=`spawn-radar:${state.map}:${state.team}:${group}:${slot}:${radar.age_ms}`;
+  if(container.dataset.revision===revision)return true;
+  container.dataset.revision=revision;
+  const image=document.createElement('img');image.alt='出生点雷达图';image.src='/radar/last-frame.jpg?t='+Date.now();
+  const svg=svgElement('svg',{viewBox:'0 0 479 479'});
+  for(const point of points){
+    const current=Number(point.slot)===Number(slot);
+    svg.append(svgElement('circle',{cx:point.x,cy:point.y,r:current?9:4,
+      fill:current?'none':'#ffd84a',stroke:current?'#ffe36a':'#10141a','stroke-width':current?3:1.5}));
+    const label=svgElement('text',{x:Number(point.x)+7,y:Number(point.y)-6,fill:'#ffe36a',
+      'font-size':current?15:11,'font-weight':current?700:500,'paint-order':'stroke',
+      stroke:'#10141a','stroke-width':3});label.textContent=String(point.slot);svg.append(label);
+  }
+  container.replaceChildren(image,svg);
+  return true;
+}
 function renderImages(){
   const plans=groupPlans();if(!plans.length)return;
   for(const container of $('cards').querySelectorAll('[data-image]')){const plan=plans.find(item=>item.id===container.dataset.image);if(plan)renderAim(container,plan,state.refs.get(plan.id));}
+  if(state.mode==='station'&&state.group&&plans.every(plan=>station(plan).number>0)&&state.radar){
+    const slot=station(plans[0]).number,container=$('standing');
+    if(renderSpawnRadar(container,state.radar,slot,state.group)){
+      $('standing-label').textContent=`${state.team||''}${slot}号位 · 雷达图`;
+      $('standing-note').textContent='雷达图展示全部出生点；黄圈为当前号位。';
+      return;
+    }
+  }
   const source=standingSource(),shared=plans.every(sharedSpawn)&&Boolean(state.refs.get(source?.id)?.standing_marker),container=$('standing');$('standing-label').textContent=shared?'出生点共用一张图':'先站到这里';
   if(!source){if(container.dataset.revision!=='missing'){container.innerHTML='<div class="placeholder">站位图待采集</div>';container.dataset.revision='missing';}$('standing-note').textContent='PgUp 采集站位图后会自动显示。';return;}
   const value=state.refs.get(source.id),marker=state.mode==='station'&&station(source).key===state.group?value.standing_marker:null;
@@ -193,6 +220,7 @@ function radarShape(value){
 function renderRadar(value){
   const bar=$('radar-bar'),panel=$('radar-verify');
   state.radar=value||null;
+  if(state.mode==='station'&&state.group)renderImages();
   if(!value||(!value.valid&&!(value.age_ms>=0))){bar.classList.add('hidden');panel.classList.add('hidden');return;}
   const hasSlot=Number(value.spawn_slot)>0;
   const slot=hasSlot?`${value.team||''}${value.spawn_slot} 出生点`:'未识别号位';
