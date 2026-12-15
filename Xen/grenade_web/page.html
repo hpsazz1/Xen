@@ -157,9 +157,18 @@ function groupPlans(){return state.group?visiblePlans().filter(plan=>groupKey(pl
 function sharedSpawn(plan){return state.map==='de_mirage'&&state.team==='T'&&station(plan).number>=1&&station(plan).number<=5;}
 function nameFixKey(map,team,mode,key){return [map,team,mode,key].join('\u001f');}
 function planUsage(plan){return Number(plan?.usage_count_3m)||Number(plan?.recent_throws_30d)||0;}
+function inferredUtility(plan){
+  const text=(plan?.name||'')+' '+(plan?.name_zh||'');
+  if(/烟/.test(text))return 'smoke';
+  if(/闪/.test(text))return 'flash';
+  if(/火|燃烧/.test(text))return 'molotov';
+  if(/手雷|高爆|雷/.test(text))return 'he';
+  if(/诱饵/.test(text))return 'decoy';
+  return '';
+}
 function autoPick(radar,held,plans,mapping,map,team,threshold=200,inventory=null){
   if(!radar||radar.valid!==true||!mapping)return null;
-  const entries=mapping.maps?.[map]?.[team]?.plans;if(!entries)return null;
+  const entries=mapping.maps?.[map]?.[team]?.plans||{};
   const worldX=Number(radar.x),worldY=Number(radar.y);
   const worldValid=Number.isFinite(worldX)&&Number.isFinite(worldY)&&(worldX!==0||worldY!==0);
   const visible=new Map(plans.map(plan=>[plan.id,plan]));const candidates=[];
@@ -177,6 +186,18 @@ function autoPick(radar,held,plans,mapping,map,team,threshold=200,inventory=null
     }
     if(!Number.isFinite(distance)||(pixelFallback?distance>8:distance>threshold))continue;
     const target=Number(entry.yaw),current=Number(radar.yaw_game);
+    const yawDiff=Number.isFinite(target)&&Number.isFinite(current)?Math.abs(((target-current+540)%360)-180):180;
+    candidates.push({plan,distance,yawDiff});
+  }
+  for(const item of (radar.nearby||[])){
+    if(item.source!=='plan'||!item.plan_id)continue;
+    const plan=visible.get(item.plan_id);if(!plan)continue;
+    const utility=item.utility_type||inferredUtility(plan);
+    if(Array.isArray(inventory)&&utility&&!inventory.includes(utility))continue;
+    const distance=Number(item.distance_units);
+    if(!Number.isFinite(distance)||distance>threshold)continue;
+    const target=Number(Array.isArray(plan.anchor?.angles)?plan.anchor.angles[0]:NaN);
+    const current=Number(radar.yaw_game);
     const yawDiff=Number.isFinite(target)&&Number.isFinite(current)?Math.abs(((target-current+540)%360)-180):180;
     candidates.push({plan,distance,yawDiff});
   }
@@ -281,7 +302,7 @@ let lastAutoHudSignature='';
 function heldLabel(value){return {smoke:'烟雾弹',flash:'闪光弹',molotov:'燃烧弹',he:'高爆手雷',decoy:'诱饵弹'}[value]||'';}
 function targetItemFor(plan,mapping){
   const entry=mapping?.maps?.[plan.map]?.[plan.team]?.plans?.[plan.id];
-  return heldLabel(entry?.utility||'');
+  return heldLabel(entry?.utility||inferredUtility(plan));
 }
 function stationLabelFor(plan){const key=stationPositionKey(plan);const fix=state.nameFixes.get(nameFixKey(plan.map,plan.team,'station',key));return (fix&&fix.label)||stationZh(plan);}
 function publishAutoHud(summary){
