@@ -375,7 +375,7 @@ public:
         return {desktop.left + configuration_.radar_roi_x + 4,
                 desktop.top + configuration_.radar_roi_y + configuration_.radar_roi_height + 80,
                 std::max(360L, static_cast<long>(configuration_.radar_roi_width)),
-                96};
+                142};
     }
     std::string hud_base() const {
         std::string url = configuration_.url;
@@ -448,16 +448,16 @@ public:
         const auto held = u8("held");
         const auto plan = matched ? u8("plan") : std::wstring{};
         const auto target = u8("target_item");
-        HFONT valueFont = CreateFontW(-17,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+        HFONT valueFont = CreateFontW(-19,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,
             L"Microsoft YaHei UI");
-        HFONT labelFont = CreateFontW(-14,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+        HFONT labelFont = CreateFontW(-15,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,
             L"Microsoft YaHei UI");
-        HFONT smallFont = CreateFontW(-11,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+        HFONT smallFont = CreateFontW(-12,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,
             L"Microsoft YaHei UI");
-        HFONT statusFont = CreateFontW(-12,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+        HFONT statusFont = CreateFontW(-13,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,
             L"Microsoft YaHei UI");
         const auto draw = [&](const std::wstring& text, RECT rect, HFONT font, UINT format, COLORREF color) {
@@ -473,6 +473,10 @@ public:
         const auto value = [&](const std::wstring& text, int x, int y, int right, COLORREF color=RGB(255,255,255)) {
             RECT rect{x,y,right,y+22};
             draw(text,rect,valueFont,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX,color);
+        };
+        const auto planValue = [&](const std::wstring& text, int x, int y, int right, int bottom) {
+            RECT rect{x,y,right,bottom};
+            draw(text,rect,valueFont,DT_WORDBREAK|DT_NOPREFIX,RGB(255,255,255));
         };
         const auto status = [&](const std::wstring& text, int x, int y, int right, COLORREF color) {
             RECT rect{x,y,right,y+22};
@@ -497,13 +501,13 @@ public:
             std::min<int>(static_cast<int>(client.right)-56,coordinateX+std::min<int>(coordinateWidth,112)+8),2,client.right-6,
             positionMatched?RGB(127,227,163):RGB(255,180,80));
         label(L"自动瞄点",8,32);
-        value(plan,78,32,client.right-64);
+        planValue(plan,78,32,client.right-64,82);
         if (matched) status(selected?L"已选中":L"未选中",client.right-58,32,client.right-6,
             selected?RGB(127,227,163):RGB(180,190,205));
-        label(L"目标道具",8,62);
-        value(target,78,62,194);
-        label(L"手持道具",200,62);
-        value(held,270,62,client.right-6);
+        label(L"目标道具",8,88);
+        value(target,78,88,194);
+        label(L"手持道具",200,88);
+        value(held,270,88,client.right-6);
         if (labelFont) DeleteObject(labelFont);
         if (valueFont) DeleteObject(valueFont);
         if (smallFont) DeleteObject(smallFont);
