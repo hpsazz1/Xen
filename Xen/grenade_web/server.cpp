@@ -1357,8 +1357,6 @@ struct Server::Impl {
                     const auto filename = entry.path().filename().u8string();
                     const std::string id(filename.begin(),filename.end());
                     Json entry_json{{"id",id},{"name",plan.name},{"map",plan.map},{"team",movement::timeline::plan_team(plan)}};
-                    entry_json["mark"] = "";
-                    entry_json["mark_updated_at"] = "";
                     if (!plan.tactics.empty()) entry_json["tactics"] = plan.tactics;
                     for (const auto* field : {"name_zh", "sybz", "standing_image_file",
                             "standing_image_url", "usage_count_3m", "usage_rate_3m",
