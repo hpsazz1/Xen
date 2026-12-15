@@ -1312,6 +1312,12 @@ private:
             send_walk_keys(false, false, false, false, false);
             return;
         }
+        // 固定出生点不需要修正站位：在出生点范围内不自动走位，离开后再恢复。
+        if (radar.value("valid",false) && radar.value("spawn_slot",0) > 0 &&
+            radar.value("spawn_distance_units",1e9) <= radar.value("spawn_margin_units",0)) {
+            send_walk_keys(false, false, false, false, false);
+            return;
+        }
         const auto targetKey = hud.value("plan_id",std::string{}) + "|" +
             hud.value("coordinate",std::string{});
         if (targetKey != walk_target_) { walk_target_ = targetKey; walk_settled_ = false; }
