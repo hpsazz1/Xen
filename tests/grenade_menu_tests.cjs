@@ -140,7 +140,7 @@ check('雷达站位映射自动选瞄点',()=>{
     }}}}};
     const radar={valid:true,radar_x:100,radar_y:100,yaw_game:10};
     assert.equal(autoPick(radar,'smoke',[a,b],mapping,'de_mirage','T').id,'b');
-    assert.equal(autoPick(radar,'flash',[a,b],mapping,'de_mirage','T'),null);
+    assert.equal(autoPick(radar,'flash',[a,b],mapping,'de_mirage','T').id,'b');
     assert.equal(autoPick({...radar,radar_x:120},'smoke',[a,b],mapping,'de_mirage','T'),null);
     const world={valid:true,x:489.95,y:1943.97,yaw_game:10};
     assert.equal(autoPick(world,'smoke',[a,b],mapping,'de_mirage','T').id,'b');

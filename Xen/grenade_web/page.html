@@ -157,14 +157,14 @@ function groupPlans(){return state.group?visiblePlans().filter(plan=>groupKey(pl
 function sharedSpawn(plan){return state.map==='de_mirage'&&state.team==='T'&&station(plan).number>=1&&station(plan).number<=5;}
 function nameFixKey(map,team,mode,key){return [map,team,mode,key].join('\u001f');}
 function planUsage(plan){return Number(plan?.usage_count_3m)||Number(plan?.recent_throws_30d)||0;}
-function autoPick(radar,held,plans,mapping,map,team,threshold=40){
-  if(!radar||radar.valid!==true||!held||!mapping)return null;
+function autoPick(radar,held,plans,mapping,map,team,threshold=8){
+  if(!radar||radar.valid!==true||!mapping)return null;
   const entries=mapping.maps?.[map]?.[team]?.plans;if(!entries)return null;
   const worldX=Number(radar.x),worldY=Number(radar.y);
   const worldValid=Number.isFinite(worldX)&&Number.isFinite(worldY)&&(worldX!==0||worldY!==0);
   const visible=new Map(plans.map(plan=>[plan.id,plan]));const candidates=[];
   for(const [id,entry] of Object.entries(entries)){
-    if(entry.utility!==held)continue;const plan=visible.get(id);if(!plan)continue;
+    const plan=visible.get(id);if(!plan)continue;
     let distance=NaN;let pixelFallback=false;
     const position=Array.isArray(plan.anchor?.position)?plan.anchor.position:entry.setpos;
     if(worldValid&&Array.isArray(position)&&position.length>=2){
@@ -180,7 +180,8 @@ function autoPick(radar,held,plans,mapping,map,team,threshold=40){
     candidates.push({plan,distance,yawDiff});
   }
   candidates.sort((a,b)=>a.distance-b.distance||a.yawDiff-b.yawDiff||planUsage(b.plan)-planUsage(a.plan)||a.plan.name.localeCompare(b.plan.name));
-  return candidates.length?candidates[0].plan:null;
+  if(candidates.length){candidates[0].plan._autoDistance=candidates[0].distance;return candidates[0].plan;}
+  return null;
 }
 function groups(){const values=new Map();for(const plan of visiblePlans()){const key=groupKey(plan);if(!values.has(key)){let label=state.mode==='station'?stationZh(plan):targetZh(plan);const coordinate=state.mode==='station'?stationCoordinate(plan):'';const fix=state.nameFixes.get(nameFixKey(state.map,state.team,state.mode,key));if(fix&&fix.label)label=fix.label;values.set(key,{key,label,coordinate,plans:[]});}values.get(key).plans.push(plan);}return [...values.values()];}
 function render(){
@@ -279,21 +280,21 @@ function publishAutoHud(summary){
 function maybeAutoSelect(){
   const summary=reason=>{
     const last=state.lastAutoHud;
-    if(!last)return {matched:false,auto_selected:false,position_matched:false,selected:false,
+    if(!last)return {matched:false,auto_selected:false,position_matched:false,position_distance:0,selected:false,
       station:'',coordinate:'',held:heldLabel(state.heldItem),target_item:'',plan:'',plan_id:'',reason};
-    return {matched:true,auto_selected:false,position_matched:false,
+    return {matched:true,auto_selected:false,position_matched:false,position_distance:0,
       selected:state.selected===last.plan_id,station:last.station,coordinate:last.coordinate,
       held:heldLabel(state.heldItem),target_item:last.target_item,plan:last.plan,plan_id:last.plan_id,reason};
   };
   if(!state.autoSelect){publishAutoHud(summary('自动选择已关闭'));return;}
   if(!ready()||!state.stationRadar){publishAutoHud(summary('等待雷达映射'));return;}
-  if(!state.heldItem){publishAutoHud(summary('未持道具'));return;}
   if(!state.radar||state.radar.valid!==true){publishAutoHud(summary('雷达不可用'));return;}
   const chosen=autoPick(state.radar,state.heldItem,visiblePlans(),state.stationRadar,state.map,state.team);
   if(!chosen){publishAutoHud(summary('附近没有匹配瞄点'));return;}
   const station=stationLabelFor(chosen),coordinate=stationCoordinate(chosen),plan=planName(chosen),target=targetItemFor(chosen,state.stationRadar);
-  state.lastAutoHud={station,coordinate,plan,plan_id:chosen.id,target_item:target};
-  publishAutoHud({matched:true,auto_selected:true,position_matched:true,
+  const positionDistance=Number(chosen._autoDistance)||0;
+  state.lastAutoHud={station,coordinate,plan,plan_id:chosen.id,target_item:target,position_distance:positionDistance};
+  publishAutoHud({matched:true,auto_selected:true,position_matched:true,position_distance:positionDistance,
     selected:state.selected===chosen.id,station,coordinate,held:heldLabel(state.heldItem),
     target_item:target,plan,plan_id:chosen.id,reason:''});
   if(state.pending)return;

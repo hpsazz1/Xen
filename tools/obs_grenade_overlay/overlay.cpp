@@ -21,8 +21,10 @@
 #include <condition_variable>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -505,8 +507,12 @@ public:
             draw(coordinate,coord,smallFont,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX,RGB(215,225,240));
         }
         const int coordinateWidth = coordinate.empty() ? 0 : textWidth(coordinate,smallFont);
-        if (matched) status(positionMatched?L"位置匹配":L"位置不匹配",
-            std::min<int>(static_cast<int>(client.right)-56,coordinateX+std::min<int>(coordinateWidth,112)+8),2,client.right-6,
+        const double positionDistance = data.value("position_distance",0.0);
+        std::wostringstream positionText;
+        positionText << (positionMatched ? L"位置匹配 " : L"位置不匹配 ");
+        if (positionMatched) positionText << std::fixed << std::setprecision(1) << positionDistance << L"u";
+        if (matched) status(positionText.str(),
+            std::min<int>(static_cast<int>(client.right)-104,coordinateX+std::min<int>(coordinateWidth,112)+8),2,client.right-6,
             positionMatched?RGB(127,227,163):RGB(255,180,80));
         label(L"自动瞄点",8,32);
         planValue(plan,78,32,client.right-64,82);
@@ -1262,9 +1268,9 @@ private:
         if (show) {
             obs_source_inc_showing(browser_);
             if (display_) obs_display_set_enabled(display_, true);
-            const RECT desktop = primary_monitor_rect();
-            SetWindowPos(window, HWND_TOPMOST, std::max(desktop.left, desktop.right - static_cast<LONG>(card_width_) - 16),
-                         desktop.top + 16, card_width_, card_height_, SWP_NOACTIVATE);
+            const auto hud = hud_rects();
+            SetWindowPos(window, HWND_TOPMOST, hud.x, hud.y + hud.h + 2,
+                         card_width_, card_height_, SWP_NOACTIVATE);
             xen_obs::round_desktop_window(window, card_width_, card_height_);
             ShowWindow(window, SW_SHOWNOACTIVATE);
             verify_capture_exclusion(window);
@@ -1307,10 +1313,9 @@ private:
             }
             if (capture_process_ || pending_capture_) { set_visible(false); return; }
             if (Clock::now() < notice_until_) { show_payload(notice_, kNoticeWidth, kNoticeHeight); return; }
-            // 用户要求不自动显示站位图/瞄点图：参考卡不再弹出，HUD 保持文字显示。
-            set_visible(false); return;
             if (!config.enabled || !current || current->configuration != config.revision ||
-                Clock::now() - current->received > std::chrono::milliseconds(1200) || !current->view.visible) {
+                Clock::now() - current->received > std::chrono::milliseconds(1200) ||
+                !current->view.visible || !foreground_is_game_) {
                 set_visible(false); return;
             }
             const bool has_tactics = current->view.payload.contains("tactics") &&
@@ -1319,7 +1324,19 @@ private:
             const bool has_recommended = current->view.payload.contains("recommended_throw_time") &&
                 current->view.payload["recommended_throw_time"].is_string() &&
                 !current->view.payload["recommended_throw_time"].get_ref<const std::string&>().empty();
-            const auto [w, h] = reference_card_size(has_tactics, has_recommended);
+            const bool images = current->view.payload.contains("aim_url") ||
+                current->view.payload.contains("standing_url") ||
+                current->view.payload.contains("aim_ready") ||
+                current->view.payload.contains("standing_ready");
+            uint32_t w = 0, h = 0;
+            if (images) {
+                const auto hud = hud_rects();
+                w = static_cast<uint32_t>(std::max(360L, hud.w));
+                h = w * 9 / 16 * 2 + 6;
+            } else {
+                const auto size = reference_card_size(has_tactics, has_recommended);
+                w = size.first; h = size.second;
+            }
             show_payload(current->view.payload, w, h);
         } catch (...) { set_visible(false); }
     }
@@ -1334,7 +1351,10 @@ private:
                 obs_data_t* settings = obs_source_get_settings(browser_);
                 obs_data_set_int(settings, "width", width);
                 obs_data_set_int(settings, "height", height);
-                obs_data_set_string(settings, "url", (page_url_ + "?payload=" + xen_obs::percent_encode(payload)).c_str());
+                const bool images = value.contains("aim_url") || value.contains("standing_url") ||
+                    value.contains("aim_ready") || value.contains("standing_ready");
+                obs_data_set_string(settings, "url", (page_url_ + "?payload=" +
+                    xen_obs::percent_encode(payload) + (images ? "&images=1" : "")).c_str());
                 obs_source_update(browser_, settings); obs_data_release(settings);
                 last_payload_ = payload;
             }

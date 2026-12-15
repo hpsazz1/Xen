@@ -25,6 +25,11 @@
   .frame[data-status="ready"] .placeholder { display:none; }
   .frame:not([data-status="ready"]) img,.frame:not([data-status="ready"]) svg { visibility:hidden; }
   .aim-section { flex:none; min-width:0; }
+  .standing-section { flex:none; min-width:0; }
+  body.images .card { padding:0; gap:6px; background:transparent; border-radius:0; box-shadow:none; }
+  body.images header, body.images .state, body.images h2, body.images .tactics,
+  body.images .info, body.images .recommended, body.images .notice-body { display:none !important; }
+  body.images .frame { border-radius:0; background:#111; }
   .recommended { display:inline-block; margin-top:6px; padding:2px 8px; border-radius:5px;
     background:#243653; color:#dceaff; font-size:12px; line-height:18px; }
   .recommended[hidden] { display:none; }
@@ -51,6 +56,13 @@
 <main class="card" aria-label="道具参考">
   <header><h1 id="title">道具参考</h1><span id="state" class="state">参考</span></header>
   <p id="notice-message" class="notice-body"></p>
+  <section class="standing-section" aria-label="站位参考">
+    <h2>站位参考</h2>
+    <div id="standing" class="frame" data-status="missing">
+      <img id="standing-image" alt="站位图">
+      <div id="standing-placeholder" class="placeholder">站位图待采集</div>
+    </div>
+  </section>
   <section class="aim-section" aria-label="瞄点参考">
     <h2>瞄点参考<span class="annotation">大尺寸高清显示 · 蓝框为 320 × 320 区域</span></h2>
     <div id="aim" class="frame" data-status="missing">
@@ -149,6 +161,18 @@
     };
     image.onerror=failed;image.src=url.href;
   }
+  function loadStanding() {
+    const frame=$('standing'),image=$('standing-image'),placeholder=$('standing-placeholder');
+    const failed=()=>{frame.dataset.status='failed';placeholder.textContent='站位图加载失败';};
+    if(value.standing_ready!==true){placeholder.textContent='PgUp 采集站位图';return;}
+    let url;
+    try {url=new URL(string(value.standing_url));if(!['http:','https:'].includes(url.protocol))throw Error('image URL');}
+    catch {failed();return;}
+    image.onload=()=>{frame.dataset.status='ready';};
+    image.onerror=failed;image.src=url.href;
+  }
+  document.body.classList.toggle('images', new URLSearchParams(location.search).get('images')==='1');
+  loadStanding();
   loadAim();
 })();
 </script>

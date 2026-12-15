@@ -432,7 +432,7 @@ struct Server::Impl {
     std::mutex marks_mutex;
     std::mutex auto_hud_mutex;
     Json auto_hud = Json{{"schema_version",1},{"matched",false},{"auto_selected",false},
-        {"position_matched",false},{"selected",false},
+        {"position_matched",false},{"position_distance",0.0},{"selected",false},
         {"station",""},{"coordinate",""},{"held",""},{"target_item",""},{"plan",""},{"plan_id",""},{"reason",""}};
     Snapshot state;
     Config config;
@@ -825,6 +825,7 @@ struct Server::Impl {
             {"matched",body.value("matched",false)},
             {"auto_selected",body.value("auto_selected",false)},
             {"position_matched",body.value("position_matched",false)},
+            {"position_distance",body.value("position_distance",0.0)},
             {"selected",body.value("selected",false)},
             {"station",text("station",200)},
             {"coordinate",text("coordinate",120)},
