@@ -1408,7 +1408,7 @@ private:
             if (!config.enabled || !current || current->configuration != config.revision ||
                 Clock::now() - current->received > std::chrono::milliseconds(1200) ||
                 !foreground_is_game_ ||
-                (!config.menu_capture_visible && !guidance_active &&
+                (!config.menu_capture_visible && guidance_state == "hidden" &&
                  !auto_hud.value("position_matched",false))) {
                 set_visible(false); return;
             }

@@ -27,8 +27,6 @@ constexpr double kAgreementRatio = 1.5 / 320.0;
 // 精确瞄点不能在仍有一像素以上残差时结束；以ROI比例统一主动细调与投前复核。
 // 主动对齐落于悬崖带 (0.28, 0.35] 时尝试至多一次 1-count 试探步以落入更稳的相邻格点，
 // 消除 0.349px 贴线停点在投前复核因 0.05px 亚像素噪声越线失败的问题，且高敏不乒乓。
-constexpr double kAlignedRatio = 0.35 / 320.0;
-constexpr double kComfortableAlignedRatio = 0.28 / 320.0;
 constexpr double kObservedMoveThresholdPixels = 0.15;
 constexpr auto kLocalInFlightWaitLimit = 50ms;
 constexpr auto kNetworkInFlightWaitLimit = 100ms;
@@ -608,6 +606,14 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
             config.aim.control_delay_ms > 1000 || config.mouse.kmbox_command_timeout_ms <= 0 ||
             config.mouse.kmbox_command_timeout_ms > 1000)
             throw std::runtime_error("对齐所需的像素换算、限幅或延时参数无效");
+        if (!std::isfinite(config.grenade_alignment.max_error_px) ||
+            config.grenade_alignment.max_error_px <= 0 || config.grenade_alignment.max_error_px > 64 ||
+            !std::isfinite(config.grenade_alignment.comfort_error_px) ||
+            config.grenade_alignment.comfort_error_px <= 0 ||
+            config.grenade_alignment.comfort_error_px > config.grenade_alignment.max_error_px)
+            throw std::runtime_error("对齐误差容限配置无效");
+        const double alignedRatio = config.grenade_alignment.max_error_px / 320.0;
+        const double comfortableAlignedRatio = config.grenade_alignment.comfort_error_px / 320.0;
         const auto reference_gray = reference_roi(reference);
         const auto wide_reference = prepare_wide_reference(reference);
         const auto& g = reference.geometry;
@@ -796,7 +802,7 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
                 const cv::Point2d maximum(std::max(settling_max.x,measured.shift.x),
                     std::max(settling_max.y,measured.shift.y));
                 // 姿态起步只观察共同纹理，沿用原精度与稳定时段；窗口内缓慢漂移也不能提前移动。
-                if (!settling_frames || maximum.x-minimum.x>320*kAlignedRatio || maximum.y-minimum.y>320*kAlignedRatio) {
+                if (!settling_frames || maximum.x-minimum.x>320*alignedRatio || maximum.y-minimum.y>320*alignedRatio) {
                     settling_min=settling_max=measured.shift;settling_frames=1;settling_since=observed_at;
                 } else {
                     settling_min=minimum;settling_max=maximum;++settling_frames;
@@ -816,8 +822,8 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
                 {"source_timing_valid",timing.source_time_timing_valid}});
             check_permission();
             if (dependencies.now()>=deadline) break;
-            if (normalized<=kAlignedRatio) {
-                if (verify_only || normalized<=kComfortableAlignedRatio || cliff_probe_attempted ||
+            if (normalized<=alignedRatio) {
+                if (verify_only || normalized<=comfortableAlignedRatio || cliff_probe_attempted ||
                     commands>=kMaximumAlignmentCommands-1) {
                     awaiting_move_effect = false;
                     if (stable_frames++==0) stable_since=observed_at;

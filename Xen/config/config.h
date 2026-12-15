@@ -56,6 +56,9 @@ struct TeamFilterConfig {
 struct GrenadeAlignmentConfig {
     // 关闭即回到旧的固定/网格选块+中位数路径，用于线上回滚与 A/B。
     bool hf_consensus = true;
+    // 图像对齐的最终误差容限（像素）；默认保持亚像素，实机可按鼠标最小步进放宽。
+    double max_error_px = 0.35;
+    double comfort_error_px = 0.28;
 };
 
 struct RadarConfig {

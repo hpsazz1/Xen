@@ -1320,6 +1320,10 @@ bool load_app_config(const std::string& path,
         candidate.grenade_alignment = {};
         candidate.grenade_alignment.hf_consensus =
             ini.GetBoolValue("grenade_alignment", "hf_consensus", true);
+        candidate.grenade_alignment.max_error_px =
+            ini.GetDoubleValue("grenade_alignment", "max_error_px", candidate.grenade_alignment.max_error_px);
+        candidate.grenade_alignment.comfort_error_px =
+            ini.GetDoubleValue("grenade_alignment", "comfort_error_px", candidate.grenade_alignment.comfort_error_px);
         candidate.radar = {};
         candidate.radar.enabled = ini.GetBoolValue("radar", "enabled", false);
         candidate.radar.cache_root = ini.GetValue("radar", "cache_root", "cache/radar");
@@ -1960,6 +1964,8 @@ ConfigWriteResult save_config_file(const std::string& path,
         ini.SetBoolValue("trigger", "calibrated_speed_allow", config.trigger.calibrated_speed_allow);
         ini.SetValue("weapon_timing", "file", config.weapon_timing_file.c_str());
         ini.SetBoolValue("grenade_alignment", "hf_consensus", config.grenade_alignment.hf_consensus);
+        ini.SetDoubleValue("grenade_alignment", "max_error_px", config.grenade_alignment.max_error_px);
+        ini.SetDoubleValue("grenade_alignment", "comfort_error_px", config.grenade_alignment.comfort_error_px);
         ini.SetBoolValue("radar", "enabled", config.radar.enabled);
         ini.SetValue("radar", "cache_root", config.radar.cache_root.c_str());
         ini.SetValue("radar", "hud_fingerprint", config.radar.hud_fingerprint.c_str());
