@@ -1357,9 +1357,21 @@ private:
             if (menu_page_reload_.exchange(false) && menu_browser_ && !config.url.empty()) {
                 const auto url = config.url + "/obs-menu";
                 obs_data_t* settings = obs_source_get_settings(menu_browser_);
-                obs_data_set_string(settings, "url", url.c_str());
+                // 同一 URL 直接 update 可能被浏览器源忽略；先清到 about:blank 再导航一次。
+                obs_data_set_string(settings, "url", "about:blank");
                 obs_source_update(menu_browser_, settings); obs_data_release(settings);
-                menu_page_loaded_ = true; menu_page_url_ = url;
+                menu_page_loaded_ = false; menu_page_url_.clear();
+                menu_reload_target_ = url;
+                menu_reload_pending_ = true;
+                menu_reload_at_ = Clock::now() + std::chrono::milliseconds(150);
+            }
+            if (menu_reload_pending_ && Clock::now() >= menu_reload_at_ && menu_browser_ &&
+                !menu_reload_target_.empty()) {
+                obs_data_t* settings = obs_source_get_settings(menu_browser_);
+                obs_data_set_string(settings, "url", menu_reload_target_.c_str());
+                obs_source_update(menu_browser_, settings); obs_data_release(settings);
+                menu_page_loaded_ = true; menu_page_url_ = menu_reload_target_;
+                menu_reload_pending_ = false; menu_reload_target_.clear();
             }
             update_hotkeys(config.enabled);
             radar_game_active_.store(config.enabled && foreground_is_game_);
@@ -1727,6 +1739,9 @@ private:
     uint64_t menu_configuration_ = 0;
     bool menu_page_loaded_ = false;
     std::atomic_bool menu_page_reload_{false};
+    bool menu_reload_pending_ = false;
+    std::string menu_reload_target_;
+    Clock::time_point menu_reload_at_{};
     std::string menu_page_url_;
     uint32_t card_width_ = kDefaultCardWidth;
     uint32_t card_height_ = kDefaultCardHeight;
