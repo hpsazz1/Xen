@@ -446,7 +446,7 @@ public:
         FillRect(dc,&client,brush); DeleteObject(brush);
         SetBkMode(dc,TRANSPARENT);
         Json data; std::string throwTime;
-        { std::lock_guard lock(hud_mutex_); data = auto_hud_; throwTime = hud_throw_time_; }
+        { std::lock_guard lock(hud_mutex_); data = hud_display_; throwTime = hud_throw_time_; }
         const bool matched = data.value("matched",false);
         const bool positionMatched = data.value("position_matched",false);
         const bool selected = data.value("selected",false);
@@ -1374,6 +1374,17 @@ private:
             { std::lock_guard lock(hud_mutex_); hud_throw_time_ = throw_time; }
             const bool has_auto_plan = auto_hud.value("matched",false) &&
                 !auto_hud.value("plan",std::string{}).empty();
+            Json display = auto_hud;
+            const auto selectedPlanId = current && current->selection.contains("actual_plan_id") &&
+                current->selection["actual_plan_id"].is_string()
+                ? current->selection["actual_plan_id"].get<std::string>() : std::string{};
+            if (has_auto_plan) last_auto_plan_ = auto_hud;
+            else if (config.menu_capture_visible && current && !selectedPlanId.empty() &&
+                     last_auto_plan_.value("plan_id",std::string{}) == selectedPlanId)
+                display = last_auto_plan_;
+            { std::lock_guard lock(hud_mutex_); hud_display_ = display; }
+            const bool display_has_plan = display.value("matched",false) &&
+                !display.value("plan",std::string{}).empty();
             std::string guidance_state;
             if (current && current->selection.contains("guidance") &&
                 current->selection["guidance"].is_object())
@@ -1381,9 +1392,9 @@ private:
             const bool guidance_active = !guidance_state.empty() && guidance_state != "hidden";
             assist_hold_ = guidance_state == "aligning" || guidance_state == "aligned" ||
                 (guidance_state == "failed" && auto_hud.value("position_matched",false));
-            const bool content_visible = has_auto_plan &&
+            const bool content_visible = display_has_plan &&
                 (config.menu_capture_visible || guidance_active ||
-                 auto_hud.value("position_matched",false));
+                 display.value("position_matched",false));
             hud_content_visible_ = content_visible;
             show_hud_windows(config.enabled && foreground_is_game_ && content_visible);
             if (hud_visible_) {
@@ -1408,8 +1419,7 @@ private:
             if (!config.enabled || !current || current->configuration != config.revision ||
                 Clock::now() - current->received > std::chrono::milliseconds(1200) ||
                 !foreground_is_game_ ||
-                (!config.menu_capture_visible && guidance_state == "hidden" &&
-                 !auto_hud.value("position_matched",false))) {
+                (!hud_content_visible_ && !menu_visible_)) {
                 set_visible(false); return;
             }
             Json payload = current->view.payload;
@@ -1681,6 +1691,8 @@ private:
     bool hud_visible_ = false;
     std::string hud_url_;
     Json auto_hud_ = Json::object();
+    Json hud_display_ = Json::object();
+    Json last_auto_plan_ = Json::object();
     std::mutex hud_mutex_;
     Json last_images_payload_ = Json::object();
     Json radar_position_ = Json::object();
