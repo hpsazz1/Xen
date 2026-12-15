@@ -1342,6 +1342,9 @@ struct Server::Impl {
             std::vector<std::pair<std::string,std::string>> entries;
             std::size_t visited = 0, total = 0, response_bytes = 2;
             const auto root = std::filesystem::u8path(config.plans_root);
+            Json mark_document{{"marks",Json::object()}};
+            { std::lock_guard lock(marks_mutex); mark_document = read_marks(); }
+            const auto& mark_entries = mark_document["marks"];
             check();
             if (std::filesystem::exists(root)) for (const auto& entry : std::filesystem::directory_iterator(root)) {
                 check();
@@ -1360,6 +1363,10 @@ struct Server::Impl {
                             "usage_count_total", "recent_throws_30d", "recommended_throw_time",
                             "source_url", "verification", "details_complete"}) {
                         if (plan.by_map.contains(field)) entry_json[field] = plan.by_map.at(field);
+                    }
+                    if (mark_entries.contains(id) && mark_entries[id].is_object()) {
+                        entry_json["mark"] = mark_entries[id].value("mark",std::string{});
+                        entry_json["mark_updated_at"] = mark_entries[id].value("updated_at",std::string{});
                     }
                     if (const auto pose = parse_console_pose(plan.notes); pose.has_position || pose.has_angles) {
                         Json anchor = Json::object();

@@ -218,7 +218,10 @@ function updateChoice(){for(const card of $('cards').querySelectorAll('[data-id]
   if(plan&&!teleportBusy)$('teleport-note').textContent='训练模式：直接传送（本局准备一次）；验证可不采集';
   updateMarkBar();updateCardMarks();
 }
-function selectedPlanId(){return state.plan?.id||state.selected||null;}
+function selectedPlanId(){
+  const id=state.selected;
+  return id&&groupPlans().some(plan=>plan.id===id)?id:null;
+}
 function updateMarkBar(){
   const bar=$('mark-bar');if(!bar)return;
   const planId=selectedPlanId(),current=planId?(state.marks.get(planId)?.mark||''):'';
@@ -288,6 +291,7 @@ function maybeAutoSelect(){
       selected:state.selected===last.plan_id,station:last.station,coordinate:last.coordinate,
       held:heldLabel(state.heldItem),target_item:last.target_item,plan:last.plan,plan_id:last.plan_id,reason};
   };
+  if(document.hasFocus?.()){publishAutoHud(summary('道具助手页面打开，暂停自动推荐'));return;}
   if(!state.autoSelect){publishAutoHud(summary('自动选择已关闭'));return;}
   if(!ready()||!state.stationRadar){publishAutoHud(summary('等待雷达映射'));return;}
   if(!state.radar||state.radar.valid!==true){publishAutoHud(summary('雷达不可用'));return;}
