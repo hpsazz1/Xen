@@ -81,7 +81,7 @@
       <p id="note" class="note"></p>
       <p id="message" class="message">选择道具后显示瞄点图。</p>
     </div>
-    <p class="hotkeys">↑ 找点 · 按住 ↓ 拉环 / 松开投掷 · ← 取消</p>
+<p class="hotkeys">↑ 找点 · 按下 ↓ 投掷（跳投按住拉环） · ← 取消</p>
   </footer>
 </main>
 <script>
@@ -123,7 +123,7 @@
   const tacticsSection=$('tactics-section');
   if(tacticsText){$('tactics').textContent=tacticsText;tacticsSection.hidden=false;}
   else{$('tactics').textContent='';tacticsSection.hidden=true;}
-  const hintText=string(value.message)||string(value.reason)||'站好位置后，按 ↑ 找点；按住 ↓ 拉环，松开投掷。';
+const hintText=string(value.message)||string(value.reason)||'站好位置后，按 ↑ 找点；普通投掷按下 ↓，跳投按住 ↓ 拉环后松开。';
   $('message').textContent=hintText;
   $('notice-message').textContent=hintText;
   if(value.notification===true){document.body.classList.add('notification');return;}

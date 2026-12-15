@@ -1222,12 +1222,14 @@ bool Session::align_grenade(const Context& context) noexcept {
                         return;
                     }
                 }
+                const bool hold_to_pin = plan_moves_player(source->plan);
                 impl_->guidance(aligned?"aligned":result.canceled?"hidden":"failed",
-                    aligned?"对齐完成，按住下键拉环，松开投掷":result.error,{},epoch);
+                aligned?(hold_to_pin?"对齐完成，按住下键拉环，松开投掷":"对齐完成，按下下键投掷"):result.error,{},epoch);
                 impl_->update([&](Snapshot& next) {
                     if (impl_->grenade_epoch.load() != epoch) return;
                     next.state = result.canceled ? State::CANCELED : aligned ? State::COMPLETED : State::FAILED;
-                    next.message = aligned ? "对齐完成，等待按住下键拉环；未执行投掷" : result.error;
+                next.message = aligned ? (hold_to_pin ? "对齐完成，等待按住下键拉环；未执行投掷" :
+                    "对齐完成，等待按下下键投掷；未执行投掷") : result.error;
                     next.result = std::make_shared<const Json>(evidence);
                 });
             } catch (const std::exception& error) {
@@ -1262,11 +1264,10 @@ bool Session::throw_grenade(const Context& context) noexcept {
         admit(context,Mode::GRENADE_TEST);
         if (!context.config.mouse.allow_send_input || context.device != ready->context.device)
             throw std::runtime_error("输出许可或设备已改变，请重新对齐");
-        const auto path = s->grenade_selected_path;
         impl_->aligned_grenade.store(nullptr); // 下键只消费一次，重复按键不排队。
-        impl_->guidance("hidden","正在复核并投掷");
+        impl_->guidance("hidden","正在投掷");
         auto work = *source; work.context = context;
-        return impl_->launch(State::RUNNING,true,[this,ready,path,work=std::move(work)]() mutable {
+        return impl_->launch(State::RUNNING,true,[this,ready,work=std::move(work)]() mutable {
             std::shared_ptr<RuntimeGrenadeControl> control;
             struct FinishPosture {
                 std::shared_ptr<detail::GrenadePosture> posture;
@@ -1277,8 +1278,6 @@ bool Session::throw_grenade(const Context& context) noexcept {
                     impl_->repeat_revision.load()==ready->repeat_revision && (!control || control->valid()) &&
                     (!ready->posture || ready->posture->valid());
             };
-            Json check_evidence;
-            auto checked_at = std::chrono::steady_clock::time_point{};
             bool entered_execution = false;
             bool execution_returned = false;
             bool early_pin_release = false;
@@ -1296,24 +1295,13 @@ bool Session::throw_grenade(const Context& context) noexcept {
                 write_document(work.directory/"sampling-settings.json",work.sampling);
                 impl_->update([&](Snapshot& next){next.report_directory=work.directory.string();next.prepared_id=work.id;});
                 entered_execution = true;
-                impl_->run_movement(work,[&] {
-                    const auto reference = grenade_alignment::load_reference(std::filesystem::u8path(path),work.plan);
-                    if (reference.revision != ready->reference_revision || !permitted())
-                        throw DebugRunFailure("参考资源或上下文已改变，请重新对齐",true);
-                    const auto check = grenade_alignment::run(reference,work.context.config,work.context.device,impl_->canceled,true,permitted,shared_stream(control));
-                    if (check.emergency_stop) cancel("急停键已取消投掷并撤销测试许可");
-                    check_evidence = check.evidence;
-                    if (!check.aligned || !permitted()) throw DebugRunFailure(
-                        check.error.empty()?"当前画面已偏离瞄点，请重新对齐":check.error,true);
-                    checked_at = check.verified_at;
-                },[&] {
-                    return permitted() && checked_at != std::chrono::steady_clock::time_point{} &&
-                        std::chrono::steady_clock::now()-checked_at < 200ms;
-                },true,&early_pin_release);
+                // 上键对齐成功后，下键直接消费对齐结果并执行方案；不再做二次画面复核。
+                // 只有含后续跳投/移动动作的方案才保留按住拉环；纯左右键投掷按下即完整执行。
+                const bool hold_to_pin = plan_moves_player(work.plan);
+                impl_->run_movement(work,{}, {}, hold_to_pin, &early_pin_release);
                 execution_returned = true;
                 if (control && snapshot()->cleanup_unknown) control->finish(false);
                 if (early_pin_release && permitted() && !snapshot()->cleanup_unknown) {
-                    // 复核期内提前松开下键、未产生任何物理输出：保留已对齐与持蹲身份，可直接再次按住下键拉环。
                     finish_posture.posture.reset();
                     impl_->aligned_grenade.store(ready);
                     if (!permitted()) {
@@ -1321,12 +1309,9 @@ bool Session::throw_grenade(const Context& context) noexcept {
                         impl_->aligned_grenade.compare_exchange_strong(expected, {});
                         if (ready->posture) ready->posture->finish();
                     }
-                    write_document(work.directory/"grenade-prethrow-check.json",check_evidence);
                     impl_->guidance("aligned","松开下键过早，请按住下键拉环，松开投掷",{},ready->epoch);
                 } else {
                     if (ready->posture) ready->posture->finish();
-                    // 最后一帧判定与动作开始之间不做文件IO；报告在动作清理之后落盘。
-                    write_document(work.directory/"grenade-prethrow-check.json",check_evidence);
                     const auto result = snapshot();
                     if (control && result->cleanup_unknown) control->finish(false);
                     if (result->state == State::FAILED || result->state == State::CLEANUP_UNKNOWN)
@@ -1342,7 +1327,6 @@ bool Session::throw_grenade(const Context& context) noexcept {
                 }
             } catch (const DebugRunFailure& error) {
                 if (control && !error.output_not_started && !error.cleanup_confirmed) control->finish(false);
-                if (!check_evidence.is_null()) { try { write_document(work.directory/"grenade-prethrow-check.json",check_evidence); } catch (...) {} }
                 impl_->guidance("failed",error.what(),{},ready->epoch);
                 throw;
             } catch (const std::exception& error) {
