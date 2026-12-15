@@ -89,7 +89,7 @@
 </div>
 <script>
 const state={plans:[],catalogLoaded:false,catalogError:false,map:'',team:'',contextKey:'',serviceGeneration:'',deadline:0,generation:0,
-  mode:'station',group:null,plan:null,selected:null,pending:null,refs:new Map(),marks:new Map(),nameFixes:new Map(),referenceLoading:false,groupSignature:'',radar:null,debugOpen:false,onlyCommon:true,stationRadar:null,heldItem:'',inventory:[],autoSelect:true,lastAutoHud:null,lastAutoAt:0};
+mode:'station',group:null,plan:null,selected:null,pending:null,refs:new Map(),marks:new Map(),nameFixes:new Map(),referenceLoading:false,groupSignature:'',radar:null,debugOpen:false,onlyCommon:true,stationRadar:null,heldItem:'',inventory:[],autoSelect:true,autoHold:false,lastAutoHud:null,lastAutoAt:0};
 const $=id=>document.getElementById(id);
 const mapNames={de_mirage:'Mirage',de_dust2:'Dust II',de_inferno:'Inferno',de_ancient:'Ancient',de_anubis:'Anubis',de_nuke:'Nuke',de_vertigo:'Vertigo',de_train:'Train',de_cache:'Cache',de_overpass:'Overpass',cs_office:'Office',cs_italy:'Italy',ar_baggage:'Baggage',ar_shoots:'Shoots',ar_pool_day:'Pool Day'};
 const markLabels={keep:'保留',remove:'移除',inaccurate:'投掷不准确'};
@@ -234,6 +234,7 @@ function updateMarkBar(){
 function stopAutoForManual(){
   if(!state.autoSelect)return;
   state.autoSelect=false;
+  state.autoHold=true;
   const button=$('auto-select');
   if(button){button.classList.remove('active');button.setAttribute('aria-pressed','false');}
 }
@@ -355,7 +356,7 @@ $('standing-lightbox').addEventListener('click',()=>{$('standing-lightbox').clas
 $('back').addEventListener('click',()=>history.back());
 for(const mode of ['station','target'])$('by-'+mode).addEventListener('click',()=>{state.mode=mode;state.group=null;state.groupSignature='';history.replaceState(null,'',location.pathname);render();});
 $('only-common').addEventListener('click',()=>{state.onlyCommon=!state.onlyCommon;state.group=null;state.groupSignature='';history.replaceState(null,'',location.pathname);render();});
-$('auto-select').addEventListener('click',()=>{state.autoSelect=!state.autoSelect;render();if(state.autoSelect)maybeAutoSelect();});
+$('auto-select').addEventListener('click',()=>{state.autoSelect=!state.autoSelect;state.autoHold=false;render();if(state.autoSelect)maybeAutoSelect();});
 window.addEventListener('popstate',event=>{if(event.state?.group&&event.state.generation===state.generation){state.mode=event.state.mode;showGroup(event.state.group,false);}else{state.group=null;render();history.replaceState(null,'',location.pathname);}});
 async function selectPlan(planId){
   const plan=findPlan(planId);if(!plan||state.pending)return;state.plan=plan;const generation=state.generation;state.pending={planId,requestId:''};updateChoice();$('action-note').textContent='正在载入 '+planName(plan)+'…';
@@ -454,7 +455,13 @@ async function refreshReferences(){
 function applySelection(value){if(!value||value.generation!==state.serviceGeneration)return;const waiting=Boolean(state.pending);
   if(state.pending&&value.request_id===state.pending.requestId&&value.state!=='pending'){state.selected=value.state==='selected'?value.plan_id:null;state.pending=null;$('action-note').textContent=value.state==='selected'?'已选中 '+planName(findPlan(value.plan_id)||{name:value.plan_id,map:state.map}):value.reason||'选择未完成';updateChoice();renderImages();if(state.selected&&!imageReady(state.refs.get(state.selected),'aim'))refreshReferences();}
   if(!waiting){const selected=typeof value.actual_plan_id==='string'?findPlan(value.actual_plan_id)?.id||null:null;if(selected!==state.selected){state.selected=selected;if(selected)state.plan=findPlan(selected);updateChoice();renderImages();if(selected&&!imageReady(state.refs.get(selected),'aim'))refreshReferences();}}
-  const guidance=value.guidance;if(state.selected&&guidance?.plan_id===state.selected&&guidance.message)$('action-note').textContent=guidance.message;
+  const guidance=value.guidance;
+  if(state.autoHold&&!state.autoSelect&&guidance?.state==='hidden'&&typeof guidance.message==='string'&&guidance.message.includes('投掷动作已完成')){
+    state.autoSelect=true;state.autoHold=false;
+    const button=$('auto-select');if(button){button.classList.add('active');button.setAttribute('aria-pressed','true');}
+    maybeAutoSelect();
+  }
+  if(state.selected&&guidance?.plan_id===state.selected&&guidance.message)$('action-note').textContent=guidance.message;
 }
 window.addEventListener('pageshow',event=>{if(event.persisted)clearContext();});document.addEventListener('visibilitychange',()=>{if(document.hidden||performance.now()>=state.deadline)clearContext();});
 async function pollContext(){const started=performance.now(),abort=new AbortController();const timeout=setTimeout(()=>{clearContext();abort.abort();},2000);try{const response=await fetch('/context.json',{cache:'no-store',signal:abort.signal});if(!response.ok)throw Error('读取状态失败');const value=await response.json();if(abort.signal.aborted)throw Error('读取状态超时');applyContext(value,started);if(ready()){const selection=await fetch('/selection.json',{cache:'no-store',signal:abort.signal});if(selection.ok)applySelection(await selection.json());}}catch{clearContext();}finally{clearTimeout(timeout);setTimeout(pollContext,Math.max(0,500-(performance.now()-started)));}}
