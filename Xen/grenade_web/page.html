@@ -297,7 +297,7 @@ function maybeAutoSelect(){
   const positionDistance=Number(chosen._autoDistance)||0;
   state.lastAutoHud={station,coordinate,plan,plan_id:chosen.id,target_item:target,position_distance:positionDistance};
   state.lastAutoAt=performance.now();
-  publishAutoHud({matched:true,auto_selected:true,position_matched:true,position_distance:positionDistance,
+  publishAutoHud({matched:true,auto_selected:true,position_matched:positionDistance<=5,position_distance:positionDistance,
     selected:state.selected===chosen.id,station,coordinate,held:heldLabel(state.heldItem),
     target_item:target,plan,plan_id:chosen.id,reason:''});
   if(state.pending)return;

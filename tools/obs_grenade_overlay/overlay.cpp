@@ -1312,7 +1312,7 @@ private:
             hud.value("coordinate",std::string{});
         if (targetKey != walk_target_) { walk_target_ = targetKey; walk_settled_ = false; }
         if (config.enabled && foreground_is_game_ && hud_content_visible_ && is_grenade_utility(held) &&
-            radar.value("valid",false) && hud.value("position_matched",false)) {
+            radar.value("valid",false) && hud.value("matched",false)) {
             const auto coordinate = hud.value("coordinate",std::string{});
             std::istringstream stream(coordinate);
             double sx = 0, sy = 0, sz = 0; char comma{};
