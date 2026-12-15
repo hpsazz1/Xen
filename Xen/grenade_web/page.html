@@ -231,6 +231,12 @@ function updateMarkBar(){
   }
   $('mark-note').textContent=planId?(current?'当前：'+markLabels[current]+'（再点一次可取消）':'可标记当前瞄点'):'选中瞄点后可标记';
 }
+function stopAutoForManual(){
+  if(!state.autoSelect)return;
+  state.autoSelect=false;
+  const button=$('auto-select');
+  if(button){button.classList.remove('active');button.setAttribute('aria-pressed','false');}
+}
 function updateCardMarks(){
   for(const card of $('cards').querySelectorAll('[data-id]')){
     const mark=state.marks.get(card.dataset.id)?.mark||'',badge=card.querySelector('.card-mark');if(!badge)continue;
@@ -292,7 +298,17 @@ function maybeAutoSelect(){
       held:heldLabel(state.heldItem),target_item:last.target_item,plan:last.plan,plan_id:last.plan_id,reason};
   };
   if(document.hasFocus?.()){publishAutoHud(summary('道具助手页面打开，暂停自动推荐'));return;}
-  if(!state.autoSelect){publishAutoHud(summary('自动选择已关闭'));return;}
+  if(!state.autoSelect){
+    const manual=state.selected?findPlan(state.selected):null;
+    if(manual&&groupPlans().some(plan=>plan.id===manual.id)){
+      publishAutoHud({matched:true,auto_selected:false,position_matched:false,position_distance:0,selected:true,
+        station:stationLabelFor(manual),coordinate:stationCoordinate(manual),held:heldLabel(state.heldItem),
+        target_item:targetItemFor(manual,state.stationRadar),plan:targetZh(manual),plan_id:manual.id,
+        reason:'手动选择'});
+      return;
+    }
+    publishAutoHud(summary('自动选择已关闭'));return;
+  }
   if(!ready()||!state.stationRadar){publishAutoHud(summary('等待雷达映射'));return;}
   if(!state.radar||state.radar.valid!==true){publishAutoHud(summary('雷达不可用'));return;}
   const chosen=autoPick(state.radar,state.heldItem,visiblePlans(),state.stationRadar,state.map,state.team,200,state.inventory);
@@ -326,8 +342,8 @@ function applyContext(value,started){
  if(changed){resetSelection();state.spawnImageFailed='';state.radarPaintedFor='';}state.map=value.map;state.team=value.team;state.contextKey=key;state.serviceGeneration=String(value.generation);state.deadline=deadline;
   clearTimeout(expiryTimer);expiryTimer=setTimeout(clearContext,deadline-now);if(changed)render();state.heldItem=value.held_item?.utility||'';state.inventory=Array.isArray(value.inventory)?value.inventory:[];maybeAutoSelect();
 }
-$('list').addEventListener('click',event=>{const row=event.target.closest('[data-group]');if(row)showGroup(row.dataset.group);});
-$('cards').addEventListener('click',event=>{const card=event.target.closest('[data-id]');if(card)selectPlan(card.dataset.id);});
+$('list').addEventListener('click',event=>{const row=event.target.closest('[data-group]');if(row){stopAutoForManual();showGroup(row.dataset.group);}});
+$('cards').addEventListener('click',event=>{const card=event.target.closest('[data-id]');if(card){stopAutoForManual();selectPlan(card.dataset.id);}});
 $('mark-bar').addEventListener('click',event=>{const button=event.target.closest('[data-mark]');if(button&&!button.disabled)toggleMark(button.dataset.mark);});
 $('name-fix-open').addEventListener('click',()=>{const input=$('name-fix-input');input.value=$('title').textContent||'';$('name-fix-row').classList.toggle('hidden',false);input.focus();input.select();});
 $('name-fix-cancel').addEventListener('click',()=>$('name-fix-row').classList.toggle('hidden',true));

@@ -1317,7 +1317,7 @@ private:
         if (targetKey != walk_target_) { walk_target_ = targetKey; walk_settled_ = false; }
         if (config.enabled && foreground_is_game_ && hud_content_visible_ && !assist_hold_ &&
             is_grenade_utility(held) &&
-            radar.value("valid",false) && hud.value("matched",false)) {
+            radar.value("valid",false) && hud.value("auto_selected",false)) {
             const auto coordinate = hud.value("coordinate",std::string{});
             std::istringstream stream(coordinate);
             double sx = 0, sy = 0, sz = 0; char comma{};
