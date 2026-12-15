@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "weapon/weapon_catalog.h"
 
@@ -65,6 +66,8 @@ struct WeaponSnapshot {
     std::string raw_name;
     std::string canonical_id;
     WeaponClass weapon_class = WeaponClass::UNKNOWN;
+    // GSI player.weapons 中当前携带的投掷物类型（smoke/flash/molotov/he/decoy）。
+    std::vector<std::string> grenades;
     WeaponState state = WeaponState::UNKNOWN;
     std::optional<int> ammo_clip, ammo_clip_max, ammo_reserve;
     std::optional<std::uint64_t> provider_timestamp_seconds;

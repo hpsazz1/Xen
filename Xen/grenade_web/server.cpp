@@ -1189,6 +1189,7 @@ struct Server::Impl {
         }
         if (gsi) {
             const auto weapon_snapshot = gsi->snapshot();
+            result["inventory"] = weapon_snapshot.grenades;
             if (weapon_snapshot.state == weapon::WeaponState::ACTIVE && !weapon_snapshot.raw_name.empty()) {
                 std::string utility;
                 if (weapon_snapshot.raw_name == "weapon_smokegrenade") utility = "smoke";

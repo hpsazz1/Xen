@@ -242,6 +242,21 @@ WeaponSnapshot parse_payload(std::string_view body, const GsiConfig& config, std
             }
         }
         if (!player.contains("weapons") || !player["weapons"].is_object() || player["weapons"].size() > 64) return result;
+        for (const auto& value : player["weapons"].items()) {
+            if (!value.value().is_object()) continue;
+            const auto& item = value.value();
+            if (!item.contains("name") || !item["name"].is_string()) continue;
+            const auto& name = item["name"].get_ref<const std::string&>();
+            std::string utility;
+            if (name == "weapon_smokegrenade") utility = "smoke";
+            else if (name == "weapon_flashbang") utility = "flash";
+            else if (name == "weapon_molotov" || name == "weapon_incgrenade") utility = "molotov";
+            else if (name == "weapon_hegrenade") utility = "he";
+            else if (name == "weapon_decoy") utility = "decoy";
+            if (!utility.empty() &&
+                std::find(result.grenades.begin(), result.grenades.end(), utility) == result.grenades.end())
+                result.grenades.push_back(std::move(utility));
+        }
         const Json* selected = nullptr;
         for (const auto& value : player["weapons"].items()) {
             if (!value.value().is_object()) return result;

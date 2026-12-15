@@ -1315,7 +1315,7 @@ private:
                 const double yaw = radar.value("yaw_game",0.0);
                 const double dx = sx - rx, dy = sy - ry;
                 const double distance = std::hypot(dx, dy);
-                if (distance > 0.35 && distance <= 20.0) {
+                if (distance > 3.0 && distance <= 20.0) {
                     const double relative = std::remainder(
                         std::atan2(dy, dx) * 180.0 / 3.141592653589793 - yaw, 360.0);
                     if (relative > -45.0 && relative < 45.0) w = true;
@@ -1348,7 +1348,12 @@ private:
             if (hud_left_window_) SetWindowDisplayAffinity(hud_left_window_, hud_affinity);
             if (hud_right_window_) SetWindowDisplayAffinity(hud_right_window_, hud_affinity);
             if (const auto reference = handle_.load()) SetWindowDisplayAffinity(reference, hud_affinity);
-            const bool content_visible = config.menu_capture_visible || !current || current->view.visible;
+            Json auto_hud;
+            { std::lock_guard lock(hud_mutex_); auto_hud = auto_hud_; }
+            const bool has_auto_plan = auto_hud.value("matched",false) &&
+                !auto_hud.value("plan",std::string{}).empty();
+            const bool content_visible = has_auto_plan &&
+                (config.menu_capture_visible || !current || current->view.visible);
             hud_content_visible_ = content_visible;
             show_hud_windows(config.enabled && foreground_is_game_ && content_visible);
             if (hud_visible_) {
@@ -1370,7 +1375,7 @@ private:
             }
             if (capture_process_ || pending_capture_) { set_visible(false); return; }
             if (Clock::now() < notice_until_) { show_payload(notice_, kNoticeWidth, kNoticeHeight); return; }
-            if (!config.enabled || !current || current->configuration != config.revision ||
+            if (!config.enabled || !current || !has_auto_plan || current->configuration != config.revision ||
                 Clock::now() - current->received > std::chrono::milliseconds(1200) ||
                 !foreground_is_game_ ||
                 (!config.menu_capture_visible && !current->view.visible)) {
@@ -1536,7 +1541,7 @@ private:
                 std::lock_guard lock(mutex_); publication_.reset();
             }
             std::unique_lock lock(mutex_);
-            condition_.wait_for(lock, std::chrono::milliseconds(250), [&] {
+            condition_.wait_for(lock, std::chrono::milliseconds(125), [&] {
                 return stopping_ || configuration_.revision != config.revision || sync_job_.has_value();
             });
         }
@@ -1569,7 +1574,7 @@ private:
             if ((menu || game) && now >= next_capture) {
                 due = true;
                 next_capture = now + std::chrono::milliseconds(
-                    game ? 150 : std::clamp(config.radar_menu_interval_ms,100,2000));
+                    game ? 80 : std::clamp(config.radar_menu_interval_ms,100,2000));
             }
             if (request > last_request) due = true;
             if (!due) { std::this_thread::sleep_for(std::chrono::milliseconds(50)); continue; }
