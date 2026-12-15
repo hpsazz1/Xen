@@ -316,7 +316,8 @@ void selection_tests(const std::filesystem::path& root) {
         const auto read = get(port,"/auto-hud.json").json();
         expect(read["station"]=="A小箱子里侧" && read["held"]=="烟雾弹" &&
             read["plan"]=="Dust 2 A Boost 过点烟雾弹（A Short 投）", "自动点位 HUD 可回读");
-        const auto empty = post_json(port,"/auto-hud.json",{{"matched",false},{"held",""}});
+        const auto empty = post_json(port,"/auto-hud.json",{{"matched",false},{"held",""},
+            {"station",""},{"coordinate",""},{"target_item",""},{"plan",""},{"plan_id",""}});
         expect(empty.status==200 && empty.json()["matched"]==false &&
             empty.json()["station"]=="" && empty.json()["plan"]=="", "自动点位 HUD 未匹配置空");
     }

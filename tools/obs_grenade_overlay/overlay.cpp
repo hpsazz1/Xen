@@ -369,14 +369,13 @@ public:
         if (settings_source_) obs_frontend_open_source_properties(settings_source_);
     }
 
-    struct HudRects { long left_x, left_w, right_x, right_w, y, h; };
+    struct HudRects { long x, y, w, h; };
     HudRects hud_rects() const {
         const auto desktop = primary_monitor_rect();
-        const long sw = std::max(1L, desktop.right - desktop.left);
-        const long radar_right = desktop.left + configuration_.radar_roi_x + configuration_.radar_roi_width;
-        return {std::max(desktop.left + sw * 175 / 1000, radar_right + 12), std::max(320L, sw * 233 / 1000),
-                desktop.left + sw * 580 / 1000, std::max(360L, sw * 276 / 1000),
-                desktop.top + 8, 56};
+        return {desktop.left + configuration_.radar_roi_x + 4,
+                desktop.top + configuration_.radar_roi_y + configuration_.radar_roi_height + 80,
+                std::max(360L, static_cast<long>(configuration_.radar_roi_width)),
+                96};
     }
     std::string hud_base() const {
         std::string url = configuration_.url;
@@ -428,8 +427,7 @@ public:
             SetWindowPos(window, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
             ShowWindow(window, SW_HIDE);
         };
-        create(L"Xen 自动点位 HUD 左", rects.left_x, rects.y, rects.left_w, rects.h, hud_left_window_);
-        create(L"Xen 自动点位 HUD 右", rects.right_x, rects.y, rects.right_w, rects.h, hud_right_window_);
+        create(L"Xen 自动点位 HUD", rects.x, rects.y, rects.w, rects.h, hud_left_window_);
     }
     void paint_hud(HWND window, HDC dc) {
         RECT client{}; GetClientRect(window,&client);
@@ -437,9 +435,9 @@ public:
         FillRect(dc,&client,brush); DeleteObject(brush);
         SetBkMode(dc,TRANSPARENT);
         Json data; { std::lock_guard lock(hud_mutex_); data = auto_hud_; }
-        const bool left = window == hud_left_window_;
         const bool matched = data.value("matched",false);
-        const bool selected = matched && data.value("auto_selected",false);
+        const bool positionMatched = data.value("position_matched",false);
+        const bool selected = data.value("selected",false);
         const auto u8 = [&](const char* key) {
             std::string value;
             if (data.contains(key) && data[key].is_string()) value = data[key].get<std::string>();
@@ -449,44 +447,67 @@ public:
         const auto coordinate = matched ? u8("coordinate") : std::wstring{};
         const auto held = u8("held");
         const auto plan = matched ? u8("plan") : std::wstring{};
-        HFONT font = CreateFontW(-16,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+        const auto target = u8("target_item");
+        HFONT valueFont = CreateFontW(-17,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,
             L"Microsoft YaHei UI");
-        const HFONT previous = font ? static_cast<HFONT>(SelectObject(dc,font)) : nullptr;
-        const auto draw = [&](const std::wstring& text, RECT rect, UINT format, COLORREF color) {
-            for (int dx = -1; dx <= 1; ++dx) for (int dy = -1; dy <= 1; ++dy) {
-                if (!dx && !dy) continue;
-                RECT shadow = rect; OffsetRect(&shadow,dx,dy);
-                SetTextColor(dc,RGB(0,0,0));
-                DrawTextW(dc,text.c_str(),-1,&shadow,format);
-            }
+        HFONT labelFont = CreateFontW(-14,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,
+            L"Microsoft YaHei UI");
+        HFONT smallFont = CreateFontW(-11,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,
+            L"Microsoft YaHei UI");
+        HFONT statusFont = CreateFontW(-12,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,
+            L"Microsoft YaHei UI");
+        const auto draw = [&](const std::wstring& text, RECT rect, HFONT font, UINT format, COLORREF color) {
+            const HFONT previous = font ? static_cast<HFONT>(SelectObject(dc,font)) : nullptr;
             SetTextColor(dc,color);
             DrawTextW(dc,text.c_str(),-1,&rect,format);
+            if (previous) SelectObject(dc,previous);
         };
-        const auto label = [&](const wchar_t* text, int y) {
-            RECT rect{10,y,76,y+22};
-            draw(text,rect,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX,RGB(159,180,208));
+        const auto label = [&](const wchar_t* text, int x, int y) {
+            RECT rect{x,y,x+68,y+22};
+            draw(text,rect,labelFont,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX,RGB(255,214,102));
         };
-        const auto value = [&](const std::wstring& text, int x, int y, int right, COLORREF color) {
+        const auto value = [&](const std::wstring& text, int x, int y, int right, COLORREF color=RGB(255,255,255)) {
             RECT rect{x,y,right,y+22};
-            draw(text,rect,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX,color);
+            draw(text,rect,valueFont,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX,color);
         };
-        if (left) {
-            label(L"目标站位",4);
-            label(L"手持道具",28);
-            const auto line1 = coordinate.empty() ? station : station + L"  " + coordinate;
-            value(line1,78,4,client.right-10,RGB(255,255,255));
-            value(held,78,28,client.right-10,RGB(255,255,255));
-        } else {
-            label(L"自动瞄点",4);
-            value(plan,78,4,client.right-10,RGB(255,255,255));
-            if (selected) {
-                RECT rect{78,28,220,50};
-                draw(L"已自动选中",rect,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX,RGB(127,227,163));
-            }
+        const auto status = [&](const std::wstring& text, int x, int y, int right, COLORREF color) {
+            RECT rect{x,y,right,y+22};
+            draw(text,rect,statusFont,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX,color);
+        };
+        const auto textWidth = [&](const std::wstring& text, HFONT font) {
+            const HFONT previous = font ? static_cast<HFONT>(SelectObject(dc,font)) : nullptr;
+            SIZE size{}; GetTextExtentPoint32W(dc,text.c_str(),static_cast<int>(text.size()),&size);
+            if (previous) SelectObject(dc,previous);
+            return size.cx;
+        };
+        label(L"目标站位",8,2);
+        const int stationWidth = textWidth(station,valueFont);
+        value(station,78,2,client.right-6);
+        const int coordinateX = std::min<int>(static_cast<int>(client.right)-176,78+stationWidth+6);
+        if (!coordinate.empty()) {
+            RECT coord{coordinateX,2,coordinateX+112,22};
+            draw(coordinate,coord,smallFont,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX,RGB(215,225,240));
         }
-        if (previous) SelectObject(dc,previous);
-        if (font) DeleteObject(font);
+        const int coordinateWidth = coordinate.empty() ? 0 : textWidth(coordinate,smallFont);
+        if (matched) status(positionMatched?L"位置匹配":L"位置不匹配",
+            std::min<int>(static_cast<int>(client.right)-56,coordinateX+std::min<int>(coordinateWidth,112)+8),2,client.right-6,
+            positionMatched?RGB(127,227,163):RGB(255,180,80));
+        label(L"自动瞄点",8,32);
+        value(plan,78,32,client.right-64);
+        if (matched) status(selected?L"已选中":L"未选中",client.right-58,32,client.right-6,
+            selected?RGB(127,227,163):RGB(180,190,205));
+        label(L"目标道具",8,62);
+        value(target,78,62,194);
+        label(L"手持道具",200,62);
+        value(held,270,62,client.right-6);
+        if (labelFont) DeleteObject(labelFont);
+        if (valueFont) DeleteObject(valueFont);
+        if (smallFont) DeleteObject(smallFont);
+        if (statusFont) DeleteObject(statusFont);
     }
     LRESULT hud_message(HWND window, UINT message, WPARAM wp, LPARAM lp) noexcept {
         if (message == WM_ERASEBKGND) return 1;
@@ -503,14 +524,12 @@ public:
         return DefWindowProcW(window,message,wp,lp);
     }
     void show_hud_windows(bool show) noexcept {
-        if (!hud_left_window_ || !hud_right_window_) return;
+        if (!hud_left_window_) return;
         if (show == hud_visible_) return;
         if (show) {
             ShowWindow(hud_left_window_, SW_SHOWNOACTIVATE);
-            ShowWindow(hud_right_window_, SW_SHOWNOACTIVATE);
         } else {
             ShowWindow(hud_left_window_, SW_HIDE);
-            ShowWindow(hud_right_window_, SW_HIDE);
         }
         hud_visible_ = show;
     }

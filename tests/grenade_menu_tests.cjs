@@ -142,6 +142,9 @@ check('雷达站位映射自动选瞄点',()=>{
     assert.equal(autoPick(radar,'smoke',[a,b],mapping,'de_mirage','T').id,'b');
     assert.equal(autoPick(radar,'flash',[a,b],mapping,'de_mirage','T'),null);
     assert.equal(autoPick({...radar,radar_x:120},'smoke',[a,b],mapping,'de_mirage','T'),null);
+    const world={valid:true,x:489.95,y:1943.97,yaw_game:10};
+    assert.equal(autoPick(world,'smoke',[a,b],mapping,'de_mirage','T').id,'b');
+    assert.equal(autoPick({...world,x:400},'smoke',[a,b],mapping,'de_mirage','T'),null);
     assert.equal(planUsage(a),1);assert.equal(planUsage(b),999);
 });
 check('按站位不能拿另一自定义站位图片',()=>{

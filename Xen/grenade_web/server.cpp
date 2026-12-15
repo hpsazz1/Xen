@@ -432,7 +432,8 @@ struct Server::Impl {
     std::mutex marks_mutex;
     std::mutex auto_hud_mutex;
     Json auto_hud = Json{{"schema_version",1},{"matched",false},{"auto_selected",false},
-        {"station",""},{"coordinate",""},{"held",""},{"plan",""},{"plan_id",""},{"reason",""}};
+        {"position_matched",false},{"selected",false},
+        {"station",""},{"coordinate",""},{"held",""},{"target_item",""},{"plan",""},{"plan_id",""},{"reason",""}};
     Snapshot state;
     Config config;
     std::shared_ptr<weapon::GsiReceiver> gsi;
@@ -823,20 +824,16 @@ struct Server::Impl {
         Json document{{"schema_version",1},
             {"matched",body.value("matched",false)},
             {"auto_selected",body.value("auto_selected",false)},
+            {"position_matched",body.value("position_matched",false)},
+            {"selected",body.value("selected",false)},
             {"station",text("station",200)},
             {"coordinate",text("coordinate",120)},
             {"held",text("held",80)},
+            {"target_item",text("target_item",80)},
             {"plan",text("plan",300)},
             {"plan_id",text("plan_id",160)},
             {"reason",text("reason",120)},
             {"updated_at",utc_timestamp()}};
-        if (!body.value("matched",false)) {
-            document["auto_selected"] = false;
-            document["station"] = "";
-            document["coordinate"] = "";
-            document["plan"] = "";
-            document["plan_id"] = "";
-        }
         std::lock_guard lock(auto_hud_mutex);
         auto_hud = std::move(document);
         return auto_hud.dump();
