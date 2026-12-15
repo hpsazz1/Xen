@@ -19,6 +19,7 @@ const context = {document,window:{addEventListener(){},scrollTo(){}},history:{re
 vm.runInNewContext(script+'\nglobalThis.menu={state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey};',context);
 const {state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey} = context.menu;
 const plan = (id,name,map='de_mirage',team='T') => ({id,name,map,team});
+const pin = (id,name,position,map='de_mirage',team='T') => ({...plan(id,name,map,team),anchor:{position,valid:true}});
 const reset = (plans,mode='station',group=null,selected=null) => {
     state.plans=plans;state.map='de_mirage';state.team='T';state.deadline=10000;
     state.mode=mode;state.group=group;state.selected=selected;state.refs.clear();state.onlyCommon=true;
@@ -111,6 +112,23 @@ check('自定义站位不混进同一个其他组',()=>{
         plan('c','T垃圾桶右 快跳台烟'),plan('d','独立点位甲'),plan('e','独立点位乙')]);
     const values=groups();assert.equal(values.length,4);
     assert.equal(values.find(item=>item.key==='T垃圾桶左').plans.length,2);
+});
+check('按站位按setpos拆分，不按名称合并',()=>{
+    const a=pin('a','T-A-Short A Boost Smoke',[489.97,1943.97,96.03]);
+    const b=pin('b','T-A-Short Goose Molotov',[273.32,1737.22,79.56]);
+    const c=pin('c','T-A-Short A Short Smoke',[489.95,1943.97,96.03]);
+    reset([a,b,c]);
+    const values=groups();
+    assert.equal(values.length,2);
+    const merged=values.find(item=>item.key==='490.0,1944.0,96.0');
+    assert.ok(merged);assert.equal(merged.plans.length,2);
+    assert.equal(merged.coordinate,'489.97, 1943.97, 96.03');
+    const goose=values.find(item=>item.key==='273.3,1737.2,79.6');
+    assert.ok(goose);assert.equal(goose.plans.length,1);
+    assert.equal(goose.coordinate,'273.32, 1737.22, 79.56');
+    state.nameFixes=new Map([[nameFixKey('de_mirage','T','station','490.0,1944.0,96.0'),{label:'A小箱子里侧'}]]);
+    assert.equal(groups().find(item=>item.key==='490.0,1944.0,96.0').label,'A小箱子里侧');
+    state.nameFixes=new Map();
 });
 check('按站位不能拿另一自定义站位图片',()=>{
     const a=plan('a','T垃圾桶左 快跳台烟'),b=plan('b','T垃圾桶右 拱门烟');
