@@ -13,6 +13,10 @@ struct Detection {
     bool valid = false;
     std::string reason;
     double circle_x = 0, circle_y = 0;
+    // 未校正的彩色可见质心；circle_x/y 会按朝向还原到标定使用的 0° 参考位置。
+    // 两者保留给回归和现场诊断区分“标记渲染漂移”和“真实位置变化”。
+    double raw_circle_x = 0, raw_circle_y = 0;
+    bool anchor_corrected = false;
     double tip_x = 0, tip_y = 0;
     double yaw_screen_deg = 0;
     double pair_distance = 0;

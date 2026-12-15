@@ -9,6 +9,13 @@
 
 namespace radar {
 namespace {
+// 自身图标会随朝向绕玩家锚点旋转，黄色可见色块质心相对锚点有固定偏移。
+// 偏移在图标坐标系（朝向 0° 时 x 向右、y 向下）中按“彩色质心到白尖质心的距离”
+// 归一化；数值来自 2560x1440/240fps 实录同一站位多角度帧（2252 帧）的刚体拟合。
+// 标定文件以旧版彩色质心在朝向≈0°时的位置为基准，因此这里把位置还原到该 0° 参考，
+// 保持既有标定、5u 站位门禁和自动选择数据不变。
+constexpr double kSelfMarkerOffsetPerPairX = -0.03759;
+constexpr double kSelfMarkerOffsetPerPairY = -0.02072;
 struct Blob {
     int label = 0;
     int area = 0;
@@ -70,18 +77,23 @@ Detection detect_self(const cv::Mat& bgr) {
     if (bgr.type() == CV_8UC4) cv::cvtColor(bgr,frame,cv::COLOR_BGRA2BGR);
     else frame = bgr;
     cv::Mat white(frame.size(),CV_8U,cv::Scalar(0));
+    cv::Mat raw_color(frame.size(),CV_8U,cv::Scalar(0));
     cv::Mat color(frame.size(),CV_8U,cv::Scalar(0));
     const auto denoise = cv::getStructuringElement(cv::MORPH_RECT,{3,3});
     for (int y = 0; y < frame.rows; ++y) {
         const auto* source = frame.ptr<cv::Vec3b>(y);
         auto* white_row = white.ptr<unsigned char>(y);
+        auto* raw_color_row = raw_color.ptr<unsigned char>(y);
         auto* color_row = color.ptr<unsigned char>(y);
         for (int x = 0; x < frame.cols; ++x) {
             const auto pixel = source[x];
             const int low = std::min({pixel[0],pixel[1],pixel[2]});
             const int high = std::max({pixel[0],pixel[1],pixel[2]});
             if (low >= 225 && high - low <= 18) white_row[x] = 255;
-            if (high - low > 70 && high > 120) color_row[x] = 255;
+            if (high - low > 70 && high > 120) {
+                raw_color_row[x] = 255;
+                color_row[x] = 255;
+            }
         }
     }
     cv::Mat white_labels, color_labels;
@@ -121,6 +133,9 @@ Detection detect_self(const cv::Mat& bgr) {
         return pairs;
     };
     auto pairs = pairs_from(circles,tips);
+    // 只有原始高饱和色块路径建立过历史标定；绿色覆盖/箭头色域补检是后来的
+    // 兼容路径，没有朝向 0° 参考点约定，保持几何中心输出，不套用本补偿。
+    bool primary_path = true;
     result.circle_count = static_cast<int>(circles.size());
     result.white_count = static_cast<int>(tips.size());
     result.pair_count = static_cast<int>(pairs.size());
@@ -151,6 +166,7 @@ Detection detect_self(const cv::Mat& bgr) {
             if (greenless_pairs.size() == 1) {
                 circles = std::move(greenless_circles);
                 pairs = std::move(greenless_pairs);
+                primary_path = false;
                 result.circle_count = static_cast<int>(circles.size());
                 result.pair_count = 1;
             }
@@ -181,6 +197,7 @@ Detection detect_self(const cv::Mat& bgr) {
                 if (arrow_pairs.size() == 1) {
                     circles = std::move(arrow_circles);
                     pairs = std::move(arrow_pairs);
+                    primary_path = false;
                     result.circle_count = static_cast<int>(circles.size());
                     result.pair_count = 1;
                 }
@@ -195,16 +212,55 @@ Detection detect_self(const cv::Mat& bgr) {
     const auto& pair = pairs.front();
     const auto center = pair.circle->enclosing_center;
     const auto tip = farthest_point(white_labels,pair.tip->label,center);
+    result.yaw_screen_deg = wrap_degrees(std::atan2(tip.x - center.x,
+        -(tip.y - center.y)) * kDegreesPerRadian);
+    cv::Point2d position = center;
+    cv::Point2d raw_center = pair.circle->center;
+    bool anchor_corrected = false;
+    if (primary_path) {
+        // 以打开后的圆质心定位原始色块：原始色块包含白尖外沿的细描边，
+        // 正是历史标定使用的点；打开运算只用于稳定圆/白尖配对和 yaw。
+        cv::Mat raw_labels, raw_stats, raw_centroids;
+        const int raw_count = cv::connectedComponentsWithStats(
+            raw_color,raw_labels,raw_stats,raw_centroids,8,CV_32S);
+        const int sx = std::clamp(static_cast<int>(std::lround(pair.circle->center.x)),
+            0,raw_color.cols - 1);
+        const int sy = std::clamp(static_cast<int>(std::lround(pair.circle->center.y)),
+            0,raw_color.rows - 1);
+        const int label = raw_count > 0 ? raw_labels.at<int>(sy,sx) : 0;
+        if (label > 0) {
+            const int raw_area = raw_stats.at<int>(label,cv::CC_STAT_AREA);
+            const cv::Point2d found(raw_centroids.at<double>(label,0),
+                raw_centroids.at<double>(label,1));
+            if (raw_area >= 40 && raw_area <= 700 &&
+                cv::norm(found - pair.circle->center) <= 6.0) {
+                raw_center = found;
+                const double pair_distance = cv::norm(raw_center - pair.tip->center);
+                if (pair_distance > 1.0) {
+                    const double radians = result.yaw_screen_deg / kDegreesPerRadian;
+                    const double cosine = std::cos(radians), sine = std::sin(radians);
+                    const double vx = kSelfMarkerOffsetPerPairX * pair_distance;
+                    const double vy = kSelfMarkerOffsetPerPairY * pair_distance;
+                    // 图标在朝向 yaw 时绕玩家锚点旋转；减去 (R-I)v 得到 0° 参考位置。
+                    const double dx = (cosine - 1.0) * vx - sine * vy;
+                    const double dy = sine * vx + (cosine - 1.0) * vy;
+                    position = {raw_center.x - dx,raw_center.y - dy};
+                    anchor_corrected = true;
+                }
+            }
+        }
+    }
     result.valid = true;
-    result.circle_x = pair.circle->enclosing_center.x;
-    result.circle_y = pair.circle->enclosing_center.y;
+    result.circle_x = position.x;
+    result.circle_y = position.y;
+    result.raw_circle_x = raw_center.x;
+    result.raw_circle_y = raw_center.y;
+    result.anchor_corrected = anchor_corrected;
     result.tip_x = tip.x;
     result.tip_y = tip.y;
     result.pair_distance = pair.distance;
     result.circle_area = pair.circle->area;
     result.white_area = pair.tip->area;
-    result.yaw_screen_deg = wrap_degrees(std::atan2(tip.x - center.x,
-        -(tip.y - center.y)) * kDegreesPerRadian);
     return result;
 }
 }

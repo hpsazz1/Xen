@@ -105,27 +105,130 @@ void detector_evidence(const std::filesystem::path& root) {
 }
 void marker_rotation_unit() {
     constexpr double pi=3.14159265358979323846;
+    // 复现真实自身图标的形态：彩色圆可见质心相对图标旋转锚点有固定偏移，
+    // 白尖三角围绕锚点旋转。检测器应把位置还原到朝向 0° 的参考点。
+    constexpr double kOffsetPerPairX=-0.03759;
+    constexpr double kOffsetPerPairY=-0.02072;
+    const cv::Point2d baseA(-5.0,-12.5), baseB(5.0,-12.5), tip(0.0,-19.5);
+    const cv::Point2d whiteCentroid((baseA.x+baseB.x+tip.x)/3.0,
+        (baseA.y+baseB.y+tip.y)/3.0);
+    const double k2=kOffsetPerPairX*kOffsetPerPairX+kOffsetPerPairY*kOffsetPerPairY;
+    const double uk=whiteCentroid.x*kOffsetPerPairX+whiteCentroid.y*kOffsetPerPairY;
+    const double u2=whiteCentroid.x*whiteCentroid.x+whiteCentroid.y*whiteCentroid.y;
+    // 解 v = k * |u_white - v|，让圆的可见质心偏移正好等于检测器要还原的量。
+    const double pairDistance=(-2.0*uk+std::sqrt(4.0*uk*uk+4.0*(1.0-k2)*u2))/
+        (2.0*(1.0-k2));
+    const cv::Point2d offset(kOffsetPerPairX*pairDistance,kOffsetPerPairY*pairDistance);
+    constexpr int kScale=4;
+    const cv::Point2d anchor(100.0,100.0);
+    std::vector<cv::Point2d> reported, raw;
     for (int angle=0; angle<360; angle+=45) {
-        cv::Mat radar(200,200,CV_8UC3,cv::Scalar(30,30,30));
-        cv::circle(radar,{100,100},10,cv::Scalar(0,255,255),-1);
         const double radians=angle*pi/180.0;
-        const cv::Point2d direction(std::cos(radians),std::sin(radians));
-        const cv::Point2d side(-direction.y,direction.x);
-        const cv::Point baseA(static_cast<int>(std::lround(100+side.x*4+direction.x*10)),
-            static_cast<int>(std::lround(100+side.y*4+direction.y*10)));
-        const cv::Point baseB(static_cast<int>(std::lround(100-side.x*4+direction.x*10)),
-            static_cast<int>(std::lround(100-side.y*4+direction.y*10)));
-        const cv::Point tip(static_cast<int>(std::lround(100+direction.x*17)),
-            static_cast<int>(std::lround(100+direction.y*17)));
-        const std::vector<cv::Point> triangle{baseA,baseB,tip};
-        cv::fillConvexPoly(radar,triangle,cv::Scalar::all(255));
+        const double cosine=std::cos(radians), sine=std::sin(radians);
+        const auto rotate=[&](const cv::Point2d& p) {
+            return cv::Point2d(anchor.x+cosine*p.x-sine*p.y,
+                anchor.y+sine*p.x+cosine*p.y);
+        };
+        // 4 倍超采样后缩回，保留彩色圆 0.1～1px 的亚像素位置和抗锯齿边缘。
+        cv::Mat canvas(200*kScale,200*kScale,CV_8UC3,cv::Scalar(30,30,30));
+        const auto circleCenter=rotate(offset);
+        cv::circle(canvas,
+            {static_cast<int>(std::lround(circleCenter.x*kScale)),
+             static_cast<int>(std::lround(circleCenter.y*kScale))},
+            10*kScale,cv::Scalar(0,255,255),-1,cv::LINE_AA);
+        const auto a=rotate(baseA), b=rotate(baseB), t=rotate(tip);
+        const std::vector<cv::Point> triangle{
+            {static_cast<int>(std::lround(a.x*kScale)),static_cast<int>(std::lround(a.y*kScale))},
+            {static_cast<int>(std::lround(b.x*kScale)),static_cast<int>(std::lround(b.y*kScale))},
+            {static_cast<int>(std::lround(t.x*kScale)),static_cast<int>(std::lround(t.y*kScale))}};
+        cv::fillConvexPoly(canvas,triangle,cv::Scalar::all(255));
+        cv::Mat radar;
+        cv::resize(canvas,radar,cv::Size(200,200),0,0,cv::INTER_AREA);
         const auto detection=radar::detect_self(radar);
         expect(detection.valid,"旋转白尖标记必须可检测："+detection.reason);
-        expect(detection.valid &&
-            std::hypot(detection.circle_x-100.0,detection.circle_y-100.0)<=0.75,
+        if (!detection.valid) continue;
+        expect(detection.anchor_corrected,"真实形态标记必须应用朝向补偿");
+        expect(std::hypot(detection.circle_x-100.0,detection.circle_y-100.0)<=1.5,
             "旋转白尖不得改变玩家中心：angle="+std::to_string(angle)+
             " 实测="+std::to_string(detection.circle_x)+","+std::to_string(detection.circle_y));
+        reported.push_back({detection.circle_x,detection.circle_y});
+        raw.push_back({detection.raw_circle_x,detection.raw_circle_y});
     }
+    if (reported.size()<8) return;
+    double reportedSpread=0.0, rawSpread=0.0;
+    for (std::size_t i=0;i<reported.size();++i)
+        for (std::size_t j=i+1;j<reported.size();++j) {
+            reportedSpread=std::max(reportedSpread,cv::norm(reported[i]-reported[j]));
+            rawSpread=std::max(rawSpread,cv::norm(raw[i]-raw[j]));
+        }
+    expect(reportedSpread<=0.35,"补偿后位置跨朝向必须稳定，实际最大差="+
+        std::to_string(reportedSpread));
+    expect(rawSpread>=0.5,"测试形态必须复现旋转漂移，实际未校正最大差="+
+        std::to_string(rawSpread));
+}
+void marker_yaw_reference_unit(const std::filesystem::path& root) {
+    const auto directory=root/"docs/evidence/XEN-RADAR-POSITION-YAW-20261216-001/frames";
+    struct Case { const char* file; double yaw; };
+    const Case cases[] = {
+        {"radar-t2.0.png",5.5},{"radar-t10.8.png",0.5},
+        {"radar-t5.0.png",-118.1},{"radar-t6.0.png",-115.1},{"radar-t14.0.png",-115.3}};
+    Json evidence=Json::array();
+    std::vector<radar::Detection> detections;
+    for (const auto& item : cases) {
+        const auto frame=cv::imread((directory/item.file).string());
+        if (frame.empty()) {
+            std::cout << "[跳过] 未找到实景朝向证据帧，跳过 yaw 参考回归\n";
+            return;
+        }
+        const auto detection=radar::detect_self(frame);
+        expect(detection.valid,std::string("实景帧必须唯一锁定自身：")+item.file+
+            " "+detection.reason);
+        if (!detection.valid) continue;
+        expect(detection.pair_count==1,"实景帧必须恰好一对白尖+彩色圆："+std::string(item.file));
+        expect(detection.anchor_corrected,"实景帧必须应用朝向补偿："+std::string(item.file));
+        expect(circular_difference(detection.yaw_screen_deg,item.yaw)<=5.0,
+            "实景帧 yaw 超差："+std::string(item.file)+" 实测="+
+            std::to_string(detection.yaw_screen_deg));
+        detections.push_back(detection);
+        evidence.push_back({{"file",item.file},{"yaw",detection.yaw_screen_deg},
+            {"circle_x",detection.circle_x},{"circle_y",detection.circle_y},
+            {"raw_circle_x",detection.raw_circle_x},{"raw_circle_y",detection.raw_circle_y},
+            {"pair_distance",detection.pair_distance},{"circle_area",detection.circle_area},
+            {"white_area",detection.white_area},{"circle_count",detection.circle_count},
+            {"pair_count",detection.pair_count},{"anchor_corrected",detection.anchor_corrected}});
+    }
+    if (detections.size()!=5) return;
+    double correctedSpread=0.0, rawSpread=0.0;
+    double positiveX=0,positiveY=0,negativeX=0,negativeY=0;
+    int positive=0,negative=0;
+    for (std::size_t i=0;i<detections.size();++i) {
+        for (std::size_t j=i+1;j<detections.size();++j) {
+            correctedSpread=std::max(correctedSpread,
+                std::hypot(detections[i].circle_x-detections[j].circle_x,
+                    detections[i].circle_y-detections[j].circle_y));
+            rawSpread=std::max(rawSpread,
+                std::hypot(detections[i].raw_circle_x-detections[j].raw_circle_x,
+                    detections[i].raw_circle_y-detections[j].raw_circle_y));
+        }
+        if (circular_difference(detections[i].yaw_screen_deg,-115.0)<=45.0) {
+            negativeX+=detections[i].circle_x; negativeY+=detections[i].circle_y; ++negative;
+        } else if (circular_difference(detections[i].yaw_screen_deg,3.0)<=45.0) {
+            positiveX+=detections[i].circle_x; positiveY+=detections[i].circle_y; ++positive;
+        }
+    }
+    expect(positive>0 && negative>0,"实景证据必须覆盖两个朝向簇");
+    const double clusterDifference=positive>0 && negative>0
+        ? std::hypot(positiveX/positive-negativeX/negative,
+            positiveY/positive-negativeY/negative) : 1e9;
+    expect(correctedSpread<=0.35,"同一站位多角度补偿后位置必须稳定，实际最大差="+
+        std::to_string(correctedSpread));
+    expect(clusterDifference<=0.15,"两个朝向簇的参考位置均值必须一致，实际差="+
+        std::to_string(clusterDifference));
+    expect(rawSpread>=0.6,"实景证据必须复现未补偿的旋转漂移，实际最大差="+
+        std::to_string(rawSpread));
+    write_json(root/"temp/XEN-RADAR-POSITION-YAW-20261216-001/radar-tests/yaw-frames.json",
+        {{"corrected_spread_px",correctedSpread},{"raw_spread_px",rawSpread},
+         {"cluster_center_difference_px",clusterDifference},{"frames",evidence}});
 }
 void calibration_unit() {
     const radar::CalibrationPoint t{417.5,170.7,1216.0,-115.0};
@@ -687,6 +790,7 @@ int main(int argc,char** argv) {
         const auto root = argc > 1 ? std::filesystem::u8path(argv[1]) : std::filesystem::current_path();
         detector_evidence(root);
         marker_rotation_unit();
+        marker_yaw_reference_unit(root);
         calibration_unit();
         anchors_unit();
         service_unit(root);
