@@ -25,6 +25,9 @@
   .frame[data-status="ready"] .placeholder { display:none; }
   .frame:not([data-status="ready"]) img,.frame:not([data-status="ready"]) svg { visibility:hidden; }
   .aim-section { flex:none; min-width:0; }
+  .recommended { display:inline-block; margin-top:6px; padding:2px 8px; border-radius:5px;
+    background:#243653; color:#dceaff; font-size:12px; line-height:18px; }
+  .recommended[hidden] { display:none; }
   .tactics { flex:none; display:flex; align-items:flex-start; gap:8px; padding:7px 10px;
     background:#1f2836; border:1px solid rgba(58,131,247,.38); border-radius:7px; min-width:0; }
   .tactics[hidden] { display:none; }
@@ -55,6 +58,7 @@
       <svg id="aim-markers" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet" aria-hidden="true"></svg>
       <div id="aim-placeholder" class="placeholder">瞄点图待采集</div>
     </div>
+    <div id="recommended" class="recommended" hidden></div>
   </section>
   <section id="tactics-section" class="tactics" aria-label="后续打法" hidden>
     <span class="tactics-tag">后续打法</span>
@@ -99,6 +103,10 @@
   $('title').title=$('title').textContent;
   $('state').textContent={aligning:'找点中',failed:'请调整',selected:'参考'}[value.state]||'参考';
   $('note').textContent=string(value.standing_note);
+  const recommendedText=string(value.recommended_throw_time).trim();
+  const recommended=$('recommended');
+  if(recommendedText){recommended.textContent='推荐投掷时间 '+recommendedText;recommended.hidden=false;}
+  else{recommended.textContent='';recommended.hidden=true;}
   const tacticsText=string(value.tactics).trim();
   const tacticsSection=$('tactics-section');
   if(tacticsText){$('tactics').textContent=tacticsText;tacticsSection.hidden=false;}

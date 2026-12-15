@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "model.h"
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 
 int main() {
@@ -68,8 +71,25 @@ int main() {
     view = model.update(selection, reference, catalog, "http://host:5015");
     check(view.visible && view.payload["title"] == "T1 VIP烟", "实际方案有图时显示正确标题");
     check(!view.payload.contains("tactics"), "无后续打法时参考payload不虚构tactics字段");
+    check(!view.payload.contains("recommended_throw_time"), "无推荐投掷时间时不虚构字段");
     check(view.payload["aim_url"] == "http://host:5015/reference/aim.png?plan_id=t1.json&revision=r1",
           "图片绑定实际方案及资源版本");
+    {
+        auto zh_catalog = catalog;
+        zh_catalog[0]["name_zh"] = "T1 VIP烟（中文）";
+        zh_catalog[0]["recommended_throw_time"] = "1:11";
+        auto zh_view = model.update(selection, reference, zh_catalog, "http://host:5015");
+        check(zh_view.visible && zh_view.payload["title"] == "T1 VIP烟（中文）" &&
+            zh_view.payload["recommended_throw_time"] == "1:11",
+            "目录中文名称和推荐投掷时间透传至右上角参考卡");
+        auto zh_ref = reference;
+        zh_ref["name_zh"] = "参考中文名称";
+        zh_ref["recommended_throw_time"] = "1:22";
+        zh_view = model.update(selection, zh_ref, zh_catalog, "http://host:5015");
+        check(zh_view.visible && zh_view.payload["title"] == "参考中文名称" &&
+            zh_view.payload["recommended_throw_time"] == "1:22",
+            "已采图的参考名称和推荐投掷时间优先于目录旧值");
+    }
     {
         auto tactic_catalog = catalog;
         tactic_catalog[0]["tactics"] = "来自目录的打法提示";
@@ -211,5 +231,12 @@ int main() {
     check(menu.should_close(choice), "打开后首个pending以相同请求完成时可关闭");
     choice["state"] = "pending"; menu.open(choice); choice["state"] = "selected";
     check(!menu.should_close(choice), "打开之前已经存在的pending完成不能误关闭");
+    {
+        std::ifstream page(std::filesystem::path(__FILE__).parent_path() / "reference.html", std::ios::binary);
+        const std::string html((std::istreambuf_iterator<char>(page)), {});
+        check(html.find("recommended_throw_time") != std::string::npos &&
+            html.find("推荐投掷时间") != std::string::npos,
+            "右上角参考页必须渲染推荐投掷时间");
+    }
     return failures ? 1 : 0;
 }

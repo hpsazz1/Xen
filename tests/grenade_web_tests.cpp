@@ -214,6 +214,9 @@ void selection_tests(const std::filesystem::path& root) {
     write_plan(path,"T1 VIP烟","de_mirage");
     write_plan(plans/"ct.json","CT1 B烟","de_mirage");
     Json plan; {std::ifstream file(path);file>>plan;}
+    plan["name_zh"] = "T1 VIP烟 中文";
+    plan["recommended_throw_time"] = "1:11";
+    { std::ofstream file(path); file << plan.dump(); }
     cv::imwrite((resources/"standing.png").string(),cv::Mat(360,640,CV_8UC3,cv::Scalar(10,20,30)));
     cv::imwrite((resources/"aim.png").string(),cv::Mat(320,320,CV_8UC3,cv::Scalar(30,20,10)));
     Json reference{{"schema_version",1},{"plan_id","t.json"},{"reference_id","t"},{"manual_throw_verified",true},
@@ -282,7 +285,9 @@ void selection_tests(const std::filesystem::path& root) {
         "手机读取实际Session选择和对齐状态，不需要主机GUI");
     const auto info=get(port,"/reference.json?plan_id=t.json");
     expect(info.status==200 && info.json().value("standing_width",0)==640 && info.json()["geometry"]["source_width"]==320 &&
-        info.json()["standing_marker"]["x"]==0.2,"参考图复用生产契约，站位与瞄点尺寸独立且输出标记");
+        info.json()["standing_marker"]["x"]==0.2 && info.json().value("name_zh",std::string{})=="T1 VIP烟 中文" &&
+        info.json().value("recommended_throw_time",std::string{})=="1:11",
+        "参考图复用生产契约，站位与瞄点尺寸独立且输出中文名和推荐投掷时间");
     expect(get(port,"/reference/standing.png?plan_id=t.json").headers.find("Content-Type: image/png")!=std::string::npos &&
         get(port,"/reference/aim.png?plan_id=t.json&revision="+info.json().value("revision",std::string{})).status==200,
         "双图固定入口返回PNG并支持版本参数");

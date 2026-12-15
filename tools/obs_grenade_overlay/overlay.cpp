@@ -122,12 +122,12 @@ HttpReply request_json(HINTERNET session, HINTERNET connection, const std::strin
                             WINHTTP_HEADER_NAME_BY_INDEX, &status, &length, WINHTTP_NO_HEADER_INDEX))
         throw std::runtime_error("辅机HTTP状态不可用");
     std::string bytes;
-    const auto deadline = Clock::now() + std::chrono::seconds(1);
+    const auto deadline = Clock::now() + std::chrono::seconds(5);
     for (;;) {
         DWORD available = 0;
         if (!WinHttpQueryDataAvailable(request.value, &available)) throw std::runtime_error("读取HTTP内容失败");
         if (!available) break;
-        if (Clock::now() >= deadline || bytes.size() + available > 512 * 1024)
+        if (Clock::now() >= deadline || bytes.size() + available > 8 * 1024 * 1024)
             throw std::runtime_error("辅机响应超过读取预算");
         const auto offset = bytes.size(); bytes.resize(offset + available);
         DWORD received = 0;
@@ -968,20 +968,24 @@ private:
 
     // 右上角参考卡仅显示放大后的瞄点图（不再显示站位图），按当前主显示器分辨率自适应放大，
     // 同时严格位于中央 320×320 ROI 右侧之外；含后续打法时在瞄点图下方预留紧凑文本区。
-    static std::pair<uint32_t, uint32_t> reference_card_size(bool has_tactics = false) noexcept {
+    static std::pair<uint32_t, uint32_t> reference_card_size(bool has_tactics = false,
+                                                             bool has_recommended = false) noexcept {
         const RECT desktop = primary_monitor_rect();
         const long sw = std::max(640L, desktop.right - desktop.left);
         const long sh = std::max(480L, desktop.bottom - desktop.top);
         const long tactics_extra = has_tactics ? 84L : 0L;
+        const long recommended_extra = has_recommended ? 28L : 0L;
         // 中央 ROI 右界为 sw/2 + 160；预留 16px 右边距 + 至少 24px 与 ROI 隔离缝。
         const long right_strip = std::max(344L, (sw - kCenterRoiSide) / 2 - 40);
         // 卡片总宽 = 瞄点图宽 + 24px 内边距；上限 760（瞄点图约 736×414，约 3 倍放大）。
-        const long max_w_by_height = std::max(344L, (sh - 32 - 152 - tactics_extra) * 16 / 9 + 24);
+        const long max_w_by_height = std::max(344L,
+            (sh - 32 - 152 - tactics_extra - recommended_extra) * 16 / 9 + 24);
         const long card_w = std::clamp(std::min(right_strip, max_w_by_height), 344L, static_cast<long>(kDefaultCardWidth));
         const long aim_w = std::max(320L, card_w - 24);
         const long aim_h = aim_w * 9 / 16;
         // 卡片总高 = 顶栏(24) + 瞄点标题(22) + 瞄点图(aim_h) + 底部信息与内外间距(106) + 后续打法区(tactics_extra)
-        const long card_h = std::min(sh - 32, 24 + 22 + aim_h + 106 + tactics_extra);
+        const long card_h = std::min(sh - 32,
+            24 + 22 + aim_h + 106 + tactics_extra + recommended_extra);
         return {static_cast<uint32_t>(card_w), static_cast<uint32_t>(std::max(300L, card_h))};
     }
 
@@ -1033,7 +1037,10 @@ private:
             const bool has_tactics = current->view.payload.contains("tactics") &&
                 current->view.payload["tactics"].is_string() &&
                 !current->view.payload["tactics"].get_ref<const std::string&>().empty();
-            const auto [w, h] = reference_card_size(has_tactics);
+            const bool has_recommended = current->view.payload.contains("recommended_throw_time") &&
+                current->view.payload["recommended_throw_time"].is_string() &&
+                !current->view.payload["recommended_throw_time"].get_ref<const std::string&>().empty();
+            const auto [w, h] = reference_card_size(has_tactics, has_recommended);
             show_payload(current->view.payload, w, h);
         } catch (...) { set_visible(false); }
     }
@@ -1079,7 +1086,7 @@ private:
                 InternetHandle session(WinHttpOpen(L"XenObsOverlay/1", WINHTTP_ACCESS_TYPE_NO_PROXY,
                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
                 if (!session.value) throw std::runtime_error("HTTP初始化失败");
-                WinHttpSetTimeouts(session.value, 250, 250, 250, 250);
+                WinHttpSetTimeouts(session.value, 2000, 2000, 5000, 5000);
                 InternetHandle connection(WinHttpConnect(session.value, target.host.c_str(), target.port, 0));
                 if (!connection.value) throw std::runtime_error("HTTP连接初始化失败");
                 // 同步端点单独失败不能重置道具模型/图片publication。

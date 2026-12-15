@@ -721,6 +721,11 @@ struct Server::Impl {
                 const auto& tactics = plan["tactics"].get_ref<const std::string&>();
                 if (!tactics.empty()) value["tactics"] = tactics;
             }
+            for (const auto* field : {"name", "name_zh", "recommended_throw_time"}) {
+                const auto it = plan.find(field);
+                if (it != plan.end() && it->is_string() && !it->get_ref<const std::string&>().empty())
+                    value[field] = *it;
+            }
             if (!reference.aim_image.empty()) {
                 value["geometry"] = manifest.at("geometry");
                 value["target_x"] = reference.target.x; value["target_y"] = reference.target.y;
