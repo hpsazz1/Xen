@@ -621,6 +621,7 @@ private:
                 return;
             }
             const auto command = string_field(request,"command");
+            const auto warmup = string_field(request,"warmup");
             const auto plan_id = string_field(request,"plan_id");
             const auto request_id = request.value("id",static_cast<std::uint64_t>(0));
             if (command.empty() || plan_id.empty()) return;
@@ -637,14 +638,26 @@ private:
             }
             const WORD console_key = static_cast<WORD>(config.console_virtual_key > 0
                 ? config.console_virtual_key : 0xC0);
-            bool sent = send_virtual_key(console_key);
-            std::this_thread::sleep_for(std::chrono::milliseconds(config.console_delay_ms));
-            sent = sent && type_ascii_text(command,std::max(2,config.type_delay_ms));
-            std::this_thread::sleep_for(std::chrono::milliseconds(60));
-            sent = sent && send_virtual_key(VK_RETURN);
-            std::this_thread::sleep_for(std::chrono::milliseconds(180));
-            sent = sent && send_virtual_key(console_key);
-            std::this_thread::sleep_for(std::chrono::milliseconds(120));
+            const auto send_command = [&](const std::string& text) {
+                bool sent = send_virtual_key(console_key);
+                std::this_thread::sleep_for(std::chrono::milliseconds(config.console_delay_ms));
+                sent = sent && type_ascii_text(text,std::max(2,config.type_delay_ms));
+                std::this_thread::sleep_for(std::chrono::milliseconds(60));
+                sent = sent && send_virtual_key(VK_RETURN);
+                std::this_thread::sleep_for(std::chrono::milliseconds(180));
+                sent = sent && send_virtual_key(console_key);
+                std::this_thread::sleep_for(std::chrono::milliseconds(120));
+                return sent;
+            };
+            bool sent = true;
+            if (!warmup.empty()) {
+                sent = send_command(warmup);
+                // 必须先等热身重生完成，再发 setpos；同一条控制台命令里的
+                // mp_warmup_start 会在稍后把玩家拉回热身出生点，覆盖刚发的 setpos。
+                if (sent) std::this_thread::sleep_for(std::chrono::milliseconds(
+                    std::max(1000, config.console_delay_ms * 4)));
+            }
+            if (sent) sent = send_command(command);
             // 已执行或已失败都回执，避免5秒内重复注入。
             const Json ack{{"id",request_id}};
             try { request_json(session,connection,"/teleport/ack.json",&ack); } catch (...) {}

@@ -418,6 +418,7 @@ struct Server::Impl {
         std::string plan_id, command;
         bool capture = false;
         Clock::time_point created{};
+        std::string warmup;
     };
     std::optional<TeleportRequest> teleport_request;
     std::uint64_t teleport_sequence = 0;
@@ -991,7 +992,8 @@ struct Server::Impl {
                 result["teleport_request"] = {{"id",teleport_request->id},
                     {"plan_id",teleport_request->plan_id},
                     {"command",teleport_request->command},
-                    {"capture",teleport_request->capture}};
+                    {"capture",teleport_request->capture},
+                    {"warmup",teleport_request->warmup}};
             } else result["teleport_request"] = Json(nullptr);
         }
         return result.dump();
@@ -1265,8 +1267,7 @@ struct Server::Impl {
                             if (!pose.has_position || !pose.has_angles)
                                 throw std::runtime_error("方案缺少setpos/setang，不能自动传送");
                             std::ostringstream command;
-                            command << "sv_cheats 1; mp_warmup_start; "
-                                << std::fixed << std::setprecision(3)
+                            command << std::fixed << std::setprecision(3)
                                 << "setpos " << pose.x << ' ' << pose.y << ' ' << pose.z
                                 << "; setang " << pose.yaw << ' ' << pose.pitch << ' ' << pose.roll;
                             std::uint64_t request_id = 0;
@@ -1275,7 +1276,7 @@ struct Server::Impl {
                                 if (teleport_sequence == std::numeric_limits<std::uint64_t>::max())
                                     throw std::runtime_error("传送请求代际已耗尽");
                                 TeleportRequest request{++teleport_sequence,plan_id,command.str(),
-                                    document.value("capture",true),Clock::now()};
+                                    document.value("capture",true),Clock::now(),"sv_cheats 1; mp_warmup_start"};
                                 teleport_request = request;
                                 request_id = request.id;
                             }
