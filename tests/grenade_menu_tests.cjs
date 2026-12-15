@@ -189,6 +189,24 @@ check('雷达站位映射自动选瞄点',()=>{
     assert.equal(autoPick({...world,x:1000},'smoke',[a,b],mapping,'de_mirage','T'),null);
     assert.equal(planUsage(a),1);assert.equal(planUsage(b),999);
 });
+check('自动推荐覆盖未进入雷达映射的目录方案',()=>{
+    const p=pin('t','T右楼梯 跳台烟',[1422.97,-248.04,-104]);
+    const mapping={maps:{de_mirage:{T:{plans:{}}}}};
+    const radar={valid:true,x:1422.94,y:-248.03,yaw_game:200};
+    assert.equal(autoPick(radar,'smoke',[p],mapping,'de_mirage','T',200,['smoke'],'live').id,'t');
+    assert.equal(autoPick(radar,'flash',[p],mapping,'de_mirage','T',200,['flash'],'live'),null);
+});
+check('T-Spawn名称方案按站位和开局固定出生点过滤',()=>{
+    const s=pin('s','T-Spawn-S10 Top Mid Smoke',[100,100,0]);
+    const mapping={maps:{de_mirage:{T:{plans:{s:{utility:'smoke',radar_x:100,radar_y:100}}}}}};
+    const radar={valid:true,x:100,y:100,radar_x:100,radar_y:100,yaw_game:0,
+        spawn_slot:10,spawn_distance_units:0,spawn_margin_units:20};
+    assert.equal(autoPick(radar,'smoke',[s],mapping,'de_mirage','T',200,['smoke'],'freezetime').id,'s');
+    for(const phase of ['live','warmup','over','unknown'])
+        assert.equal(autoPick(radar,'smoke',[s],mapping,'de_mirage','T',200,['smoke'],phase),null,phase);
+    assert.equal(autoPick({...radar,spawn_slot:9},'smoke',[s],mapping,'de_mirage','T',200,['smoke'],'freezetime'),null);
+    assert.equal(autoPick({...radar,spawn_distance_units:50},'smoke',[s],mapping,'de_mirage','T',200,['smoke'],'freezetime'),null);
+});
 check('按站位不能拿另一自定义站位图片',()=>{
     const a=plan('a','T垃圾桶左 快跳台烟'),b=plan('b','T垃圾桶右 拱门烟');
     reset([a,b],'station',station(a).key,'a');standing('b');assert.equal(standingSource(),null);
@@ -413,7 +431,7 @@ check('雷达短暂失效时手动HUD保持上次有效匹配，超过保持期�
     assert.ok(!hudEntries().some(item=>item.matched===true&&item.position_matched===false&&item.position_distance===0));
 });
 check('auto_switch_generation变化时从手动切回自动并覆盖手动方案',()=>{
-    const manual=pin('m','T1 手动烟',[10,10]),auto=pin('a','T2 自动烟',[100,100]);
+    const manual=pin('m','T垃圾桶左 手动烟',[10,10]),auto=pin('a','T垃圾桶右 自动烟',[100,100]);
     reset([manual,auto],'station','T1','m');
     state.plan=manual;state.autoSelect=false;state.autoHold=true;state.heldItem='smoke';state.inventory=['smoke'];
     state.stationRadar={maps:{de_mirage:{T:{plans:{

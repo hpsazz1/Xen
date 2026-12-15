@@ -105,6 +105,15 @@ function station(plan){
   const match=/^(CT|T)(?:来源)?(\d+)(?:号)?$/.exec(token);
   return match?{key:match[1]+match[2],label:match[2]+'号位',number:Number(match[2])}:{key:token,label:token,number:0};
 }
+function spawnStationNumber(plan){
+  const value=station(plan);
+  if(value.number>0)return value.number;
+  const name=title(plan);
+  const match=/^(?:T|CT)(?:[-_\s]*Spawn(?:[-_\s]*S?(\d+))?|[-_\s]*(?:起始点|出生点))(?:\s|$)/i.exec(name);
+  if(!match)return 0;
+  if(match[1])return Number(match[1]);
+  return Number(plan?.spawn_slot)||Number.MAX_SAFE_INTEGER;
+}
 function target(plan){const name=title(plan),space=name.search(/\s/);return space<0?name:name.slice(space).trimStart()||name;}
 function planName(plan){return plan.name_zh||plan.name||'';}
 function stationAnchor(plan){const p=plan&&plan.anchor&&plan.anchor.position;if(!Array.isArray(p)||p.length<3)return null;const values=p.slice(0,3).map(Number);return values.every(Number.isFinite)?values:null;}
@@ -173,41 +182,44 @@ function autoPick(radar,held,plans,mapping,map,team,threshold=200,inventory=null
   const worldValid=Number.isFinite(worldX)&&Number.isFinite(worldY)&&(worldX!==0||worldY!==0);
   const playerSpawn=Number(radar.spawn_slot)||0;
   const atSpawn=playerSpawn>0&&Number(radar.spawn_distance_units)<=Number(radar.spawn_margin_units);
-  // 出生点方案只在开局刷新到固定出生点时参与自动推荐；其余回合阶段一律跳过。
-  const spawnAllowed=roundPhase==='freezetime'&&atSpawn;
-  const visible=new Map(plans.map(plan=>[plan.id,plan]));const candidates=[];
-  for(const [id,entry] of Object.entries(entries)){
-    if(Array.isArray(inventory)&&!inventory.includes(entry.utility))continue;
-    const plan=visible.get(id);if(!plan)continue;
-    const spawnSlot=Number(entry.spawn_slot)||Number(plan.spawn_slot)||0;
-    if(spawnSlot>0&&(!spawnAllowed||playerSpawn!==spawnSlot))continue;
+  const visible=new Map(plans.map(plan=>[plan.id,plan]));const candidates=[];const seen=new Set();
+  // 自动推荐不局限雷达映射里的少量方案：目录中当前可见的方案都可用站位锚点参与；
+  // 映射仍用于补全道具类型、雷达坐标和 yaw。
+  for(const plan of visible.values()){
+    const entry=entries[plan.id];
+    const utility=entry?.utility||inferredUtility(plan);
+    if(Array.isArray(inventory)&&(!utility||!inventory.includes(utility)))continue;
+    const spawnNumber=spawnStationNumber(plan);
+    if(spawnNumber>0&&!(roundPhase==='freezetime'&&atSpawn&&playerSpawn===spawnNumber))continue;
     let distance=NaN;let pixelFallback=false;
-    const position=Array.isArray(plan.anchor?.position)?plan.anchor.position:entry.setpos;
+    const position=Array.isArray(plan.anchor?.position)?plan.anchor.position:entry?.setpos;
     if(worldValid&&Array.isArray(position)&&position.length>=2){
       distance=Math.hypot(Number(position[0])-worldX,Number(position[1])-worldY);
-    }else{
+    }else if(entry&&Number.isFinite(Number(entry.radar_x))&&Number.isFinite(Number(entry.radar_y))){
       const rx=Number(radar.radar_x),ry=Number(radar.radar_y);
       distance=Math.hypot(Number(entry.radar_x)-rx,Number(entry.radar_y)-ry);
       pixelFallback=true;
-    }
+    }else continue;
     if(!Number.isFinite(distance)||(pixelFallback?distance>8:distance>threshold))continue;
-    const target=Number(entry.yaw),current=Number(radar.yaw_game);
+    const mappedYaw=Number(entry?.yaw);
+    const anchorYaw=Number(Array.isArray(plan.anchor?.angles)?plan.anchor.angles[1]:NaN);
+    const target=Number.isFinite(mappedYaw)?mappedYaw:anchorYaw,current=Number(radar.yaw_game);
     const yawDiff=Number.isFinite(target)&&Number.isFinite(current)?Math.abs(((target-current+540)%360)-180):180;
-    candidates.push({plan,distance,yawDiff});
+    if(!seen.has(plan.id)){seen.add(plan.id);candidates.push({plan,distance,yawDiff});}
   }
   for(const item of (radar.nearby||[])){
     if(item.source!=='plan'||!item.plan_id)continue;
     const plan=visible.get(item.plan_id);if(!plan)continue;
-    const spawnSlot=Number(item.spawn_slot)||Number(plan.spawn_slot)||0;
-    if(spawnSlot>0&&(!spawnAllowed||playerSpawn!==spawnSlot))continue;
+    const spawnNumber=spawnStationNumber(plan);
+    if(spawnNumber>0&&!(roundPhase==='freezetime'&&atSpawn&&playerSpawn===spawnNumber))continue;
     const utility=item.utility_type||inferredUtility(plan);
-    if(Array.isArray(inventory)&&utility&&!inventory.includes(utility))continue;
+    if(Array.isArray(inventory)&&(!utility||!inventory.includes(utility)))continue;
     const distance=Number(item.distance_units);
     if(!Number.isFinite(distance)||distance>threshold)continue;
-    const target=Number(Array.isArray(plan.anchor?.angles)?plan.anchor.angles[0]:NaN);
+    const target=Number(Array.isArray(plan.anchor?.angles)?plan.anchor.angles[1]:NaN);
     const current=Number(radar.yaw_game);
     const yawDiff=Number.isFinite(target)&&Number.isFinite(current)?Math.abs(((target-current+540)%360)-180):180;
-    candidates.push({plan,distance,yawDiff});
+    if(!seen.has(plan.id)){seen.add(plan.id);candidates.push({plan,distance,yawDiff});}
   }
   candidates.sort((a,b)=>a.distance-b.distance||a.yawDiff-b.yawDiff||planUsage(b.plan)-planUsage(a.plan)||a.plan.name.localeCompare(b.plan.name));
   if(candidates.length){candidates[0].plan._autoDistance=candidates[0].distance;return candidates[0].plan;}
