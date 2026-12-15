@@ -417,64 +417,93 @@ public:
     }
     void create_hud_windows() {
         const auto rects = hud_rects();
-        hud_url_ = hud_base();
-        const auto create = [&](const wchar_t* title, const char* side, const char* source_name,
-            long x, long y, long w, long h, HWND& window, obs_source_t*& browser,
-            obs_display_t*& display, void (*draw_callback)(void*, uint32_t, uint32_t)) {
+        const auto create = [&](const wchar_t* title, long x, long y, long w, long h, HWND& window) {
             window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST |
                 WS_EX_LAYERED | WS_EX_TRANSPARENT, kWindowClass, title, WS_POPUP,
                 x, y, w, h, nullptr, nullptr, instance_, this);
             if (!window) throw std::runtime_error("OBS 自动点位 HUD 窗口创建失败");
             prepare_window(window, 255, !configuration_.menu_capture_visible);
             SetLayeredWindowAttributes(window, RGB(0,0,0), 0, LWA_COLORKEY);
-            obs_data_t* settings = obs_data_create();
-            obs_data_set_bool(settings, "is_local_file", false);
-            obs_data_set_string(settings, "url", (hud_url_ + "/auto-hud?side=" + side).c_str());
-            obs_data_set_int(settings, "width", w);
-            obs_data_set_int(settings, "height", h);
-            obs_data_set_int(settings, "fps", 20);
-            obs_data_set_bool(settings, "fps_custom", true);
-            obs_data_set_bool(settings, "shutdown", false);
-            obs_data_set_bool(settings, "reroute_audio", false);
-            browser = obs_source_create_private("browser_source", source_name, settings);
-            obs_data_release(settings);
-            if (!browser) throw std::runtime_error("OBS 自动点位 HUD 浏览器源不可用");
-            obs_source_set_muted(browser, true);
-            gs_init_data graphics{};
-            graphics.window.hwnd = window; graphics.cx = w; graphics.cy = h;
-            graphics.format = GS_BGRA; graphics.zsformat = GS_ZS_NONE; graphics.num_backbuffers = 2;
-            display = obs_display_create(&graphics, 0xFF000000);
-            if (!display) throw std::runtime_error("OBS 自动点位 HUD GPU 显示创建失败");
-            obs_display_add_draw_callback(display, draw_callback, this);
-            obs_display_set_enabled(display, false);
             xen_obs::round_desktop_window(window, w, h);
             SetWindowPos(window, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
             ShowWindow(window, SW_HIDE);
         };
-        create(L"Xen 自动点位 HUD 左", "left", "Xen 自动点位 HUD 左渲染",
-            rects.left_x, rects.y, rects.left_w, rects.h, hud_left_window_, hud_left_browser_,
-            hud_left_display_, draw_hud_left);
-        create(L"Xen 自动点位 HUD 右", "right", "Xen 自动点位 HUD 右渲染",
-            rects.right_x, rects.y, rects.right_w, rects.h, hud_right_window_, hud_right_browser_,
-            hud_right_display_, draw_hud_right);
+        create(L"Xen 自动点位 HUD 左", rects.left_x, rects.y, rects.left_w, rects.h, hud_left_window_);
+        create(L"Xen 自动点位 HUD 右", rects.right_x, rects.y, rects.right_w, rects.h, hud_right_window_);
+    }
+    void paint_hud(HWND window, HDC dc) {
+        RECT client{}; GetClientRect(window,&client);
+        HBRUSH brush = CreateSolidBrush(RGB(0,0,0));
+        FillRect(dc,&client,brush); DeleteObject(brush);
+        SetBkMode(dc,TRANSPARENT);
+        Json data; { std::lock_guard lock(hud_mutex_); data = auto_hud_; }
+        const bool left = window == hud_left_window_;
+        const bool matched = data.value("matched",false);
+        const bool selected = matched && data.value("auto_selected",false);
+        const auto u8 = [&](const char* key) {
+            std::string value;
+            if (data.contains(key) && data[key].is_string()) value = data[key].get<std::string>();
+            return wide(value);
+        };
+        const auto station = matched ? u8("station") : std::wstring{};
+        const auto coordinate = matched ? u8("coordinate") : std::wstring{};
+        const auto held = u8("held");
+        const auto plan = matched ? u8("plan") : std::wstring{};
+        HFONT font = CreateFontW(-15,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,
+            L"Microsoft YaHei UI");
+        const HFONT previous = font ? static_cast<HFONT>(SelectObject(dc,font)) : nullptr;
+        const auto label = [&](const wchar_t* text, int y) {
+            RECT rect{10,y,76,y+22};
+            SetTextColor(dc,RGB(159,180,208));
+            DrawTextW(dc,text,-1,&rect,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
+        };
+        const auto value = [&](const std::wstring& text, int x, int y, int right, COLORREF color) {
+            RECT rect{x,y,right,y+22};
+            SetTextColor(dc,color);
+            DrawTextW(dc,text.c_str(),-1,&rect,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
+        };
+        if (left) {
+            label(L"目标站位",4);
+            label(L"手持道具",28);
+            const auto line1 = coordinate.empty() ? station : station + L"  " + coordinate;
+            value(line1,78,4,client.right-10,RGB(255,255,255));
+            value(held,78,28,client.right-10,RGB(255,255,255));
+        } else {
+            label(L"自动瞄点",4);
+            value(plan,78,4,client.right-10,RGB(255,255,255));
+            if (selected) {
+                RECT rect{78,28,220,50};
+                SetTextColor(dc,RGB(127,227,163));
+                DrawTextW(dc,L"已自动选中",-1,&rect,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
+            }
+        }
+        if (previous) SelectObject(dc,previous);
+        if (font) DeleteObject(font);
+    }
+    LRESULT hud_message(HWND window, UINT message, WPARAM wp, LPARAM lp) noexcept {
+        if (message == WM_ERASEBKGND) return 1;
+        if (message == WM_PAINT) {
+            PAINTSTRUCT paint{};
+            HDC dc = BeginPaint(window,&paint);
+            paint_hud(window,dc);
+            EndPaint(window,&paint);
+            return 0;
+        }
+        if (message == WM_NCHITTEST) return HTTRANSPARENT;
+        if (message == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+        if (message == WM_CLOSE) { ShowWindow(window,SW_HIDE); return 0; }
+        return DefWindowProcW(window,message,wp,lp);
     }
     void show_hud_windows(bool show) noexcept {
         if (!hud_left_window_ || !hud_right_window_) return;
         if (show == hud_visible_) return;
         if (show) {
-            obs_source_inc_showing(hud_left_browser_);
-            obs_source_inc_showing(hud_right_browser_);
-            if (hud_left_display_) obs_display_set_enabled(hud_left_display_, true);
-            if (hud_right_display_) obs_display_set_enabled(hud_right_display_, true);
             ShowWindow(hud_left_window_, SW_SHOWNOACTIVATE);
             ShowWindow(hud_right_window_, SW_SHOWNOACTIVATE);
         } else {
             ShowWindow(hud_left_window_, SW_HIDE);
             ShowWindow(hud_right_window_, SW_HIDE);
-            if (hud_left_display_) obs_display_set_enabled(hud_left_display_, false);
-            if (hud_right_display_) obs_display_set_enabled(hud_right_display_, false);
-            obs_source_dec_showing(hud_left_browser_);
-            obs_source_dec_showing(hud_right_browser_);
         }
         hud_visible_ = show;
     }
@@ -1118,6 +1147,8 @@ private:
         }
         if (self && window == self->menu_window_) return self->menu_message(window, message, wp, lp);
         if (self && window == self->sync_window_) return self->sync_message(window,message,wp,lp);
+        if (self && (window == self->hud_left_window_ || window == self->hud_right_window_))
+            return self->hud_message(window,message,wp,lp);
         if (self && message == kShowSyncMarker) { self->show_sync_marker(); return 0; }
         if (self && message == kSyncFailure) {
             std::string reason;
@@ -1219,6 +1250,10 @@ private:
             if (hud_left_window_) SetWindowDisplayAffinity(hud_left_window_, hud_affinity);
             if (hud_right_window_) SetWindowDisplayAffinity(hud_right_window_, hud_affinity);
             show_hud_windows(config.enabled && foreground_is_game_);
+            if (hud_visible_) {
+                if (hud_left_window_) InvalidateRect(hud_left_window_,nullptr,FALSE);
+                if (hud_right_window_) InvalidateRect(hud_right_window_,nullptr,FALSE);
+            }
             expire_sync_show();
             if (sync_window_ && IsWindowVisible(sync_window_) &&
                 (Clock::now()>=sync_until_ || !config.enabled || !foreground_is_game_))
@@ -1340,6 +1375,13 @@ private:
                         }
                     }
                 } catch (...) {}
+                try {
+                    const auto hud = get_json(session.value,connection.value,"/auto-hud.json");
+                    if (hud.status == 200 && hud.document.is_object()) {
+                        std::lock_guard lock(hud_mutex_);
+                        auto_hud_ = std::move(hud.document);
+                    }
+                } catch (...) {}
                 auto next = std::make_shared<Publication>();
                 next->view = model.update(selection.document, reference, catalog, target.base);
                 next->selection = selection.document;
@@ -1457,6 +1499,8 @@ private:
     obs_display_t* hud_right_display_ = nullptr;
     bool hud_visible_ = false;
     std::string hud_url_;
+    Json auto_hud_ = Json::object();
+    std::mutex hud_mutex_;
     bool menu_visible_ = false, foreground_is_game_ = false;
     std::array<bool,xen_obs::kHotkeys.size()> hotkeys_registered_{};
     std::array<bool,xen_obs::kHotkeys.size()> hotkey_error_logged_{};
