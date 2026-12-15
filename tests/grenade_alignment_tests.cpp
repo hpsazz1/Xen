@@ -853,6 +853,23 @@ void reference_resources(const std::filesystem::path& root) {
             } catch (const std::exception&) {}
             expect(tactics_loaded,"补充或修改纯展示后续打法不使既有已采瞄点图失效");
         }
+        {
+            auto with_metadata = explicit_t;
+            with_metadata["name_zh"] = "测试烟中文名";
+            with_metadata["sybz"] = 1;
+            with_metadata["standing_image_file"] = "images/standing/mirage/sample.webp";
+            with_metadata["usage_count_3m"] = 12;
+            with_metadata["usage_rate_3m"] = 2.5;
+            save(plans/"sample.json",with_metadata.dump());
+            bool metadata_loaded = false;
+            try {
+                const auto saved = grenade_alignment::load_reference(plans/"sample.json",with_metadata);
+                metadata_loaded = saved.revision == prior.revision &&
+                    !saved.plan.contains("name_zh") && !saved.plan.contains("sybz") &&
+                    cv::norm(saved.aim_image,prior.aim_image,cv::NORM_INF) == 0;
+            } catch (const std::exception&) {}
+            expect(metadata_loaded,"by-map来源元数据不使既有已采瞄点图失效且不进入规范化方案");
+        }
         const auto reject_saved = [&](const Json& saved, const char* message) {
             save(plans/"sample.json",saved.dump());
             bool rejected = false;

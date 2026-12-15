@@ -261,6 +261,57 @@ void crouch_json_contract() {
         require(!parse_plan(old,restored,error), "旧版schema不接受新增蹲姿字段");
     }
 }
+void by_map_metadata_json_contract() {
+    Plan p; p.name = "Mirage T1 VIP烟"; p.map = "de_mirage";
+    p.actions = {key(Key::SPACE, 0, 20)};
+    const auto original = plan_json(p);
+    require(!original.contains("name_zh") && !original.contains("sybz"), "旧方案不得被增加来源字段");
+    auto with_metadata = original;
+    with_metadata["name_zh"] = "Mirage A 默认烟";
+    with_metadata["source_id"] = "lineup:test";
+    with_metadata["source_url"] = "https://nades.ai/zh/mirage/smoke/test";
+    with_metadata["standing_image_file"] = "images/standing/mirage/test.webp";
+    with_metadata["standing_image_url"] = nullptr;
+    with_metadata["recommended_throw_time"] = "1:02";
+    with_metadata["usage_count_3m"] = 12;
+    with_metadata["usage_rate_3m"] = 2.5;
+    with_metadata["usage_count_total"] = 99;
+    with_metadata["recent_throws_30d"] = nullptr;
+    with_metadata["sybz"] = 1;
+    with_metadata["source_updated"] = nullptr;
+    with_metadata["source_published"] = "2026-12-01T00:00:00Z";
+    with_metadata["retrieved_date"] = "2026-12-15T03:35:52Z";
+    with_metadata["command"] = "setpos 0 0 0; setang 0 0 0";
+    with_metadata["instructions"] = nlohmann::json::array({"传送到投掷位置并面向瞄点"});
+    with_metadata["movement"] = "原地投";
+    with_metadata["keys_text"] = "LMB";
+    with_metadata["spawn_priority"] = true;
+    with_metadata["side"] = "t";
+    with_metadata["spawn_number_source"] = 1;
+    with_metadata["destination_name"] = "A Default";
+    with_metadata["intermediate_targets"] = nlohmann::json::array({nlohmann::json::array({1.0, 2.0, 3.0})});
+    with_metadata["details_complete"] = true;
+    with_metadata["origin"] = "nades_ai";
+    with_metadata["verification"] = "source_read_not_game_tested";
+    with_metadata["input_timeline"] = nullptr;
+    Plan restored; std::string error;
+    require(parse_plan(with_metadata, restored, error) && plan_json(restored) == with_metadata,
+        "by-map 来源字段必须生产解析并无损往返");
+    const auto preserved = plan_json(restored);
+    auto bad = with_metadata; bad["sybz"] = 2;
+    require(!parse_plan(bad, restored, error) && plan_json(restored) == preserved,
+        "非法 sybz 不得被接受或破坏已载入方案");
+    bad = with_metadata; bad["usage_rate_3m"] = 101;
+    require(!parse_plan(bad, restored, error), "越界使用率不得被接受");
+    bad = with_metadata; bad["standing_image_file"] = 5;
+    require(!parse_plan(bad, restored, error), "非字符串站位图字段不得被接受");
+    bad = with_metadata; bad["unexpected"] = true;
+    require(!parse_plan(bad, restored, error), "来源字段扩展不得放宽未知字段拒绝");
+    for (const int version : {1, 2}) {
+        auto legacy = with_metadata; legacy["schema_version"] = version; legacy.erase("voice_command");
+        require(!parse_plan(legacy, restored, error), "旧版schema不接受by-map来源字段");
+    }
+}
 void crouch_execution_contract() {
     Plan p; p.name = "蹲姿W跳投"; p.crouch = true; p.mask.enabled = false;
     p.actions = {key(Key::CTRL,0,1), key(Key::W,40,100), key(Key::SPACE,80,40), button(Button::LEFT,0,100)};
@@ -534,6 +585,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         shift_json_contract(); shift_execution_contract(); crouch_execution_contract(); crouch_json_contract();
+        by_map_metadata_json_contract();
         json_contract(); plan_team_json_contract(); parallel_union_and_restore(); failures_and_cancel(); missed_interval_and_mask_window(); recorded_tracks();
         button_contract_and_jump_order(); button_failure_cleanup_and_missed_interval();
         first_output_admission();

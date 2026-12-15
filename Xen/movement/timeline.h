@@ -2,7 +2,7 @@
 #define MOVEMENT_TIMELINE_H
 
 #include "movement/movement.h"
-#include <nlohmann/json_fwd.hpp>
+#include <nlohmann/json.hpp>
 #include <vector>
 
 // 调试编辑器和后续地图入口共用的数据与同步执行契约；调用方负责设备独占和线程。
@@ -33,6 +33,9 @@ struct Plan {
     std::string team; // 空值保留旧方案按名称推断阵营的行为。
     bool crouch = false; // 蹲姿参考需要整段保持，独立于原CTRL动作区间。
     std::string tactics; // 选填：投掷后的进攻/防守后续打法提示，仅展示，不参与设备执行。
+    // 选填：by-map 来源元数据，按顶层字段无损保存；仅展示/追溯，不参与执行与
+    // 参考图身份比较，避免导入来源信息变化使已有站位/瞄点资源失效。
+    nlohmann::json by_map = nlohmann::json::object();
 };
 bool validate_plan(const Plan&, std::string& error) noexcept;
 bool parse_plan(const nlohmann::json&, Plan&, std::string& error) noexcept;

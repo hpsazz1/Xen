@@ -54,6 +54,8 @@ Json canonical_plan(const Json& value) {
     // 同阵营的显式字段与旧名称身份等价；纯展示的后续打法不影响站位/瞄角/投掷动作，修改不使既有瞄点失效。
     plan.team = movement::timeline::plan_team(plan);
     plan.tactics.clear();
+    // by-map 来源字段只用于展示/追溯，不参与站位与瞄点资源身份。
+    plan.by_map.clear();
     return movement::timeline::plan_json(plan);
 }
 std::filesystem::path image_path(const std::filesystem::path& directory,

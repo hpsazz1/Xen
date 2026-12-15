@@ -112,6 +112,23 @@ class ReferenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             load_reference(self.root, identity)
 
+    def test_by_map_metadata_does_not_invalidate_existing_aim(self):
+        identity = self.complete()
+        path = self.root / identity / "reference.json"
+        original = json.loads(path.read_text(encoding="utf-8"))
+        metadata = {
+            "name_zh": "测试烟中文名", "sybz": 1,
+            "standing_image_file": "images/standing/mirage/sample.webp",
+            "usage_count_3m": 12, "usage_rate_3m": 2.5,
+            "instructions": ["传送到投掷位置并面向瞄点"],
+            "spawn_priority": True, "input_timeline": None,
+        }
+        value = {**original, "plan": {**original["plan"], **metadata},
+                 "aim_plan": original["plan"]}
+        value["reference_revision"] = manifest_revision(value)
+        path.write_text(json.dumps(value), encoding="utf-8")
+        self.assertEqual(load_reference(self.root, identity)[0], value)
+
     def test_real_team_or_plan_change_still_invalidates_existing_aim(self):
         identity = self.complete()
         manifest = self.root / identity / "reference.json"

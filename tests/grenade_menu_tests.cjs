@@ -16,12 +16,12 @@ const document = {hidden:false,getElementById(id){if(!nodes.has(id))nodes.set(id
 const context = {document,window:{addEventListener(){},scrollTo(){}},history:{replaceState(){},pushState(){}},
     location:{pathname:'/obs-menu'},performance:{now:()=>100},setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,
     fetch:()=>new Promise(()=>{}),AbortController,AbortSignal,console};
-vm.runInNewContext(script+'\nglobalThis.menu={state,title,station,target,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage};',context);
-const {state,title,station,target,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage} = context.menu;
+vm.runInNewContext(script+'\nglobalThis.menu={state,title,station,target,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage};',context);
+const {state,title,station,target,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage} = context.menu;
 const plan = (id,name,map='de_mirage',team='T') => ({id,name,map,team});
 const reset = (plans,mode='station',group=null,selected=null) => {
     state.plans=plans;state.map='de_mirage';state.team='T';state.deadline=10000;
-    state.mode=mode;state.group=group;state.selected=selected;state.refs.clear();
+    state.mode=mode;state.group=group;state.selected=selected;state.refs.clear();state.onlyCommon=false;
 };
 const standing = (id,marker=false) => state.refs.set(id,{standing_ready:true,revision:id,
     ...(marker?{standing_marker:{x:.2,y:.4,label:'T2'}}:{})});
@@ -105,6 +105,16 @@ check('调试菜单可独立开关且不改变主推荐模式',()=>{
 check('Dust2出生点总图使用通用地图和阵营接口',()=>{
     state.map='de_dust2';state.team='T';state.group='T11';state.spawnImageFailed='';
     assert.equal(renderSpawnImage(node(),'T11'),true);
+});
+check('仅常用过滤严格使用 sybz=1 且不把无字段旧方案算作常用',()=>{
+    const a={...plan('a','Mirage T1 VIP烟'),sybz:1};
+    const b={...plan('b','Mirage T2 过点烟'),sybz:0};
+    const c=plan('c','Mirage T3 烟');
+    reset([a,b,c]);
+    assert.equal(visiblePlans().length,3);
+    state.onlyCommon=true;
+    assert.equal(visiblePlans().length,1);
+    assert.equal(visiblePlans()[0].id,'a');
 });
 if(failures){console.error(`OBS道具菜单真实JS专项失败：${failures}/${checks}`);process.exitCode=1;}
 else console.log(`OBS道具菜单真实JS专项通过：${checks}/${checks}`);

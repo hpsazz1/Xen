@@ -11,6 +11,13 @@ namespace movement::timeline {
 namespace {
 constexpr int kMaxTime = 60000;
 constexpr std::array<const char*, 7> kKeys{"W", "A", "S", "D", "SPACE", "CTRL", "SHIFT"};
+constexpr std::array<const char*, 27> kByMapFields{
+    "name_zh", "source_id", "source_url", "standing_image_url", "standing_image_file",
+    "recommended_throw_time", "usage_count_3m", "usage_rate_3m", "usage_count_total",
+    "recent_throws_30d", "sybz", "source_updated", "source_published", "retrieved_date",
+    "command", "instructions", "movement", "keys_text", "spawn_priority", "side",
+    "spawn_number_source", "destination_name", "intermediate_targets", "details_complete",
+    "origin", "verification", "input_timeline"};
 bool ack(const KeyboardReceipt& r) { return r.disposition == KeyboardDisposition::ACKNOWLEDGED; }
 bool ack(const ButtonReceipt& r) { return r.disposition == ButtonDisposition::ACKNOWLEDGED; }
 void fields(const nlohmann::json& j, std::initializer_list<const char*> allowed,
@@ -27,6 +34,88 @@ int integer(const nlohmann::json& j) {
 int counts(const nlohmann::json& j) {
     if (!j.is_number_integer() || j < -1000000 || j > 1000000) throw std::runtime_error("位移或滚轮参数超过1000000 counts");
     return j.get<int>();
+}
+void validate_by_map_metadata(const nlohmann::json& metadata) {
+    if (!metadata.is_object()) throw std::runtime_error("by-map 元数据必须为对象");
+    if (metadata.empty()) return;
+    if (metadata.dump().size() > 65536) throw std::runtime_error("by-map 元数据超过64KiB");
+    for (const auto& [key, value] : metadata.items()) {
+        const bool known = std::any_of(kByMapFields.begin(), kByMapFields.end(),
+            [&](const char* field) { return key == field; });
+        if (!known) throw std::runtime_error("by-map 元数据包含未知字段");
+    }
+    const auto text = [&](const char* key, bool nullable, std::size_t limit) {
+        if (!metadata.contains(key)) return;
+        const auto& value = metadata.at(key);
+        if (value.is_null()) {
+            if (!nullable) throw std::runtime_error("by-map 文本字段不能为空");
+            return;
+        }
+        if (!value.is_string() || value.get_ref<const std::string&>().size() > limit)
+            throw std::runtime_error("by-map 文本字段无效或超过长度限制");
+    };
+    const auto number = [&](const char* key, bool nullable, double minimum, double maximum, bool integer_only) {
+        if (!metadata.contains(key)) return;
+        const auto& value = metadata.at(key);
+        if (value.is_null()) {
+            if (!nullable) throw std::runtime_error("by-map 数值字段不能为空");
+            return;
+        }
+        if (integer_only ? !value.is_number_integer() : !value.is_number())
+            throw std::runtime_error("by-map 数值字段类型无效");
+        const auto parsed = value.get<double>();
+        if (!std::isfinite(parsed) || parsed < minimum || parsed > maximum)
+            throw std::runtime_error("by-map 数值字段超出范围");
+    };
+    const auto boolean = [&](const char* key, bool nullable) {
+        if (!metadata.contains(key)) return;
+        const auto& value = metadata.at(key);
+        if (value.is_null() && nullable) return;
+        if (!value.is_boolean()) throw std::runtime_error("by-map 布尔字段类型无效");
+    };
+    text("name_zh", false, 512);
+    text("source_id", false, 256);
+    text("source_url", false, 2048);
+    text("standing_image_url", true, 2048);
+    text("standing_image_file", true, 512);
+    text("recommended_throw_time", true, 32);
+    number("usage_count_3m", false, 0, 1e9, true);
+    number("usage_rate_3m", false, 0, 100, false);
+    number("usage_count_total", false, 0, 1e9, true);
+    number("recent_throws_30d", true, 0, 1e9, true);
+    number("sybz", false, 0, 1, true);
+    text("source_updated", true, 64);
+    text("source_published", true, 64);
+    text("retrieved_date", false, 64);
+    text("command", false, 2048);
+    text("movement", false, 128);
+    text("keys_text", false, 256);
+    boolean("spawn_priority", true);
+    text("side", true, 16);
+    number("spawn_number_source", true, 0, 1000, true);
+    text("destination_name", true, 512);
+    boolean("details_complete", false);
+    text("origin", false, 128);
+    text("verification", false, 128);
+    if (metadata.contains("instructions")) {
+        const auto& instructions = metadata.at("instructions");
+        if (!instructions.is_array() || instructions.size() > 64)
+            throw std::runtime_error("by-map 说明字段必须为最多64项的字符串数组");
+        for (const auto& item : instructions)
+            if (!item.is_string() || item.get_ref<const std::string&>().size() > 1024)
+                throw std::runtime_error("by-map 说明字段包含无效字符串");
+    }
+    if (metadata.contains("intermediate_targets")) {
+        const auto& points = metadata.at("intermediate_targets");
+        if (!points.is_array() || points.size() > 1024)
+            throw std::runtime_error("by-map 中间目标必须为最多1024项的数组");
+        for (const auto& point : points) {
+            if (!point.is_array() || point.empty()) throw std::runtime_error("by-map 中间目标点无效");
+            for (const auto& coordinate : point)
+                if (!coordinate.is_number() || !std::isfinite(coordinate.get<double>()))
+                    throw std::runtime_error("by-map 中间目标坐标无效");
+        }
+    }
 }
 int mask_start(const Plan& p) {
     if (p.mask.start_ms >= 0) return p.mask.start_ms;
@@ -96,6 +185,7 @@ bool validate_plan(const Plan& p, std::string& error) noexcept {
             throw std::runtime_error("名称不能为空，名称/地图/点位/口令最多256字节，说明最多4096字节");
         if (p.tactics.size() > 2048)
             throw std::runtime_error("后续打法说明最多2048字节");
+        validate_by_map_metadata(p.by_map);
         if (!p.team.empty() && p.team != "T" && p.team != "CT")
             throw std::runtime_error("方案阵营只能为空、T或CT");
         if (p.actions.empty() || p.actions.size() > 16384) throw std::runtime_error("方案需要1至16384个动作");
@@ -142,7 +232,13 @@ bool parse_plan(const nlohmann::json& j, Plan& out, std::string& error) noexcept
         if (version != 1 && version != 2 && version != 3) throw std::runtime_error("不支持的方案版本");
         if (version == 3)
             fields(j, {"schema_version", "name", "map", "location", "notes", "voice_command", "actions", "mask"},
-                {"team", "crouch", "tactics"});
+                {"team", "crouch", "tactics", "name_zh", "source_id", "source_url",
+                 "standing_image_url", "standing_image_file", "recommended_throw_time",
+                 "usage_count_3m", "usage_rate_3m", "usage_count_total", "recent_throws_30d",
+                 "sybz", "source_updated", "source_published", "retrieved_date", "command",
+                 "instructions", "movement", "keys_text", "spawn_priority", "side",
+                 "spawn_number_source", "destination_name", "intermediate_targets",
+                 "details_complete", "origin", "verification", "input_timeline"});
         else fields(j, {"schema_version", "name", "map", "location", "notes", "actions", "mask"});
         Plan p;
         p.name = j.at("name").get<std::string>(); p.map = j.at("map").get<std::string>();
@@ -152,6 +248,10 @@ bool parse_plan(const nlohmann::json& j, Plan& out, std::string& error) noexcept
         if (version == 3 && j.contains("tactics")) {
             if (!j.at("tactics").is_string()) throw std::runtime_error("后续打法说明必须为字符串");
             p.tactics = j.at("tactics").get<std::string>();
+        }
+        if (version == 3) {
+            for (const auto* field : kByMapFields)
+                if (j.contains(field)) p.by_map[field] = j.at(field);
         }
         p.location = j.at("location").get<std::string>(); p.notes = j.at("notes").get<std::string>();
         const auto& list = j.at("actions");
@@ -218,6 +318,8 @@ nlohmann::json plan_json(const Plan& p) {
     if (!p.team.empty()) result["team"] = p.team;
     if (p.crouch) result["crouch"] = true;
     if (!p.tactics.empty()) result["tactics"] = p.tactics;
+    for (const auto* field : kByMapFields)
+        if (p.by_map.contains(field)) result[field] = p.by_map.at(field);
     return result;
 }
 

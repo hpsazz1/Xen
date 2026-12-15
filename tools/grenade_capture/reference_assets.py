@@ -13,6 +13,14 @@ import zlib
 
 DEFAULT_ROOT = Path(__file__).resolve().parents[2] / "cache/grenade/references"
 MAX_IMAGE_BYTES = 64 * 1024 * 1024
+BY_MAP_FIELDS = (
+    "name_zh", "source_id", "source_url", "standing_image_url", "standing_image_file",
+    "recommended_throw_time", "usage_count_3m", "usage_rate_3m", "usage_count_total",
+    "recent_throws_30d", "sybz", "source_updated", "source_published", "retrieved_date",
+    "command", "instructions", "movement", "keys_text", "spawn_priority", "side",
+    "spawn_number_source", "destination_name", "intermediate_targets", "details_complete",
+    "origin", "verification", "input_timeline",
+)
 
 
 def resource_directory(root, identity):
@@ -112,11 +120,14 @@ def resource_files(value):
 
 
 def _plan_identity(plan):
-    # 与生产方案解析一致：补存同阵营与纯展示的后续打法不使既有瞄点失效，其他字段仍逐项比较。
+    # 与生产方案解析一致：补存同阵营、纯展示的后续打法与 by-map 来源元数据不使既有
+    # 瞄点失效，其他字段仍逐项比较。
     result = dict(plan)
     tactics = result.pop("tactics", "")
     if not isinstance(tactics, str):
         raise ValueError("参考资源后续打法说明必须为字符串")
+    for field in BY_MAP_FIELDS:
+        result.pop(field, None)
     crouch = result.pop("crouch", False)
     if type(crouch) is not bool:
         raise ValueError("参考资源瞄点姿态必须为布尔值")

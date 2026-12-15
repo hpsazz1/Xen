@@ -1014,6 +1014,23 @@ int main(int argc, char** argv) {
     write_plan(root / "t.json","Mirage T1 VIP R2","de_mirage");
     write_plan(root / "ct.json","Mirage CT来源5 B小烟","de_mirage");
     write_plan(root / "unknown.json","未标阵营","de_nuke");
+    {
+        Json plan;
+        { std::ifstream file(root / "t.json"); if (!file) throw std::runtime_error("测试清单方案读取失败"); file >> plan; }
+        plan["name_zh"] = "Mirage A 默认烟";
+        plan["sybz"] = 1;
+        plan["standing_image_file"] = "images/standing/mirage/test.webp";
+        plan["standing_image_url"] = nullptr;
+        plan["recommended_throw_time"] = "1:02";
+        plan["usage_count_3m"] = 12;
+        plan["usage_rate_3m"] = 2.5;
+        plan["usage_count_total"] = 99;
+        plan["recent_throws_30d"] = nullptr;
+        plan["source_url"] = "https://nades.ai/zh/mirage/smoke/test";
+        plan["verification"] = "source_read_not_game_tested";
+        plan["details_complete"] = true;
+        { std::ofstream file(root / "t.json"); file << plan.dump(); }
+    }
     { std::ofstream file(root / "bad.json"); file << "{}"; }
     auto gsi = std::make_shared<weapon::GsiReceiver>();
     weapon::GsiConfig gsi_config; gsi_config.enabled = true; gsi_config.port = unused_port(); gsi_config.ttl_ms = 700;
@@ -1041,13 +1058,16 @@ int main(int argc, char** argv) {
         const auto radar = page.body.find("id=\"radar-verify\"");
         const auto batch = page.body.find("id=\"batch-acquire\"");
         const auto calibration = page.body.find("id=\"cal-open\"");
-        expect(page.body.find("id=\"debug-open\"") != std::string::npos &&
+    expect(page.body.find("id=\"debug-open\"") != std::string::npos &&
             page.body.find("id=\"debug-panel\"") != std::string::npos &&
             debug != std::string::npos && radar != std::string::npos && debug < radar &&
             batch != std::string::npos && batch > debug &&
             calibration != std::string::npos && calibration > debug &&
             page.body.find("/reference/aim-preview.jpg") != std::string::npos,
-            "OBS内嵌菜单的雷达验证与采集标定进入调试菜单，主界面保留推荐，瞄点卡片使用预览图");
+        "OBS内嵌菜单的雷达验证与采集标定进入调试菜单，主界面保留推荐，瞄点卡片使用预览图");
+    expect(page.body.find("id=\"only-common\"") != std::string::npos &&
+        page.body.find("state.onlyCommon") != std::string::npos,
+        "OBS内嵌菜单必须提供 sybz=1 常用筛选");
     }
     const auto waiting = get(started.port,"/context.json").json();
     expect(waiting.is_object() && !waiting.value("valid",true) && waiting.value("map",std::string("old")).empty() &&
@@ -1055,11 +1075,25 @@ int main(int argc, char** argv) {
     const auto catalog = get(started.port,"/catalog.json").json();
     expect(catalog.is_array() && catalog.size()==3,"正式库包含空语音口令方案，坏文件不进入清单");
     if (catalog.is_array()) for (const auto& item : catalog) {
-        expect(item.size()==4 && item.contains("id") && item.contains("name") && item.contains("map") && item.contains("team"),
-            "清单只有白名单显示字段，不提供文件路径或动作内容");
+        expect(item.contains("id") && item.contains("name") && item.contains("map") && item.contains("team") &&
+            !item.contains("actions") && !item.contains("notes"),
+            "清单只有白名单显示字段，不提供本机文件路径或动作内容");
         const auto id = item.value("id",std::string{});
         expect(item.value("team",std::string("bad")) == (id=="t.json" ? "T" : id=="ct.json" ? "CT" : ""),
             "方案阵营只由名称明确来源编号识别");
+        if (id=="t.json") {
+            expect(item.value("sybz",-1)==1 && item.value("name_zh",std::string{})=="Mirage A 默认烟" &&
+                item.value("standing_image_file",std::string{})==
+                    "images/standing/mirage/test.webp" &&
+                item["standing_image_url"].is_null() && item.value("usage_count_3m",-1)==12 &&
+                item.value("usage_rate_3m",0.0)==2.5 && item.value("usage_count_total",-1)==99 &&
+                item["recent_throws_30d"].is_null() &&
+                item.value("recommended_throw_time",std::string{})=="1:02" &&
+                item.value("verification",std::string{})=="source_read_not_game_tested",
+                "清单必须暴露新包 sybz/usage/standing 字段并保留实际 null");
+        } else {
+            expect(item.size()==4,"无来源元数据的旧方案清单保持原字段集合");
+        }
     }
     const auto timestamp = utc_seconds();
     expect(post_context(gsi_config.port,timestamp,"de_mirage","T"),"实际回环HTTP向共享GSI发送本地T状态");

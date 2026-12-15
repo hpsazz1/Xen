@@ -1129,6 +1129,12 @@ struct Server::Impl {
                     const std::string id(filename.begin(),filename.end());
                     Json entry_json{{"id",id},{"name",plan.name},{"map",plan.map},{"team",movement::timeline::plan_team(plan)}};
                     if (!plan.tactics.empty()) entry_json["tactics"] = plan.tactics;
+                    for (const auto* field : {"name_zh", "sybz", "standing_image_file",
+                            "standing_image_url", "usage_count_3m", "usage_rate_3m",
+                            "usage_count_total", "recent_throws_30d", "recommended_throw_time",
+                            "source_url", "verification", "details_complete"}) {
+                        if (plan.by_map.contains(field)) entry_json[field] = plan.by_map.at(field);
+                    }
                     if (const auto pose = parse_console_pose(plan.notes); pose.has_position || pose.has_angles) {
                         Json anchor = Json::object();
                         if (pose.has_position) anchor["position"] = {pose.x,pose.y,pose.z};
