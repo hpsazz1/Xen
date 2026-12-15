@@ -17,8 +17,10 @@
 .workspace{display:flex;min-height:0;flex:1}.workspace #catalog,.workspace #catalog.hidden{display:block!important;width:clamp(208px,22vw,264px);flex:none;border-right:1px solid var(--line);overflow:auto}.list-label{display:flex;justify-content:space-between;gap:5px;padding:12px 12px 6px;font-size:11px;color:var(--muted)}.list{padding:0 8px}.group{width:100%;padding:13px 8px;display:flex;align-items:flex-start;justify-content:space-between;text-align:left;background:transparent;border:0;border-bottom:1px solid var(--line);gap:8px}.group strong{flex:1;min-width:0;font-size:14px;font-weight:600;line-height:1.5;white-space:normal;overflow-wrap:anywhere}.group span{flex:none;font-size:11px;line-height:1.9;color:var(--muted);white-space:nowrap}.group b{font-size:16px;font-weight:400;margin-left:5px}.group:hover{background:#242428}
 .detail{flex:1;min-width:0;overflow:auto;padding:12px 16px}.back{display:none}.detail h1{font-size:18px;font-weight:600;line-height:1.45;overflow-wrap:anywhere;margin:0 0 10px}.detail-body{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:18px;align-items:start}.detail-body>div{min-width:0}.section{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:5px;margin:0 0 8px;font-size:13px;font-weight:600;overflow-wrap:anywhere}.section strong{min-width:0}.section span{font-size:11px;font-weight:400;color:var(--muted)}.hint{font-size:12px;line-height:1.5;overflow-wrap:anywhere;color:var(--muted);margin:8px 0}
 .detail-actions{display:flex;align-items:center;gap:10px;margin:0 0 10px}.detail-actions button{padding:6px 12px;border:1px solid #3a6fb0;border-radius:6px;background:#213a5a;color:#dceaff;font-size:12px}.detail-actions button:disabled{opacity:.45;cursor:default}.detail-actions span{font-size:11px;color:var(--muted);overflow-wrap:anywhere}
+.mark-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 10px;font-size:12px}.mark-bar .mark-label{color:var(--muted)}.mark-bar button{padding:4px 10px;border:1px solid #46566d;border-radius:6px;background:#242428;color:#dceaff;font-size:12px}.mark-bar button:disabled{opacity:.45;cursor:default}.mark-bar button[data-mark=keep].active{border-color:#4f9b6b;background:#1f3a2a;color:#c6f2d3}.mark-bar button[data-mark=remove].active{border-color:#a15454;background:#3a2224;color:#ffd6d6}.mark-bar button[data-mark=inaccurate].active{border-color:#b58a3b;background:#3b3120;color:#ffe2a1}.mark-bar .hint{margin:0}
 .reference{position:relative;overflow:hidden;border-radius:7px;background:#242428;min-height:48px}.reference img,.reference>svg{display:block;width:100%;height:auto}.reference img+svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}#standing{cursor:zoom-in}#standing-lightbox{position:fixed;inset:0;z-index:20;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:16px;background:rgba(12,12,15,.94);cursor:zoom-out}#standing-lightbox .zoom-stage{position:relative;max-width:100%;max-height:calc(100vh - 54px);display:flex;align-items:center;justify-content:center}#standing-lightbox img{display:block;max-width:100%;max-height:calc(100vh - 54px);width:auto;height:auto;border-radius:8px;box-shadow:0 8px 32px rgba(0,0,0,.6)}#standing-lightbox span{font-size:12px;color:#d0d4dc}.placeholder{display:flex;align-items:center;justify-content:center;min-height:100px;height:100%;padding:12px;font-size:12px;line-height:1.5;text-align:center;overflow-wrap:anywhere;color:var(--muted)}
 .cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.card{padding:0;background:#242428;border:1px solid var(--line);border-radius:8px;overflow:hidden;text-align:left;min-width:0}.card:hover{border-color:#7b7e87}.card.selected{background:#243653;border-color:var(--accent)}.card.pending{border-color:#7ca9e8}.card .reference{border-radius:0;aspect-ratio:1;min-height:80px}.card-copy{display:flex;flex-direction:column;align-items:stretch;gap:5px;padding:10px}.card-title{font-size:14px;font-weight:600;line-height:1.45;white-space:normal;overflow-wrap:anywhere}.card-meta{font-size:10px;line-height:1.35;color:#8fa3bf;overflow-wrap:anywhere}.card-meta.common{color:#ffdf90}.card-state{font-size:11px;line-height:1.4;color:var(--muted);white-space:normal;overflow-wrap:anywhere}.card.selected .card-state{color:#c9dfff}
+.card-mark{display:inline-block;align-self:flex-start;padding:2px 6px;border:1px solid #4b5d76;border-radius:4px;background:#1b2330;color:#b4c4dc;font-size:10px;line-height:1.4}.card-mark[hidden]{display:none!important}.card-mark.keep{border-color:#4f9b6b;background:#1f3a2a;color:#c6f2d3}.card-mark.remove{border-color:#a15454;background:#3a2224;color:#ffd6d6}.card-mark.inaccurate{border-color:#b58a3b;background:#3b3120;color:#ffe2a1}
 .empty{padding:24px 8px;text-align:center;font-size:12px;line-height:1.7;overflow-wrap:anywhere;color:var(--muted)}.welcome{flex:1;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:14px;padding:16px}.actions{flex:none;width:100%;min-height:42px;display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:6px 16px;padding:9px 16px;background:#181818;border-top:1px solid var(--line);border-radius:0 0 12px 12px;font-size:12px}.actions #action-note{flex:1 1 300px;line-height:1.45;overflow-wrap:anywhere;white-space:normal;min-width:0}.actions small{font-size:11px;line-height:1.6;color:var(--muted);overflow-wrap:anywhere}
 @media(max-width:900px){.workspace #catalog,.workspace #catalog.hidden{width:clamp(176px,24vw,224px)}.detail-body{grid-template-columns:minmax(0,1fr);gap:14px}}
 @media(max-width:680px){.game-state span{display:none}.workspace #catalog,.workspace #catalog.hidden{width:clamp(140px,28vw,188px)}.detail{padding:8px 10px}.section span{display:none}.card-copy{padding:8px}.actions{padding:8px 10px}.list-label #group-hint{display:none}}
@@ -38,7 +40,7 @@
     </div>
   </header>
   <div class="workspace"><section id="catalog"><div class="list-label"><span id="count">等待同步</span><span id="group-hint">先选站位</span></div><div id="list" class="list"></div></section>
-  <section id="details" class="detail hidden"><button class="back" id="back">‹ 返回</button><h1 id="title"></h1><div class="detail-actions"><button id="teleport-plan" type="button" disabled>一键传送并采集</button><span id="teleport-note">先在右侧点选一个瞄点方案</span></div><div class="detail-body"><div id="standing-block"><div class="section">站位图<span id="standing-label">先站到这里 · 点击放大</span></div><div id="standing" class="reference" title="点击放大查看站位图"></div><p class="hint" id="standing-note"></p></div><div><div class="section"><strong id="cards-title">选择瞄点</strong><span>点选后留在本页，可一键传送</span></div><div id="cards" class="cards"></div><p class="hint" id="reference-note">PgDn 采集后会自动更新。</p></div></div></section><div id="welcome" class="welcome">从左侧选择站位或落点</div></div>
+  <section id="details" class="detail hidden"><button class="back" id="back">‹ 返回</button><h1 id="title"></h1><div class="detail-actions"><button id="teleport-plan" type="button" disabled>一键传送并采集</button><span id="teleport-note">先在右侧点选一个瞄点方案</span></div><div class="mark-bar" id="mark-bar"><span class="mark-label">标记</span><button type="button" data-mark="keep" disabled>保留</button><button type="button" data-mark="remove" disabled>移除</button><button type="button" data-mark="inaccurate" disabled>投掷不准确</button><span class="hint" id="mark-note">选中瞄点后可标记</span></div><div class="detail-body"><div id="standing-block"><div class="section">站位图<span id="standing-label">先站到这里 · 点击放大</span></div><div id="standing" class="reference" title="点击放大查看站位图"></div><p class="hint" id="standing-note"></p></div><div><div class="section"><strong id="cards-title">选择瞄点</strong><span>点选后留在本页，可一键传送</span></div><div id="cards" class="cards"></div><p class="hint" id="reference-note">PgDn 采集后会自动更新。</p></div></div></section><div id="welcome" class="welcome">从左侧选择站位或落点</div></div>
   <div id="standing-lightbox" class="hidden" aria-label="站位图放大预览"><div class="zoom-stage"><img id="standing-lightbox-img" alt="站位图放大"></div><span>点击任意处或按 Esc 关闭放大</span></div>
   <div id="cal-panel" class="calibration hidden" aria-label="雷达两点标定">
     <h3>雷达两点标定 <span id="cal-context" class="cal-note"></span></h3>
@@ -84,9 +86,10 @@
 </div>
 <script>
 const state={plans:[],catalogLoaded:false,catalogError:false,map:'',team:'',contextKey:'',serviceGeneration:'',deadline:0,generation:0,
-  mode:'station',group:null,plan:null,selected:null,pending:null,refs:new Map(),referenceLoading:false,groupSignature:'',radar:null,debugOpen:false,onlyCommon:true};
+  mode:'station',group:null,plan:null,selected:null,pending:null,refs:new Map(),marks:new Map(),referenceLoading:false,groupSignature:'',radar:null,debugOpen:false,onlyCommon:true};
 const $=id=>document.getElementById(id);
 const mapNames={de_mirage:'Mirage',de_dust2:'Dust II',de_inferno:'Inferno',de_ancient:'Ancient',de_anubis:'Anubis',de_nuke:'Nuke',de_vertigo:'Vertigo',de_train:'Train',de_cache:'Cache',de_overpass:'Overpass',cs_office:'Office',cs_italy:'Italy',ar_baggage:'Baggage',ar_shoots:'Shoots',ar_pool_day:'Pool Day'};
+const markLabels={keep:'保留',remove:'移除',inaccurate:'投掷不准确'};
 const escapeText=text=>String(text).replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 function title(plan){
   let name=plan.name.trim();
@@ -134,12 +137,43 @@ function render(){
   if(signature!==state.groupSignature){state.groupSignature=signature;$('standing').replaceChildren();$('standing').dataset.revision='';
     $('cards').innerHTML=plans.map(plan=>{
       const meta=plan.sybz===1?'sybz=1 常用':plan.sybz===0?'sybz=0':'';
-      return `<button class="card" data-id="${escapeText(plan.id)}" title="${escapeText(plan.name+(plan.name_zh?' / '+plan.name_zh:''))}"><div class="reference" data-image="${escapeText(plan.id)}"><span class="placeholder">正在读取瞄点…</span></div><div class="card-copy"><span class="card-title">${escapeText(planName(plan))}</span>${meta?`<span class="card-meta${plan.sybz===1?' common':''}">${meta}</span>`:''}<span class="card-state">点选</span></div></button>`;
+      return `<button class="card" data-id="${escapeText(plan.id)}" title="${escapeText(plan.name+(plan.name_zh?' / '+plan.name_zh:''))}"><div class="reference" data-image="${escapeText(plan.id)}"><span class="placeholder">正在读取瞄点…</span></div><div class="card-copy"><span class="card-title">${escapeText(planName(plan))}</span>${meta?`<span class="card-meta${plan.sybz===1?' common':''}">${meta}</span>`:''}<span class="card-mark" hidden></span><span class="card-state">点选</span></div></button>`;
     }).join('');}
   updateChoice();renderImages();
 }
 function updateChoice(){for(const card of $('cards').querySelectorAll('[data-id]')){const pending=state.pending?.planId===card.dataset.id,selected=state.selected===card.dataset.id;card.classList.toggle('selected',selected);card.classList.toggle('pending',pending);card.querySelector('.card-state').textContent=pending?'载入中':selected?'已选中':'点选';card.disabled=Boolean(state.pending);}
-  const plan=state.selected||state.plan?.id||null;const button=$('teleport-plan');if(button){button.disabled=!plan;if(plan&&!button.dataset.busy)$('teleport-note').textContent='训练模式：进入热身保持站位并自动触发 PgDn 采集';}}
+  const plan=state.selected||state.plan?.id||null;const button=$('teleport-plan');if(button){button.disabled=!plan;if(plan&&!button.dataset.busy)$('teleport-note').textContent='训练模式：进入热身保持站位并自动触发 PgDn 采集';}updateMarkBar();updateCardMarks();}
+function selectedPlanId(){return state.plan?.id||state.selected||null;}
+function updateMarkBar(){
+  const bar=$('mark-bar');if(!bar)return;
+  const planId=selectedPlanId(),current=planId?(state.marks.get(planId)?.mark||''):'';
+  for(const button of bar.querySelectorAll('[data-mark]')){
+    const active=button.dataset.mark===current;button.classList.toggle('active',active);
+    button.setAttribute('aria-pressed',active?'true':'false');button.disabled=!planId;
+  }
+  $('mark-note').textContent=planId?(current?'当前：'+markLabels[current]+'（再点一次可取消）':'可标记当前瞄点'):'选中瞄点后可标记';
+}
+function updateCardMarks(){
+  for(const card of $('cards').querySelectorAll('[data-id]')){
+    const mark=state.marks.get(card.dataset.id)?.mark||'',badge=card.querySelector('.card-mark');if(!badge)continue;
+    badge.hidden=!mark;badge.className='card-mark'+(mark?' '+mark:'');badge.textContent=markLabels[mark]||'';
+  }
+}
+async function toggleMark(mark){
+  const planId=selectedPlanId();if(!planId)return;
+  const current=state.marks.get(planId)?.mark||'',next=current===mark?'':mark;
+  const plan=findPlan(planId)||state.plan||{id:planId,name:planId,map:state.map,team:state.team};
+  try{
+    const response=await fetch('/marks.json',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({plan_id:planId,mark:next,name:plan.name||'',name_zh:plan.name_zh||'',map:plan.map||'',team:plan.team||''}),signal:AbortSignal.timeout(3000)});
+    const result=await response.json();if(!response.ok)throw Error(result.reason||'标记保存失败');
+    state.marks=new Map(Object.entries(result.marks||{}));updateMarkBar();updateCardMarks();
+    $('action-note').textContent=next?'已标记 '+planName(plan)+'：'+markLabels[next]:'已取消标记 '+planName(plan);
+  }catch(error){$('action-note').textContent='标记保存失败：'+(error.message||'未知错误');}
+}
+async function loadMarks(){
+  try{const response=await fetch('/marks.json',{cache:'no-store',signal:AbortSignal.timeout(3000)});if(!response.ok)return;const value=await response.json();if(value&&value.marks&&typeof value.marks==='object')state.marks=new Map(Object.entries(value.marks));}catch{}
+  updateMarkBar();updateCardMarks();
+}
 function showGroup(key,push=true){if(!groups().some(group=>group.key===key))return;state.group=key;render();if(push)history.pushState({group:key,mode:state.mode,generation:state.generation},'','#group');window.scrollTo(0,0);refreshReferences();}
 function resetSelection(){state.generation++;state.group=null;state.plan=null;state.selected=null;state.pending=null;state.refs.clear();state.referenceLoading=false;state.groupSignature='';$('action-note').textContent='先选站位，再点选瞄点';history.replaceState(null,'',location.pathname);}
 let expiryTimer;
@@ -155,6 +189,7 @@ function applyContext(value,started){
 }
 $('list').addEventListener('click',event=>{const row=event.target.closest('[data-group]');if(row)showGroup(row.dataset.group);});
 $('cards').addEventListener('click',event=>{const card=event.target.closest('[data-id]');if(card)selectPlan(card.dataset.id);});
+$('mark-bar').addEventListener('click',event=>{const button=event.target.closest('[data-mark]');if(button&&!button.disabled)toggleMark(button.dataset.mark);});
 $('standing').addEventListener('click',()=>{const img=$('standing').querySelector?.('img');if(!img||!img.src)return;$('standing-lightbox-img').src=img.src;$('standing-lightbox').classList.toggle('hidden',false);});
 $('standing-lightbox').addEventListener('click',()=>{$('standing-lightbox').classList.toggle('hidden',true);});
 $('back').addEventListener('click',()=>history.back());
@@ -419,7 +454,7 @@ $('cal-save').addEventListener('click',async()=>{
     try{localStorage.removeItem(CAL_DRAFT_PREFIX+state.map);}catch{}
   }catch(error){$('cal-note').textContent='保存失败：'+(error.message||'未知错误');}
 });
-history.replaceState(null,'',location.pathname);render();pollContext();pollRadar();setInterval(refreshReferences,1500);
+history.replaceState(null,'',location.pathname);render();pollContext();pollRadar();loadMarks();setInterval(refreshReferences,1500);
 setInterval(refreshBatch,1500);
 fetch('/catalog.json',{cache:'no-store'}).then(response=>{if(!response.ok)throw Error('读取清单失败');return response.json();}).then(data=>{if(!Array.isArray(data)||data.some(plan=>!plan||typeof plan.id!=='string'||typeof plan.name!=='string'||typeof plan.map!=='string'||!['T','CT',''].includes(plan.team)))throw Error('清单字段无效');state.plans=data;state.catalogLoaded=true;render();}).catch(()=>{state.catalogError=true;clearContext();});
 </script>

@@ -25,6 +25,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <ctime>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -266,6 +267,7 @@ int request_target(std::string_view request, std::string& method, std::string& t
     const bool capture_note = path == "/radar/capture-note.json";
     const bool batch_start = path == "/acquire/batch.json";
     const bool batch_stop = path == "/acquire/stop.json";
+    const bool marks = path == "/marks.json";
     bool length_seen = false;
     std::size_t length = 0;
     std::string content_type, host, origin;
@@ -300,7 +302,7 @@ int request_target(std::string_view request, std::string& method, std::string& t
     target = path;
     if (method == "POST" && target != "/select.json" && target != "/sync-marker.json" &&
         !radar_frame && !radar_calibration && !radar_verify && !teleport &&
-        !teleport_ack && !capture_note && !batch_start && !batch_stop) return 405;
+        !teleport_ack && !capture_note && !batch_start && !batch_stop && !marks) return 405;
     if (method == "GET" && length != 0) return 400;
     const auto expected_type = radar_frame ? std::string("image/jpeg") : std::string("application/json");
     if (method == "POST" && (!length_seen || length == 0 || content_type != expected_type ||
@@ -368,10 +370,19 @@ int infer_spawn_slot(const std::string& name) {
     }
     return digits && value > 0 && value < 100 ? value : 0;
 }
+std::string utc_timestamp() {
+    const auto time = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+    std::tm local{};
+    gmtime_s(&local,&time);
+    char buffer[32];
+    std::strftime(buffer,sizeof(buffer),"%Y-%m-%dT%H:%M:%SZ",&local);
+    return buffer;
+}
 }
 
 struct Server::Impl {
     mutable std::mutex mutex;
+    std::mutex marks_mutex;
     Snapshot state;
     Config config;
     std::shared_ptr<weapon::GsiReceiver> gsi;
@@ -635,6 +646,63 @@ struct Server::Impl {
                 {"plan_id",selected->grenade_guidance_plan_id},{"message",selected->grenade_guidance_message}};
         }
         return result.dump();
+    }
+    std::filesystem::path marks_path() const {
+        if (config.plans_root.empty()) throw std::runtime_error("缺少正式方案库路径");
+        return std::filesystem::u8path(config.plans_root).parent_path() / "review-marks.json";
+    }
+    Json read_marks() {
+        Json document{{"schema_version",1},{"marks",Json::object()}};
+        const auto path = marks_path();
+        // 文件尚未创建是首次标记的正常状态；存在性失败交给上层转成503。
+        if (!std::filesystem::exists(path)) return document;
+        std::error_code error;
+        if (std::filesystem::file_size(path,error) > 2 * 1024 * 1024 || error)
+            throw std::runtime_error("复核标记文件过大或不可读");
+        std::ifstream input(path,std::ios::binary);
+        if (!input) throw std::runtime_error("复核标记文件不可读");
+        input >> document;
+        if (!document.is_object() || !document.contains("marks") || !document["marks"].is_object())
+            throw std::runtime_error("复核标记文件格式无效");
+        return document;
+    }
+    std::string marks_json() {
+        std::lock_guard lock(marks_mutex);
+        return read_marks().dump();
+    }
+    std::string set_mark(const Json& body) {
+        if (!body.is_object() || !body.contains("plan_id") || !body["plan_id"].is_string() ||
+            !body.contains("mark") || !body["mark"].is_string())
+            throw std::runtime_error("复核标记请求缺少方案ID或标记");
+        const auto plan_id = body["plan_id"].get<std::string>();
+        const auto mark = body["mark"].get<std::string>();
+        if (plan_id.empty() || plan_id.size() > 200 || plan_id.find_first_of("/\\:") != std::string::npos ||
+            plan_id.find("..") != std::string::npos)
+            throw std::runtime_error("复核标记方案ID无效");
+        if (!mark.empty() && mark != "keep" && mark != "remove" && mark != "inaccurate")
+            throw std::runtime_error("复核标记选项无效");
+        const auto text = [&](const char* key,std::size_t limit) {
+            if (!body.contains(key)) return std::string{};
+            if (!body[key].is_string()) throw std::runtime_error("复核标记元数据格式无效");
+            const auto value = body[key].get<std::string>();
+            if (value.size() > limit) throw std::runtime_error("复核标记元数据过长");
+            return value;
+        };
+        const auto name = text("name",200), name_zh = text("name_zh",200);
+        const auto map = text("map",32), team = text("team",8);
+        std::lock_guard lock(marks_mutex);
+        auto document = read_marks();
+        const auto now = utc_timestamp();
+        document["schema_version"] = 1;
+        document["updated_at"] = now;
+        if (mark.empty()) document["marks"].erase(plan_id);
+        else document["marks"][plan_id] = {{"mark",mark},{"updated_at",now},
+            {"name",name},{"name_zh",name_zh},{"map",map},{"team",team}};
+        std::ofstream output(marks_path(),std::ios::binary | std::ios::trunc);
+        if (!output) throw std::runtime_error("复核标记文件不可写");
+        output << document.dump(2) << '\n';
+        if (!output) throw std::runtime_error("复核标记文件写入失败");
+        return document.dump();
     }
     std::filesystem::path catalog_path(const std::string& id, Clock::time_point deadline) {
         if (id.empty() || !refresh_catalog(deadline)) throw std::runtime_error("道具清单暂不可用");
@@ -1247,6 +1315,16 @@ struct Server::Impl {
                     }
                     return;
                 }
+                if (target == "/marks.json") {
+                    try {
+                        const auto document = Json::parse(body,nullptr,false);
+                        respond(client,200,"application/json; charset=utf-8",set_mark(document),deadline);
+                    } catch (const std::exception& error) {
+                        respond(client,409,"application/json; charset=utf-8",
+                            Json{{"ok",false},{"reason",error.what()}}.dump(),deadline);
+                    }
+                    return;
+                }
                 if (teleport || teleport_ack || capture_note) {
                     try {
                         const auto document = Json::parse(body,nullptr,false);
@@ -1510,6 +1588,13 @@ struct Server::Impl {
                 if (!radar) respond(client,503,"application/json; charset=utf-8",
                     Json{{"valid",false},{"reason","雷达服务未启用"}}.dump(),deadline);
                 else respond(client,200,"application/json; charset=utf-8",radar->position_json(Clock::now()),deadline);
+            }
+            else if (target == "/marks.json") {
+                try { respond(client,200,"application/json; charset=utf-8",marks_json(),deadline); }
+                catch (const std::exception& error) {
+                    respond(client,503,"application/json; charset=utf-8",
+                        Json{{"ok",false},{"reason",error.what()}}.dump(),deadline);
+                }
             }
             else if (target == "/selection.json") respond(client,200,"application/json; charset=utf-8",selection_json(),deadline);
             else if (target.starts_with("/reference.json?plan_id=") || target.starts_with("/reference/standing.png?plan_id=") ||

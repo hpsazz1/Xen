@@ -137,5 +137,9 @@ check('默认隐藏 sybz=0，保留 sybz=1 与无字段现役方案',()=>{
     state.onlyCommon=false;
     assert.equal(visiblePlans().length,3);
 });
+check('页面提供保留/移除/投掷不准确标记入口',()=>{
+    for(const text of ['id="mark-bar"','data-mark="keep"','data-mark="remove"','data-mark="inaccurate"',
+        '/marks.json','保留','移除','投掷不准确'])assert.ok(html.includes(text));
+});
 if(failures){console.error(`OBS道具菜单真实JS专项失败：${failures}/${checks}`);process.exitCode=1;}
 else console.log(`OBS道具菜单真实JS专项通过：${checks}/${checks}`);

@@ -269,6 +269,24 @@ void selection_tests(const std::filesystem::path& root) {
         }
         { std::ofstream file(path); file << plan.dump(); }
     }
+    {
+        const auto keep = post_json(port,"/marks.json",{{"plan_id","t.json"},{"mark","keep"},
+            {"name","T1 VIP烟"},{"name_zh","T1 VIP烟 中文"},{"map","de_mirage"},{"team","T"}});
+        expect(keep.status==200 && keep.json()["marks"]["t.json"]["mark"]=="keep" &&
+            keep.json()["marks"]["t.json"]["name_zh"]=="T1 VIP烟 中文",
+            "人工复核标记保留中文名与元数据");
+        const auto inaccurate = post_json(port,"/marks.json",{{"plan_id","t.json"},{"mark","inaccurate"}});
+        expect(inaccurate.status==200 && inaccurate.json()["marks"]["t.json"]["mark"]=="inaccurate",
+            "同一方案可改为投掷不准确");
+        const auto marks = get(port,"/marks.json").json();
+        expect(marks["marks"]["t.json"]["mark"]=="inaccurate","复核标记从磁盘回读");
+        expect(post_json(port,"/marks.json",{{"plan_id","t.json"},{"mark","unknown"}}).status==409 &&
+            post_json(port,"/marks.json",{{"plan_id","../t.json"},{"mark","remove"}}).status==409,
+            "复核标记拒绝未知选项和路径式方案ID");
+        const auto clear = post_json(port,"/marks.json",{{"plan_id","t.json"},{"mark",""}});
+        expect(clear.status==200 && !clear.json()["marks"].contains("t.json"),
+            "再次操作可清除方案复核标记");
+    }
     for (const auto* previous_state:{"hidden","aligned"}) {
         selected.grenade_guidance_state=previous_state;
         server.publish_capture(std::make_shared<const debug_session::Snapshot>(selected),AppConfig{},true);
@@ -360,7 +378,9 @@ void selection_tests(const std::filesystem::path& root) {
     server.stop();gsi->stop();
     for(const auto* name:{"standing.png","aim.png","reference.json"})std::filesystem::remove(resources/name);
     std::filesystem::remove(resources);std::filesystem::remove(base/"references");
-    std::filesystem::remove(path);std::filesystem::remove(plans/"ct.json");std::filesystem::remove(plans);std::filesystem::remove(base);
+    std::filesystem::remove(path);std::filesystem::remove(plans/"ct.json");
+    std::filesystem::remove(base/"review-marks.json");
+    std::filesystem::remove(plans);std::filesystem::remove(base);
 }
 void selection_snapshot_type_tests(const std::filesystem::path& root) {
     auto gsi = std::make_shared<weapon::GsiReceiver>();
