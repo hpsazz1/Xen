@@ -189,6 +189,68 @@ bool black_frame(const CaptureStats& stats) noexcept {
     return stats.mean_luma < 8.0 && stats.edge_energy < 2.0;
 }
 
+AttemptOutcome attempt_outcome(bool ok, bool black) noexcept {
+    if (ok) return AttemptOutcome::success;
+    return black ? AttemptOutcome::black_frame : AttemptOutcome::failure;
+}
+
+RecoveryState::RecoveryState(RecoveryPolicy policy) noexcept {
+    if (policy.initial_backoff_ms < 1) policy.initial_backoff_ms = 1;
+    if (policy.max_backoff_ms < policy.initial_backoff_ms)
+        policy.max_backoff_ms = policy.initial_backoff_ms;
+    policy_ = policy;
+}
+
+void RecoveryState::reset() noexcept {
+    paused_ = false;
+    backoff_ms_ = 0;
+    retry_at_ms_ = 0;
+}
+
+bool RecoveryState::ready(std::int64_t now_ms) const noexcept {
+    return !paused_ || now_ms >= retry_at_ms_;
+}
+
+RecoveryUpdate RecoveryState::on_attempt(AttemptOutcome outcome,
+                                         std::int64_t now_ms) noexcept {
+    RecoveryUpdate update;
+    update.outcome = outcome;
+    if (outcome == AttemptOutcome::success) {
+        // 只有从故障段恢复时才需要写一条恢复日志；正常帧保持原行为。
+        update.log_recovered = paused_;
+        update.paused = false;
+        update.backoff_ms = 0;
+        paused_ = false;
+        backoff_ms_ = 0;
+        retry_at_ms_ = 0;
+        return update;
+    }
+    const bool entering = !paused_;
+    if (entering) {
+        backoff_ms_ = policy_.initial_backoff_ms;
+    } else if (backoff_ms_ >= policy_.max_backoff_ms) {
+        backoff_ms_ = policy_.max_backoff_ms;
+    } else if (backoff_ms_ > policy_.max_backoff_ms / 2) {
+        backoff_ms_ = policy_.max_backoff_ms;
+    } else {
+        backoff_ms_ *= 2;
+    }
+    paused_ = true;
+    retry_at_ms_ = now_ms + backoff_ms_;
+    update.paused = true;
+    update.log_failure = entering;
+    update.backoff_ms = backoff_ms_;
+    return update;
+}
+
+RadarLoopAction radar_loop_action(bool stopping, bool enabled, bool triggered,
+                                  bool retry_ready) noexcept {
+    if (stopping) return RadarLoopAction::exit;
+    if (!enabled) return RadarLoopAction::disabled;
+    if (!triggered || !retry_ready) return RadarLoopAction::idle;
+    return RadarLoopAction::capture;
+}
+
 bool capture_bgra(const Roi& roi, std::vector<std::uint8_t>& bgra, int& width, int& height,
                   std::string& error) noexcept {
     error.clear();

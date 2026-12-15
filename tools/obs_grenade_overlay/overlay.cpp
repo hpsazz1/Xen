@@ -1518,7 +1518,7 @@ private:
             if (config.revision != last_configuration) {
                 model.reset(); cache_identity.clear(); reference = Json::object(); catalog = Json::array();
                 last_configuration = config.revision;
-                radar_failed_.store(false); radar_request_id_.store(0);
+                radar_request_id_.store(0);
                 last_teleport_id = 0;
             }
             if (config.enabled) try {
@@ -1625,37 +1625,57 @@ private:
         }
     }
 
-    // 独立雷达线程：不进入250ms状态轮询和OBS渲染线程，失败只关闭雷达功能。
+    // 独立雷达线程：不进入250ms状态轮询和OBS渲染线程；黑帧/失败不上传，
+    // 按有界退避自动重试，抓到正常帧后自动恢复上传，不关闭雷达功能。
     void radar_loop() noexcept {
+        using xen_obs::radar::AttemptOutcome;
+        using xen_obs::radar::RadarLoopAction;
+        using xen_obs::radar::RecoveryState;
         uint64_t last_request = 0, configuration = 0;
         auto next_capture = Clock::time_point{};
-        bool logged_offline = false, logged_black = false;
-        while (!radar_stopping_) {
+        RecoveryState recovery;
+        const auto now_ms = [] {
+            return std::chrono::duration_cast<std::chrono::milliseconds>(
+                Clock::now().time_since_epoch()).count();
+        };
+        for (;;) {
             Configuration config;
             {
                 std::lock_guard lock(mutex_);
                 config = configuration_;
                 if (config.revision != configuration) {
                     configuration = config.revision;
-                    radar_failed_.store(false); last_request = 0; next_capture = Clock::time_point{};
-                    logged_offline = false; logged_black = false;
+                    recovery.reset();
+                    last_request = 0;
+                    next_capture = Clock::time_point{};
                 }
             }
-            if (!config.radar_enabled || radar_failed_.load()) {
+            if (!config.radar_enabled) {
+                if (xen_obs::radar::radar_loop_action(radar_stopping_.load(), false, false, false) ==
+                    RadarLoopAction::exit) break;
+                // 用户关闭雷达设置：立即清空退避并停止抓帧；线程保持可退出。
+                recovery.reset();
+                last_request = 0;
+                next_capture = Clock::time_point{};
                 std::this_thread::sleep_for(std::chrono::milliseconds(100)); continue;
             }
             const bool menu = radar_menu_active_.load();
             const bool game = radar_game_active_.load();
             const auto request = radar_request_id_.load();
             const auto now = Clock::now();
-            bool due = false;
-            if ((menu || game) && now >= next_capture) {
-                due = true;
+            const bool scheduled = (menu || game) && now >= next_capture;
+            const bool requested = request > last_request;
+            const auto action = xen_obs::radar::radar_loop_action(
+                radar_stopping_.load(), true, scheduled || requested, recovery.ready(now_ms()));
+            if (action == RadarLoopAction::exit) break;
+            if (action != RadarLoopAction::capture) {
+                // 无触发或仍在退避期：不抓帧、不上传；到期且触发仍成立时自动再次尝试。
+                std::this_thread::sleep_for(std::chrono::milliseconds(50)); continue;
+            }
+            if (scheduled) {
                 next_capture = now + std::chrono::milliseconds(
                     game ? 80 : std::clamp(config.radar_menu_interval_ms,100,2000));
             }
-            if (request > last_request) due = true;
-            if (!due) { std::this_thread::sleep_for(std::chrono::milliseconds(50)); continue; }
             std::string map, team;
             { std::lock_guard lock(mutex_); map = radar_map_; team = radar_team_; }
             const xen_obs::radar::Roi roi{config.radar_roi_x,config.radar_roi_y,
@@ -1667,19 +1687,21 @@ private:
             const auto result = xen_obs::radar::capture_and_upload(roi,config.url,query,
                 std::clamp(config.radar_jpeg_quality,40,100),250,system_ns());
             if (request > last_request) last_request = request;
-            if (result.black) {
-                radar_failed_.store(true);
-                if (!logged_black) {
-                    blog(LOG_ERROR,"[xen-obs-overlay] 雷达抓帧黑屏，已关闭雷达功能；请检查独占全屏或ROI设置：%s",
-                        result.error.c_str());
-                    logged_black = true;
+            const auto update = recovery.on_attempt(
+                xen_obs::radar::attempt_outcome(result.ok, result.black), now_ms());
+            if (update.log_failure) {
+                if (update.outcome == AttemptOutcome::black_frame) {
+                    blog(LOG_ERROR,
+                        "[xen-obs-overlay] 雷达抓帧黑屏，已暂停上传并自动重试（退避 %lld ms）；请检查独占全屏或ROI设置：%s",
+                        static_cast<long long>(update.backoff_ms), result.error.c_str());
+                } else {
+                    blog(LOG_WARNING,
+                        "[xen-obs-overlay] 雷达抓帧/上传失败，已暂停上传并自动重试（退避 %lld ms）：%s",
+                        static_cast<long long>(update.backoff_ms), result.error.c_str());
                 }
-            } else if (!result.ok) {
-                if (!logged_offline) {
-                    blog(LOG_WARNING,"[xen-obs-overlay] 雷达抓帧/上传失败：%s",result.error.c_str());
-                    logged_offline = true;
-                }
-            } else logged_offline = false;
+            } else if (update.log_recovered) {
+                blog(LOG_INFO, "[xen-obs-overlay] 雷达抓帧已恢复正常，继续上传");
+            }
         }
     }
 
@@ -1697,7 +1719,7 @@ private:
     std::shared_ptr<const Publication> publication_;
     std::thread worker_;
     std::thread radar_worker_;
-    std::atomic<bool> radar_stopping_{false}, radar_failed_{false}, radar_menu_active_{false};
+    std::atomic<bool> radar_stopping_{false}, radar_menu_active_{false};
     std::atomic<bool> radar_game_active_{false};
     std::atomic<std::uint64_t> radar_request_id_{0};
     std::string radar_map_, radar_team_;
@@ -1799,7 +1821,7 @@ obs_properties_t* settings_properties(void*) {
     auto* destination = obs_properties_add_text(properties, "capture_destination", "辅机资源目录", OBS_TEXT_DEFAULT);
     obs_property_set_long_description(destination, "辅机cache/grenade的已有共享路径；PgUp/PgDn自动打包同步，不需要单独启动采集程序。");
     auto* radar = obs_properties_add_bool(properties, "radar_enabled", "启用雷达抓帧（GDI + JPEG + HTTP）");
-    obs_property_set_long_description(radar, "独立线程抓取屏幕左上角雷达ROI并POST到辅机/radar/frame；不链OpenCV、不改OBS画布/NDI。独占全屏可能黑屏，首版只报错关闭雷达功能，不影响菜单/采集/同步。");
+    obs_property_set_long_description(radar, "独立线程抓取屏幕左上角雷达ROI并POST到辅机/radar/frame；不链OpenCV、不改OBS画布/NDI。独占全屏等黑屏或上传失败时不上传，按有界退避自动重试，画面恢复后自动继续；不影响菜单/采集/同步。");
     auto* roi_x = obs_properties_add_int(properties, "radar_roi_x", "雷达ROI X", -8192, 8192, 1);
     obs_property_set_long_description(roi_x, "2560×1440、HUD 1.25、缩放0.40、方形雷达的实测左上角为10。");
     auto* roi_y = obs_properties_add_int(properties, "radar_roi_y", "雷达ROI Y", -8192, 8192, 1);

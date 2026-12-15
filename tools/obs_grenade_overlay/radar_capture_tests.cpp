@@ -193,6 +193,117 @@ int main() {
         }
     }
 
+    // 6. 有界恢复状态机：黑帧/失败不入上传，退避有界，正常帧自动恢复。
+    {
+        using xen_obs::radar::AttemptOutcome;
+        using xen_obs::radar::RadarLoopAction;
+        using xen_obs::radar::RecoveryPolicy;
+        using xen_obs::radar::RecoveryState;
+
+        check(xen_obs::radar::attempt_outcome(false, true) == AttemptOutcome::black_frame,
+              "黑帧结果应分类为 black_frame，不能算上传成功或普通失败");
+        check(xen_obs::radar::attempt_outcome(false, false) == AttemptOutcome::failure,
+              "非黑失败应分类为 failure");
+        check(xen_obs::radar::attempt_outcome(true, false) == AttemptOutcome::success,
+              "上传成功应分类为 success");
+        check(xen_obs::radar::black_frame(CaptureStats{0.0, 0.0}),
+              "恢复状态机不能放宽黑屏阈值");
+
+        // 初始允许尝试；正常帧不暂停、不产生日志。
+        RecoveryState healthy;
+        check(healthy.ready(0), "初始状态应允许抓帧");
+        const auto normal = healthy.on_attempt(AttemptOutcome::success, 100);
+        check(!normal.paused && !normal.log_failure && !normal.log_recovered,
+              "正常帧行为应保持不变，不暂停、不刷日志");
+        check(healthy.ready(100), "正常帧后保持可抓帧");
+
+        // 黑帧进入退避：首 1s、后续 2s/4s，上限 4s；故障段只记一次日志。
+        RecoveryState recovery;
+        const auto black1 = recovery.on_attempt(AttemptOutcome::black_frame, 1000);
+        check(black1.paused && black1.log_failure && !black1.log_recovered,
+              "首次黑帧应暂停并记录一次日志");
+        check(black1.backoff_ms == 1000, "首次黑帧退避应为 1 秒");
+        check(!recovery.ready(1000) && !recovery.ready(1999) && recovery.ready(2000),
+              "黑帧后 1 秒内不得尝试，满 1 秒才允许重试");
+
+        const auto black2 = recovery.on_attempt(AttemptOutcome::black_frame, 2000);
+        check(black2.paused && !black2.log_failure, "连续黑帧不应重复记录日志");
+        check(black2.backoff_ms == 2000, "连续黑帧退避应倍增到 2 秒");
+        check(!recovery.ready(3999) && recovery.ready(4000), "2 秒退避边界应准确");
+
+        const auto black3 = recovery.on_attempt(AttemptOutcome::black_frame, 4000);
+        check(black3.paused && !black3.log_failure && black3.backoff_ms == 4000,
+              "第三次黑帧退避应达到 4 秒上限且不刷日志");
+        bool never_spam = true;
+        std::int64_t now = 4000;
+        for (int index = 0; index < 50; ++index) {
+            now += recovery.backoff_ms();
+            const auto repeated = recovery.on_attempt(AttemptOutcome::black_frame, now);
+            if (repeated.log_failure || !repeated.paused || repeated.backoff_ms != 4000)
+                never_spam = false;
+        }
+        check(never_spam, "连续黑帧不应杀死恢复状态，也不应刷日志");
+        check(recovery.ready(now + 4000), "连续黑帧后仍应在 4 秒退避后重试");
+
+        // 随后正常帧自动恢复上传：记录一次恢复日志，退避清零。
+        const auto recovered = recovery.on_attempt(AttemptOutcome::success, now + 4000);
+        check(!recovered.paused && recovered.log_recovered && !recovered.log_failure,
+              "正常帧到达后应自动恢复并记录一次恢复日志");
+        check(recovered.backoff_ms == 0 && recovery.ready(now + 4000),
+              "恢复后应立即允许正常抓帧");
+        const auto normal_again = recovery.on_attempt(AttemptOutcome::success, now + 4001);
+        check(!normal_again.paused && !normal_again.log_recovered && !normal_again.log_failure,
+              "恢复后的正常帧不应重复产生状态日志");
+
+        // 上传失败与黑帧共用同一有界退避，同样只记一次故障日志。
+        RecoveryState upload;
+        const auto fail1 = upload.on_attempt(AttemptOutcome::failure, 0);
+        check(fail1.paused && fail1.log_failure && fail1.backoff_ms == 1000,
+              "上传失败应进入 1 秒退避");
+        const auto fail2 = upload.on_attempt(AttemptOutcome::failure, 1000);
+        check(fail2.paused && !fail2.log_failure && fail2.backoff_ms == 2000,
+              "上传失败重试应退避到 2 秒且不刷日志");
+        check(upload.ready(3000) && !upload.ready(2999), "上传失败重试受退避边界约束");
+
+        // 非法退避参数应被夹取，避免无界等待或立即重试。
+        RecoveryState custom(RecoveryPolicy{0, 0});
+        const auto custom_update = custom.on_attempt(AttemptOutcome::failure, 10);
+        check(custom_update.backoff_ms == 1, "非法退避参数应夹取为至少 1 毫秒");
+        const auto capped = custom.on_attempt(AttemptOutcome::failure, 11);
+        check(capped.backoff_ms == 1, "最大退避不得小于首次退避");
+
+        // 设置关闭：不抓帧、不重试；停止请求：线程可退出；正常触发与原有调度一致。
+        check(xen_obs::radar::radar_loop_action(false, false, true, true) ==
+                  RadarLoopAction::disabled,
+              "设置关闭后即使有触发也不得抓帧/重试");
+        check(xen_obs::radar::radar_loop_action(true, true, true, true) ==
+                  RadarLoopAction::exit,
+              "插件停止请求应使雷达线程正常退出");
+        check(xen_obs::radar::radar_loop_action(false, true, false, true) ==
+                  RadarLoopAction::idle,
+              "无触发时不抓帧，与原有行为一致");
+        check(xen_obs::radar::radar_loop_action(false, true, true, false) ==
+                  RadarLoopAction::idle,
+              "退避期内即使有触发也不抓帧");
+        check(xen_obs::radar::radar_loop_action(false, true, true, true) ==
+                  RadarLoopAction::capture,
+              "正常触发且退避结束应抓帧上传");
+
+        // 模拟线程循环：禁用设置后清空退避并停止抓帧，插件停止时退出线程。
+        RecoveryState loop_state;
+        loop_state.on_attempt(AttemptOutcome::black_frame, 0);
+        check(!loop_state.ready(500), "模拟循环前应处于黑帧退避");
+        check(xen_obs::radar::radar_loop_action(false, false, true, loop_state.ready(500)) ==
+                  RadarLoopAction::disabled,
+              "禁用后循环应进入 disabled 分支");
+        loop_state.reset();
+        check(loop_state.ready(500) && !loop_state.paused(),
+              "禁用后应清空退避，重新开启立即可用");
+        check(xen_obs::radar::radar_loop_action(true, false, false, loop_state.ready(500)) ==
+                  RadarLoopAction::exit,
+              "禁用状态下插件停止仍应退出线程");
+    }
+
     if (failures) {
         std::cerr << "obs_grenade_radar_tests：" << failures << " 项失败，共 " << checks
                   << " 项检查\n";

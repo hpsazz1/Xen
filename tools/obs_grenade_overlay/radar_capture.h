@@ -11,6 +11,50 @@ struct CaptureStats { double mean_luma=0; double edge_energy=0; };
 bool measure_bgra(const std::uint8_t* bgra,int width,int height,CaptureStats& stats) noexcept;
 // 纯函数：mean_luma < 8 且 edge_energy < 2 视为黑屏/无效帧。
 bool black_frame(const CaptureStats& stats) noexcept;
+// 抓帧尝试结果分类：黑帧单独分类，既不算上传成功，也不进入上传失败统计。
+enum class AttemptOutcome { success, black_frame, failure };
+AttemptOutcome attempt_outcome(bool ok, bool black) noexcept;
+// 有界恢复参数：失败后首 1 秒、上限 4 秒，连续失败按 2 倍递增。
+constexpr std::int64_t kRecoveryInitialBackoffMs = 1000;
+constexpr std::int64_t kRecoveryMaxBackoffMs = 4000;
+struct RecoveryPolicy {
+    std::int64_t initial_backoff_ms = kRecoveryInitialBackoffMs;
+    std::int64_t max_backoff_ms = kRecoveryMaxBackoffMs;
+};
+// 一次尝试结果对恢复状态的影响。log_failure/log_recovered 只在状态切换时置 true，
+// 因此同一故障段内连续黑帧/上传失败不会重复刷日志。
+struct RecoveryUpdate {
+    AttemptOutcome outcome = AttemptOutcome::success;
+    bool paused = false;
+    bool log_failure = false;
+    bool log_recovered = false;
+    std::int64_t backoff_ms = 0;
+};
+// 纯逻辑有界退避状态机，供独立雷达线程和专项测试共用；不访问系统、网络或线程。
+class RecoveryState {
+public:
+    explicit RecoveryState(RecoveryPolicy policy = {}) noexcept;
+    // 设置/配置变化或重新启用后复位到正常状态。
+    void reset() noexcept;
+    // 在 now_ms 是否允许发起下一次抓帧/上传尝试。
+    bool ready(std::int64_t now_ms) const noexcept;
+    // 记录一次尝试：成功结束故障段；黑帧/失败进入或延长退避。
+    RecoveryUpdate on_attempt(AttemptOutcome outcome, std::int64_t now_ms) noexcept;
+    bool paused() const noexcept { return paused_; }
+    std::int64_t backoff_ms() const noexcept { return backoff_ms_; }
+    std::int64_t retry_at_ms() const noexcept { return retry_at_ms_; }
+
+private:
+    RecoveryPolicy policy_;
+    bool paused_ = false;
+    std::int64_t backoff_ms_ = 0;
+    std::int64_t retry_at_ms_ = 0;
+};
+// 雷达线程单步动作：停止请求优先；设置关闭返回 disabled（不抓帧、不保留退避）；
+// 没有触发或仍在退避期返回 idle；触发且退避结束才返回 capture。
+enum class RadarLoopAction { exit, disabled, idle, capture };
+RadarLoopAction radar_loop_action(bool stopping, bool enabled, bool triggered,
+                                  bool retry_ready) noexcept;
 // GDI 抓取桌面左上(或配置)ROI，输出 BGRA。失败填 error（中文），不抛异常。
 bool capture_bgra(const Roi& roi,std::vector<std::uint8_t>& bgra,int& width,int& height,std::string& error) noexcept;
 // WIC 将 BGRA 编码为 JPEG（质量1..100）。失败填 error。
