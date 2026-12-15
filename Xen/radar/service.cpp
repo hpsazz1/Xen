@@ -435,6 +435,9 @@ std::optional<YawReading> Service::latest_yaw() {
     return YawReading{position->yaw_screen_deg,position->yaw_game_deg,position->map,
         position->team,position->age_ms};
 }
+std::optional<Position> Service::latest_position() {
+    return latest(Clock::now());
+}
 std::vector<std::uint8_t> Service::last_frame() const {
     std::lock_guard lock(mutex_);
     return last_frame_;

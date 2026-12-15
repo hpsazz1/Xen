@@ -104,6 +104,7 @@ public:
 
     std::optional<YawReading> latest_yaw() override;
     std::optional<YawReading> request_yaw(std::chrono::milliseconds timeout) override;
+    std::optional<Position> latest_position() override;
 
 private:
     void clear_pending_locked();

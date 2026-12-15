@@ -232,6 +232,33 @@ void admit(const Context& context, Mode mode) {
 }
 }
 
+std::optional<double> plan_station_distance(const Json& plan, double x, double y) {
+    if (!std::isfinite(x) || !std::isfinite(y) || !plan.is_object()) return std::nullopt;
+    if (const auto anchor=plan.find("anchor"); anchor!=plan.end() && anchor->is_object()) {
+        if (const auto position=anchor->find("position"); position!=anchor->end() &&
+            position->is_array() && position->size()>=2 && (*position)[0].is_number() &&
+            (*position)[1].is_number()) {
+            const double sx=(*position)[0].get<double>(), sy=(*position)[1].get<double>();
+            if (std::isfinite(sx) && std::isfinite(sy)) return std::hypot(sx-x,sy-y);
+        }
+    }
+    if (const auto notes=plan.find("notes"); notes!=plan.end() && notes->is_string()) {
+        const auto& text=notes->get_ref<const std::string&>();
+        const auto at=text.find("setpos");
+        if (at!=std::string::npos) {
+            const char* cursor=text.c_str()+at+6;
+            char* end=nullptr;
+            const double sx=std::strtod(cursor,&end);
+            if (end!=cursor && std::isfinite(sx)) {
+                cursor=end;
+                const double sy=std::strtod(cursor,&end);
+                if (end!=cursor && std::isfinite(sy)) return std::hypot(sx-x,sy-y);
+            }
+        }
+    }
+    return std::nullopt;
+}
+
 struct Session::Impl {
     std::atomic<std::shared_ptr<const Snapshot>> view{std::make_shared<const Snapshot>()};
     std::future<void> worker;
@@ -988,6 +1015,22 @@ bool Session::align_grenade(const Context& context) noexcept {
         impl_->aligned_grenade.store(nullptr);
         impl_->check_posture_cleanup();
         if (snapshot()->cleanup_unknown) throw std::runtime_error("蹲姿释放未确认，不能开始新的对齐");
+        if (context.radar) {
+            const auto position=context.radar->latest_position();
+            if (position && position->valid) {
+                const auto map=source->plan.value("map",std::string{});
+                const auto team=source->plan.value("team",std::string{});
+                if (!map.empty() && position->map != map)
+                    throw std::runtime_error("当前位置与方案地图不一致，请确认已进入正确地图后再对齐");
+                if (!team.empty() && !position->team.empty() && position->team != team)
+                    throw std::runtime_error("当前位置与方案阵营不一致，请确认当前阵营后再对齐");
+                if (const auto distance=plan_station_distance(
+                        source->plan,position->world_x,position->world_y);
+                    distance && *distance > 5.0)
+                    throw std::runtime_error("当前位置不在方案站位，请先按站位图站到方案站位后再对齐（当前偏差 "+
+                        std::to_string(static_cast<int>(std::lround(*distance)))+" 单位，容限 5）");
+            }
+        }
         const auto epoch = ++impl_->grenade_epoch;
         const auto revision = impl_->repeat_revision.load();
         const auto path = s->grenade_selected_path;

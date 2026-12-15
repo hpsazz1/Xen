@@ -35,6 +35,17 @@ void wait_idle(Session& session) {
     require(!session.busy(), "调试会话未在限时内结束");
     session.poll();
 }
+void test_plan_station_distance() {
+    const Json notes={{"notes","setpos 1422.938110 -248.031250 -104.000000; setang -29.937618 -155.365463 0.000000"}};
+    const auto nearDistance=plan_station_distance(notes,1422.9,-248.0);
+    require(nearDistance && *nearDistance<0.1,"方案setpos站位的近距离校验失败");
+    const auto farDistance=plan_station_distance(notes,1298.0,-356.0);
+    require(farDistance && *farDistance>100.0,"方案setpos站位的远距离校验失败");
+    require(!plan_station_distance(Json::object(),0,0),"无站位方案不应生成位置距离");
+    const Json anchor={{"anchor",{{"position",{1422.938,-248.031}}}}};
+    const auto anchored=plan_station_distance(anchor,1422.938,-248.031);
+    require(anchored && *anchored<0.01,"anchor.position站位校验失败");
+}
 Json read_json(const std::filesystem::path& path) {
     std::ifstream input(path, std::ios::binary);
     require(static_cast<bool>(input), "预期报告文件不存在");
@@ -749,6 +760,7 @@ int main() {
         test_repeat_creates_independent_run(root);
         test_recording_ownership_and_async(root);
         test_recording_and_replay_failure_status(root);
+        test_plan_station_distance();
         std::filesystem::remove_all(root);
         std::cout << "调试会话冻结、拒绝、取消、异步记录及设备owner合同通过\n";
         return 0;

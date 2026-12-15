@@ -16,8 +16,8 @@ const document = {hidden:false,getElementById(id){if(!nodes.has(id))nodes.set(id
 const context = {document,window:{addEventListener(){},scrollTo(){}},history:{replaceState(){},pushState(){}},
     location:{pathname:'/obs-menu'},performance:{now:()=>100},setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,
     fetch:()=>new Promise(()=>{}),AbortController,AbortSignal,console};
-vm.runInNewContext(script+'\nglobalThis.menu={state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage};',context);
-const {state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage} = context.menu;
+vm.runInNewContext(script+'\nglobalThis.menu={state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage,planStationDistance};',context);
+const {state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage,planStationDistance} = context.menu;
 const plan = (id,name,map='de_mirage',team='T') => ({id,name,map,team});
 const pin = (id,name,position,map='de_mirage',team='T') => ({...plan(id,name,map,team),anchor:{position,valid:true}});
 const reset = (plans,mode='station',group=null,selected=null) => {
@@ -29,6 +29,14 @@ const standing = (id,marker=false) => state.refs.set(id,{standing_ready:true,rev
 let failures=0,checks=0;
 const check = (name,run) => {++checks;try{run();}catch(error){++failures;console.error('[失败] '+name+': '+error.message);}};
 
+check('手动方案按当前位置计算站位距离',()=>{
+    const p=pin('a','T家右楼梯 拱门内侧烟',[1422.938,-248.031]);
+    reset([p]);
+    state.radar={valid:true,x:1298,y:-356};
+    assert.ok(planStationDistance(p)>100);
+    state.radar={valid:true,x:1422.9,y:-248.0};
+    assert.ok(planStationDistance(p)<1);
+});
 check('自定义站位使用首个空白前的完整token',()=>{
     const p=plan('a','T垃圾桶左 快跳台烟 备用瞄角');
     assert.equal(station(p).key,'T垃圾桶左');assert.equal(station(p).label,'T垃圾桶左');

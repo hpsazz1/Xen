@@ -311,6 +311,14 @@ function targetItemFor(plan,mapping){
   return heldLabel(entry?.utility||inferredUtility(plan));
 }
 function stationLabelFor(plan){const key=stationPositionKey(plan);const fix=state.nameFixes.get(nameFixKey(plan.map,plan.team,'station',key));return (fix&&fix.label)||stationZh(plan);}
+function planStationDistance(plan){
+  const radar=state.radar;if(!radar||radar.valid!==true)return 0;
+  const position=Array.isArray(plan?.anchor?.position)?plan.anchor.position:null;
+  if(!position||position.length<2)return 0;
+  const x=Number(position[0]),y=Number(position[1]),rx=Number(radar.x),ry=Number(radar.y);
+  if(![x,y,rx,ry].every(Number.isFinite))return 0;
+  return Math.hypot(x-rx,y-ry);
+}
 function publishAutoHud(summary){
   const signature=JSON.stringify(summary);if(signature===lastAutoHudSignature)return;lastAutoHudSignature=signature;
   fetch('/auto-hud.json',{method:'POST',headers:{'Content-Type':'application/json'},body:signature,signal:AbortSignal.timeout(1500)}).catch(()=>{});
@@ -329,7 +337,8 @@ function maybeAutoSelect(){
   if(!state.autoSelect){
     const manual=state.selected?findPlan(state.selected):null;
     if(manual&&groupPlans().some(plan=>plan.id===manual.id)){
-      publishAutoHud({matched:true,auto_selected:false,position_matched:false,position_distance:0,selected:true,
+      const positionDistance=planStationDistance(manual);
+      publishAutoHud({matched:true,auto_selected:false,position_matched:positionDistance>0&&positionDistance<=5,position_distance:positionDistance,selected:true,
         station:stationLabelFor(manual),coordinate:stationCoordinate(manual),held:heldLabel(state.heldItem),
         target_item:targetItemFor(manual,state.stationRadar),plan:targetZh(manual),plan_id:manual.id,
         reason:'手动选择'});

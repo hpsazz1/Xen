@@ -105,6 +105,9 @@ struct Context {
     std::shared_ptr<radar::Assist> radar;
 };
 
+// 方案notes的setpos或anchor.position到给定世界坐标的距离；无站位时为空。
+std::optional<double> plan_station_distance(const Json& plan, double x, double y);
+
 class Session {
 public:
     Session();

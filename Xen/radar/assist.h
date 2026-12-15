@@ -1,6 +1,8 @@
 #ifndef RADAR_ASSIST_H
 #define RADAR_ASSIST_H
 
+#include "radar/position.h"
+
 #include <chrono>
 #include <optional>
 #include <string>
@@ -21,6 +23,8 @@ public:
     virtual std::optional<YawReading> latest_yaw() = 0;
     // 新建一次 coarse 抓帧请求并等待新位置；超时返回空。
     virtual std::optional<YawReading> request_yaw(std::chrono::milliseconds timeout) = 0;
+    // 当前位置只用于对齐/推荐前的站位校验；雷达不可用或无位置时返回空。
+    virtual std::optional<Position> latest_position() { return std::nullopt; }
 };
 }
 
