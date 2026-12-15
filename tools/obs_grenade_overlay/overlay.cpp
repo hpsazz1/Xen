@@ -1375,7 +1375,23 @@ private:
                 guidance_state = current->selection["guidance"].value("state",std::string{});
             const bool guidance_active = !guidance_state.empty() && guidance_state != "hidden";
             const bool content_visible = has_auto_plan &&
-                (config.menu_capture_visible || guidance_active);
+                (config.menu_capture_visible || guidance_active ||
+                 auto_hud.value("position_matched",false));
+            if (config.enabled && foreground_is_game_ && has_auto_plan &&
+                auto_hud.value("position_matched",false) && guidance_state == "failed") {
+                const auto alignKey = auto_hud.value("plan_id",std::string{}) + "|" +
+                    auto_hud.value("coordinate",std::string{});
+                if (alignKey != align_target_) {
+                    align_target_ = alignKey;
+                    INPUT input{};
+                    input.type = INPUT_KEYBOARD;
+                    input.ki.wVk = VK_UP;
+                    input.ki.wScan = static_cast<WORD>(MapVirtualKeyW(VK_UP, MAPVK_VK_TO_VSC));
+                    SendInput(1, &input, sizeof(input));
+                    input.ki.dwFlags = KEYEVENTF_KEYUP;
+                    SendInput(1, &input, sizeof(input));
+                }
+            }
             hud_content_visible_ = content_visible;
             show_hud_windows(config.enabled && foreground_is_game_ && content_visible);
             if (hud_visible_) {
@@ -1400,7 +1416,8 @@ private:
             if (!config.enabled || !current || !has_auto_plan || current->configuration != config.revision ||
                 Clock::now() - current->received > std::chrono::milliseconds(1200) ||
                 !foreground_is_game_ ||
-                (!config.menu_capture_visible && !guidance_active)) {
+                (!config.menu_capture_visible && !guidance_active &&
+                 !auto_hud.value("position_matched",false))) {
                 set_visible(false); return;
             }
             Json payload = current->view.payload;
@@ -1682,6 +1699,7 @@ private:
     bool walk_settled_ = false;
     std::string walk_target_;
     std::string hud_throw_time_;
+    std::string align_target_;
     bool menu_visible_ = false, foreground_is_game_ = false;
     std::array<bool,xen_obs::kHotkeys.size()> hotkeys_registered_{};
     std::array<bool,xen_obs::kHotkeys.size()> hotkey_error_logged_{};
