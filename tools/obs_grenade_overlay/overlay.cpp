@@ -386,7 +386,7 @@ public:
         return {desktop.left + configuration_.radar_roi_x + 4,
                 desktop.top + configuration_.radar_roi_y + configuration_.radar_roi_height + 80,
                 std::max(360L, static_cast<long>(configuration_.radar_roi_width)),
-                142};
+                170};
     }
     std::string hud_base() const {
         std::string url = configuration_.url;
@@ -445,7 +445,8 @@ public:
         HBRUSH brush = CreateSolidBrush(RGB(0,0,0));
         FillRect(dc,&client,brush); DeleteObject(brush);
         SetBkMode(dc,TRANSPARENT);
-        Json data; { std::lock_guard lock(hud_mutex_); data = auto_hud_; }
+        Json data; std::string throwTime;
+        { std::lock_guard lock(hud_mutex_); data = auto_hud_; throwTime = hud_throw_time_; }
         const bool matched = data.value("matched",false);
         const bool positionMatched = data.value("position_matched",false);
         const bool selected = data.value("selected",false);
@@ -523,6 +524,8 @@ public:
         value(target,78,88,194);
         label(L"手持道具",200,88);
         value(held,270,88,client.right-6);
+        label(L"投掷时间",8,114);
+        value(wide(throwTime),78,114,client.right-6);
         if (labelFont) DeleteObject(labelFont);
         if (valueFont) DeleteObject(valueFont);
         if (smallFont) DeleteObject(smallFont);
@@ -1355,6 +1358,15 @@ private:
             if (const auto reference = handle_.load()) SetWindowDisplayAffinity(reference, hud_affinity);
             Json auto_hud;
             { std::lock_guard lock(hud_mutex_); auto_hud = auto_hud_; }
+            std::string throw_time;
+            if (current && current->view.payload.contains("recommended_throw_time") &&
+                current->view.payload["recommended_throw_time"].is_string())
+                throw_time = current->view.payload["recommended_throw_time"].get<std::string>();
+            if (throw_time.empty() && last_images_payload_.is_object() &&
+                last_images_payload_.contains("recommended_throw_time") &&
+                last_images_payload_["recommended_throw_time"].is_string())
+                throw_time = last_images_payload_["recommended_throw_time"].get<std::string>();
+            { std::lock_guard lock(hud_mutex_); hud_throw_time_ = throw_time; }
             const bool has_auto_plan = auto_hud.value("matched",false) &&
                 !auto_hud.value("plan",std::string{}).empty();
             std::string guidance_state;
@@ -1669,6 +1681,7 @@ private:
     bool hud_content_visible_ = false;
     bool walk_settled_ = false;
     std::string walk_target_;
+    std::string hud_throw_time_;
     bool menu_visible_ = false, foreground_is_game_ = false;
     std::array<bool,xen_obs::kHotkeys.size()> hotkeys_registered_{};
     std::array<bool,xen_obs::kHotkeys.size()> hotkey_error_logged_{};
