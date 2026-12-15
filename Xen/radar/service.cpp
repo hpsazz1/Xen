@@ -192,6 +192,20 @@ UploadReply Service::submit_frame(const std::vector<std::uint8_t>& jpeg, const F
     position.radar_y = detection.circle_y;
     position.yaw_screen_deg = detection.yaw_screen_deg;
     position.yaw_game_deg = wrap_degrees(90.0 - detection.yaw_screen_deg);
+    position.raw_circle_x = detection.raw_circle_x;
+    position.raw_circle_y = detection.raw_circle_y;
+    position.anchor_corrected = detection.anchor_corrected;
+    position.tip_x = detection.tip_x;
+    position.tip_y = detection.tip_y;
+    position.pair_distance = detection.pair_distance;
+    position.circle_area = detection.circle_area;
+    position.white_area = detection.white_area;
+    position.circle_count = detection.circle_count;
+    position.white_count = detection.white_count;
+    position.pair_count = detection.pair_count;
+    position.marker_b = detection.marker_b;
+    position.marker_g = detection.marker_g;
+    position.marker_r = detection.marker_r;
     const auto calibration = calibrations_.find(position.map);
     if (calibration == calibrations_.end() || !calibration->second.valid) {
         position.reason = calibration != calibrations_.end() && !calibration->second.error.empty()
@@ -287,6 +301,20 @@ std::string Service::position_json(Clock::time_point now) const {
         {"radar_y",position ? position->radar_y : 0.0},
         {"yaw_screen",position ? position->yaw_screen_deg : 0.0},
         {"yaw_game",position ? position->yaw_game_deg : 0.0},
+        {"raw_circle_x",position ? position->raw_circle_x : 0.0},
+        {"raw_circle_y",position ? position->raw_circle_y : 0.0},
+        {"anchor_corrected",position ? position->anchor_corrected : false},
+        {"tip_x",position ? position->tip_x : 0.0},
+        {"tip_y",position ? position->tip_y : 0.0},
+        {"pair_distance",position ? position->pair_distance : 0.0},
+        {"circle_area",position ? position->circle_area : 0},
+        {"white_area",position ? position->white_area : 0},
+        {"circle_count",position ? position->circle_count : 0},
+        {"white_count",position ? position->white_count : 0},
+        {"pair_count",position ? position->pair_count : 0},
+        {"marker_b",position ? position->marker_b : 0},
+        {"marker_g",position ? position->marker_g : 0},
+        {"marker_r",position ? position->marker_r : 0},
         {"spawn_slot",position ? position->spawn_slot : 0},
         {"confidence",position ? position->spawn_confidence : std::string{}},
         {"spawn_reason",position ? position->spawn_reason : std::string{}},

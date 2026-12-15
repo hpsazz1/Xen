@@ -22,6 +22,9 @@ struct Detection {
     double pair_distance = 0;
     int circle_area = 0, white_area = 0;
     int circle_count = 0, white_count = 0, pair_count = 0;
+    // 只读诊断：选中彩色圆中心的平均 BGR，用于区分自身雷达颜色/阵营配色
+    // 对图标质心残差的影响；不参与检测判定。
+    int marker_b = 0, marker_g = 0, marker_r = 0;
 };
 
 // bgr 支持 CV_8UC3 / CV_8UC4；返回像素坐标均相对输入图像左上角。

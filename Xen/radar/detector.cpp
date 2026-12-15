@@ -261,6 +261,32 @@ Detection detect_self(const cv::Mat& bgr) {
     result.pair_distance = pair.distance;
     result.circle_area = pair.circle->area;
     result.white_area = pair.tip->area;
+    {
+        double sum_b = 0, sum_g = 0, sum_r = 0;
+        int count = 0;
+        const int cx = std::clamp(static_cast<int>(std::lround(center.x)),0,frame.cols - 1);
+        const int cy = std::clamp(static_cast<int>(std::lround(center.y)),0,frame.rows - 1);
+        for (int dy = -2; dy <= 2; ++dy) {
+            const int y = std::clamp(cy + dy,0,frame.rows - 1);
+            const auto* row = frame.ptr<cv::Vec3b>(y);
+            for (int dx = -2; dx <= 2; ++dx) {
+                const int x = std::clamp(cx + dx,0,frame.cols - 1);
+                const auto pixel = row[x];
+                const int low = std::min({pixel[0],pixel[1],pixel[2]});
+                const int high = std::max({pixel[0],pixel[1],pixel[2]});
+                if (high - low <= 70 || high <= 120) continue;
+                sum_b += pixel[0]; sum_g += pixel[1]; sum_r += pixel[2];
+                ++count;
+            }
+        }
+        if (count == 0) {
+            const auto pixel = frame.at<cv::Vec3b>(cy,cx);
+            sum_b = pixel[0]; sum_g = pixel[1]; sum_r = pixel[2]; count = 1;
+        }
+        result.marker_b = static_cast<int>(std::lround(sum_b / count));
+        result.marker_g = static_cast<int>(std::lround(sum_g / count));
+        result.marker_r = static_cast<int>(std::lround(sum_r / count));
+    }
     return result;
 }
 }

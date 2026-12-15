@@ -62,6 +62,10 @@ void detector_evidence(const std::filesystem::path& root) {
         expect(detection.pair_count == 1 && detection.circle_count >= 1,
             std::string("已有样本配对数量：") + item.file);
         if (!detection.valid) continue;
+        const int markerHigh = std::max({detection.marker_b,detection.marker_g,detection.marker_r});
+        const int markerLow = std::min({detection.marker_b,detection.marker_g,detection.marker_r});
+        expect(markerHigh >= 100 && markerHigh - markerLow >= 40,
+            std::string("自身雷达颜色诊断必须非空且为高饱和色：") + item.file);
         const bool close = std::hypot(detection.circle_x - item.x,detection.circle_y - item.y) <= 2.0 &&
             circular_difference(detection.yaw_screen_deg,item.yaw) <= 5.0;
         expect(close,std::string("已有样本检测位置/yaw超差：") + item.file +
@@ -195,7 +199,9 @@ void marker_yaw_reference_unit(const std::filesystem::path& root) {
             {"raw_circle_x",detection.raw_circle_x},{"raw_circle_y",detection.raw_circle_y},
             {"pair_distance",detection.pair_distance},{"circle_area",detection.circle_area},
             {"white_area",detection.white_area},{"circle_count",detection.circle_count},
-            {"pair_count",detection.pair_count},{"anchor_corrected",detection.anchor_corrected}});
+            {"pair_count",detection.pair_count},{"anchor_corrected",detection.anchor_corrected},
+            {"marker_b",detection.marker_b},{"marker_g",detection.marker_g},
+            {"marker_r",detection.marker_r}});
     }
     if (detections.size()!=5) return;
     double correctedSpread=0.0, rawSpread=0.0;
