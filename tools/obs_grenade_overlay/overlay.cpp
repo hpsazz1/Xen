@@ -1354,6 +1354,13 @@ private:
             Configuration config;
             std::shared_ptr<const Publication> current;
             { std::lock_guard lock(mutex_); config = configuration_; current = publication_; }
+            if (menu_page_reload_.exchange(false) && menu_browser_ && !config.url.empty()) {
+                const auto url = config.url + "/obs-menu";
+                obs_data_t* settings = obs_source_get_settings(menu_browser_);
+                obs_data_set_string(settings, "url", url.c_str());
+                obs_source_update(menu_browser_, settings); obs_data_release(settings);
+                menu_page_loaded_ = true; menu_page_url_ = url;
+            }
             update_hotkeys(config.enabled);
             radar_game_active_.store(config.enabled && foreground_is_game_);
             update_hud_urls(config.url);
@@ -1576,7 +1583,13 @@ private:
                 next->selection = selection.document;
                 next->received = Clock::now(); next->configuration = config.revision;
                 { std::lock_guard lock(mutex_); if (configuration_.revision == config.revision) publication_ = std::move(next); }
-                if (!online) { online = true; blog(LOG_INFO, "[xen-obs-overlay] 辅机只读状态已连接"); }
+                if (!online) {
+                    online = true;
+                    // OBS 可能先于辅机启动，启动时菜单页会加载失败且不会自行重试；
+                    // 辅机首次连通后让 UI 线程重载一次菜单页。
+                    menu_page_reload_.store(true);
+                    blog(LOG_INFO, "[xen-obs-overlay] 辅机只读状态已连接");
+                }
             } catch (const std::exception&) {
                 model.reset();
                 sync_available_.store(false);
@@ -1713,6 +1726,7 @@ private:
     std::string capture_role_ = "aim";
     uint64_t menu_configuration_ = 0;
     bool menu_page_loaded_ = false;
+    std::atomic_bool menu_page_reload_{false};
     std::string menu_page_url_;
     uint32_t card_width_ = kDefaultCardWidth;
     uint32_t card_height_ = kDefaultCardHeight;
