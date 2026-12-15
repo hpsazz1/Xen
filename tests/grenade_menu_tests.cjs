@@ -16,8 +16,8 @@ const document = {hidden:false,getElementById(id){if(!nodes.has(id))nodes.set(id
 const context = {document,window:{addEventListener(){},scrollTo(){}},history:{replaceState(){},pushState(){}},
     location:{pathname:'/obs-menu'},performance:{now:()=>100},setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,
     fetch:()=>new Promise(()=>{}),AbortController,AbortSignal,console};
-vm.runInNewContext(script+'\nglobalThis.menu={state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey};',context);
-const {state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey} = context.menu;
+vm.runInNewContext(script+'\nglobalThis.menu={state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage};',context);
+const {state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage} = context.menu;
 const plan = (id,name,map='de_mirage',team='T') => ({id,name,map,team});
 const pin = (id,name,position,map='de_mirage',team='T') => ({...plan(id,name,map,team),anchor:{position,valid:true}});
 const reset = (plans,mode='station',group=null,selected=null) => {
@@ -129,6 +129,20 @@ check('按站位按setpos拆分，不按名称合并',()=>{
     state.nameFixes=new Map([[nameFixKey('de_mirage','T','station','490.0,1944.0,96.0'),{label:'A小箱子里侧'}]]);
     assert.equal(groups().find(item=>item.key==='490.0,1944.0,96.0').label,'A小箱子里侧');
     state.nameFixes=new Map();
+});
+check('雷达站位映射自动选瞄点',()=>{
+    const a=pin('a','T-A-Short A Boost Smoke',[489.97,1943.97,96.03]);a.usage_count_3m=1;
+    const b=pin('b','T-A-Short A Short Smoke',[489.95,1943.97,96.03]);b.usage_count_3m=999;
+    const mapping={maps:{de_mirage:{T:{plans:{
+        a:{utility:'smoke',radar_x:100,radar_y:100,yaw:80},
+        b:{utility:'smoke',radar_x:100,radar_y:100,yaw:10},
+        c:{utility:'flash',radar_x:100,radar_y:100,yaw:10}
+    }}}}};
+    const radar={valid:true,radar_x:100,radar_y:100,yaw_game:10};
+    assert.equal(autoPick(radar,'smoke',[a,b],mapping,'de_mirage','T').id,'b');
+    assert.equal(autoPick(radar,'flash',[a,b],mapping,'de_mirage','T'),null);
+    assert.equal(autoPick({...radar,radar_x:120},'smoke',[a,b],mapping,'de_mirage','T'),null);
+    assert.equal(planUsage(a),1);assert.equal(planUsage(b),999);
 });
 check('按站位不能拿另一自定义站位图片',()=>{
     const a=plan('a','T垃圾桶左 快跳台烟'),b=plan('b','T垃圾桶右 拱门烟');

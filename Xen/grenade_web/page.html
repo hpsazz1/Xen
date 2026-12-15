@@ -37,6 +37,8 @@
     <div class="top-actions">
       <div class="tabs" role="tablist" aria-label="推荐方式"><button id="by-station" class="active" type="button" role="tab" aria-selected="true">按站位</button><button id="by-target" type="button" role="tab" aria-selected="false">按落点</button></div>
       <button id="only-common" class="filter-toggle" type="button" aria-pressed="true" title="隐藏 sybz=0；保留 sybz=1 与现役">仅常用</button>
+      <button id="auto-select" class="filter-toggle active" type="button" aria-pressed="true" title="雷达位置和手持道具自动选择瞄点">自动选择</button>
+      <button id="auto-stand" class="filter-toggle active" type="button" aria-pressed="true" title="自动传送到匹配方案站位">自动修正站位</button>
       <button id="debug-open" class="debug-open" type="button" aria-expanded="false" aria-controls="debug-backdrop">调试</button>
       <span class="tag">右键 / Esc 收起</span>
     </div>
@@ -88,7 +90,7 @@
 </div>
 <script>
 const state={plans:[],catalogLoaded:false,catalogError:false,map:'',team:'',contextKey:'',serviceGeneration:'',deadline:0,generation:0,
-  mode:'station',group:null,plan:null,selected:null,pending:null,refs:new Map(),marks:new Map(),nameFixes:new Map(),referenceLoading:false,groupSignature:'',radar:null,debugOpen:false,onlyCommon:true};
+  mode:'station',group:null,plan:null,selected:null,pending:null,refs:new Map(),marks:new Map(),nameFixes:new Map(),referenceLoading:false,groupSignature:'',radar:null,debugOpen:false,onlyCommon:true,stationRadar:null,heldItem:'',autoSelect:true,autoStand:true,autoStandFor:''};
 const $=id=>document.getElementById(id);
 const mapNames={de_mirage:'Mirage',de_dust2:'Dust II',de_inferno:'Inferno',de_ancient:'Ancient',de_anubis:'Anubis',de_nuke:'Nuke',de_vertigo:'Vertigo',de_train:'Train',de_cache:'Cache',de_overpass:'Overpass',cs_office:'Office',cs_italy:'Italy',ar_baggage:'Baggage',ar_shoots:'Shoots',ar_pool_day:'Pool Day'};
 const markLabels={keep:'保留',remove:'移除',inaccurate:'投掷不准确'};
@@ -155,6 +157,23 @@ function groupKey(plan){return state.mode==='station'?stationPositionKey(plan):t
 function groupPlans(){return state.group?visiblePlans().filter(plan=>groupKey(plan)===state.group):[];}
 function sharedSpawn(plan){return state.map==='de_mirage'&&state.team==='T'&&station(plan).number>=1&&station(plan).number<=5;}
 function nameFixKey(map,team,mode,key){return [map,team,mode,key].join('\u001f');}
+function planUsage(plan){return Number(plan?.usage_count_3m)||Number(plan?.recent_throws_30d)||0;}
+function autoPick(radar,held,plans,mapping,map,team,threshold=8){
+  if(!radar||radar.valid!==true||!held||!mapping)return null;
+  const entries=mapping.maps?.[map]?.[team]?.plans;if(!entries)return null;
+  const rx=Number(radar.radar_x),ry=Number(radar.radar_y);if(!(rx>0&&ry>0))return null;
+  const visible=new Map(plans.map(plan=>[plan.id,plan]));const candidates=[];
+  for(const [id,entry] of Object.entries(entries)){
+    if(entry.utility!==held)continue;const plan=visible.get(id);if(!plan)continue;
+    const distance=Math.hypot(Number(entry.radar_x)-rx,Number(entry.radar_y)-ry);
+    if(!Number.isFinite(distance)||distance>threshold)continue;
+    const target=Number(entry.yaw),current=Number(radar.yaw_game);
+    const yawDiff=Number.isFinite(target)&&Number.isFinite(current)?Math.abs(((target-current+540)%360)-180):180;
+    candidates.push({plan,distance,yawDiff});
+  }
+  candidates.sort((a,b)=>a.distance-b.distance||a.yawDiff-b.yawDiff||planUsage(b.plan)-planUsage(a.plan)||a.plan.name.localeCompare(b.plan.name));
+  return candidates.length?candidates[0].plan:null;
+}
 function groups(){const values=new Map();for(const plan of visiblePlans()){const key=groupKey(plan);if(!values.has(key)){let label=state.mode==='station'?stationZh(plan):targetZh(plan);const coordinate=state.mode==='station'?stationCoordinate(plan):'';const fix=state.nameFixes.get(nameFixKey(state.map,state.team,state.mode,key));if(fix&&fix.label)label=fix.label;values.set(key,{key,label,coordinate,plans:[]});}values.get(key).plans.push(plan);}return [...values.values()];}
 function render(){
   $('game-state').textContent=state.map?(mapNames[state.map]||state.map)+(state.team?' · '+state.team:''):'等待游戏状态';
@@ -162,6 +181,8 @@ function render(){
   $('by-station').classList.toggle('active',state.mode==='station');$('by-target').classList.toggle('active',state.mode==='target');
   $('by-station').setAttribute('aria-selected',state.mode==='station'?'true':'false');$('by-target').setAttribute('aria-selected',state.mode==='target'?'true':'false');
   $('only-common').classList.toggle('active',state.onlyCommon);$('only-common').setAttribute('aria-pressed',state.onlyCommon?'true':'false');
+  $('auto-select').classList.toggle('active',state.autoSelect);$('auto-select').setAttribute('aria-pressed',state.autoSelect?'true':'false');
+  $('auto-stand').classList.toggle('active',state.autoStand);$('auto-stand').setAttribute('aria-pressed',state.autoStand?'true':'false');
   $('group-hint').textContent=state.mode==='station'?'先选站位':'先选落点';
   const values=groups();
   $('count').textContent=ready()?values.length+(state.mode==='station'?' 个站位':' 个落点'):'等待同步';
@@ -232,8 +253,35 @@ async function saveNameFix(label){
     $('action-note').textContent=label?'已记录中文名：'+label:'已恢复默认中文名';
   }catch(error){$('action-note').textContent='中文名保存失败：'+(error.message||'未知错误');}
 }
+function loadStationRadar(){
+  fetch('/radar/station-radar.json',{cache:'no-store'}).then(response=>{
+    if(!response.ok)throw Error('站位雷达映射不可用');return response.json();
+  }).then(value=>{if(value&&value.maps&&typeof value.maps==='object')state.stationRadar=value;}).catch(()=>{});
+}
+async function maybeAutoStand(plan){
+  if(!state.autoStand||!plan||state.autoStandFor===plan.id)return;
+  state.autoStandFor=plan.id;
+  try{
+    const response=await fetch('/teleport.json',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({plan_id:plan.id,capture:false}),signal:AbortSignal.timeout(3000)});
+    const result=await response.json();
+    if(!response.ok||result.state!=='pending')throw Error(result.reason||'自动修正站位未接受');
+    $('action-note').textContent='已自动修正站位：'+planName(plan);
+  }catch(error){state.autoStandFor='';$('action-note').textContent='自动修正站位失败：'+(error.message||'未知错误');}
+}
+function maybeAutoSelect(){
+  if(!state.autoSelect||!ready()||!state.heldItem||!state.stationRadar||state.pending)return;
+  const row=$('name-fix-row');
+  if(row&&row.classList&&typeof row.classList.contains==='function'&&!row.classList.contains('hidden'))return;
+  const chosen=autoPick(state.radar,state.heldItem,visiblePlans(),state.stationRadar,state.map,state.team);
+  if(!chosen)return;
+  if(state.selected===chosen.id){maybeAutoStand(chosen);return;}
+  const group=state.mode==='station'?stationPositionKey(chosen):target(chosen);
+  if(state.group!==group){state.group=group;state.groupSignature='';history.replaceState({group,mode:state.mode,generation:state.generation},'','#group');render();refreshReferences();}
+  selectPlan(chosen.id);
+}
 function showGroup(key,push=true){if(!groups().some(group=>group.key===key))return;state.group=key;$('name-fix-row').classList.toggle('hidden',true);render();if(push)history.pushState({group:key,mode:state.mode,generation:state.generation},'','#group');window.scrollTo(0,0);refreshReferences();}
-function resetSelection(){state.generation++;state.group=null;state.plan=null;state.selected=null;state.pending=null;state.refs.clear();state.referenceLoading=false;state.groupSignature='';$('action-note').textContent='先选站位，再点选瞄点';history.replaceState(null,'',location.pathname);}
+function resetSelection(){state.generation++;state.group=null;state.plan=null;state.selected=null;state.pending=null;state.refs.clear();state.referenceLoading=false;state.groupSignature='';state.autoStandFor='';$('action-note').textContent='先选站位，再点选瞄点';history.replaceState(null,'',location.pathname);}
 let expiryTimer;
 function clearContext(){clearTimeout(expiryTimer);if(state.contextKey||state.group||state.selected)resetSelection();state.map='';state.team='';state.contextKey='';state.serviceGeneration='';state.deadline=0;render();}
 function validIdentity(value){return(typeof value==='string'&&value.length>0&&value.length<=128&&!/[\u0000-\u001f\u007f]/.test(value))||(Number.isSafeInteger(value)&&value>=0);}
@@ -243,7 +291,7 @@ function applyContext(value,started){
   const now=performance.now(),deadline=started+value.remaining_ms;if(!Number.isFinite(started)||started>now||deadline<=now){clearContext();return;}
   const key=JSON.stringify([value.map,value.team,String(value.epoch),String(value.generation)]),changed=key!==state.contextKey||state.deadline<=now;
  if(changed){resetSelection();state.spawnImageFailed='';state.radarPaintedFor='';}state.map=value.map;state.team=value.team;state.contextKey=key;state.serviceGeneration=String(value.generation);state.deadline=deadline;
-  clearTimeout(expiryTimer);expiryTimer=setTimeout(clearContext,deadline-now);if(changed)render();
+  clearTimeout(expiryTimer);expiryTimer=setTimeout(clearContext,deadline-now);if(changed)render();state.heldItem=value.held_item?.utility||'';maybeAutoSelect();
 }
 $('list').addEventListener('click',event=>{const row=event.target.closest('[data-group]');if(row)showGroup(row.dataset.group);});
 $('cards').addEventListener('click',event=>{const card=event.target.closest('[data-id]');if(card)selectPlan(card.dataset.id);});
@@ -258,6 +306,8 @@ $('standing-lightbox').addEventListener('click',()=>{$('standing-lightbox').clas
 $('back').addEventListener('click',()=>history.back());
 for(const mode of ['station','target'])$('by-'+mode).addEventListener('click',()=>{state.mode=mode;state.group=null;state.groupSignature='';history.replaceState(null,'',location.pathname);render();});
 $('only-common').addEventListener('click',()=>{state.onlyCommon=!state.onlyCommon;state.group=null;state.groupSignature='';history.replaceState(null,'',location.pathname);render();});
+$('auto-select').addEventListener('click',()=>{state.autoSelect=!state.autoSelect;render();if(state.autoSelect)maybeAutoSelect();});
+$('auto-stand').addEventListener('click',()=>{state.autoStand=!state.autoStand;render();});
 window.addEventListener('popstate',event=>{if(event.state?.group&&event.state.generation===state.generation){state.mode=event.state.mode;showGroup(event.state.group,false);}else{state.group=null;render();history.replaceState(null,'',location.pathname);}});
 async function selectPlan(planId){
   const plan=findPlan(planId);if(!plan||state.pending)return;state.plan=plan;const generation=state.generation;state.pending={planId,requestId:''};updateChoice();$('action-note').textContent='正在载入 '+planName(plan)+'…';
@@ -388,6 +438,7 @@ function radarShape(value){
 function renderRadar(value){
   const bar=$('radar-bar'),panel=$('radar-verify');
   state.radar=value||null;
+  maybeAutoSelect();
   if(state.mode==='station'&&state.group&&state.radar){
     const key=`${state.map}:${state.team}:${state.group}`;
     if(state.radarPaintedFor!==key){state.radarPaintedFor=key;renderImages();}
@@ -520,7 +571,7 @@ $('cal-save').addEventListener('click',async()=>{
     try{localStorage.removeItem(CAL_DRAFT_PREFIX+state.map);}catch{}
   }catch(error){$('cal-note').textContent='保存失败：'+(error.message||'未知错误');}
 });
-history.replaceState(null,'',location.pathname);render();pollContext();pollRadar();loadMarks();loadNameFixes();setInterval(refreshReferences,1500);
+history.replaceState(null,'',location.pathname);render();pollContext();pollRadar();loadMarks();loadNameFixes();loadStationRadar();setInterval(refreshReferences,1500);
 setInterval(refreshBatch,1500);
 fetch('/catalog.json',{cache:'no-store'}).then(response=>{if(!response.ok)throw Error('读取清单失败');return response.json();}).then(data=>{if(!Array.isArray(data)||data.some(plan=>!plan||typeof plan.id!=='string'||typeof plan.name!=='string'||typeof plan.map!=='string'||!['T','CT',''].includes(plan.team)))throw Error('清单字段无效');state.plans=data;state.catalogLoaded=true;render();}).catch(()=>{state.catalogError=true;clearContext();});
 </script>

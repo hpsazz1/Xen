@@ -77,6 +77,8 @@ public:
                              std::chrono::steady_clock::time_point now);
     std::optional<Position> latest(std::chrono::steady_clock::time_point now) const;
     std::string position_json(std::chrono::steady_clock::time_point now) const;
+    // 采集站位时记录的雷达坐标到方案映射（只读缓存文件）。
+    std::string station_radar_json() const;
     std::string context_json(std::chrono::steady_clock::time_point now);
     // 最近一次上传的原始JPEG；用于OBS菜单验证时显示检测点，不写日志、不落盘。
     std::vector<std::uint8_t> last_frame() const;

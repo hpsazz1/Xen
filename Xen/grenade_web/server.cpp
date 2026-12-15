@@ -1105,6 +1105,21 @@ struct Server::Impl {
                 }
             } catch (...) {}
         }
+        if (gsi) {
+            const auto weapon_snapshot = gsi->snapshot();
+            if (weapon_snapshot.state == weapon::WeaponState::ACTIVE && !weapon_snapshot.raw_name.empty()) {
+                std::string utility;
+                if (weapon_snapshot.raw_name == "weapon_smokegrenade") utility = "smoke";
+                else if (weapon_snapshot.raw_name == "weapon_flashbang") utility = "flash";
+                else if (weapon_snapshot.raw_name == "weapon_molotov" || weapon_snapshot.raw_name == "weapon_incgrenade") utility = "molotov";
+                else if (weapon_snapshot.raw_name == "weapon_hegrenade") utility = "he";
+                else if (weapon_snapshot.raw_name == "weapon_decoy") utility = "decoy";
+                if (!utility.empty())
+                    result["held_item"] = Json{{"raw",weapon_snapshot.raw_name},{"utility",utility},
+                        {"state","active"},{"valid",weapon_snapshot.valid},
+                        {"status",weapon::status_name(weapon_snapshot.status)}};
+            }
+        }
         {
             std::lock_guard lock(mutex);
             if (teleport_request && Clock::now() - teleport_request->created >
@@ -1651,6 +1666,16 @@ struct Server::Impl {
                 if (!radar) respond(client,503,"application/json; charset=utf-8",
                     Json{{"valid",false},{"reason","雷达服务未启用"}}.dump(),deadline);
                 else respond(client,200,"application/json; charset=utf-8",radar->position_json(Clock::now()),deadline);
+            }
+            else if (target == "/radar/station-radar.json") {
+                if (!radar) respond(client,503,"application/json; charset=utf-8",
+                    Json{{"valid",false},{"reason","雷达服务未启用"}}.dump(),deadline);
+                else {
+                    const auto text = radar->station_radar_json();
+                    if (text.empty()) respond(client,404,"application/json; charset=utf-8",
+                        Json{{"valid",false},{"reason","尚无站位雷达映射"}}.dump(),deadline);
+                    else respond(client,200,"application/json; charset=utf-8",text,deadline);
+                }
             }
             else if (target == "/marks.json") {
                 try { respond(client,200,"application/json; charset=utf-8",marks_json(),deadline); }

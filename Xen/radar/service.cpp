@@ -314,6 +314,17 @@ std::string Service::context_json(Clock::time_point now) {
         {"radar_request",request_json},{"radar",radar_json},
         {"enabled",config_.enabled}}.dump();
 }
+std::string Service::station_radar_json() const {
+    try {
+        const auto path = std::filesystem::u8path(config_.cache_root) / "station-radar.json";
+        std::error_code error;
+        if (!std::filesystem::exists(path,error) || error) return {};
+        if (std::filesystem::file_size(path,error) > 8 * 1024 * 1024 || error) return {};
+        std::ifstream input(path,std::ios::binary);
+        if (!input) return {};
+        return std::string(std::istreambuf_iterator<char>(input),std::istreambuf_iterator<char>());
+    } catch (...) { return {}; }
+}
 bool Service::calibrate(const std::string& map, const std::string& team,
                         int first_slot, double first_rx, double first_ry,
                         int second_slot, double second_rx, double second_ry,
