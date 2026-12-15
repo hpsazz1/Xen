@@ -14,16 +14,31 @@ struct Blob {
     int area = 0;
     cv::Rect box;
     cv::Point2d center;
+    cv::Point2d enclosing_center;
 };
 std::vector<Blob> components(const cv::Mat& mask, cv::Mat& labels) {
     cv::Mat stats, centroids;
     const int count = cv::connectedComponentsWithStats(mask,labels,stats,centroids,8,CV_32S);
     std::vector<Blob> result;
+    std::vector<std::vector<cv::Point>> pixels(static_cast<std::size_t>(count));
+    for (int y = 0; y < labels.rows; ++y) {
+        const auto* row = labels.ptr<int>(y);
+        for (int x = 0; x < labels.cols; ++x)
+            if (row[x] > 0) pixels[static_cast<std::size_t>(row[x])].push_back({x,y});
+    }
     for (int label = 1; label < count; ++label) {
+        cv::Point2f enclosing{};
+        float radius = 0;
+        if (!pixels[static_cast<std::size_t>(label)].empty())
+            cv::minEnclosingCircle(pixels[static_cast<std::size_t>(label)],enclosing,radius);
+        else
+            enclosing = {static_cast<float>(centroids.at<double>(label,0)),
+                         static_cast<float>(centroids.at<double>(label,1))};
         result.push_back({label,stats.at<int>(label,cv::CC_STAT_AREA),
             {stats.at<int>(label,cv::CC_STAT_LEFT),stats.at<int>(label,cv::CC_STAT_TOP),
              stats.at<int>(label,cv::CC_STAT_WIDTH),stats.at<int>(label,cv::CC_STAT_HEIGHT)},
-            {centroids.at<double>(label,0),centroids.at<double>(label,1)}});
+            {centroids.at<double>(label,0),centroids.at<double>(label,1)},
+            {enclosing.x,enclosing.y}});
     }
     return result;
 }
@@ -56,6 +71,7 @@ Detection detect_self(const cv::Mat& bgr) {
     else frame = bgr;
     cv::Mat white(frame.size(),CV_8U,cv::Scalar(0));
     cv::Mat color(frame.size(),CV_8U,cv::Scalar(0));
+    const auto denoise = cv::getStructuringElement(cv::MORPH_RECT,{3,3});
     for (int y = 0; y < frame.rows; ++y) {
         const auto* source = frame.ptr<cv::Vec3b>(y);
         auto* white_row = white.ptr<unsigned char>(y);
@@ -69,6 +85,8 @@ Detection detect_self(const cv::Mat& bgr) {
         }
     }
     cv::Mat white_labels, color_labels;
+    // 白尖的外沿会带一圈高饱和描边；先去掉细描边，避免它改变自身圆的可见质心。
+    cv::morphologyEx(color,color,cv::MORPH_OPEN,denoise);
     const auto whites = components(white,white_labels);
     const auto colors = components(color,color_labels);
     std::vector<Blob> tips;
@@ -126,6 +144,7 @@ Detection detect_self(const cv::Mat& bgr) {
                 }
             }
             cv::Mat greenless_labels;
+            cv::morphologyEx(greenless,greenless,cv::MORPH_OPEN,denoise);
             const auto greenless_colors = components(greenless,greenless_labels);
             auto greenless_circles = circles_from(greenless_colors);
             auto greenless_pairs = pairs_from(greenless_circles,tips);
@@ -155,6 +174,7 @@ Detection detect_self(const cv::Mat& bgr) {
                     }
                 }
                 cv::Mat arrow_labels;
+                cv::morphologyEx(arrow_colors,arrow_colors,cv::MORPH_OPEN,denoise);
                 const auto arrow_blobs = components(arrow_colors,arrow_labels);
                 auto arrow_circles = circles_from(arrow_blobs);
                 auto arrow_pairs = pairs_from(arrow_circles,tips);
@@ -173,17 +193,18 @@ Detection detect_self(const cv::Mat& bgr) {
         }
     }
     const auto& pair = pairs.front();
-    const auto tip = farthest_point(white_labels,pair.tip->label,pair.circle->center);
+    const auto center = pair.circle->enclosing_center;
+    const auto tip = farthest_point(white_labels,pair.tip->label,center);
     result.valid = true;
-    result.circle_x = pair.circle->center.x;
-    result.circle_y = pair.circle->center.y;
+    result.circle_x = pair.circle->enclosing_center.x;
+    result.circle_y = pair.circle->enclosing_center.y;
     result.tip_x = tip.x;
     result.tip_y = tip.y;
     result.pair_distance = pair.distance;
     result.circle_area = pair.circle->area;
     result.white_area = pair.tip->area;
-    result.yaw_screen_deg = wrap_degrees(std::atan2(tip.x - pair.circle->center.x,
-        -(tip.y - pair.circle->center.y)) * kDegreesPerRadian);
+    result.yaw_screen_deg = wrap_degrees(std::atan2(tip.x - center.x,
+        -(tip.y - center.y)) * kDegreesPerRadian);
     return result;
 }
 }

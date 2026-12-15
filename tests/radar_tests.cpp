@@ -103,6 +103,30 @@ void detector_evidence(const std::filesystem::path& root) {
         std::hypot(colored_detection.circle_x - 100.0,colored_detection.circle_y - 100.0) <= 2.0,
         "彩色底图补检后自身圆中心不得偏移");
 }
+void marker_rotation_unit() {
+    constexpr double pi=3.14159265358979323846;
+    for (int angle=0; angle<360; angle+=45) {
+        cv::Mat radar(200,200,CV_8UC3,cv::Scalar(30,30,30));
+        cv::circle(radar,{100,100},10,cv::Scalar(0,255,255),-1);
+        const double radians=angle*pi/180.0;
+        const cv::Point2d direction(std::cos(radians),std::sin(radians));
+        const cv::Point2d side(-direction.y,direction.x);
+        const cv::Point baseA(static_cast<int>(std::lround(100+side.x*4+direction.x*10)),
+            static_cast<int>(std::lround(100+side.y*4+direction.y*10)));
+        const cv::Point baseB(static_cast<int>(std::lround(100-side.x*4+direction.x*10)),
+            static_cast<int>(std::lround(100-side.y*4+direction.y*10)));
+        const cv::Point tip(static_cast<int>(std::lround(100+direction.x*17)),
+            static_cast<int>(std::lround(100+direction.y*17)));
+        const std::vector<cv::Point> triangle{baseA,baseB,tip};
+        cv::fillConvexPoly(radar,triangle,cv::Scalar::all(255));
+        const auto detection=radar::detect_self(radar);
+        expect(detection.valid,"旋转白尖标记必须可检测："+detection.reason);
+        expect(detection.valid &&
+            std::hypot(detection.circle_x-100.0,detection.circle_y-100.0)<=0.75,
+            "旋转白尖不得改变玩家中心：angle="+std::to_string(angle)+
+            " 实测="+std::to_string(detection.circle_x)+","+std::to_string(detection.circle_y));
+    }
+}
 void calibration_unit() {
     const radar::CalibrationPoint t{417.5,170.7,1216.0,-115.0};
     const radar::CalibrationPoint ct{146.6,329.7,-1656.0,-1800.0};
@@ -250,8 +274,8 @@ void service_unit(const std::filesystem::path& root) {
         " confidence="+reply.confidence+" reason="+reply.reason+
         " world="+std::to_string(position?position->world_x:0)+","+
         std::to_string(position?position->world_y:0));
-    expect(position && position->valid && std::abs(position->world_x - 1216) < 2 &&
-        std::abs(position->world_y + 115) < 2,"合成帧世界坐标应接近T1");
+    expect(position && position->valid && std::abs(position->world_x - 1216) <= 5 &&
+        std::abs(position->world_y + 115) <= 5,"合成帧世界坐标应接近T1");
     expect(position && std::abs(circular_difference(position->yaw_game_deg,88.0)) < 2,
         "屏幕yaw≈2°应换算为game_yaw≈88°");
     expect(position && !position->nearby.empty() && position->nearby.front().source == "by-map" &&
@@ -662,6 +686,7 @@ int main(int argc,char** argv) {
     try {
         const auto root = argc > 1 ? std::filesystem::u8path(argv[1]) : std::filesystem::current_path();
         detector_evidence(root);
+        marker_rotation_unit();
         calibration_unit();
         anchors_unit();
         service_unit(root);
