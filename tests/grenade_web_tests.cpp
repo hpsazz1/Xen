@@ -307,6 +307,19 @@ void selection_tests(const std::filesystem::path& root) {
         expect(clear.status==200 && clear.json()["corrections"].empty(),
             "中文名纠错可恢复默认");
     }
+    {
+        const auto fill = post_json(port,"/auto-hud.json",{{"matched",true},{"auto_selected",true},
+            {"station","A小箱子里侧"},{"coordinate","489.97, 1943.97, 96.03"},{"held","烟雾弹"},
+            {"plan","Dust 2 A Boost 过点烟雾弹（A Short 投）"},{"plan_id","t.json"}});
+        expect(fill.status==200 && fill.json()["matched"]==true && fill.json()["auto_selected"]==true,
+            "自动点位 HUD 可写入");
+        const auto read = get(port,"/auto-hud.json").json();
+        expect(read["station"]=="A小箱子里侧" && read["held"]=="烟雾弹" &&
+            read["plan"]=="Dust 2 A Boost 过点烟雾弹（A Short 投）", "自动点位 HUD 可回读");
+        const auto empty = post_json(port,"/auto-hud.json",{{"matched",false},{"held",""}});
+        expect(empty.status==200 && empty.json()["matched"]==false &&
+            empty.json()["station"]=="" && empty.json()["plan"]=="", "自动点位 HUD 未匹配置空");
+    }
     for (const auto* previous_state:{"hidden","aligned"}) {
         selected.grenade_guidance_state=previous_state;
         server.publish_capture(std::make_shared<const debug_session::Snapshot>(selected),AppConfig{},true);

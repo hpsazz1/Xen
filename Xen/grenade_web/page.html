@@ -256,12 +256,25 @@ function loadStationRadar(){
     if(!response.ok)throw Error('站位雷达映射不可用');return response.json();
   }).then(value=>{if(value&&value.maps&&typeof value.maps==='object')state.stationRadar=value;}).catch(()=>{});
 }
+let lastAutoHudSignature='';
+function heldLabel(value){return {smoke:'烟雾弹',flash:'闪光弹',molotov:'燃烧弹',he:'高爆手雷',decoy:'诱饵弹'}[value]||'';}
+function stationLabelFor(plan){const key=stationPositionKey(plan);const fix=state.nameFixes.get(nameFixKey(plan.map,plan.team,'station',key));return (fix&&fix.label)||stationZh(plan);}
+function publishAutoHud(summary){
+  const signature=JSON.stringify(summary);if(signature===lastAutoHudSignature)return;lastAutoHudSignature=signature;
+  fetch('/auto-hud.json',{method:'POST',headers:{'Content-Type':'application/json'},body:signature,signal:AbortSignal.timeout(1500)}).catch(()=>{});
+}
 function maybeAutoSelect(){
-  if(!state.autoSelect||!ready()||!state.heldItem||!state.stationRadar||state.pending)return;
+  const base={matched:false,auto_selected:false,station:'',coordinate:'',held:heldLabel(state.heldItem),plan:'',plan_id:'',reason:''};
+  if(!state.autoSelect){publishAutoHud({...base,reason:'自动选择已关闭'});return;}
+  if(!ready()||!state.stationRadar){publishAutoHud({...base,reason:'等待雷达映射'});return;}
+  if(!state.heldItem){publishAutoHud({...base,reason:'未持道具'});return;}
+  if(!state.radar||state.radar.valid!==true){publishAutoHud({...base,reason:'雷达不可用'});return;}
+  const chosen=autoPick(state.radar,state.heldItem,visiblePlans(),state.stationRadar,state.map,state.team);
+  if(!chosen){publishAutoHud({...base,reason:'附近没有匹配瞄点'});return;}
+  publishAutoHud({matched:true,auto_selected:true,station:stationLabelFor(chosen),coordinate:stationCoordinate(chosen),held:heldLabel(state.heldItem),plan:planName(chosen),plan_id:chosen.id,reason:''});
+  if(state.pending)return;
   const row=$('name-fix-row');
   if(row&&row.classList&&typeof row.classList.contains==='function'&&!row.classList.contains('hidden'))return;
-  const chosen=autoPick(state.radar,state.heldItem,visiblePlans(),state.stationRadar,state.map,state.team);
-  if(!chosen)return;
   if(state.selected===chosen.id)return;
   const group=state.mode==='station'?stationPositionKey(chosen):target(chosen);
   if(state.group!==group){state.group=group;state.groupSignature='';history.replaceState({group,mode:state.mode,generation:state.generation},'','#group');render();refreshReferences();}
@@ -270,7 +283,7 @@ function maybeAutoSelect(){
 function showGroup(key,push=true){if(!groups().some(group=>group.key===key))return;state.group=key;$('name-fix-row').classList.toggle('hidden',true);render();if(push)history.pushState({group:key,mode:state.mode,generation:state.generation},'','#group');window.scrollTo(0,0);refreshReferences();}
 function resetSelection(){state.generation++;state.group=null;state.plan=null;state.selected=null;state.pending=null;state.refs.clear();state.referenceLoading=false;state.groupSignature='';$('action-note').textContent='先选站位，再点选瞄点';history.replaceState(null,'',location.pathname);}
 let expiryTimer;
-function clearContext(){clearTimeout(expiryTimer);if(state.contextKey||state.group||state.selected)resetSelection();state.map='';state.team='';state.contextKey='';state.serviceGeneration='';state.deadline=0;render();}
+function clearContext(){clearTimeout(expiryTimer);if(state.contextKey||state.group||state.selected)resetSelection();state.map='';state.team='';state.contextKey='';state.serviceGeneration='';state.deadline=0;state.heldItem='';render();maybeAutoSelect();}
 function validIdentity(value){return(typeof value==='string'&&value.length>0&&value.length<=128&&!/[\u0000-\u001f\u007f]/.test(value))||(Number.isSafeInteger(value)&&value>=0);}
 function applyContext(value,started){
   if(!value||value.valid!==true){clearContext();return;}

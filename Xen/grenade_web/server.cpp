@@ -41,6 +41,51 @@
 #include <thread>
 #include <tuple>
 
+namespace {
+constexpr char kAutoHudPage[] = R"HTML(<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Xen 自动点位</title>
+<style>
+html,body{margin:0;width:100vw;height:100vh;overflow:hidden;background:#181818;color:#fff;font:13px/1.35 "Microsoft YaHei UI","Segoe UI",sans-serif}
+.hud{height:100%;box-sizing:border-box;padding:7px 12px;display:flex;flex-direction:column;justify-content:center;gap:3px}
+.row{display:flex;align-items:baseline;gap:8px;min-width:0;white-space:nowrap;overflow:hidden}
+.label{flex:none;color:#9fb4d0;font-size:11px}
+.value{min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:13px;font-weight:600}
+.coord{margin-left:6px;flex:none;color:#c9d6e6;font-size:11px;font-weight:400}
+.status{flex:none;color:#7fe3a3;font-size:11px;font-weight:600}
+.hidden{display:none!important}
+</style></head><body><div class="hud" id="hud"></div>
+<script>
+const side=new URLSearchParams(location.search).get('side')==='right'?'right':'left';
+const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const root=document.getElementById('hud');
+function render(data){
+  const d=data&&typeof data==='object'?data:{};
+  const matched=d.matched===true;
+  const station=matched?esc(d.station||''):'';
+  const coordinate=matched?esc(d.coordinate||''):'';
+  const held=esc(d.held||'');
+  const plan=matched?esc(d.plan||''):'';
+  const selected=matched&&d.auto_selected===true;
+  if(side==='left'){
+    root.innerHTML=`<div class="row"><span class="label">目标站位</span><span class="value">${station}</span><span class="coord">${coordinate}</span></div>
+      <div class="row"><span class="label">手持道具</span><span class="value">${held}</span></div>`;
+  }else{
+    root.innerHTML=`<div class="row"><span class="label">自动瞄点</span><span class="value">${plan}</span></div>
+      <div class="row"><span class="${selected?'status':'status hidden'}">已自动选中</span></div>`;
+  }
+}
+async function poll(){
+  try{
+    const response=await fetch('/auto-hud.json',{cache:'no-store'});
+    if(response.ok)render(await response.json());
+  }catch{}
+  setTimeout(poll,500);
+}
+render({});poll();
+</script></body></html>)HTML";
+} // namespace
+
 namespace grenade_web {
 namespace {
 using Json = nlohmann::json;
@@ -269,6 +314,7 @@ int request_target(std::string_view request, std::string& method, std::string& t
     const bool batch_stop = path == "/acquire/stop.json";
     const bool marks = path == "/marks.json";
     const bool name_fixes = path == "/name-corrections.json";
+    const bool auto_hud = path == "/auto-hud.json";
     bool length_seen = false;
     std::size_t length = 0;
     std::string content_type, host, origin;
@@ -303,7 +349,7 @@ int request_target(std::string_view request, std::string& method, std::string& t
     target = path;
     if (method == "POST" && target != "/select.json" && target != "/sync-marker.json" &&
         !radar_frame && !radar_calibration && !radar_verify && !teleport &&
-        !teleport_ack && !capture_note && !batch_start && !batch_stop && !marks && !name_fixes) return 405;
+        !teleport_ack && !capture_note && !batch_start && !batch_stop && !marks && !name_fixes && !auto_hud) return 405;
     if (method == "GET" && length != 0) return 400;
     const auto expected_type = radar_frame ? std::string("image/jpeg") : std::string("application/json");
     if (method == "POST" && (!length_seen || length == 0 || content_type != expected_type ||
@@ -384,6 +430,9 @@ std::string utc_timestamp() {
 struct Server::Impl {
     mutable std::mutex mutex;
     std::mutex marks_mutex;
+    std::mutex auto_hud_mutex;
+    Json auto_hud = Json{{"schema_version",1},{"matched",false},{"auto_selected",false},
+        {"station",""},{"coordinate",""},{"held",""},{"plan",""},{"plan_id",""},{"reason",""}};
     Snapshot state;
     Config config;
     std::shared_ptr<weapon::GsiReceiver> gsi;
@@ -756,6 +805,41 @@ struct Server::Impl {
         output << document.dump(2) << '\n';
         if (!output) throw std::runtime_error("中文名纠错文件写入失败");
         return document.dump();
+    }
+    std::string auto_hud_json() {
+        std::lock_guard lock(auto_hud_mutex);
+        return auto_hud.dump();
+    }
+    std::string set_auto_hud(const Json& body) {
+        if (!body.is_object()) throw std::runtime_error("自动点位 HUD 请求格式无效");
+        const auto text = [&](const char* key,std::size_t limit) {
+            if (!body.contains(key)) return std::string{};
+            if (!body[key].is_string()) throw std::runtime_error("自动点位 HUD 字段类型无效");
+            const auto value = body[key].get<std::string>();
+            if (value.size() > limit || value.find_first_of("\r\n\t") != std::string::npos)
+                throw std::runtime_error("自动点位 HUD 字段非法");
+            return value;
+        };
+        Json document{{"schema_version",1},
+            {"matched",body.value("matched",false)},
+            {"auto_selected",body.value("auto_selected",false)},
+            {"station",text("station",200)},
+            {"coordinate",text("coordinate",120)},
+            {"held",text("held",80)},
+            {"plan",text("plan",300)},
+            {"plan_id",text("plan_id",160)},
+            {"reason",text("reason",120)},
+            {"updated_at",utc_timestamp()}};
+        if (!body.value("matched",false)) {
+            document["auto_selected"] = false;
+            document["station"] = "";
+            document["coordinate"] = "";
+            document["plan"] = "";
+            document["plan_id"] = "";
+        }
+        std::lock_guard lock(auto_hud_mutex);
+        auto_hud = std::move(document);
+        return auto_hud.dump();
     }
     std::filesystem::path catalog_path(const std::string& id, Clock::time_point deadline) {
         if (id.empty() || !refresh_catalog(deadline)) throw std::runtime_error("道具清单暂不可用");
@@ -1403,6 +1487,16 @@ struct Server::Impl {
                     }
                     return;
                 }
+                if (target == "/auto-hud.json") {
+                    try {
+                        const auto document = Json::parse(body,nullptr,false);
+                        respond(client,200,"application/json; charset=utf-8",set_auto_hud(document),deadline);
+                    } catch (const std::exception& error) {
+                        respond(client,409,"application/json; charset=utf-8",
+                            Json{{"ok",false},{"reason",error.what()}}.dump(),deadline);
+                    }
+                    return;
+                }
                 if (teleport || teleport_ack || capture_note) {
                     try {
                         const auto document = Json::parse(body,nullptr,false);
@@ -1596,6 +1690,10 @@ struct Server::Impl {
             }
             else if (target == "/") respond(client,404,"text/plain; charset=utf-8","手机选择入口已移除，请在主机OBS中按小键盘右键选择道具。",deadline);
             else if (target == "/obs-menu") respond(client,200,"text/html; charset=utf-8",kObsMenuPage,deadline);
+            else if (target == "/auto-hud" || target.starts_with("/auto-hud?"))
+                respond(client,200,"text/html; charset=utf-8",kAutoHudPage,deadline);
+            else if (target == "/auto-hud.json")
+                respond(client,200,"application/json; charset=utf-8",auto_hud_json(),deadline);
             else if (target == "/sync-status.json") respond(client,200,"application/json; charset=utf-8",sync_status_json(),deadline);
             else if (target == "/context.json") respond(client,200,"application/json; charset=utf-8",context_json(),deadline);
             else if (target == "/acquire/status.json") respond(client,200,"application/json; charset=utf-8",batch_status_json(),deadline);

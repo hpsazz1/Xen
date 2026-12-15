@@ -351,6 +351,7 @@ public:
         obs_display_add_draw_callback(menu_display_, draw_menu, this);
         obs_display_set_enabled(menu_display_, false);
         verify_menu_capture_exclusion(menu_window_, menu_capture_config.menu_capture_visible);
+        create_hud_windows();
         sync_window_=CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST |
             WS_EX_LAYERED | WS_EX_TRANSPARENT,kWindowClass,L"Xen 录像同步标记",WS_POPUP,
             0,0,560,64,nullptr,nullptr,instance_,this);
@@ -366,6 +367,114 @@ public:
 
     void open_settings() {
         if (settings_source_) obs_frontend_open_source_properties(settings_source_);
+    }
+
+    struct HudRects { long left_x, left_w, right_x, right_w, y, h; };
+    HudRects hud_rects() const {
+        const auto desktop = primary_monitor_rect();
+        const long sw = std::max(1L, desktop.right - desktop.left);
+        return {desktop.left + sw * 175 / 1000, std::max(320L, sw * 233 / 1000),
+                desktop.left + sw * 580 / 1000, std::max(360L, sw * 276 / 1000),
+                desktop.top + 8, 56};
+    }
+    std::string hud_base() const {
+        std::string url = configuration_.url;
+        while (!url.empty() && url.back() == '/') url.pop_back();
+        return url;
+    }
+    void update_hud_url(obs_source_t* browser, const char* side, const std::string& base) {
+        if (!browser) return;
+        obs_data_t* settings = obs_source_get_settings(browser);
+        obs_data_set_string(settings,"url",(base + "/auto-hud?side=" + side).c_str());
+        obs_source_update(browser,settings); obs_data_release(settings);
+    }
+    void update_hud_urls(const std::string& url) {
+        std::string base = url;
+        while (!base.empty() && base.back() == '/') base.pop_back();
+        if (base.empty() || base == hud_url_) return;
+        hud_url_ = base;
+        update_hud_url(hud_left_browser_,"left",base);
+        update_hud_url(hud_right_browser_,"right",base);
+    }
+    static void draw_hud_browser(obs_source_t* source, uint32_t cx, uint32_t cy) {
+        if (!source) return;
+        gs_viewport_push(); gs_projection_push(); gs_matrix_push();
+        gs_set_viewport(0, 0, cx, cy);
+        gs_ortho(0.0f, static_cast<float>(obs_source_get_width(source)), 0.0f,
+                 static_cast<float>(obs_source_get_height(source)), -100.0f, 100.0f);
+        gs_matrix_identity();
+        obs_source_video_render(source);
+        gs_matrix_pop(); gs_projection_pop(); gs_viewport_pop();
+    }
+    static void draw_hud_left(void* data, uint32_t cx, uint32_t cy) {
+        auto* self = static_cast<Manager*>(data);
+        draw_hud_browser(self->hud_left_browser_, cx, cy);
+    }
+    static void draw_hud_right(void* data, uint32_t cx, uint32_t cy) {
+        auto* self = static_cast<Manager*>(data);
+        draw_hud_browser(self->hud_right_browser_, cx, cy);
+    }
+    void create_hud_windows() {
+        const auto rects = hud_rects();
+        hud_url_ = hud_base();
+        const auto create = [&](const wchar_t* title, const char* side, const char* source_name,
+            long x, long y, long w, long h, HWND& window, obs_source_t*& browser,
+            obs_display_t*& display, void (*draw_callback)(void*, uint32_t, uint32_t)) {
+            window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST |
+                WS_EX_LAYERED | WS_EX_TRANSPARENT, kWindowClass, title, WS_POPUP,
+                x, y, w, h, nullptr, nullptr, instance_, this);
+            if (!window) throw std::runtime_error("OBS 自动点位 HUD 窗口创建失败");
+            prepare_window(window, 205, true);
+            obs_data_t* settings = obs_data_create();
+            obs_data_set_bool(settings, "is_local_file", false);
+            obs_data_set_string(settings, "url", (hud_url_ + "/auto-hud?side=" + side).c_str());
+            obs_data_set_int(settings, "width", w);
+            obs_data_set_int(settings, "height", h);
+            obs_data_set_int(settings, "fps", 20);
+            obs_data_set_bool(settings, "fps_custom", true);
+            obs_data_set_bool(settings, "shutdown", false);
+            obs_data_set_bool(settings, "reroute_audio", false);
+            browser = obs_source_create_private("browser_source", source_name, settings);
+            obs_data_release(settings);
+            if (!browser) throw std::runtime_error("OBS 自动点位 HUD 浏览器源不可用");
+            obs_source_set_muted(browser, true);
+            gs_init_data graphics{};
+            graphics.window.hwnd = window; graphics.cx = w; graphics.cy = h;
+            graphics.format = GS_BGRA; graphics.zsformat = GS_ZS_NONE; graphics.num_backbuffers = 2;
+            display = obs_display_create(&graphics, 0xFF181818);
+            if (!display) throw std::runtime_error("OBS 自动点位 HUD GPU 显示创建失败");
+            obs_display_add_draw_callback(display, draw_callback, this);
+            obs_display_set_enabled(display, false);
+            xen_obs::round_desktop_window(window, w, h);
+            SetWindowPos(window, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
+            ShowWindow(window, SW_HIDE);
+        };
+        create(L"Xen 自动点位 HUD 左", "left", "Xen 自动点位 HUD 左渲染",
+            rects.left_x, rects.y, rects.left_w, rects.h, hud_left_window_, hud_left_browser_,
+            hud_left_display_, draw_hud_left);
+        create(L"Xen 自动点位 HUD 右", "right", "Xen 自动点位 HUD 右渲染",
+            rects.right_x, rects.y, rects.right_w, rects.h, hud_right_window_, hud_right_browser_,
+            hud_right_display_, draw_hud_right);
+    }
+    void show_hud_windows(bool show) noexcept {
+        if (!hud_left_window_ || !hud_right_window_) return;
+        if (show == hud_visible_) return;
+        if (show) {
+            obs_source_inc_showing(hud_left_browser_);
+            obs_source_inc_showing(hud_right_browser_);
+            if (hud_left_display_) obs_display_set_enabled(hud_left_display_, true);
+            if (hud_right_display_) obs_display_set_enabled(hud_right_display_, true);
+            ShowWindow(hud_left_window_, SW_SHOWNOACTIVATE);
+            ShowWindow(hud_right_window_, SW_SHOWNOACTIVATE);
+        } else {
+            ShowWindow(hud_left_window_, SW_HIDE);
+            ShowWindow(hud_right_window_, SW_HIDE);
+            if (hud_left_display_) obs_display_set_enabled(hud_left_display_, false);
+            if (hud_right_display_) obs_display_set_enabled(hud_right_display_, false);
+            obs_source_dec_showing(hud_left_browser_);
+            obs_source_dec_showing(hud_right_browser_);
+        }
+        hud_visible_ = show;
     }
 
     void stop() noexcept {
@@ -389,6 +498,19 @@ public:
         }
         if (menu_browser_) { obs_source_release(menu_browser_); menu_browser_ = nullptr; }
         if (menu_window_) { DestroyWindow(menu_window_); menu_window_ = nullptr; }
+        show_hud_windows(false);
+        if (hud_left_display_) {
+            obs_display_remove_draw_callback(hud_left_display_, draw_hud_left, this);
+            obs_display_destroy(hud_left_display_); hud_left_display_ = nullptr;
+        }
+        if (hud_right_display_) {
+            obs_display_remove_draw_callback(hud_right_display_, draw_hud_right, this);
+            obs_display_destroy(hud_right_display_); hud_right_display_ = nullptr;
+        }
+        if (hud_left_browser_) { obs_source_release(hud_left_browser_); hud_left_browser_ = nullptr; }
+        if (hud_right_browser_) { obs_source_release(hud_right_browser_); hud_right_browser_ = nullptr; }
+        if (hud_left_window_) { DestroyWindow(hud_left_window_); hud_left_window_ = nullptr; }
+        if (hud_right_window_) { DestroyWindow(hud_right_window_); hud_right_window_ = nullptr; }
         if (sync_window_) { DestroyWindow(sync_window_); sync_window_=nullptr; }
         set_visible(false);
         // 先解绑GPU回调并销毁display，之后才能释放它访问的browser和本对象。
@@ -1090,6 +1212,8 @@ private:
             std::shared_ptr<const Publication> current;
             { std::lock_guard lock(mutex_); config = configuration_; current = publication_; }
             update_hotkeys(config.enabled);
+            update_hud_urls(config.url);
+            show_hud_windows(config.enabled && foreground_is_game_);
             expire_sync_show();
             if (sync_window_ && IsWindowVisible(sync_window_) &&
                 (Clock::now()>=sync_until_ || !config.enabled || !foreground_is_game_))
@@ -1321,6 +1445,13 @@ private:
     Clock::time_point sync_until_{};
     obs_source_t* menu_browser_ = nullptr;
     obs_display_t* menu_display_ = nullptr;
+    HWND hud_left_window_ = nullptr, hud_right_window_ = nullptr;
+    obs_source_t* hud_left_browser_ = nullptr;
+    obs_source_t* hud_right_browser_ = nullptr;
+    obs_display_t* hud_left_display_ = nullptr;
+    obs_display_t* hud_right_display_ = nullptr;
+    bool hud_visible_ = false;
+    std::string hud_url_;
     bool menu_visible_ = false, foreground_is_game_ = false;
     std::array<bool,xen_obs::kHotkeys.size()> hotkeys_registered_{};
     std::array<bool,xen_obs::kHotkeys.size()> hotkey_error_logged_{};
