@@ -1397,6 +1397,12 @@ private:
             const bool images = payload.value("aim_ready",false) ||
                 payload.value("standing_ready",false) ||
                 payload.contains("aim_url") || payload.contains("standing_url");
+            if (!images) { set_visible(false); return; }
+            const auto currentPlan = current->selection.value("actual_plan_id",std::string{});
+            const auto payloadPlan = payload.value("plan_id",std::string{});
+            if (!currentPlan.empty() && !payloadPlan.empty() && currentPlan != payloadPlan) {
+                set_visible(false); return;
+            }
             uint32_t w = 0, h = 0;
             if (images) {
                 const auto hud = hud_rects();
