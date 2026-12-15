@@ -373,7 +373,8 @@ public:
     HudRects hud_rects() const {
         const auto desktop = primary_monitor_rect();
         const long sw = std::max(1L, desktop.right - desktop.left);
-        return {desktop.left + sw * 175 / 1000, std::max(320L, sw * 233 / 1000),
+        const long radar_right = desktop.left + configuration_.radar_roi_x + configuration_.radar_roi_width;
+        return {std::max(desktop.left + sw * 175 / 1000, radar_right + 12), std::max(320L, sw * 233 / 1000),
                 desktop.left + sw * 580 / 1000, std::max(360L, sw * 276 / 1000),
                 desktop.top + 8, 56};
     }
@@ -424,7 +425,8 @@ public:
                 WS_EX_LAYERED | WS_EX_TRANSPARENT, kWindowClass, title, WS_POPUP,
                 x, y, w, h, nullptr, nullptr, instance_, this);
             if (!window) throw std::runtime_error("OBS 自动点位 HUD 窗口创建失败");
-            prepare_window(window, 205, false);
+            prepare_window(window, 255, !configuration_.menu_capture_visible);
+            SetLayeredWindowAttributes(window, RGB(0,0,0), 0, LWA_COLORKEY);
             obs_data_t* settings = obs_data_create();
             obs_data_set_bool(settings, "is_local_file", false);
             obs_data_set_string(settings, "url", (hud_url_ + "/auto-hud?side=" + side).c_str());
@@ -441,7 +443,7 @@ public:
             gs_init_data graphics{};
             graphics.window.hwnd = window; graphics.cx = w; graphics.cy = h;
             graphics.format = GS_BGRA; graphics.zsformat = GS_ZS_NONE; graphics.num_backbuffers = 2;
-            display = obs_display_create(&graphics, 0xFF181818);
+            display = obs_display_create(&graphics, 0xFF000000);
             if (!display) throw std::runtime_error("OBS 自动点位 HUD GPU 显示创建失败");
             obs_display_add_draw_callback(display, draw_callback, this);
             obs_display_set_enabled(display, false);
@@ -1213,6 +1215,9 @@ private:
             { std::lock_guard lock(mutex_); config = configuration_; current = publication_; }
             update_hotkeys(config.enabled);
             update_hud_urls(config.url);
+            const auto hud_affinity = config.menu_capture_visible ? WDA_NONE : WDA_EXCLUDEFROMCAPTURE;
+            if (hud_left_window_) SetWindowDisplayAffinity(hud_left_window_, hud_affinity);
+            if (hud_right_window_) SetWindowDisplayAffinity(hud_right_window_, hud_affinity);
             show_hud_windows(config.enabled && foreground_is_game_);
             expire_sync_show();
             if (sync_window_ && IsWindowVisible(sync_window_) &&

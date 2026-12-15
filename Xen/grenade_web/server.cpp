@@ -46,7 +46,7 @@ constexpr char kAutoHudPage[] = R"HTML(<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Xen 自动点位</title>
 <style>
-html,body{margin:0;width:100vw;height:100vh;overflow:hidden;background:#181818;color:#fff;font:13px/1.35 "Microsoft YaHei UI","Segoe UI",sans-serif}
+html,body{margin:0;width:100vw;height:100vh;overflow:hidden;background:#000;color:#fff;font:13px/1.35 "Microsoft YaHei UI","Segoe UI",sans-serif}
 .hud{height:100%;box-sizing:border-box;padding:7px 12px;display:flex;flex-direction:column;justify-content:center;gap:3px}
 .row{display:flex;align-items:baseline;gap:8px;min-width:0;white-space:nowrap;overflow:hidden}
 .label{flex:none;color:#9fb4d0;font-size:11px}
