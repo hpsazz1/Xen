@@ -652,10 +652,27 @@ private:
             bool sent = true;
             if (!warmup.empty()) {
                 sent = send_command(warmup);
-                // 必须先等热身重生完成，再发 setpos；同一条控制台命令里的
-                // mp_warmup_start 会在稍后把玩家拉回热身出生点，覆盖刚发的 setpos。
-                if (sent) std::this_thread::sleep_for(std::chrono::milliseconds(
-                    std::max(1000, config.console_delay_ms * 4)));
+                // 热身后会重新出生并进入下一回合；必须等回合真正 live 后再发
+                // setpos，否则热身重生会覆盖刚发出的传送点。
+                if (sent) {
+                    const auto deadline = Clock::now() + std::chrono::seconds(30);
+                    bool live = false;
+                    while (Clock::now() < deadline) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                        try {
+                            const auto context = get_json(session, connection, "/context.json");
+                            if (context.status == 200 && context.document.is_object() &&
+                                context.document.value("round_phase",std::string{}) == "live") {
+                                live = true;
+                                break;
+                            }
+                        } catch (...) {}
+                    }
+                    if (!live)
+                        blog(LOG_WARNING,"[xen-obs-overlay] 热身在30秒内未进入live，仍发送传送指令 plan=%s",
+                            plan_id.c_str());
+                    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                }
             }
             if (sent) sent = send_command(command);
             // 已执行或已失败都回执，避免5秒内重复注入。
