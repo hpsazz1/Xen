@@ -1354,7 +1354,7 @@ struct Server::Impl {
                                 if (teleport_sequence == std::numeric_limits<std::uint64_t>::max())
                                     throw std::runtime_error("传送请求代际已耗尽");
                                 TeleportRequest request{++teleport_sequence,plan_id,command.str(),
-                                    document.value("capture",true),Clock::now(),"sv_cheats 1; mp_warmup_start"};
+                                    document.value("capture",true),Clock::now()};
                                 teleport_request = request;
                                 request_id = request.id;
                             }

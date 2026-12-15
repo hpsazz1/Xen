@@ -57,9 +57,43 @@ check('按落点使用源中文名并本地化报点',()=>{
     const targetOf=(name,name_zh)=>targetZh({...plan('a',name,'de_nuke','CT'),name_zh});
     assert.equal(targetOf('CT-Box Start Molotov','Nuke Start 燃烧弹（CT Box 投）'),'T家 燃烧弹（CT箱 投）');
     assert.equal(targetOf('CT-Box T Outside Molotov','Nuke T Outside 开局燃烧弹（CT Box 投）'),'T外场 开局燃烧弹（CT箱 投）');
-    assert.equal(targetOf('CT-A-Default Squeaky Smoke — From A Default','Nuke Squeaky 烟雾弹（A Default 投）（原地投）'),'Squeaky 烟雾弹（A默认 投）（原地投）');
-    assert.equal(targetOf('CT-Heaven Squeaky Smoke — From Heaven','Nuke Squeaky 烟雾弹（Heaven 投）（跳投）'),'Squeaky 烟雾弹（天堂 投）（跳投）');
+    assert.equal(targetOf('CT-A-Default Squeaky Smoke — From A Default','Nuke Squeaky 烟雾弹（A Default 投）（原地投）'),'吱吱 烟雾弹（A默认 投）（原地投）');
+    assert.equal(targetOf('CT-Heaven Squeaky Smoke — From Heaven','Nuke Squeaky 烟雾弹（Heaven 投）（跳投）'),'吱吱 烟雾弹（天堂 投）（跳投）');
     assert.equal(targetOf('CT-Outside-Main Silo HE','Nuke Silo 手雷（Outside (Main) 投）'),'筒仓 手雷（外场主 投）');
+});
+check('其他地图按站位使用中文报点',()=>{
+    const cases=[
+        ['T-A-Short A Boost Smoke','de_dust2','T','A小'],
+        ['T-Behind-T-Spawn Flash','de_dust2','T','T家后'],
+        ['T-Close-Mid-Doors Molotov','de_dust2','T','中门近点'],
+        ['T-Long-Blue Smoke','de_dust2','T','A大蓝箱'],
+        ['T-Near-Taxi Flash','de_dust2','T','出租车旁'],
+        ['T-Spawn-12 Smoke','de_dust2','T','T家12'],
+        ['T-Spawn-S15 Smoke','de_dust2','T','T家S15'],
+        ['T-Xbox Smoke','de_dust2','T','XBOX'],
+        ['CT-B-Apartments Smoke','de_mirage','CT','B二楼'],
+        ['T-Banana Molotov','de_inferno','T','香蕉道'],
+        ['T-Heaven Smoke','de_ancient','T','天堂'],
+        ['T-Temple Smoke','de_anubis','T','神庙'],
+        ['T-Truck Smoke','de_cache','T','卡车'],
+        ['T-Behind-Truck Smoke','de_nuke','T','车后'],
+    ];
+    for(const [name,map,team,label] of cases)
+        assert.equal(stationZh({...plan('a',name,map,team),name_zh:''}),label,name);
+});
+check('其他地图按落点使用中文报点并去掉源地图前缀',()=>{
+    const targetOf=(name,name_zh,map,team='T')=>targetZh({...plan('a',name,map,team),name_zh});
+    assert.equal(targetOf('T-A-Short A Boost Smoke','Dust 2 A Boost 过点烟雾弹（A Short 投）','de_dust2'),'A高台 过点烟雾弹（A小 投）');
+    assert.equal(targetOf('T-Lower-Tunnels B Smoke','Dust 2 B 绕后烟雾弹（Upper Tunnels 投）','de_dust2'),'B包 绕后烟雾弹（上B洞 投）');
+    assert.equal(targetOf('T-Spawn-12 Long Cross Smoke','Dust 2 Long Block Cross 烟雾弹（T Spawn 投）','de_dust2'),'A大封烟过点 烟雾弹（T家 投）');
+    assert.equal(targetOf('T-A-Short Catwalk Smoke','Dust 2 A Boost 过点烟雾弹（Catwalk 投）','de_dust2'),'A高台 过点烟雾弹（猫道 投）');
+    assert.equal(targetOf('Mirage B Site Smoke','Mirage B Site 烟雾弹（B Apartments 投）','de_mirage'),'B包点 烟雾弹（B二楼 投）');
+    assert.equal(targetOf('Inferno Banana Smoke','Inferno Banana 烟雾弹（T Spawn 投）','de_inferno'),'香蕉道 烟雾弹（T家 投）');
+    assert.equal(targetOf('Ancient B Site Smoke','Ancient B Site 烟雾弹（B Long 投）','de_ancient'),'B包点 烟雾弹（B大 投）');
+    assert.equal(targetOf('Anubis A Main Smoke','Anubis A Main 烟雾弹（T Spawn 10 投）','de_anubis'),'A主道 烟雾弹（T家10 投）');
+    assert.equal(targetOf('Cache B Site Smoke','Cache B Site 烟雾弹（T Spawn S11 投）','de_cache'),'B包点 烟雾弹（T家S11 投）');
+    assert.equal(targetOf('Nuke Outside Smoke','Nuke Outside 烟雾弹（T Roof 投）','de_nuke'),'外场 烟雾弹（屋顶 投）');
+    assert.equal(targetOf('Nuke Main Smoke','Nuke Outside 近点 Main 烟雾弹（T Spawn 投）','de_nuke'),'外场 近点 主厅 烟雾弹（T家 投）');
 });
 check('编号站位兼容原T和CT来源前缀',()=>{
     assert.equal(station(plan('a','Mirage T1 VIP烟 R2')).key,'T1');
