@@ -1025,7 +1025,8 @@ private:
             if (pending_capture_ && Clock::now() >= capture_after_) start_capture(config);
             if (menu_visible_) {
                 if (!config.enabled || menu_configuration_ != config.revision) close_menu();
-                else if (current && menu_selection_.should_close(current->selection)) close_menu();
+                // 点选方案只更新当前选择，不自动收起菜单；用户可继续点“一键传送并采集”
+                // 或按右键/Esc 收起查看参考卡。
                 else { set_visible(false); return; }
             }
             if (capture_process_ || pending_capture_) { set_visible(false); return; }

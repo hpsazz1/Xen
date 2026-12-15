@@ -38,7 +38,7 @@
     </div>
   </header>
   <div class="workspace"><section id="catalog"><div class="list-label"><span id="count">等待同步</span><span id="group-hint">先选站位</span></div><div id="list" class="list"></div></section>
-  <section id="details" class="detail hidden"><button class="back" id="back">‹ 返回</button><h1 id="title"></h1><div class="detail-actions"><button id="teleport-plan" type="button" disabled>一键传送并采集</button><span id="teleport-note">先在右侧点选一个瞄点方案</span></div><div class="detail-body"><div id="standing-block"><div class="section">站位图<span id="standing-label">先站到这里 · 点击放大</span></div><div id="standing" class="reference" title="点击放大查看站位图"></div><p class="hint" id="standing-note"></p></div><div><div class="section"><strong id="cards-title">选择瞄点</strong><span>点选后返回游戏</span></div><div id="cards" class="cards"></div><p class="hint" id="reference-note">PgDn 采集后会自动更新。</p></div></div></section><div id="welcome" class="welcome">从左侧选择站位或落点</div></div>
+  <section id="details" class="detail hidden"><button class="back" id="back">‹ 返回</button><h1 id="title"></h1><div class="detail-actions"><button id="teleport-plan" type="button" disabled>一键传送并采集</button><span id="teleport-note">先在右侧点选一个瞄点方案</span></div><div class="detail-body"><div id="standing-block"><div class="section">站位图<span id="standing-label">先站到这里 · 点击放大</span></div><div id="standing" class="reference" title="点击放大查看站位图"></div><p class="hint" id="standing-note"></p></div><div><div class="section"><strong id="cards-title">选择瞄点</strong><span>点选后留在本页，可一键传送</span></div><div id="cards" class="cards"></div><p class="hint" id="reference-note">PgDn 采集后会自动更新。</p></div></div></section><div id="welcome" class="welcome">从左侧选择站位或落点</div></div>
   <div id="standing-lightbox" class="hidden" aria-label="站位图放大预览"><div class="zoom-stage"><img id="standing-lightbox-img" alt="站位图放大"></div><span>点击任意处或按 Esc 关闭放大</span></div>
   <div id="cal-panel" class="calibration hidden" aria-label="雷达两点标定">
     <h3>雷达两点标定 <span id="cal-context" class="cal-note"></span></h3>
@@ -101,13 +101,19 @@ function station(plan){
 }
 function target(plan){const name=title(plan),space=name.search(/\s/);return space<0?name:name.slice(space).trimStart()||name;}
 function planName(plan){return plan.name_zh||plan.name||'';}
+const calloutZh={'CT-A-Default':'A默认','CT-A Default':'A默认','CT A Default':'A默认','A Default':'A默认','CT-Box':'CT箱','CT Box':'CT箱','CT-Heaven':'天堂','Heaven':'天堂','CT-Outside-Main':'外场主','Outside (Main)':'外场主','Outside Main':'外场主','T Outside':'T外场','Start':'T家','Silo':'筒仓'};
+const calloutKeys=Object.keys(calloutZh).sort((a,b)=>b.length-a.length);
+function localizeCallouts(text){let value=String(text||'');for(const key of calloutKeys)value=value.split(key).join(calloutZh[key]);return value;}
+function withoutMapPrefix(plan,text){const prefix=mapNames[plan.map];return prefix&&text.startsWith(prefix+' ')?text.slice(prefix.length+1):text;}
+function stationZh(plan){const label=station(plan).label;return calloutZh[label]||localizeCallouts(label);}
+function targetZh(plan){return localizeCallouts(withoutMapPrefix(plan,planName(plan)));}
 function ready(){return Boolean(state.map&&state.team&&performance.now()<state.deadline);}
 function visiblePlans(){return ready()?state.plans.filter(plan=>plan.map===state.map&&plan.team===state.team&&(!state.onlyCommon||plan.sybz!==0)).sort((a,b)=>a.name.localeCompare(b.name,'zh-CN',{numeric:true})):[];}
 function findPlan(id){return visiblePlans().find(plan=>plan.id===id)||null;}
 function groupKey(plan){return state.mode==='station'?station(plan).key:target(plan);}
 function groupPlans(){return state.group?visiblePlans().filter(plan=>groupKey(plan)===state.group):[];}
 function sharedSpawn(plan){return state.map==='de_mirage'&&state.team==='T'&&station(plan).number>=1&&station(plan).number<=5;}
-function groups(){const values=new Map();for(const plan of visiblePlans()){const key=groupKey(plan);if(!values.has(key))values.set(key,{key,label:state.mode==='station'?station(plan).label:target(plan),plans:[]});values.get(key).plans.push(plan);}return [...values.values()];}
+function groups(){const values=new Map();for(const plan of visiblePlans()){const key=groupKey(plan);if(!values.has(key))values.set(key,{key,label:state.mode==='station'?stationZh(plan):targetZh(plan),plans:[]});values.get(key).plans.push(plan);}return [...values.values()];}
 function render(){
   $('game-state').textContent=state.map?(mapNames[state.map]||state.map)+(state.team?' · '+state.team:''):'等待游戏状态';
   $('sync-state').textContent=!state.map?'GSI 未同步':state.team?'GSI 已同步':'等待本地阵营';
@@ -121,7 +127,7 @@ function render(){
   const plans=groupPlans();if(state.group&&!plans.length)state.group=null;
   $('catalog').classList.toggle('hidden',Boolean(state.group));$('details').classList.toggle('hidden',!state.group);$('welcome').classList.toggle('hidden',Boolean(state.group));
   if(!state.group){state.groupSignature='';return;}
-  const label=state.mode==='station'?station(plans[0]).label:state.group;
+  const currentGroup=values.find(group=>group.key===state.group);const label=currentGroup?currentGroup.label:(state.mode==='station'?stationZh(plans[0]):targetZh(plans[0]));
   $('title').textContent=label;$('back').textContent=state.mode==='station'?'‹ 全部站位':'‹ 全部落点';
   $('cards-title').textContent=state.mode==='station'?'选择瞄点':'选择站位';
   const signature=JSON.stringify([state.mode,state.group,plans.map(plan=>plan.id)]);
@@ -133,7 +139,7 @@ function render(){
   updateChoice();renderImages();
 }
 function updateChoice(){for(const card of $('cards').querySelectorAll('[data-id]')){const pending=state.pending?.planId===card.dataset.id,selected=state.selected===card.dataset.id;card.classList.toggle('selected',selected);card.classList.toggle('pending',pending);card.querySelector('.card-state').textContent=pending?'载入中':selected?'已选中':'点选';card.disabled=Boolean(state.pending);}
-  const plan=state.selected||state.plan?.id||null;const button=$('teleport-plan');if(button){button.disabled=!plan;if(plan&&!button.dataset.busy)$('teleport-note').textContent='训练模式：传送后自动触发 PgDn 采集';}}
+  const plan=state.selected||state.plan?.id||null;const button=$('teleport-plan');if(button){button.disabled=!plan;if(plan&&!button.dataset.busy)$('teleport-note').textContent='训练模式：进入热身保持站位并自动触发 PgDn 采集';}}
 function showGroup(key,push=true){if(!groups().some(group=>group.key===key))return;state.group=key;render();if(push)history.pushState({group:key,mode:state.mode,generation:state.generation},'','#group');window.scrollTo(0,0);refreshReferences();}
 function resetSelection(){state.generation++;state.group=null;state.plan=null;state.selected=null;state.pending=null;state.refs.clear();state.referenceLoading=false;state.groupSignature='';$('action-note').textContent='先选站位，再点选瞄点';history.replaceState(null,'',location.pathname);}
 let expiryTimer;
@@ -341,7 +347,7 @@ $('teleport-plan').addEventListener('click',async()=>{
       body:JSON.stringify({plan_id:plan,capture:true}),signal:AbortSignal.timeout(3000)});
     const result=await response.json();
     if(!response.ok||result.state!=='pending')throw Error(result.reason||'传送请求未接受');
-    $('teleport-note').textContent='已请求传送并采集；菜单会关闭，请保持在训练模式。';
+    $('teleport-note').textContent='已请求传送并采集；已进入热身保持站位，菜单会关闭。';
   }catch(error){$('teleport-note').textContent='传送请求失败：'+(error.message||'未知错误');}
   finally{delete button.dataset.busy;button.disabled=!plan;}
 });

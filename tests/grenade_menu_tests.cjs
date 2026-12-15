@@ -16,8 +16,8 @@ const document = {hidden:false,getElementById(id){if(!nodes.has(id))nodes.set(id
 const context = {document,window:{addEventListener(){},scrollTo(){}},history:{replaceState(){},pushState(){}},
     location:{pathname:'/obs-menu'},performance:{now:()=>100},setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,
     fetch:()=>new Promise(()=>{}),AbortController,AbortSignal,console};
-vm.runInNewContext(script+'\nglobalThis.menu={state,title,station,target,planName,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage};',context);
-const {state,title,station,target,planName,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage} = context.menu;
+vm.runInNewContext(script+'\nglobalThis.menu={state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage};',context);
+const {state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage} = context.menu;
 const plan = (id,name,map='de_mirage',team='T') => ({id,name,map,team});
 const reset = (plans,mode='station',group=null,selected=null) => {
     state.plans=plans;state.map='de_mirage';state.team='T';state.deadline=10000;
@@ -43,6 +43,23 @@ check('无空白名称各自独立分组',()=>{
     assert.equal(station(plan('a','独立点位甲')).key,'独立点位甲');
     assert.equal(station(plan('b','独立点位乙')).key,'独立点位乙');
     assert.equal(target(plan('a','独立点位甲')),'独立点位甲');
+});
+check('按站位使用实际中文报点',()=>{
+    const cases=[
+        ['CT-A-Default Squeaky Smoke — From A Default','A默认'],
+        ['CT-Box Start Molotov','CT箱'],
+        ['CT-Heaven Squeaky Smoke — From Heaven','天堂'],
+        ['CT-Outside-Main Silo HE','外场主'],
+    ];
+    for(const [name,label] of cases)assert.equal(stationZh({...plan('a',name,'de_nuke','CT'),name_zh:''}),label);
+});
+check('按落点使用源中文名并本地化报点',()=>{
+    const targetOf=(name,name_zh)=>targetZh({...plan('a',name,'de_nuke','CT'),name_zh});
+    assert.equal(targetOf('CT-Box Start Molotov','Nuke Start 燃烧弹（CT Box 投）'),'T家 燃烧弹（CT箱 投）');
+    assert.equal(targetOf('CT-Box T Outside Molotov','Nuke T Outside 开局燃烧弹（CT Box 投）'),'T外场 开局燃烧弹（CT箱 投）');
+    assert.equal(targetOf('CT-A-Default Squeaky Smoke — From A Default','Nuke Squeaky 烟雾弹（A Default 投）（原地投）'),'Squeaky 烟雾弹（A默认 投）（原地投）');
+    assert.equal(targetOf('CT-Heaven Squeaky Smoke — From Heaven','Nuke Squeaky 烟雾弹（Heaven 投）（跳投）'),'Squeaky 烟雾弹（天堂 投）（跳投）');
+    assert.equal(targetOf('CT-Outside-Main Silo HE','Nuke Silo 手雷（Outside (Main) 投）'),'筒仓 手雷（外场主 投）');
 });
 check('编号站位兼容原T和CT来源前缀',()=>{
     assert.equal(station(plan('a','Mirage T1 VIP烟 R2')).key,'T1');

@@ -1265,7 +1265,8 @@ struct Server::Impl {
                             if (!pose.has_position || !pose.has_angles)
                                 throw std::runtime_error("方案缺少setpos/setang，不能自动传送");
                             std::ostringstream command;
-                            command << std::fixed << std::setprecision(3)
+                            command << "sv_cheats 1; mp_warmup_start; "
+                                << std::fixed << std::setprecision(3)
                                 << "setpos " << pose.x << ' ' << pose.y << ' ' << pose.z
                                 << "; setang " << pose.yaw << ' ' << pose.pitch << ' ' << pose.roll;
                             std::uint64_t request_id = 0;

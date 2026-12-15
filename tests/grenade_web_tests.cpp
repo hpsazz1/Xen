@@ -259,6 +259,10 @@ void selection_tests(const std::filesystem::path& root) {
         const auto request = get(port,"/context.json").json().value("teleport_request",Json(nullptr));
         expect(request.is_object() && request.value("plan_id",std::string{})=="t.json",
             "传送请求必须进入context等待App消费");
+        expect(request.is_object() &&
+            request.value("command",std::string{}).starts_with(
+                "sv_cheats 1; mp_warmup_start; setpos 0.000 0.000 0.000; setang 0.000 0.000 0.000"),
+            "一键传送先进入热身保持站位，再执行setpos/setang");
         if (request.is_object()) {
             const auto ack = post_json(port,"/teleport/ack.json",{{"id",request.value("id",std::uint64_t{0})}});
             expect(ack.status==200 && ack.json().value("ok",false)==true,
