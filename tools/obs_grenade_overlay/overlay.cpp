@@ -18,6 +18,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <filesystem>
 #include <fstream>
@@ -306,7 +307,7 @@ public:
             0, 0, kDefaultCardWidth, kDefaultCardHeight, nullptr, nullptr, instance_, this);
         if (!window) throw std::runtime_error("OBS提示窗口创建失败");
         handle_.store(window);
-        prepare_window(window, 230);
+        prepare_window(window, 230, !configuration_.menu_capture_visible);
         obs_data_t* browser_settings = obs_data_create();
         obs_data_set_bool(browser_settings, "is_local_file", false);
         obs_data_set_string(browser_settings, "url", (page_url_ + "?payload=%7B%7D").c_str());
@@ -1282,6 +1283,50 @@ private:
         visible_ = show;
     }
 
+    static bool is_grenade_utility(const std::string& value) {
+        return value == "smoke" || value == "flash" || value == "molotov" ||
+            value == "he" || value == "decoy";
+    }
+    void send_walk_keys(bool w, bool a, bool s, bool d) noexcept {
+        const bool desired[4] = {w, a, s, d};
+        const WORD keys[4] = {'W', 'A', 'S', 'D'};
+        for (size_t index = 0; index < 4; ++index) {
+            if (desired[index] == walk_keys_[index]) continue;
+            INPUT input{};
+            input.type = INPUT_KEYBOARD;
+            input.ki.wVk = keys[index];
+            input.ki.wScan = static_cast<WORD>(MapVirtualKeyW(keys[index], MAPVK_VK_TO_VSC));
+            input.ki.dwFlags = desired[index] ? 0 : KEYEVENTF_KEYUP;
+            if (SendInput(1, &input, sizeof(input)) == 1) walk_keys_[index] = desired[index];
+        }
+    }
+    void update_auto_walk(const Configuration& config) noexcept {
+        Json hud = Json::object(), radar = Json::object();
+        std::string held;
+        { std::lock_guard lock(hud_mutex_); hud = auto_hud_; radar = radar_position_; held = held_utility_; }
+        bool w = false, a = false, s = false, d = false;
+        if (config.enabled && foreground_is_game_ && is_grenade_utility(held) &&
+            radar.value("valid",false) && hud.value("position_matched",false)) {
+            const auto coordinate = hud.value("coordinate",std::string{});
+            std::istringstream stream(coordinate);
+            double sx = 0, sy = 0, sz = 0; char comma{};
+            if ((stream >> sx >> comma >> sy >> comma >> sz)) {
+                const double rx = radar.value("x",0.0), ry = radar.value("y",0.0);
+                const double yaw = radar.value("yaw_game",0.0);
+                const double dx = sx - rx, dy = sy - ry;
+                const double distance = std::hypot(dx, dy);
+                if (distance > 0.35 && distance <= 5.0) {
+                    const double relative = std::remainder(
+                        std::atan2(dy, dx) * 180.0 / 3.141592653589793 - yaw, 360.0);
+                    if (relative > -45.0 && relative < 45.0) w = true;
+                    else if (relative > 135.0 || relative < -135.0) s = true;
+                    else if (relative >= 45.0) a = true;
+                    else d = true;
+                }
+            }
+        }
+        send_walk_keys(w, a, s, d);
+    }
     void tick() noexcept {
         try {
             if (stopping_) return;
@@ -1294,11 +1339,13 @@ private:
             const auto hud_affinity = config.menu_capture_visible ? WDA_NONE : WDA_EXCLUDEFROMCAPTURE;
             if (hud_left_window_) SetWindowDisplayAffinity(hud_left_window_, hud_affinity);
             if (hud_right_window_) SetWindowDisplayAffinity(hud_right_window_, hud_affinity);
+            if (const auto reference = handle_.load()) SetWindowDisplayAffinity(reference, hud_affinity);
             show_hud_windows(config.enabled && foreground_is_game_);
             if (hud_visible_) {
                 if (hud_left_window_) InvalidateRect(hud_left_window_,nullptr,FALSE);
                 if (hud_right_window_) InvalidateRect(hud_right_window_,nullptr,FALSE);
             }
+            update_auto_walk(config);
             expire_sync_show();
             if (sync_window_ && IsWindowVisible(sync_window_) &&
                 (Clock::now()>=sync_until_ || !config.enabled || !foreground_is_game_))
@@ -1318,16 +1365,22 @@ private:
                 !foreground_is_game_) {
                 set_visible(false); return;
             }
-            const bool has_tactics = current->view.payload.contains("tactics") &&
-                current->view.payload["tactics"].is_string() &&
-                !current->view.payload["tactics"].get_ref<const std::string&>().empty();
-            const bool has_recommended = current->view.payload.contains("recommended_throw_time") &&
-                current->view.payload["recommended_throw_time"].is_string() &&
-                !current->view.payload["recommended_throw_time"].get_ref<const std::string&>().empty();
-            const bool images = current->view.payload.contains("aim_url") ||
-                current->view.payload.contains("standing_url") ||
-                current->view.payload.contains("aim_ready") ||
-                current->view.payload.contains("standing_ready");
+            Json payload = current->view.payload;
+            const bool imagesReady = payload.value("aim_ready",false) ||
+                payload.value("standing_ready",false) ||
+                payload.contains("aim_url") || payload.contains("standing_url");
+            if (imagesReady) last_images_payload_ = payload;
+            else if (last_images_payload_.is_object() && !last_images_payload_.empty())
+                payload = last_images_payload_;
+            const bool has_tactics = payload.contains("tactics") &&
+                payload["tactics"].is_string() &&
+                !payload["tactics"].get_ref<const std::string&>().empty();
+            const bool has_recommended = payload.contains("recommended_throw_time") &&
+                payload["recommended_throw_time"].is_string() &&
+                !payload["recommended_throw_time"].get_ref<const std::string&>().empty();
+            const bool images = payload.value("aim_ready",false) ||
+                payload.value("standing_ready",false) ||
+                payload.contains("aim_url") || payload.contains("standing_url");
             uint32_t w = 0, h = 0;
             if (images) {
                 const auto hud = hud_rects();
@@ -1337,7 +1390,7 @@ private:
                 const auto size = reference_card_size(has_tactics, has_recommended);
                 w = size.first; h = size.second;
             }
-            show_payload(current->view.payload, w, h);
+            show_payload(payload, w, h);
         } catch (...) { set_visible(false); }
     }
 
@@ -1434,6 +1487,18 @@ private:
                                 execute_teleport(config,*teleport,session.value,connection.value);
                             }
                         }
+                        std::string held;
+                        const auto heldIt = context.document.find("held_item");
+                        if (heldIt != context.document.end() && heldIt->is_object())
+                            held = heldIt->value("utility",std::string{});
+                        { std::lock_guard lock(hud_mutex_); held_utility_ = held; }
+                    }
+                } catch (...) {}
+                try {
+                    const auto position = get_json(session.value,connection.value,"/radar/position.json");
+                    if (position.status == 200 && position.document.is_object()) {
+                        std::lock_guard lock(hud_mutex_);
+                        radar_position_ = std::move(position.document);
                     }
                 } catch (...) {}
                 try {
@@ -1564,6 +1629,10 @@ private:
     std::string hud_url_;
     Json auto_hud_ = Json::object();
     std::mutex hud_mutex_;
+    Json last_images_payload_ = Json::object();
+    Json radar_position_ = Json::object();
+    std::string held_utility_;
+    std::array<bool,4> walk_keys_{};
     bool menu_visible_ = false, foreground_is_game_ = false;
     std::array<bool,xen_obs::kHotkeys.size()> hotkeys_registered_{};
     std::array<bool,xen_obs::kHotkeys.size()> hotkey_error_logged_{};
