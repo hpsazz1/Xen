@@ -1308,6 +1308,10 @@ private:
         std::string held;
         { std::lock_guard lock(hud_mutex_); hud = auto_hud_; radar = radar_position_; held = held_utility_; }
         bool w = false, a = false, s = false, d = false;
+        if ((GetAsyncKeyState(VK_UP) | GetAsyncKeyState(VK_DOWN) | GetAsyncKeyState(VK_LEFT)) & 0x8000) {
+            send_walk_keys(false, false, false, false, false);
+            return;
+        }
         const auto targetKey = hud.value("plan_id",std::string{}) + "|" +
             hud.value("coordinate",std::string{});
         if (targetKey != walk_target_) { walk_target_ = targetKey; walk_settled_ = false; }
@@ -1323,7 +1327,7 @@ private:
                 const double distance = std::hypot(dx, dy);
                 if (distance <= 5.0) walk_settled_ = true;
                 else if (distance > 8.0) walk_settled_ = false;
-                if (!walk_settled_ && distance > 5.0 && distance <= 20.0) {
+                if (!walk_settled_ && distance > 5.0 && distance <= 200.0) {
                     const double relative = std::remainder(
                         std::atan2(dy, dx) * 180.0 / 3.141592653589793 - yaw, 360.0);
                     if (relative > -45.0 && relative < 45.0) w = true;
@@ -1377,34 +1381,6 @@ private:
             const bool content_visible = has_auto_plan &&
                 (config.menu_capture_visible || guidance_active ||
                  auto_hud.value("position_matched",false));
-            double alignDistance = 9999.0;
-            {
-                const auto coordinate = auto_hud.value("coordinate",std::string{});
-                std::istringstream stream(coordinate);
-                double sx = 0, sy = 0, sz = 0; char comma{};
-                if (stream >> sx >> comma >> sy >> comma >> sz) {
-                    Json radar;
-                    { std::lock_guard lock(hud_mutex_); radar = radar_position_; }
-                    alignDistance = std::hypot(sx - radar.value("x",0.0), sy - radar.value("y",0.0));
-                }
-            }
-            if (config.enabled && foreground_is_game_ && has_auto_plan &&
-                alignDistance <= 5.0 && guidance_state == "failed") {
-                const auto alignKey = auto_hud.value("plan_id",std::string{}) + "|" +
-                    auto_hud.value("coordinate",std::string{});
-                const auto now = Clock::now();
-                if (alignKey != align_target_ || now >= align_next_) {
-                    align_target_ = alignKey;
-                    align_next_ = now + std::chrono::seconds(1);
-                    INPUT input{};
-                    input.type = INPUT_KEYBOARD;
-                    input.ki.wVk = VK_UP;
-                    input.ki.wScan = static_cast<WORD>(MapVirtualKeyW(VK_UP, MAPVK_VK_TO_VSC));
-                    SendInput(1, &input, sizeof(input));
-                    input.ki.dwFlags = KEYEVENTF_KEYUP;
-                    SendInput(1, &input, sizeof(input));
-                }
-            }
             hud_content_visible_ = content_visible;
             show_hud_windows(config.enabled && foreground_is_game_ && content_visible);
             if (hud_visible_) {
