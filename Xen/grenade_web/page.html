@@ -293,7 +293,7 @@ function maybeAutoSelect(){
   if(!state.radar||state.radar.valid!==true){publishAutoHud(summary('雷达不可用'));return;}
   const chosen=autoPick(state.radar,state.heldItem,visiblePlans(),state.stationRadar,state.map,state.team,200,state.inventory);
   if(!chosen){publishAutoHud(summary('附近没有匹配瞄点'));return;}
-  const station=stationLabelFor(chosen),coordinate=stationCoordinate(chosen),plan=planName(chosen),target=targetItemFor(chosen,state.stationRadar);
+  const station=stationLabelFor(chosen),coordinate=stationCoordinate(chosen),plan=targetZh(chosen),target=targetItemFor(chosen,state.stationRadar);
   const positionDistance=Number(chosen._autoDistance)||0;
   state.lastAutoHud={station,coordinate,plan,plan_id:chosen.id,target_item:target,position_distance:positionDistance};
   state.lastAutoAt=performance.now();
