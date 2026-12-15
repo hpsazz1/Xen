@@ -1305,6 +1305,9 @@ private:
         std::string held;
         { std::lock_guard lock(hud_mutex_); hud = auto_hud_; radar = radar_position_; held = held_utility_; }
         bool w = false, a = false, s = false, d = false;
+        const auto targetKey = hud.value("plan_id",std::string{}) + "|" +
+            hud.value("coordinate",std::string{});
+        if (targetKey != walk_target_) { walk_target_ = targetKey; walk_settled_ = false; }
         if (config.enabled && foreground_is_game_ && hud_content_visible_ && is_grenade_utility(held) &&
             radar.value("valid",false) && hud.value("position_matched",false)) {
             const auto coordinate = hud.value("coordinate",std::string{});
@@ -1315,7 +1318,9 @@ private:
                 const double yaw = radar.value("yaw_game",0.0);
                 const double dx = sx - rx, dy = sy - ry;
                 const double distance = std::hypot(dx, dy);
-                if (distance > 3.0 && distance <= 20.0) {
+                if (distance <= 5.0) walk_settled_ = true;
+                else if (distance > 8.0) walk_settled_ = false;
+                if (!walk_settled_ && distance > 5.0 && distance <= 20.0) {
                     const double relative = std::remainder(
                         std::atan2(dy, dx) * 180.0 / 3.141592653589793 - yaw, 360.0);
                     if (relative > -45.0 && relative < 45.0) w = true;
@@ -1657,6 +1662,8 @@ private:
     std::array<bool,5> walk_keys_{};
     Clock::time_point walk_until_{}, walk_next_{};
     bool hud_content_visible_ = false;
+    bool walk_settled_ = false;
+    std::string walk_target_;
     bool menu_visible_ = false, foreground_is_game_ = false;
     std::array<bool,xen_obs::kHotkeys.size()> hotkeys_registered_{};
     std::array<bool,xen_obs::kHotkeys.size()> hotkey_error_logged_{};
