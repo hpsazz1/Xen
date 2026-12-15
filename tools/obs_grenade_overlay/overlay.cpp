@@ -1287,10 +1287,10 @@ private:
         return value == "smoke" || value == "flash" || value == "molotov" ||
             value == "he" || value == "decoy";
     }
-    void send_walk_keys(bool w, bool a, bool s, bool d) noexcept {
-        const bool desired[4] = {w, a, s, d};
-        const WORD keys[4] = {'W', 'A', 'S', 'D'};
-        for (size_t index = 0; index < 4; ++index) {
+    void send_walk_keys(bool w, bool a, bool s, bool d, bool shift) noexcept {
+        const bool desired[5] = {w, a, s, d, shift};
+        const WORD keys[5] = {'W', 'A', 'S', 'D', VK_SHIFT};
+        for (size_t index = 0; index < 5; ++index) {
             if (desired[index] == walk_keys_[index]) continue;
             INPUT input{};
             input.type = INPUT_KEYBOARD;
@@ -1305,7 +1305,7 @@ private:
         std::string held;
         { std::lock_guard lock(hud_mutex_); hud = auto_hud_; radar = radar_position_; held = held_utility_; }
         bool w = false, a = false, s = false, d = false;
-        if (config.enabled && foreground_is_game_ && is_grenade_utility(held) &&
+        if (config.enabled && foreground_is_game_ && hud_content_visible_ && is_grenade_utility(held) &&
             radar.value("valid",false) && hud.value("position_matched",false)) {
             const auto coordinate = hud.value("coordinate",std::string{});
             std::istringstream stream(coordinate);
@@ -1315,7 +1315,7 @@ private:
                 const double yaw = radar.value("yaw_game",0.0);
                 const double dx = sx - rx, dy = sy - ry;
                 const double distance = std::hypot(dx, dy);
-                if (distance > 0.35 && distance <= 5.0) {
+                if (distance > 0.35 && distance <= 20.0) {
                     const double relative = std::remainder(
                         std::atan2(dy, dx) * 180.0 / 3.141592653589793 - yaw, 360.0);
                     if (relative > -45.0 && relative < 45.0) w = true;
@@ -1325,7 +1325,15 @@ private:
                 }
             }
         }
-        send_walk_keys(w, a, s, d);
+        const bool desired = w || a || s || d;
+        const auto now = Clock::now();
+        if (desired && now >= walk_next_) {
+            send_walk_keys(w, a, s, d, true);
+            walk_until_ = now + std::chrono::milliseconds(80);
+            walk_next_ = now + std::chrono::milliseconds(300);
+        } else if (now >= walk_until_) {
+            send_walk_keys(false, false, false, false, false);
+        }
     }
     void tick() noexcept {
         try {
@@ -1340,7 +1348,9 @@ private:
             if (hud_left_window_) SetWindowDisplayAffinity(hud_left_window_, hud_affinity);
             if (hud_right_window_) SetWindowDisplayAffinity(hud_right_window_, hud_affinity);
             if (const auto reference = handle_.load()) SetWindowDisplayAffinity(reference, hud_affinity);
-            show_hud_windows(config.enabled && foreground_is_game_);
+            const bool content_visible = config.menu_capture_visible || !current || current->view.visible;
+            hud_content_visible_ = content_visible;
+            show_hud_windows(config.enabled && foreground_is_game_ && content_visible);
             if (hud_visible_) {
                 if (hud_left_window_) InvalidateRect(hud_left_window_,nullptr,FALSE);
                 if (hud_right_window_) InvalidateRect(hud_right_window_,nullptr,FALSE);
@@ -1362,7 +1372,8 @@ private:
             if (Clock::now() < notice_until_) { show_payload(notice_, kNoticeWidth, kNoticeHeight); return; }
             if (!config.enabled || !current || current->configuration != config.revision ||
                 Clock::now() - current->received > std::chrono::milliseconds(1200) ||
-                !foreground_is_game_) {
+                !foreground_is_game_ ||
+                (!config.menu_capture_visible && !current->view.visible)) {
                 set_visible(false); return;
             }
             Json payload = current->view.payload;
@@ -1558,7 +1569,7 @@ private:
             if ((menu || game) && now >= next_capture) {
                 due = true;
                 next_capture = now + std::chrono::milliseconds(
-                    game ? 300 : std::clamp(config.radar_menu_interval_ms,100,2000));
+                    game ? 150 : std::clamp(config.radar_menu_interval_ms,100,2000));
             }
             if (request > last_request) due = true;
             if (!due) { std::this_thread::sleep_for(std::chrono::milliseconds(50)); continue; }
@@ -1632,7 +1643,9 @@ private:
     Json last_images_payload_ = Json::object();
     Json radar_position_ = Json::object();
     std::string held_utility_;
-    std::array<bool,4> walk_keys_{};
+    std::array<bool,5> walk_keys_{};
+    Clock::time_point walk_until_{}, walk_next_{};
+    bool hud_content_visible_ = false;
     bool menu_visible_ = false, foreground_is_game_ = false;
     std::array<bool,xen_obs::kHotkeys.size()> hotkeys_registered_{};
     std::array<bool,xen_obs::kHotkeys.size()> hotkey_error_logged_{};
