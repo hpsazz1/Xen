@@ -89,7 +89,7 @@
 </div>
 <script>
 const state={plans:[],catalogLoaded:false,catalogError:false,map:'',team:'',contextKey:'',serviceGeneration:'',deadline:0,generation:0,
-  mode:'station',group:null,plan:null,selected:null,pending:null,refs:new Map(),marks:new Map(),nameFixes:new Map(),referenceLoading:false,groupSignature:'',radar:null,debugOpen:false,onlyCommon:true,stationRadar:null,heldItem:'',inventory:[],autoSelect:true,lastAutoHud:null};
+  mode:'station',group:null,plan:null,selected:null,pending:null,refs:new Map(),marks:new Map(),nameFixes:new Map(),referenceLoading:false,groupSignature:'',radar:null,debugOpen:false,onlyCommon:true,stationRadar:null,heldItem:'',inventory:[],autoSelect:true,lastAutoHud:null,lastAutoAt:0};
 const $=id=>document.getElementById(id);
 const mapNames={de_mirage:'Mirage',de_dust2:'Dust II',de_inferno:'Inferno',de_ancient:'Ancient',de_anubis:'Anubis',de_nuke:'Nuke',de_vertigo:'Vertigo',de_train:'Train',de_cache:'Cache',de_overpass:'Overpass',cs_office:'Office',cs_italy:'Italy',ar_baggage:'Baggage',ar_shoots:'Shoots',ar_pool_day:'Pool Day'};
 const markLabels={keep:'保留',remove:'移除',inaccurate:'投掷不准确'};
@@ -280,6 +280,7 @@ function publishAutoHud(summary){
 }
 function maybeAutoSelect(){
   const summary=reason=>{
+    if(state.lastAutoHud && performance.now()-(state.lastAutoAt||0)>600) state.lastAutoHud=null;
     const last=state.lastAutoHud;
     if(!last)return {matched:false,auto_selected:false,position_matched:false,position_distance:0,selected:false,
       station:'',coordinate:'',held:heldLabel(state.heldItem),target_item:'',plan:'',plan_id:'',reason};
@@ -295,6 +296,7 @@ function maybeAutoSelect(){
   const station=stationLabelFor(chosen),coordinate=stationCoordinate(chosen),plan=planName(chosen),target=targetItemFor(chosen,state.stationRadar);
   const positionDistance=Number(chosen._autoDistance)||0;
   state.lastAutoHud={station,coordinate,plan,plan_id:chosen.id,target_item:target,position_distance:positionDistance};
+  state.lastAutoAt=performance.now();
   publishAutoHud({matched:true,auto_selected:true,position_matched:true,position_distance:positionDistance,
     selected:state.selected===chosen.id,station,coordinate,held:heldLabel(state.heldItem),
     target_item:target,plan,plan_id:chosen.id,reason:''});
@@ -316,7 +318,7 @@ function applyContext(value,started){
   if(typeof value.map!=='string'||!value.map||value.map.length>256||!['T','CT',''].includes(value.team)||!validIdentity(value.epoch)||!validIdentity(value.generation)||!Number.isInteger(value.remaining_ms)||value.remaining_ms<=0||value.remaining_ms>10000)throw Error('状态字段无效');
   const now=performance.now(),deadline=started+value.remaining_ms;if(!Number.isFinite(started)||started>now||deadline<=now){clearContext();return;}
   const key=JSON.stringify([value.map,value.team,String(value.epoch),String(value.generation)]),changed=key!==state.contextKey||state.deadline<=now;
-  if(value.map!==state.map||value.team!==state.team){state.lastAutoHud=null;lastAutoHudSignature='';}
+  if(value.map!==state.map||value.team!==state.team){state.lastAutoHud=null;state.lastAutoAt=0;lastAutoHudSignature='';}
  if(changed){resetSelection();state.spawnImageFailed='';state.radarPaintedFor='';}state.map=value.map;state.team=value.team;state.contextKey=key;state.serviceGeneration=String(value.generation);state.deadline=deadline;
   clearTimeout(expiryTimer);expiryTimer=setTimeout(clearContext,deadline-now);if(changed)render();state.heldItem=value.held_item?.utility||'';state.inventory=Array.isArray(value.inventory)?value.inventory:[];maybeAutoSelect();
 }
