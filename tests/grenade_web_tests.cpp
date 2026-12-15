@@ -289,6 +289,24 @@ void selection_tests(const std::filesystem::path& root) {
         expect(clear.status==200 && !clear.json()["marks"].contains("t.json"),
             "再次操作可清除方案复核标记");
     }
+    {
+        const auto save = post_json(port,"/name-corrections.json",{{"map","de_mirage"},{"team","T"},
+            {"mode","station"},{"group_key","T垃圾桶左"},{"label","测试纠错名"}});
+        expect(save.status==200 && save.json()["corrections"].size()==1,
+            "验证时可保存站点中文名纠错");
+        const auto fixes = get(port,"/name-corrections.json").json();
+        const std::string fix_key = "de_mirage\x1fT\x1fstation\x1fT垃圾桶左";
+        expect(fixes["corrections"].size()==1 && fixes["corrections"].contains(fix_key) &&
+            fixes["corrections"][fix_key].value("label",std::string{})=="测试纠错名",
+            "中文名纠错从磁盘回读");
+        expect(post_json(port,"/name-corrections.json",{{"map","de_mirage"},{"team","T"},
+            {"mode","wrong"},{"group_key","x"},{"label","坏"}}).status==409,
+            "中文名纠错拒绝未知模式");
+        const auto clear = post_json(port,"/name-corrections.json",{{"map","de_mirage"},{"team","T"},
+            {"mode","station"},{"group_key","T垃圾桶左"},{"label",""}});
+        expect(clear.status==200 && clear.json()["corrections"].empty(),
+            "中文名纠错可恢复默认");
+    }
     for (const auto* previous_state:{"hidden","aligned"}) {
         selected.grenade_guidance_state=previous_state;
         server.publish_capture(std::make_shared<const debug_session::Snapshot>(selected),AppConfig{},true);
@@ -382,6 +400,7 @@ void selection_tests(const std::filesystem::path& root) {
     std::filesystem::remove(resources);std::filesystem::remove(base/"references");
     std::filesystem::remove(path);std::filesystem::remove(plans/"ct.json");
     std::filesystem::remove(base/"review-marks.json");
+    std::filesystem::remove(base/"name-corrections.json");
     std::filesystem::remove(plans);std::filesystem::remove(base);
 }
 void selection_snapshot_type_tests(const std::filesystem::path& root) {

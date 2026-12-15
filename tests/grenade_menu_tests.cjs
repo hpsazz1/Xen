@@ -16,8 +16,8 @@ const document = {hidden:false,getElementById(id){if(!nodes.has(id))nodes.set(id
 const context = {document,window:{addEventListener(){},scrollTo(){}},history:{replaceState(){},pushState(){}},
     location:{pathname:'/obs-menu'},performance:{now:()=>100},setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,
     fetch:()=>new Promise(()=>{}),AbortController,AbortSignal,console};
-vm.runInNewContext(script+'\nglobalThis.menu={state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage};',context);
-const {state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage} = context.menu;
+vm.runInNewContext(script+'\nglobalThis.menu={state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey};',context);
+const {state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey} = context.menu;
 const plan = (id,name,map='de_mirage',team='T') => ({id,name,map,team});
 const reset = (plans,mode='station',group=null,selected=null) => {
     state.plans=plans;state.map='de_mirage';state.team='T';state.deadline=10000;
@@ -178,6 +178,14 @@ check('页面提供保留/移除/投掷不准确标记入口',()=>{
 check('页面提供不采集的一键传送入口',()=>{
     assert.ok(html.includes('id="teleport-only"'));
     assert.ok(html.includes('一键传送</button>'));
+});
+check('验证页可记录中文名纠错并覆盖分组名',()=>{
+    assert.ok(html.includes('id="name-fix-open"'));
+    assert.ok(html.includes('id="name-fix-input"'));
+    reset([plan('a','T垃圾桶左 快跳台烟'),plan('b','T垃圾桶右 拱门烟')]);
+    state.nameFixes = new Map([[nameFixKey('de_mirage','T','station','T垃圾桶左'),{label:'测试纠错名'}]]);
+    assert.equal(groups().find(group=>group.key==='T垃圾桶左').label,'测试纠错名');
+    state.nameFixes = new Map();
 });
 if(failures){console.error(`OBS道具菜单真实JS专项失败：${failures}/${checks}`);process.exitCode=1;}
 else console.log(`OBS道具菜单真实JS专项通过：${checks}/${checks}`);

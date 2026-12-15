@@ -268,6 +268,7 @@ int request_target(std::string_view request, std::string& method, std::string& t
     const bool batch_start = path == "/acquire/batch.json";
     const bool batch_stop = path == "/acquire/stop.json";
     const bool marks = path == "/marks.json";
+    const bool name_fixes = path == "/name-corrections.json";
     bool length_seen = false;
     std::size_t length = 0;
     std::string content_type, host, origin;
@@ -302,7 +303,7 @@ int request_target(std::string_view request, std::string& method, std::string& t
     target = path;
     if (method == "POST" && target != "/select.json" && target != "/sync-marker.json" &&
         !radar_frame && !radar_calibration && !radar_verify && !teleport &&
-        !teleport_ack && !capture_note && !batch_start && !batch_stop && !marks) return 405;
+        !teleport_ack && !capture_note && !batch_start && !batch_stop && !marks && !name_fixes) return 405;
     if (method == "GET" && length != 0) return 400;
     const auto expected_type = radar_frame ? std::string("image/jpeg") : std::string("application/json");
     if (method == "POST" && (!length_seen || length == 0 || content_type != expected_type ||
@@ -702,6 +703,58 @@ struct Server::Impl {
         if (!output) throw std::runtime_error("复核标记文件不可写");
         output << document.dump(2) << '\n';
         if (!output) throw std::runtime_error("复核标记文件写入失败");
+        return document.dump();
+    }
+    std::filesystem::path name_fixes_path() const {
+        if (config.plans_root.empty()) throw std::runtime_error("缺少正式方案库路径");
+        return std::filesystem::u8path(config.plans_root).parent_path() / "name-corrections.json";
+    }
+    Json read_name_fixes() {
+        Json document{{"schema_version",1},{"corrections",Json::object()}};
+        const auto path = name_fixes_path();
+        if (!std::filesystem::exists(path)) return document;
+        std::error_code error;
+        if (std::filesystem::file_size(path,error) > 2 * 1024 * 1024 || error)
+            throw std::runtime_error("中文名纠错文件过大或不可读");
+        std::ifstream input(path,std::ios::binary);
+        if (!input) throw std::runtime_error("中文名纠错文件不可读");
+        input >> document;
+        if (!document.is_object() || !document.contains("corrections") || !document["corrections"].is_object())
+            throw std::runtime_error("中文名纠错文件格式无效");
+        return document;
+    }
+    std::string name_fixes_json() {
+        std::lock_guard lock(marks_mutex);
+        return read_name_fixes().dump();
+    }
+    std::string set_name_fix(const Json& body) {
+        if (!body.is_object()) throw std::runtime_error("中文名纠错请求格式无效");
+        const auto text = [&](const char* key,std::size_t limit,bool required) {
+            if (!body.contains(key) || !body[key].is_string())
+                throw std::runtime_error("中文名纠错请求字段不完整");
+            const auto value = body[key].get<std::string>();
+            if (value.size() > limit || (required && value.empty()) ||
+                value.find_first_of("\r\n\t") != std::string::npos)
+                throw std::runtime_error("中文名纠错字段无效");
+            return value;
+        };
+        const auto map = text("map",64,true), team = text("team",8,true);
+        const auto mode = text("mode",16,true), group_key = text("group_key",200,true);
+        const auto label = text("label",120,false);
+        if (team != "T" && team != "CT") throw std::runtime_error("中文名纠错阵营无效");
+        if (mode != "station" && mode != "target") throw std::runtime_error("中文名纠错模式无效");
+        const auto key = map + "\x1f" + team + "\x1f" + mode + "\x1f" + group_key;
+        std::lock_guard lock(marks_mutex);
+        auto document = read_name_fixes();
+        if (label.empty()) document["corrections"].erase(key);
+        else document["corrections"][key] = {{"map",map},{"team",team},{"mode",mode},
+            {"group_key",group_key},{"label",label},{"updated_at",utc_timestamp()}};
+        document["schema_version"] = 1;
+        document["updated_at"] = utc_timestamp();
+        std::ofstream output(name_fixes_path(),std::ios::binary | std::ios::trunc);
+        if (!output) throw std::runtime_error("中文名纠错文件不可写");
+        output << document.dump(2) << '\n';
+        if (!output) throw std::runtime_error("中文名纠错文件写入失败");
         return document.dump();
     }
     std::filesystem::path catalog_path(const std::string& id, Clock::time_point deadline) {
@@ -1325,6 +1378,16 @@ struct Server::Impl {
                     }
                     return;
                 }
+                if (target == "/name-corrections.json") {
+                    try {
+                        const auto document = Json::parse(body,nullptr,false);
+                        respond(client,200,"application/json; charset=utf-8",set_name_fix(document),deadline);
+                    } catch (const std::exception& error) {
+                        respond(client,409,"application/json; charset=utf-8",
+                            Json{{"ok",false},{"reason",error.what()}}.dump(),deadline);
+                    }
+                    return;
+                }
                 if (teleport || teleport_ack || capture_note) {
                     try {
                         const auto document = Json::parse(body,nullptr,false);
@@ -1591,6 +1654,13 @@ struct Server::Impl {
             }
             else if (target == "/marks.json") {
                 try { respond(client,200,"application/json; charset=utf-8",marks_json(),deadline); }
+                catch (const std::exception& error) {
+                    respond(client,503,"application/json; charset=utf-8",
+                        Json{{"ok",false},{"reason",error.what()}}.dump(),deadline);
+                }
+            }
+            else if (target == "/name-corrections.json") {
+                try { respond(client,200,"application/json; charset=utf-8",name_fixes_json(),deadline); }
                 catch (const std::exception& error) {
                     respond(client,503,"application/json; charset=utf-8",
                         Json{{"ok",false},{"reason",error.what()}}.dump(),deadline);
