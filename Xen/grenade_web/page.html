@@ -157,7 +157,7 @@ function groupPlans(){return state.group?visiblePlans().filter(plan=>groupKey(pl
 function sharedSpawn(plan){return state.map==='de_mirage'&&state.team==='T'&&station(plan).number>=1&&station(plan).number<=5;}
 function nameFixKey(map,team,mode,key){return [map,team,mode,key].join('\u001f');}
 function planUsage(plan){return Number(plan?.usage_count_3m)||Number(plan?.recent_throws_30d)||0;}
-function autoPick(radar,held,plans,mapping,map,team,threshold=20,inventory=null){
+function autoPick(radar,held,plans,mapping,map,team,threshold=200,inventory=null){
   if(!radar||radar.valid!==true||!mapping)return null;
   const entries=mapping.maps?.[map]?.[team]?.plans;if(!entries)return null;
   const worldX=Number(radar.x),worldY=Number(radar.y);
@@ -291,7 +291,7 @@ function maybeAutoSelect(){
   if(!state.autoSelect){publishAutoHud(summary('自动选择已关闭'));return;}
   if(!ready()||!state.stationRadar){publishAutoHud(summary('等待雷达映射'));return;}
   if(!state.radar||state.radar.valid!==true){publishAutoHud(summary('雷达不可用'));return;}
-  const chosen=autoPick(state.radar,state.heldItem,visiblePlans(),state.stationRadar,state.map,state.team,20,state.inventory);
+  const chosen=autoPick(state.radar,state.heldItem,visiblePlans(),state.stationRadar,state.map,state.team,200,state.inventory);
   if(!chosen){publishAutoHud(summary('附近没有匹配瞄点'));return;}
   const station=stationLabelFor(chosen),coordinate=stationCoordinate(chosen),plan=planName(chosen),target=targetItemFor(chosen,state.stationRadar);
   const positionDistance=Number(chosen._autoDistance)||0;

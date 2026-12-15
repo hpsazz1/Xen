@@ -1377,12 +1377,25 @@ private:
             const bool content_visible = has_auto_plan &&
                 (config.menu_capture_visible || guidance_active ||
                  auto_hud.value("position_matched",false));
+            double alignDistance = 9999.0;
+            {
+                const auto coordinate = auto_hud.value("coordinate",std::string{});
+                std::istringstream stream(coordinate);
+                double sx = 0, sy = 0, sz = 0; char comma{};
+                if (stream >> sx >> comma >> sy >> comma >> sz) {
+                    Json radar;
+                    { std::lock_guard lock(hud_mutex_); radar = radar_position_; }
+                    alignDistance = std::hypot(sx - radar.value("x",0.0), sy - radar.value("y",0.0));
+                }
+            }
             if (config.enabled && foreground_is_game_ && has_auto_plan &&
-                auto_hud.value("position_matched",false) && guidance_state == "failed") {
+                alignDistance <= 5.0 && guidance_state == "failed") {
                 const auto alignKey = auto_hud.value("plan_id",std::string{}) + "|" +
                     auto_hud.value("coordinate",std::string{});
-                if (alignKey != align_target_) {
+                const auto now = Clock::now();
+                if (alignKey != align_target_ || now >= align_next_) {
                     align_target_ = alignKey;
+                    align_next_ = now + std::chrono::seconds(1);
                     INPUT input{};
                     input.type = INPUT_KEYBOARD;
                     input.ki.wVk = VK_UP;
@@ -1413,7 +1426,7 @@ private:
             }
             if (capture_process_ || pending_capture_) { set_visible(false); return; }
             if (Clock::now() < notice_until_) { show_payload(notice_, kNoticeWidth, kNoticeHeight); return; }
-            if (!config.enabled || !current || !has_auto_plan || current->configuration != config.revision ||
+            if (!config.enabled || !current || current->configuration != config.revision ||
                 Clock::now() - current->received > std::chrono::milliseconds(1200) ||
                 !foreground_is_game_ ||
                 (!config.menu_capture_visible && !guidance_active &&
@@ -1700,6 +1713,7 @@ private:
     std::string walk_target_;
     std::string hud_throw_time_;
     std::string align_target_;
+    Clock::time_point align_next_{};
     bool menu_visible_ = false, foreground_is_game_ = false;
     std::array<bool,xen_obs::kHotkeys.size()> hotkeys_registered_{};
     std::array<bool,xen_obs::kHotkeys.size()> hotkey_error_logged_{};
