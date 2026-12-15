@@ -40,7 +40,7 @@
     </div>
   </header>
   <div class="workspace"><section id="catalog"><div class="list-label"><span id="count">等待同步</span><span id="group-hint">先选站位</span></div><div id="list" class="list"></div></section>
-  <section id="details" class="detail hidden"><button class="back" id="back">‹ 返回</button><h1 id="title"></h1><div class="detail-actions"><button id="teleport-plan" type="button" disabled>一键传送并采集</button><span id="teleport-note">先在右侧点选一个瞄点方案</span></div><div class="mark-bar" id="mark-bar"><span class="mark-label">标记</span><button type="button" data-mark="keep" disabled>保留</button><button type="button" data-mark="remove" disabled>移除</button><button type="button" data-mark="inaccurate" disabled>投掷不准确</button><span class="hint" id="mark-note">选中瞄点后可标记</span></div><div class="detail-body"><div id="standing-block"><div class="section">站位图<span id="standing-label">先站到这里 · 点击放大</span></div><div id="standing" class="reference" title="点击放大查看站位图"></div><p class="hint" id="standing-note"></p></div><div><div class="section"><strong id="cards-title">选择瞄点</strong><span>点选后留在本页，可一键传送</span></div><div id="cards" class="cards"></div><p class="hint" id="reference-note">PgDn 采集后会自动更新。</p></div></div></section><div id="welcome" class="welcome">从左侧选择站位或落点</div></div>
+  <section id="details" class="detail hidden"><button class="back" id="back">‹ 返回</button><h1 id="title"></h1><div class="detail-actions"><button id="teleport-plan" type="button" disabled>一键传送并采集</button><button id="teleport-only" type="button" disabled>一键传送</button><span id="teleport-note">先在右侧点选一个瞄点方案</span></div><div class="mark-bar" id="mark-bar"><span class="mark-label">标记</span><button type="button" data-mark="keep" disabled>保留</button><button type="button" data-mark="remove" disabled>移除</button><button type="button" data-mark="inaccurate" disabled>投掷不准确</button><span class="hint" id="mark-note">选中瞄点后可标记</span></div><div class="detail-body"><div id="standing-block"><div class="section">站位图<span id="standing-label">先站到这里 · 点击放大</span></div><div id="standing" class="reference" title="点击放大查看站位图"></div><p class="hint" id="standing-note"></p></div><div><div class="section"><strong id="cards-title">选择瞄点</strong><span>点选后留在本页，可一键传送</span></div><div id="cards" class="cards"></div><p class="hint" id="reference-note">PgDn 采集后会自动更新。</p></div></div></section><div id="welcome" class="welcome">从左侧选择站位或落点</div></div>
   <div id="standing-lightbox" class="hidden" aria-label="站位图放大预览"><div class="zoom-stage"><img id="standing-lightbox-img" alt="站位图放大"></div><span>点击任意处或按 Esc 关闭放大</span></div>
   <div id="cal-panel" class="calibration hidden" aria-label="雷达两点标定">
     <h3>雷达两点标定 <span id="cal-context" class="cal-note"></span></h3>
@@ -174,7 +174,11 @@ function render(){
   updateChoice();renderImages();
 }
 function updateChoice(){for(const card of $('cards').querySelectorAll('[data-id]')){const pending=state.pending?.planId===card.dataset.id,selected=state.selected===card.dataset.id;card.classList.toggle('selected',selected);card.classList.toggle('pending',pending);card.querySelector('.card-state').textContent=pending?'载入中':selected?'已选中':'点选';card.disabled=Boolean(state.pending);}
-  const plan=state.selected||state.plan?.id||null;const button=$('teleport-plan');if(button){button.disabled=!plan;if(plan&&!button.dataset.busy)$('teleport-note').textContent='训练模式：直接传送并触发 PgDn 采集（本局准备一次）';}updateMarkBar();updateCardMarks();}
+  const plan=state.selected||state.plan?.id||null;const teleportButtons=['teleport-plan','teleport-only'].map(id=>$(id)).filter(Boolean),teleportBusy=teleportButtons.some(button=>button.dataset.busy);
+  for(const button of teleportButtons)button.disabled=!plan||teleportBusy;
+  if(plan&&!teleportBusy)$('teleport-note').textContent='训练模式：直接传送（本局准备一次）；验证可不采集';
+  updateMarkBar();updateCardMarks();
+}
 function selectedPlanId(){return state.plan?.id||state.selected||null;}
 function updateMarkBar(){
   const bar=$('mark-bar');if(!bar)return;
@@ -405,19 +409,22 @@ async function verifySpawn(verified){
 $('rv-confirm').addEventListener('click',()=>verifySpawn(true));
 $('rv-reject').addEventListener('click',()=>verifySpawn(false));
 async function pollRadar(){try{const response=await fetch('/radar/position.json',{cache:'no-store',signal:AbortSignal.timeout(1200)});if(!response.ok)throw Error('雷达不可用');renderRadar(await response.json());}catch{renderRadar(null);}finally{setTimeout(pollRadar,500);}}
-$('teleport-plan').addEventListener('click',async()=>{
+async function requestTeleport(button,capture){
   const plan=state.selected||state.plan?.id;
   if(!plan)return;
-  const button=$('teleport-plan');button.disabled=true;button.dataset.busy='1';$('teleport-note').textContent='正在请求传送…';
+  const buttons=['teleport-only','teleport-plan'].map(id=>$(id)).filter(Boolean);
+  for(const item of buttons)item.disabled=true;button.dataset.busy='1';$('teleport-note').textContent='正在请求传送…';
   try{
     const response=await fetch('/teleport.json',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({plan_id:plan,capture:true}),signal:AbortSignal.timeout(3000)});
+      body:JSON.stringify({plan_id:plan,capture}),signal:AbortSignal.timeout(3000)});
     const result=await response.json();
     if(!response.ok||result.state!=='pending')throw Error(result.reason||'传送请求未接受');
-    $('teleport-note').textContent='已请求传送并采集；已进入热身保持站位，菜单会关闭。';
+    $('teleport-note').textContent=capture?'已请求传送并采集；菜单会关闭。':'已请求传送；菜单会关闭。';
   }catch(error){$('teleport-note').textContent='传送请求失败：'+(error.message||'未知错误');}
-  finally{delete button.dataset.busy;button.disabled=!plan;}
-});
+  finally{delete button.dataset.busy;const selected=state.selected||state.plan?.id;for(const item of buttons)item.disabled=!selected;}
+}
+$('teleport-only').addEventListener('click',()=>requestTeleport($('teleport-only'),false));
+$('teleport-plan').addEventListener('click',()=>requestTeleport($('teleport-plan'),true));
 async function refreshBatch(){try{const response=await fetch('/acquire/status.json',{cache:'no-store',signal:AbortSignal.timeout(1200)});if(!response.ok)return;const value=await response.json();const note=$('batch-note');if(value.running)note.textContent=`采集中 ${value.done}/${value.total}：${value.current_plan||''}`;else if(value.error)note.textContent='已停止：'+value.error;else if(value.total)note.textContent=`已完成 ${value.done}/${value.total}`;else note.textContent='';}catch{}}
 $('batch-acquire').addEventListener('click',async()=>{
   const button=$('batch-acquire');button.disabled=true;$('batch-note').textContent='正在创建采集队列…';

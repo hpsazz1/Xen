@@ -175,5 +175,9 @@ check('页面提供保留/移除/投掷不准确标记入口',()=>{
     for(const text of ['id="mark-bar"','data-mark="keep"','data-mark="remove"','data-mark="inaccurate"',
         '/marks.json','保留','移除','投掷不准确'])assert.ok(html.includes(text));
 });
+check('页面提供不采集的一键传送入口',()=>{
+    assert.ok(html.includes('id="teleport-only"'));
+    assert.ok(html.includes('一键传送</button>'));
+});
 if(failures){console.error(`OBS道具菜单真实JS专项失败：${failures}/${checks}`);process.exitCode=1;}
 else console.log(`OBS道具菜单真实JS专项通过：${checks}/${checks}`);

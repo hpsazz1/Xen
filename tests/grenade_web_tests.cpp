@@ -259,6 +259,8 @@ void selection_tests(const std::filesystem::path& root) {
         const auto request = get(port,"/context.json").json().value("teleport_request",Json(nullptr));
         expect(request.is_object() && request.value("plan_id",std::string{})=="t.json",
             "传送请求必须进入context等待App消费");
+        expect(request.is_object() && request.value("capture",true)==false,
+            "验证传送可不触发采集");
         expect(request.is_object() && request.value("warmup",std::string{}).empty() &&
             request.value("command",std::string{})=="setpos 0.000 0.000 0.000; setang 0.000 0.000 0.000",
             "一键传送直接执行setpos/setang，不每次重开热身");
