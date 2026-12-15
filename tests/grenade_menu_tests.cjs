@@ -8,22 +8,56 @@ const vm = require('node:vm');
 const html = fs.readFileSync(path.join(__dirname, '..', 'Xen', 'grenade_web', 'page.html'), 'utf8');
 const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
 assert.ok(script, '生产OBS菜单必须包含可执行脚本');
-const nodes = new Map();
-const node = () => ({dataset:{},classList:{toggle(){}},addEventListener(){},querySelectorAll(){return [];},
-    replaceChildren(){},append(){},setAttribute(){},innerHTML:'',textContent:''});
-const document = {hidden:false,getElementById(id){if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);},
-    addEventListener(){},createElement:node,createElementNS:node};
-const context = {document,window:{addEventListener(){},scrollTo(){}},history:{replaceState(){},pushState(){}},
-    location:{pathname:'/obs-menu'},performance:{now:()=>100},setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,
-    fetch:()=>new Promise(()=>{}),AbortController,AbortSignal,console};
-vm.runInNewContext(script+'\nglobalThis.menu={state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage,planStationDistance};',context);
-const {state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage,planStationDistance} = context.menu;
+const createStorage = () => {
+    const values=new Map();
+    return {values,getItem:key=>values.has(key)?values.get(key):null,
+        setItem:(key,value)=>values.set(key,String(value)),removeItem:key=>values.delete(key),clear:()=>values.clear()};
+};
+const node = (initialClasses='') => {
+    const classes=new Set(initialClasses.split(/\s+/).filter(Boolean)),attributes=new Map();
+    return {dataset:{},classList:{
+        toggle(name,force){const active=force===undefined?!classes.has(name):Boolean(force);
+            if(active)classes.add(name);else classes.delete(name);return active;},
+        add(name){classes.add(name);},remove(name){classes.delete(name);},contains(name){return classes.has(name);}},
+        addEventListener(){},querySelectorAll(){return [];},replaceChildren(){},append(){},
+        setAttribute(name,value){attributes.set(name,String(value));},
+        getAttribute(name){return attributes.has(name)?attributes.get(name):null;},
+        innerHTML:'',textContent:'',disabled:false};
+};
+// 页面可像真实重载一样共享 localStorage，但每次都在新的 vm 上下文执行生产脚本。
+const createPage = sharedStorage => {
+    const storage=sharedStorage||createStorage();
+    const nodes=new Map(),requests=[],clock={now:100};
+    const document={hidden:false,getElementById(id){
+        if(!nodes.has(id))nodes.set(id,node(id==='name-fix-row'?'hidden':''));
+        return nodes.get(id);
+    },addEventListener(){},createElement:()=>node(),createElementNS:()=>node()};
+    const context={document,window:{addEventListener(){},scrollTo(){}},history:{replaceState(){},pushState(){}},
+        location:{pathname:'/obs-menu'},performance:{now:()=>clock.now},setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,
+        fetch:(url,options={})=>{
+            if(options&&options.method==='POST')requests.push({url,body:options.body});
+            return new Promise(()=>{});
+        },AbortController,AbortSignal,console,localStorage:storage};
+    vm.runInNewContext(script+`\nglobalThis.menu={state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage,planStationDistance,maybeAutoSelect,stopAutoForManual,toggleAutoSelection,rememberSelection,restoreSelection,applyContext,applySelection,updateAutoButton,SELECTION_KEY,MANUAL_MATCH_DISTANCE,MANUAL_HUD_HOLD_MS};`,context);
+    return {context,menu:context.menu,nodes,requests,storage,clock,document};
+};
+const page=createPage();
+const {state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage,planStationDistance,maybeAutoSelect,stopAutoForManual,toggleAutoSelection,rememberSelection,restoreSelection,applyContext,applySelection,updateAutoButton,SELECTION_KEY,MANUAL_MATCH_DISTANCE,MANUAL_HUD_HOLD_MS} = page.menu;
+const {requests,storage,clock}=page;
 const plan = (id,name,map='de_mirage',team='T') => ({id,name,map,team});
 const pin = (id,name,position,map='de_mirage',team='T') => ({...plan(id,name,map,team),anchor:{position,valid:true}});
 const reset = (plans,mode='station',group=null,selected=null) => {
     state.plans=plans;state.map='de_mirage';state.team='T';state.deadline=10000;
     state.mode=mode;state.group=group;state.selected=selected;state.refs.clear();state.onlyCommon=true;
+    state.plan=null;state.pending=null;state.autoSelect=true;state.autoHold=false;state.radar=null;
+    state.stationRadar=null;state.heldItem='';state.inventory=[];state.roundPhase='';state.autoSwitchGeneration=null;
+    state.lastAutoHud=null;state.lastAutoAt=0;requests.length=0;storage.clear();clock.now=100;
+    updateAutoButton();
 };
+const hudEntries = () => requests.filter(item=>item.url==='/auto-hud.json').map(item=>JSON.parse(item.body));
+const lastHud = () => {const values=hudEntries();return values.length?values[values.length-1]:null;};
+const contextBody = overrides => ({valid:true,map:'de_mirage',team:'T',epoch:1,generation:1,remaining_ms:10000,
+    round_phase:'live',inventory:['smoke'],held_item:{utility:'smoke'},...overrides});
 const standing = (id,marker=false) => state.refs.set(id,{standing_ready:true,revision:id,
     ...(marker?{standing_marker:{x:.2,y:.4,label:'T2'}}:{})});
 let failures=0,checks=0;
@@ -229,6 +263,193 @@ check('验证页可记录中文名纠错并覆盖分组名',()=>{
     state.nameFixes = new Map([[nameFixKey('de_mirage','T','station','T垃圾桶左'),{label:'测试纠错名'}]]);
     assert.equal(groups().find(group=>group.key==='T垃圾桶左').label,'测试纠错名');
     state.nameFixes = new Map();
+});
+check('手动选中方案后自动关闭时不被自动推荐覆盖',()=>{
+    const manual=pin('m','T1 手动烟',[100,100]);manual.spawn_slot=1;
+    const auto=pin('a','T2 自动烟',[500,500]);
+    reset([manual,auto],'station','T1','m');
+    state.plan=manual;state.autoSelect=false;state.autoHold=true;state.roundPhase='live';
+    state.heldItem='smoke';state.inventory=['smoke'];
+    state.radar={valid:true,x:102,y:100,radar_x:102,radar_y:100,yaw_game:0};
+    state.stationRadar={maps:{de_mirage:{T:{plans:{
+        m:{utility:'smoke',radar_x:102,radar_y:100,yaw:0},
+        a:{utility:'smoke',radar_x:102,radar_y:100,yaw:0}}}}}};
+    maybeAutoSelect();
+    const hud=lastHud();
+    assert.equal(hud.plan_id,'m');assert.equal(hud.reason,'手动选择');
+    assert.equal(hud.position_matched,true);assert.ok(Math.abs(hud.position_distance-2)<1e-9);
+    assert.equal(state.autoSelect,false);assert.equal(state.plan.id,'m');
+    assert.equal(requests.some(item=>item.url==='/select.json'),false);
+});
+check('自动推荐只在freezetime且对应固定出生点开放出生点方案',()=>{
+    const spawn=plan('s','T1 快烟');spawn.spawn_slot=1;
+    const normal=plan('n','中门烟');
+    const mapping={maps:{de_mirage:{T:{plans:{
+        s:{utility:'smoke',radar_x:100,radar_y:100,yaw:0,spawn_slot:1},
+        n:{utility:'smoke',radar_x:100,radar_y:100,yaw:0}}}}}};
+    const radar={valid:true,radar_x:100,radar_y:100,yaw_game:0,spawn_slot:1,
+        spawn_distance_units:0,spawn_margin_units:20};
+    assert.equal(autoPick(radar,'smoke',[spawn],mapping,'de_mirage','T',200,null,'freezetime').id,'s');
+    for(const phase of ['live','warmup','over','unknown',''])
+        assert.equal(autoPick(radar,'smoke',[spawn],mapping,'de_mirage','T',200,null,phase),null,phase);
+    assert.equal(autoPick(radar,'smoke',[spawn,normal],mapping,'de_mirage','T',200,null,'live').id,'n');
+    const far={...radar,spawn_distance_units:50,spawn_margin_units:20};
+    assert.equal(autoPick(far,'smoke',[spawn],mapping,'de_mirage','T',200,null,'freezetime'),null);
+    const otherSlot={...radar,spawn_slot:2};
+    assert.equal(autoPick(otherSlot,'smoke',[spawn],mapping,'de_mirage','T',200,null,'freezetime'),null);
+});
+check('附近道具列表同样仅为开局固定出生点开放出生点方案',()=>{
+    const spawn=plan('s','T1 快烟');spawn.spawn_slot=1;
+    const normal=plan('n','中门烟');
+    const mapping={maps:{de_mirage:{T:{plans:{}}}}};
+    const nearby=item=>({source:'plan',plan_id:item.id,spawn_slot:item.spawn_slot||0,
+        distance_units:5,utility_type:'smoke',name:item.name});
+    const radar={valid:true,radar_x:100,radar_y:100,yaw_game:0,spawn_slot:1,
+        spawn_distance_units:0,spawn_margin_units:20,nearby:[nearby(spawn)]};
+    assert.equal(autoPick(radar,'smoke',[spawn],mapping,'de_mirage','T',200,['smoke'],'freezetime').id,'s');
+    for(const phase of ['live','warmup','over','unknown'])
+        assert.equal(autoPick(radar,'smoke',[spawn],mapping,'de_mirage','T',200,['smoke'],phase),null,phase);
+    const liveRadar={...radar,nearby:[nearby(normal)]};
+    assert.equal(autoPick(liveRadar,'smoke',[normal],mapping,'de_mirage','T',200,['smoke'],'live').id,'n');
+});
+check('页面保存round_phase并据此过滤自动推荐出生点',()=>{
+    const spawn=plan('s','T1 快烟');spawn.spawn_slot=1;
+    reset([spawn],'station','T1',null);
+    state.heldItem='smoke';state.inventory=['smoke'];
+    state.radar={valid:true,radar_x:100,radar_y:100,yaw_game:0,spawn_slot:1,
+        spawn_distance_units:0,spawn_margin_units:20};
+    state.stationRadar={maps:{de_mirage:{T:{plans:{
+        s:{utility:'smoke',radar_x:100,radar_y:100,yaw:0,spawn_slot:1}}}}}};
+    applyContext(contextBody({round_phase:'live'}),clock.now);
+    assert.equal(state.roundPhase,'live');
+    assert.ok(!lastHud()||lastHud().plan_id!=='s');
+    applyContext(contextBody({round_phase:'freezetime'}),clock.now);
+    assert.equal(state.roundPhase,'freezetime');
+    const hud=lastHud();
+    assert.ok(hud);assert.equal(hud.plan_id,'s');assert.equal(hud.auto_selected,true);
+});
+check('手动状态写入localStorage并在页面重载后恢复',()=>{
+    const manual=pin('m','T1 手动烟',[100,100]),other=pin('a','T2 自动烟',[500,500]);
+    reset([manual,other],'station','T1','m');
+    state.plan=manual;state.autoSelect=true;state.autoHold=false;
+    stopAutoForManual();
+    assert.equal(state.autoSelect,false);assert.equal(state.autoHold,true);
+    let stored=JSON.parse(storage.getItem(SELECTION_KEY));
+    assert.equal(stored.plan,'m');assert.equal(stored.autoSelect,false);assert.equal(stored.autoHold,true);
+    const reloaded=createPage(storage),s=reloaded.menu.state;
+    s.plans=[manual,other];s.map='de_mirage';s.team='T';s.deadline=10000;s.mode='station';
+    s.group=null;s.selected=null;s.autoSelect=true;s.autoHold=false;reloaded.menu.updateAutoButton();
+    assert.equal(reloaded.menu.restoreSelection(),true);
+    assert.equal(s.group,'T1');assert.equal(s.selected,'m');
+    assert.equal(s.autoSelect,false);assert.equal(s.autoHold,true);
+    const button=reloaded.context.document.getElementById('auto-select');
+    assert.equal(button.classList.contains('active'),false);
+    assert.equal(button.getAttribute('aria-pressed'),'false');
+    assert.equal(JSON.parse(reloaded.storage.getItem(SELECTION_KEY)).autoSelect,false);
+});
+check('旧选择记录缺少自动开关时按自动开启兼容',()=>{
+    const manual=pin('m','T1 手动烟',[100,100]);
+    reset([manual],'station','T1','m');
+    storage.setItem(SELECTION_KEY,JSON.stringify({map:'de_mirage',team:'T',mode:'station',group:'T1',plan:'m'}));
+    state.group=null;state.selected=null;state.autoSelect=false;state.autoHold=true;updateAutoButton();
+    assert.equal(restoreSelection(),true);
+    assert.equal(state.selected,'m');assert.equal(state.autoSelect,true);assert.equal(state.autoHold,false);
+    const button=page.context.document.getElementById('auto-select');
+    assert.equal(button.classList.contains('active'),true);
+    assert.equal(button.getAttribute('aria-pressed'),'true');
+    const stored=JSON.parse(storage.getItem(SELECTION_KEY));
+    assert.equal(stored.autoSelect,true);assert.equal(stored.autoHold,false);
+});
+check('地图、阵营或模式不匹配的记录不恢复自动开关',()=>{
+    const manual=pin('m','T1 手动烟',[100,100]);
+    const record=overrides=>JSON.stringify({map:'de_mirage',team:'T',mode:'station',group:'T1',plan:'m',
+        autoSelect:true,autoHold:false,...overrides});
+    reset([manual],'station',null,null);
+    state.autoSelect=false;state.autoHold=true;
+    for(const value of [record({map:'de_dust2'}),record({team:'CT'}),record({mode:'other'})]){
+        storage.setItem(SELECTION_KEY,value);
+        assert.equal(restoreSelection(),false);
+        assert.equal(state.autoSelect,false);assert.equal(state.autoHold,true);
+    }
+});
+check('#auto-select开关切换持久化自动状态',()=>{
+    const manual=pin('m','T1 手动烟',[100,100]);
+    reset([manual],'station','T1','m');state.plan=manual;
+    toggleAutoSelection();
+    assert.equal(state.autoSelect,false);assert.equal(state.autoHold,false);
+    let stored=JSON.parse(storage.getItem(SELECTION_KEY));
+    assert.equal(stored.autoSelect,false);assert.equal(stored.autoHold,false);
+    assert.equal(page.context.document.getElementById('auto-select').classList.contains('active'),false);
+    toggleAutoSelection();
+    assert.equal(state.autoSelect,true);assert.equal(state.autoHold,false);
+    stored=JSON.parse(storage.getItem(SELECTION_KEY));
+    assert.equal(stored.autoSelect,true);assert.equal(stored.autoHold,false);
+    assert.equal(page.context.document.getElementById('auto-select').classList.contains('active'),true);
+});
+check('雷达短暂失效时手动HUD保持上次有效匹配，超过保持期诚实发布',()=>{
+    const manual=pin('m','T1 手动烟',[100,100]);
+    reset([manual],'station','T1','m');
+    state.plan=manual;state.autoSelect=false;state.autoHold=true;state.roundPhase='live';
+    state.heldItem='smoke';state.inventory=['smoke'];
+    state.stationRadar={maps:{de_mirage:{T:{plans:{m:{utility:'smoke'}}}}}};
+    state.radar={valid:true,x:102,y:100,radar_x:102,radar_y:100,yaw_game:0};
+    maybeAutoSelect();
+    const initial=lastHud();
+    assert.equal(initial.matched,true);assert.equal(initial.position_matched,true);
+    assert.ok(Math.abs(initial.position_distance-2)<1e-9);
+    clock.now+=400;requests.length=0;
+    state.radar={valid:false,reason:'雷达短暂失效'};state.heldItem='flash';
+    maybeAutoSelect();
+    const sticky=lastHud();
+    assert.equal(sticky.matched,true);assert.equal(sticky.plan_id,'m');
+    assert.equal(sticky.position_matched,true);assert.ok(Math.abs(sticky.position_distance-2)<1e-9);
+    assert.equal(sticky.held,'闪光弹');
+    assert.ok(!hudEntries().some(item=>item.matched===true&&item.position_matched===false&&item.position_distance===0));
+    clock.now+=MANUAL_HUD_HOLD_MS;requests.length=0;
+    maybeAutoSelect();
+    const honest=lastHud();
+    assert.equal(honest.matched,false);assert.equal(honest.selected,true);assert.equal(honest.plan_id,'m');
+    assert.ok(honest.reason.includes('雷达不可用'));
+    assert.ok(!hudEntries().some(item=>item.matched===true&&item.position_matched===false&&item.position_distance===0));
+});
+check('auto_switch_generation变化时从手动切回自动并覆盖手动方案',()=>{
+    const manual=pin('m','T1 手动烟',[10,10]),auto=pin('a','T2 自动烟',[100,100]);
+    reset([manual,auto],'station','T1','m');
+    state.plan=manual;state.autoSelect=false;state.autoHold=true;state.heldItem='smoke';state.inventory=['smoke'];
+    state.stationRadar={maps:{de_mirage:{T:{plans:{
+        m:{utility:'smoke',radar_x:10,radar_y:10,yaw:0},
+        a:{utility:'smoke',radar_x:100,radar_y:100,yaw:0}}}}}};
+    state.radar={valid:true,radar_x:100,radar_y:100,yaw_game:0};
+    rememberSelection();
+    applyContext(contextBody({auto_switch_generation:3}),clock.now);
+    assert.equal(state.autoSelect,false);assert.equal(state.autoHold,true);assert.equal(state.selected,'m');
+    assert.equal(state.roundPhase,'live');
+    applyContext(contextBody({auto_switch_generation:3}),clock.now);
+    assert.equal(state.autoSelect,false);
+    requests.length=0;
+    applyContext(contextBody({auto_switch_generation:4}),clock.now);
+    assert.equal(state.autoSelect,true);assert.equal(state.autoHold,false);
+    const button=page.context.document.getElementById('auto-select');
+    assert.equal(button.classList.contains('active'),true);
+    assert.equal(JSON.parse(storage.getItem(SELECTION_KEY)).autoSelect,true);
+    const hud=lastHud();
+    assert.ok(hud);assert.equal(hud.plan_id,'a');assert.equal(hud.auto_selected,true);
+    assert.ok(requests.some(item=>item.url==='/select.json'&&JSON.parse(item.body).plan_id==='a'));
+    const pendingId=state.pending?.requestId;
+    applySelection({generation:state.serviceGeneration,request_id:pendingId,state:'selected',plan_id:'a',
+        actual_plan_id:'a',guidance:{state:'hidden',plan_id:'',message:''}});
+    assert.equal(state.selected,'a');
+    const stored=JSON.parse(storage.getItem(SELECTION_KEY));
+    assert.equal(stored.plan,'a');assert.equal(stored.autoSelect,true);
+});
+check('auto_switch_generation初始0不触发自动切换',()=>{
+    const manual=pin('m','T1 手动烟',[10,10]);
+    reset([manual],'station','T1','m');
+    state.plan=manual;state.autoSelect=false;state.autoHold=true;
+    applyContext(contextBody({auto_switch_generation:0}),clock.now);
+    assert.equal(state.autoSelect,false);assert.equal(state.autoHold,true);
+    applyContext(contextBody({auto_switch_generation:0}),clock.now);
+    assert.equal(state.autoSelect,false);assert.equal(state.autoHold,true);
 });
 if(failures){console.error(`OBS道具菜单真实JS专项失败：${failures}/${checks}`);process.exitCode=1;}
 else console.log(`OBS道具菜单真实JS专项通过：${checks}/${checks}`);

@@ -1668,7 +1668,7 @@ bool load_app_config(const std::string& path,
         candidate.keyboard.grenade_throw_virtual_keys = load_virtual_keys(
             "grenade_throw_virtual_keys", "grenade_throw_virtual_keys", {0x28});
         candidate.keyboard.grenade_cancel_virtual_keys = load_virtual_keys(
-            "grenade_cancel_virtual_keys", "grenade_cancel_virtual_keys", {0x25});
+            "grenade_cancel_virtual_keys", "grenade_cancel_virtual_keys", {0x25,0x64});
         candidate.keyboard.aim_hold_virtual_keys = load_virtual_keys(
             "aim_hold_virtual_keys", "aim_hold_virtual_key",
             candidate.keyboard.aim_hold_virtual_keys);

@@ -2190,8 +2190,8 @@ void test_grenade_assist_hotkeys() {
     expect(source.keyboard.grenade_menu_virtual_keys.empty() &&
         source.keyboard.grenade_align_virtual_keys == std::vector<int>{VK_UP} &&
         source.keyboard.grenade_throw_virtual_keys == std::vector<int>{VK_DOWN} &&
-        source.keyboard.grenade_cancel_virtual_keys == std::vector<int>{VK_LEFT},
-        "默认草稿只使用上对齐、下投掷、左取消，不占用右键");
+        source.keyboard.grenade_cancel_virtual_keys == std::vector<int>{VK_LEFT,VK_NUMPAD4},
+        "默认草稿使用上对齐、下投掷、方向左/小键盘4取消，不占用右键");
     std::string error;
     expect(enable_grenade_assist_hotkeys(source, true, error) &&
         source.keyboard.grenade_assist_enabled && source.keyboard.grenade_menu_virtual_keys.empty(),

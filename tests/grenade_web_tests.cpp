@@ -234,6 +234,11 @@ void selection_tests(const std::filesystem::path& root) {
     const auto timestamp=utc_seconds();
     expect(post_context(gsi_config.port,timestamp,"de_mirage","T"),"手机选择建立T阵营");
     const auto generation=get(port,"/context.json").json().value("generation",std::string{});
+    const auto auto_switch_before=get(port,"/context.json").json().value("auto_switch_generation",0ull);
+    server.request_auto_select();
+    const auto auto_switch_after=get(port,"/context.json").json().value("auto_switch_generation",0ull);
+    expect(auto_switch_after==auto_switch_before+1,
+        "游戏内切换自动推荐请求必须递增页面轮询代际");
     expect(select_plan(port,"../t.json",generation).status==409 && select_plan(port,"ct.json",generation).status==409,
         "选择不能跳目录或串阵营");
     const auto pending=select_plan(port,"t.json",generation);

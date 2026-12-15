@@ -38,7 +38,7 @@ struct KeyboardConfig {
     std::vector<int> grenade_menu_virtual_keys{}; // 旧配置兼容槽；菜单热键由主机OBS插件持有。
     std::vector<int> grenade_align_virtual_keys{0x26}; // VK_UP，按下后对齐。
     std::vector<int> grenade_throw_virtual_keys{0x28}; // VK_DOWN，按下后投掷一次。
-    std::vector<int> grenade_cancel_virtual_keys{0x25}; // VK_LEFT，取消当前道具操作。
+    std::vector<int> grenade_cancel_virtual_keys{0x25,0x64}; // VK_LEFT/VK_NUMPAD4，对齐/投掷中取消，空闲切回自动推荐。
 };
 
 // 空集合表示该功能未绑定；集合内任意键均可生效。所有已启用的全局语义

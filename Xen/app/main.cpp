@@ -635,7 +635,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (actions.movement_draft_changed)
             debug_workspace.update_movement_draft(actions.debug_request,make_debug_context());
         debug_workspace.maintain_grenade(make_debug_context(),keyboard_poll.input_healthy && !actions.hotkey_capture_consumed);
-        if (keyboard_routing.grenade_cancel_pressed) debug_workspace.cancel_grenade();
+        if (keyboard_routing.grenade_cancel_pressed) {
+            // 对齐/投掷进行中左键仍是取消；空闲时左键改作“切回自动推荐”的页面代际请求。
+            if (debug_workspace.busy()) debug_workspace.cancel_grenade();
+            else grenade_bridge.request_auto_select();
+        }
         if (emergency_pressed || actions.training_stop_requested || actions.stop_requested) {
             if (emergency_pressed || actions.stop_requested) report_lifecycle.cancel_restart();
             debug_workspace.cancel();

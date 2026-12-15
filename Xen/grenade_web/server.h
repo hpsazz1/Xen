@@ -45,6 +45,8 @@ public:
     // 只发布诊断录制可用性；视频打点不产生Runtime/设备控制意图。
     void publish_video_sync(const AppConfig& controls, bool available,
                             const std::string& reason = {}) noexcept;
+    // 游戏内“切换自动推荐”按键只递增页面轮询代际；由页面重新推荐并提交选择。
+    void request_auto_select() noexcept;
     // 每个paint/receipt只交付一次；JSON保留原始时钟及映射误差，由App后台归档。
     std::optional<std::string> poll_video_sync() noexcept;
     std::optional<SelectionRequest> poll_selection() noexcept;

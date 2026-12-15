@@ -439,6 +439,8 @@ struct Server::Impl {
     std::shared_ptr<weapon::GsiReceiver> gsi;
     std::shared_ptr<radar::Service> radar;
     std::atomic<bool> stopping{false};
+    // 游戏内“切换自动推荐”按键的代际；页面只消费变化，不参与设备控制。
+    std::atomic<std::uint64_t> auto_switch_generation{0};
     std::thread worker;
     SOCKET listener = INVALID_SOCKET;
     bool winsock = false;
@@ -1176,7 +1178,8 @@ struct Server::Impl {
         auto result = Json{{"valid",valid},{"map",valid ? current.map_name : std::string{}},
             {"team",valid && current.local_team != weapon::Team::UNKNOWN ? weapon::team_name(current.local_team) : ""},
             {"epoch",std::to_string(current.context_epoch)},{"generation",prefix + "-" + std::to_string(generation)},
-            {"remaining_ms",valid ? std::min<std::int64_t>(remaining,10000) : 0}};
+            {"remaining_ms",valid ? std::min<std::int64_t>(remaining,10000) : 0},
+            {"auto_switch_generation",auto_switch_generation.load(std::memory_order_relaxed)}};
         if (radar) {
             try {
                 const auto extra = Json::parse(radar->context_json(Clock::now()),nullptr,false);
@@ -1884,6 +1887,7 @@ bool Server::start(const Config& config, std::shared_ptr<weapon::GsiReceiver> gs
         impl_->prefix = std::to_string(GetCurrentProcessId()) + "-" + std::to_string(++service_sequence) + "-" +
             std::to_string(Clock::now().time_since_epoch().count());
         impl_->identity.reset(); impl_->generation = 0; impl_->catalog.clear(); impl_->next_catalog = {};
+        impl_->auto_switch_generation.store(0,std::memory_order_relaxed);
         impl_->reference_cache.clear();
         impl_->preview_cache.clear();
         impl_->capture_identity.reset(); impl_->capture_generation = 0;
@@ -1941,6 +1945,9 @@ void Server::publish_video_sync(const AppConfig& controls, bool available, const
         std::lock_guard lock(impl_->mutex); impl_->clear_sync_locked();
         impl_->sync_available = false; impl_->sync_heartbeat = {};
     }
+}
+void Server::request_auto_select() noexcept {
+    try { impl_->auto_switch_generation.fetch_add(1,std::memory_order_relaxed); } catch (...) {}
 }
 std::optional<std::string> Server::poll_video_sync() noexcept {
     try {

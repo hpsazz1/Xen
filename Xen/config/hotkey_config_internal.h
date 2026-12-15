@@ -96,7 +96,7 @@ inline bool movement_hotkeys_conflict(const AppConfig& config) noexcept {
         hotkey_binding_conflicts(config, HotkeyTarget::MOVEMENT_LARGE, config.movement.large_virtual_key);
 }
 
-// 默认布局只设置上/下/左三键；右键菜单由主机OBS插件持有。
+// 默认布局设置上/下/方向左与小键盘左；右键菜单由主机OBS插件持有。
 // 先验证整组再写回，不覆盖其他功能。
 // 普通开关传 false，仅恢复已保存的自定义布局，数字区捕获不会被再次改回方向区。
 inline bool enable_grenade_assist_hotkeys(
@@ -107,7 +107,7 @@ inline bool enable_grenade_assist_hotkeys(
     if (use_direction_defaults) {
         candidate.keyboard.grenade_align_virtual_keys = {0x26};
         candidate.keyboard.grenade_throw_virtual_keys = {0x28};
-        candidate.keyboard.grenade_cancel_virtual_keys = {0x25};
+        candidate.keyboard.grenade_cancel_virtual_keys = {0x25,0x64};
     }
     if (!valid_keyboard_config(candidate.keyboard) || hotkey_config_conflicts(candidate)) {
         error = "道具辅助按键与已有功能冲突或键值非法；未改动任何绑定，请先调整冲突键。";
