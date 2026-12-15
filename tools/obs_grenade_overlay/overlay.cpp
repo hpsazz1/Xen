@@ -345,6 +345,14 @@ public:
         obs_data_release(menu_settings);
         if (!menu_browser_) throw std::runtime_error("OBS菜单浏览器源不可用");
         obs_source_set_muted(menu_browser_, true);
+        if (!configuration_.url.empty()) {
+            const auto url = configuration_.url + "/obs-menu";
+            obs_data_t* startup = obs_source_get_settings(menu_browser_);
+            obs_data_set_string(startup, "url", url.c_str());
+            obs_source_update(menu_browser_, startup); obs_data_release(startup);
+            menu_page_loaded_ = true; menu_page_url_ = url;
+            obs_source_inc_showing(menu_browser_);
+        }
         graphics.window.hwnd = menu_window_; graphics.cx = kMenuWidth; graphics.cy = kMenuHeight;
         menu_display_ = obs_display_create(&graphics, 0xFF181818);
         if (!menu_display_) throw std::runtime_error("OBS菜单GPU显示创建失败");
@@ -1275,6 +1283,7 @@ private:
             std::shared_ptr<const Publication> current;
             { std::lock_guard lock(mutex_); config = configuration_; current = publication_; }
             update_hotkeys(config.enabled);
+            radar_game_active_.store(config.enabled && foreground_is_game_);
             update_hud_urls(config.url);
             const auto hud_affinity = config.menu_capture_visible ? WDA_NONE : WDA_EXCLUDEFROMCAPTURE;
             if (hud_left_window_) SetWindowDisplayAffinity(hud_left_window_, hud_affinity);
@@ -1298,6 +1307,8 @@ private:
             }
             if (capture_process_ || pending_capture_) { set_visible(false); return; }
             if (Clock::now() < notice_until_) { show_payload(notice_, kNoticeWidth, kNoticeHeight); return; }
+            // 用户要求不自动显示站位图/瞄点图：参考卡不再弹出，HUD 保持文字显示。
+            set_visible(false); return;
             if (!config.enabled || !current || current->configuration != config.revision ||
                 Clock::now() - current->received > std::chrono::milliseconds(1200) || !current->view.visible) {
                 set_visible(false); return;
@@ -1455,13 +1466,14 @@ private:
                 std::this_thread::sleep_for(std::chrono::milliseconds(100)); continue;
             }
             const bool menu = radar_menu_active_.load();
+            const bool game = radar_game_active_.load();
             const auto request = radar_request_id_.load();
             const auto now = Clock::now();
             bool due = false;
-            if (menu && now >= next_capture) {
+            if ((menu || game) && now >= next_capture) {
                 due = true;
                 next_capture = now + std::chrono::milliseconds(
-                    std::clamp(config.radar_menu_interval_ms,100,2000));
+                    game ? 300 : std::clamp(config.radar_menu_interval_ms,100,2000));
             }
             if (request > last_request) due = true;
             if (!due) { std::this_thread::sleep_for(std::chrono::milliseconds(50)); continue; }
@@ -1507,6 +1519,7 @@ private:
     std::thread worker_;
     std::thread radar_worker_;
     std::atomic<bool> radar_stopping_{false}, radar_failed_{false}, radar_menu_active_{false};
+    std::atomic<bool> radar_game_active_{false};
     std::atomic<std::uint64_t> radar_request_id_{0};
     std::string radar_map_, radar_team_;
     HWND menu_window_ = nullptr, return_window_ = nullptr, checked_foreground_ = nullptr, pending_capture_ = nullptr;
