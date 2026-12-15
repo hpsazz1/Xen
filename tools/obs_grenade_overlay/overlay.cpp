@@ -1357,8 +1357,13 @@ private:
             { std::lock_guard lock(hud_mutex_); auto_hud = auto_hud_; }
             const bool has_auto_plan = auto_hud.value("matched",false) &&
                 !auto_hud.value("plan",std::string{}).empty();
+            std::string guidance_state;
+            if (current && current->selection.contains("guidance") &&
+                current->selection["guidance"].is_object())
+                guidance_state = current->selection["guidance"].value("state",std::string{});
+            const bool guidance_active = !guidance_state.empty() && guidance_state != "hidden";
             const bool content_visible = has_auto_plan &&
-                (config.menu_capture_visible || !current || current->view.visible);
+                (config.menu_capture_visible || guidance_active);
             hud_content_visible_ = content_visible;
             show_hud_windows(config.enabled && foreground_is_game_ && content_visible);
             if (hud_visible_) {
@@ -1383,7 +1388,7 @@ private:
             if (!config.enabled || !current || !has_auto_plan || current->configuration != config.revision ||
                 Clock::now() - current->received > std::chrono::milliseconds(1200) ||
                 !foreground_is_game_ ||
-                (!config.menu_capture_visible && !current->view.visible)) {
+                (!config.menu_capture_visible && !guidance_active)) {
                 set_visible(false); return;
             }
             Json payload = current->view.payload;
