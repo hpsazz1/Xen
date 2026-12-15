@@ -424,7 +424,7 @@ public:
                 WS_EX_LAYERED | WS_EX_TRANSPARENT, kWindowClass, title, WS_POPUP,
                 x, y, w, h, nullptr, nullptr, instance_, this);
             if (!window) throw std::runtime_error("OBS 自动点位 HUD 窗口创建失败");
-            prepare_window(window, 205, true);
+            prepare_window(window, 205, false);
             obs_data_t* settings = obs_data_create();
             obs_data_set_bool(settings, "is_local_file", false);
             obs_data_set_string(settings, "url", (hud_url_ + "/auto-hud?side=" + side).c_str());
