@@ -1222,14 +1222,12 @@ bool Session::align_grenade(const Context& context) noexcept {
                         return;
                     }
                 }
-                const bool hold_to_pin = plan_moves_player(source->plan);
                 impl_->guidance(aligned?"aligned":result.canceled?"hidden":"failed",
-                aligned?(hold_to_pin?"对齐完成，按住下键拉环，松开投掷":"对齐完成，按下下键投掷"):result.error,{},epoch);
+                aligned?"对齐完成，按住下键拉环，松开投掷":result.error,{},epoch);
                 impl_->update([&](Snapshot& next) {
                     if (impl_->grenade_epoch.load() != epoch) return;
                     next.state = result.canceled ? State::CANCELED : aligned ? State::COMPLETED : State::FAILED;
-                next.message = aligned ? (hold_to_pin ? "对齐完成，等待按住下键拉环；未执行投掷" :
-                    "对齐完成，等待按下下键投掷；未执行投掷") : result.error;
+                next.message = aligned ? "对齐完成，等待按住下键拉环；未执行投掷" : result.error;
                     next.result = std::make_shared<const Json>(evidence);
                 });
             } catch (const std::exception& error) {
@@ -1297,8 +1295,8 @@ bool Session::throw_grenade(const Context& context) noexcept {
                 entered_execution = true;
                 // 上键对齐成功后，下键直接消费对齐结果并执行方案；不再做二次画面复核。
                 // 只有含后续跳投/移动动作的方案才保留按住拉环；纯左右键投掷按下即完整执行。
-                const bool hold_to_pin = plan_moves_player(work.plan);
-                impl_->run_movement(work,{}, {}, hold_to_pin, &early_pin_release);
+                // 按住下键进入拉环并保持，松开下键才执行后续投掷动作；去掉的只是下键前的画面复核。
+                impl_->run_movement(work,{}, {}, true, &early_pin_release);
                 execution_returned = true;
                 if (control && snapshot()->cleanup_unknown) control->finish(false);
                 if (early_pin_release && permitted() && !snapshot()->cleanup_unknown) {
