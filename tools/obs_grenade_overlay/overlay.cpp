@@ -1328,7 +1328,7 @@ private:
                 const double distance = std::hypot(dx, dy);
                 if (distance <= 5.0) walk_settled_ = true;
                 else if (distance > 8.0) walk_settled_ = false;
-                if (!walk_settled_ && distance > 5.0 && distance <= 200.0) {
+                if (!walk_settled_ && distance > 5.0 && distance <= 20.0) {
                     const double relative = std::remainder(
                         std::atan2(dy, dx) * 180.0 / 3.141592653589793 - yaw, 360.0);
                     if (relative > -45.0 && relative < 45.0) w = true;
@@ -1379,7 +1379,8 @@ private:
                 current->selection["guidance"].is_object())
                 guidance_state = current->selection["guidance"].value("state",std::string{});
             const bool guidance_active = !guidance_state.empty() && guidance_state != "hidden";
-            assist_hold_ = guidance_state == "aligning" || guidance_state == "aligned";
+            assist_hold_ = guidance_state == "aligning" || guidance_state == "aligned" ||
+                (guidance_state == "failed" && auto_hud.value("position_matched",false));
             const bool content_visible = has_auto_plan &&
                 (config.menu_capture_visible || guidance_active ||
                  auto_hud.value("position_matched",false));
