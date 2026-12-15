@@ -1315,7 +1315,7 @@ private:
             if (Clock::now() < notice_until_) { show_payload(notice_, kNoticeWidth, kNoticeHeight); return; }
             if (!config.enabled || !current || current->configuration != config.revision ||
                 Clock::now() - current->received > std::chrono::milliseconds(1200) ||
-                !current->view.visible || !foreground_is_game_) {
+                !foreground_is_game_) {
                 set_visible(false); return;
             }
             const bool has_tactics = current->view.payload.contains("tactics") &&
