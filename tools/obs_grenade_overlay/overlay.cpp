@@ -449,19 +449,27 @@ public:
         const auto coordinate = matched ? u8("coordinate") : std::wstring{};
         const auto held = u8("held");
         const auto plan = matched ? u8("plan") : std::wstring{};
-        HFONT font = CreateFontW(-15,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+        HFONT font = CreateFontW(-16,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,
             L"Microsoft YaHei UI");
         const HFONT previous = font ? static_cast<HFONT>(SelectObject(dc,font)) : nullptr;
+        const auto draw = [&](const std::wstring& text, RECT rect, UINT format, COLORREF color) {
+            for (int dx = -1; dx <= 1; ++dx) for (int dy = -1; dy <= 1; ++dy) {
+                if (!dx && !dy) continue;
+                RECT shadow = rect; OffsetRect(&shadow,dx,dy);
+                SetTextColor(dc,RGB(0,0,0));
+                DrawTextW(dc,text.c_str(),-1,&shadow,format);
+            }
+            SetTextColor(dc,color);
+            DrawTextW(dc,text.c_str(),-1,&rect,format);
+        };
         const auto label = [&](const wchar_t* text, int y) {
             RECT rect{10,y,76,y+22};
-            SetTextColor(dc,RGB(159,180,208));
-            DrawTextW(dc,text,-1,&rect,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
+            draw(text,rect,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX,RGB(159,180,208));
         };
         const auto value = [&](const std::wstring& text, int x, int y, int right, COLORREF color) {
             RECT rect{x,y,right,y+22};
-            SetTextColor(dc,color);
-            DrawTextW(dc,text.c_str(),-1,&rect,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
+            draw(text,rect,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX,color);
         };
         if (left) {
             label(L"目标站位",4);
@@ -474,8 +482,7 @@ public:
             value(plan,78,4,client.right-10,RGB(255,255,255));
             if (selected) {
                 RECT rect{78,28,220,50};
-                SetTextColor(dc,RGB(127,227,163));
-                DrawTextW(dc,L"已自动选中",-1,&rect,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
+                draw(L"已自动选中",rect,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX,RGB(127,227,163));
             }
         }
         if (previous) SelectObject(dc,previous);
