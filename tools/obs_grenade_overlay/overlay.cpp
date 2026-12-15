@@ -1315,7 +1315,8 @@ private:
         const auto targetKey = hud.value("plan_id",std::string{}) + "|" +
             hud.value("coordinate",std::string{});
         if (targetKey != walk_target_) { walk_target_ = targetKey; walk_settled_ = false; }
-        if (config.enabled && foreground_is_game_ && hud_content_visible_ && is_grenade_utility(held) &&
+        if (config.enabled && foreground_is_game_ && hud_content_visible_ && !assist_hold_ &&
+            is_grenade_utility(held) &&
             radar.value("valid",false) && hud.value("matched",false)) {
             const auto coordinate = hud.value("coordinate",std::string{});
             std::istringstream stream(coordinate);
@@ -1378,6 +1379,7 @@ private:
                 current->selection["guidance"].is_object())
                 guidance_state = current->selection["guidance"].value("state",std::string{});
             const bool guidance_active = !guidance_state.empty() && guidance_state != "hidden";
+            assist_hold_ = guidance_state == "aligning" || guidance_state == "aligned";
             const bool content_visible = has_auto_plan &&
                 (config.menu_capture_visible || guidance_active ||
                  auto_hud.value("position_matched",false));
@@ -1690,6 +1692,7 @@ private:
     std::string hud_throw_time_;
     std::string align_target_;
     Clock::time_point align_next_{};
+    bool assist_hold_ = false;
     bool menu_visible_ = false, foreground_is_game_ = false;
     std::array<bool,xen_obs::kHotkeys.size()> hotkeys_registered_{};
     std::array<bool,xen_obs::kHotkeys.size()> hotkey_error_logged_{};
