@@ -71,6 +71,23 @@ std::string string_field(const Json& value, const char* key) {
     return it != value.end() && it->is_string() ? it->get<std::string>() : std::string{};
 }
 
+uint32_t keyboard_modifiers() noexcept {
+    uint32_t modifiers = 0;
+    if (GetKeyState(VK_SHIFT) & 0x8000) modifiers |= INTERACT_SHIFT_KEY;
+    if (GetKeyState(VK_CONTROL) & 0x8000) modifiers |= INTERACT_CONTROL_KEY;
+    if (GetKeyState(VK_MENU) & 0x8000) modifiers |= INTERACT_ALT_KEY;
+    if (GetKeyState(VK_CAPITAL) & 0x0001) modifiers |= INTERACT_CAPS_KEY;
+    if (GetKeyState(VK_NUMLOCK) & 0x0001) modifiers |= INTERACT_NUMLOCK_KEY;
+    return modifiers;
+}
+
+std::string utf16_to_utf8(wchar_t value) {
+    char text[8]{};
+    const int count = WideCharToMultiByte(CP_UTF8, 0, &value, 1, text,
+        static_cast<int>(sizeof(text) - 1), nullptr, nullptr);
+    return count > 0 ? std::string(text, static_cast<size_t>(count)) : std::string{};
+}
+
 struct InternetHandle {
     HINTERNET value = nullptr;
     explicit InternetHandle(HINTERNET input = nullptr) : value(input) {}
@@ -558,6 +575,32 @@ private:
         if (!menu_browser_) return DefWindowProcW(window, message, wp, lp);
         if (message == WM_SETFOCUS || message == WM_KILLFOCUS) {
             obs_source_send_focus(menu_browser_, message == WM_SETFOCUS); return 0;
+        }
+        if (message == WM_KEYDOWN || message == WM_KEYUP) {
+            // 菜单本身是原生窗口，浏览器源只通过 OBS 的 obs_source_send_key_click
+            // 接收键盘；此前只转发鼠标，页面输入框因此无法键入。
+            obs_key_event event{};
+            event.native_vkey = static_cast<uint32_t>(wp);
+            event.native_scancode = static_cast<uint32_t>((lp >> 16) & 0xff);
+            event.modifiers = keyboard_modifiers();
+            event.native_modifiers = event.modifiers;
+            const char* empty = "";
+            event.text = const_cast<char*>(empty);
+            obs_source_send_key_click(menu_browser_, &event, message == WM_KEYUP);
+            return 0;
+        }
+        if (message == WM_CHAR) {
+            if (wp < 0x20) return 0;
+            const auto text = utf16_to_utf8(static_cast<wchar_t>(wp));
+            if (text.empty()) return 0;
+            obs_key_event event{};
+            event.native_vkey = 0;
+            event.native_scancode = 0;
+            event.modifiers = keyboard_modifiers();
+            event.native_modifiers = event.modifiers;
+            event.text = const_cast<char*>(text.c_str());
+            obs_source_send_key_click(menu_browser_, &event, false);
+            return 0;
         }
         if (message == WM_MOUSEMOVE || message == WM_LBUTTONDOWN || message == WM_LBUTTONUP ||
             message == WM_MOUSEWHEEL || message == WM_MOUSELEAVE) {
