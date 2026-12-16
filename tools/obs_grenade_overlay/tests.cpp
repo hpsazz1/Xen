@@ -252,6 +252,13 @@ int main() {
         check(xen_obs::auto_walk_pulse_ms(7.0)==30 && xen_obs::auto_walk_pulse_ms(20.0)==30 &&
             xen_obs::auto_walk_pulse_ms(20.01)==80, "近场缩短脉冲，远场保留 80ms");
         check(xen_obs::auto_walk_interval_ms()==120, "走位脉冲间隔缩短为 120ms");
+        check(xen_obs::grenade_utility_label("smoke")=="烟雾弹" &&
+            xen_obs::grenade_utility_label("flash")=="闪光弹" &&
+            xen_obs::grenade_utility_label("molotov")=="燃烧弹" &&
+            xen_obs::grenade_utility_label("he")=="高爆手雷" &&
+            xen_obs::grenade_utility_label("decoy")=="诱饵弹" &&
+            xen_obs::grenade_utility_label("").empty(),
+            "自动走位标签按当前手持道具匹配目标点位道具");
         check(xen_obs::hud_position_excess(4.4)==0.0 &&
             std::abs(xen_obs::hud_position_excess(12.3)-7.3)<1e-9,
             "HUD 显示超出 5u 匹配门禁的剩余距离");
@@ -274,8 +281,12 @@ int main() {
             source.find("const int timeTop = itemTop + 24;") != std::string::npos &&
             source.find("measuredPlanHeight") != std::string::npos,
             "HUD 按实测瞄点文本高度紧凑排列位置/道具/投掷时间");
-        check(source.find("send_walk_keys(w, a, s, d, false)") != std::string::npos,
-            "自动走位不按 Shift，使用跑步速度");
+        check(source.find("send_walk_keys(w, a, s, d, walk_shift)") != std::string::npos &&
+            source.find("walk_shift = distance <= 20.0;") != std::string::npos,
+            "自动走位远场跑步、20u 内改用 Shift 走路稳定收尾");
+        check(source.find("holdingTargetItem") != std::string::npos &&
+            source.find("last_auto_plan_") == std::string::npos,
+            "错手持/投掷后不保留旧自动瞄点，自动走位按目标道具标签再次校验");
     }
     {
         std::ifstream page(std::filesystem::path(__FILE__).parent_path() / "reference.html", std::ios::binary);

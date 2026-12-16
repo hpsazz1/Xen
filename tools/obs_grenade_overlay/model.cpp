@@ -43,6 +43,15 @@ int auto_walk_interval_ms() noexcept {
     return 120;
 }
 
+std::string grenade_utility_label(std::string_view utility) {
+    if (utility == "smoke") return "烟雾弹";
+    if (utility == "flash") return "闪光弹";
+    if (utility == "molotov") return "燃烧弹";
+    if (utility == "he") return "高爆手雷";
+    if (utility == "decoy") return "诱饵弹";
+    return {};
+}
+
 double hud_position_excess(double distance, double match_distance) noexcept {
     if (!std::isfinite(distance) || !std::isfinite(match_distance)) return 0.0;
     return distance > match_distance ? distance - match_distance : 0.0;

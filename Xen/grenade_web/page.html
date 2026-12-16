@@ -190,7 +190,8 @@ function autoPick(radar,held,plans,mapping,map,team,threshold=200,inventory=null
   for(const plan of visible.values()){
     const entry=entries[plan.id];
     const utility=entry?.utility||inferredUtility(plan);
-    if(Array.isArray(inventory)&&(!utility||!inventory.includes(utility)))continue;
+    if(!utility||held!==utility)continue;
+    if(Array.isArray(inventory)&&!inventory.includes(utility))continue;
     const spawnNumber=spawnStationNumber(plan);
     // 出生点方案只在玩家实际位于其对应出生点槽位时参与推荐；不依赖回合阶段，
     // 这样 T1 等单点出生点方案在练习/live 仍可推荐，离开出生点立即排除。
@@ -218,7 +219,8 @@ function autoPick(radar,held,plans,mapping,map,team,threshold=200,inventory=null
     // 附近列表与主候选使用同一出生点槽位条件。
     if(spawnNumber>0&&!(atSpawn&&playerSpawn===spawnNumber))continue;
     const utility=item.utility_type||inferredUtility(plan);
-    if(Array.isArray(inventory)&&(!utility||!inventory.includes(utility)))continue;
+    if(!utility||held!==utility)continue;
+    if(Array.isArray(inventory)&&!inventory.includes(utility))continue;
     const distance=Number(item.distance_units);
     if(!Number.isFinite(distance)||distance>threshold)continue;
     const target=Number(Array.isArray(plan.anchor?.angles)?plan.anchor.angles[1]:NaN);

@@ -1304,8 +1304,12 @@ private:
         Json hud = Json::object(), radar = Json::object();
         std::string held;
         { std::lock_guard lock(hud_mutex_); hud = auto_hud_; radar = radar_position_; held = held_utility_; }
+        const auto targetItem = hud.value("target_item",std::string{});
+        const bool holdingTargetItem = !targetItem.empty() &&
+            targetItem == xen_obs::grenade_utility_label(held);
         bool w = false, a = false, s = false, d = false;
         int pulse_ms = 80;
+        bool walk_shift = false;
         if ((GetAsyncKeyState(VK_UP) | GetAsyncKeyState(VK_DOWN) | GetAsyncKeyState(VK_LEFT)) & 0x8000) {
             send_walk_keys(false, false, false, false, false);
             return;
@@ -1320,7 +1324,7 @@ private:
             hud.value("coordinate",std::string{});
         if (targetKey != walk_target_) { walk_target_ = targetKey; walk_settled_ = true; }
         if (config.enabled && foreground_is_game_ && hud_content_visible_ && !assist_hold_ &&
-            is_grenade_utility(held) &&
+            is_grenade_utility(held) && holdingTargetItem &&
             radar.value("valid",false) && hud.value("auto_selected",false)) {
             const auto coordinate = hud.value("coordinate",std::string{});
             std::istringstream stream(coordinate);
@@ -1333,6 +1337,8 @@ private:
                 walk_settled_ = xen_obs::auto_walk_settled(walk_settled_, false, true, distance);
                 if (!walk_settled_ && distance > 5.0 && distance <= xen_obs::auto_walk_max_distance()) {
                     pulse_ms = xen_obs::auto_walk_pulse_ms(distance);
+                    // 远场跑步快速接近；进入 20u 内改按 Shift 走路做最后修正，避免高速越过目标。
+                    walk_shift = distance <= 20.0;
                     const double relative = std::remainder(
                         std::atan2(dy, dx) * 180.0 / 3.141592653589793 - yaw, 360.0);
                     if (relative > -45.0 && relative < 45.0) w = true;
@@ -1345,8 +1351,7 @@ private:
         const bool desired = w || a || s || d;
         const auto now = Clock::now();
         if (desired && now >= walk_next_) {
-            // 不按 Shift，直接以跑步速度走位；近场短脉冲和 5/8 滞回负责停稳。
-            send_walk_keys(w, a, s, d, false);
+            send_walk_keys(w, a, s, d, walk_shift);
             walk_until_ = now + std::chrono::milliseconds(pulse_ms);
             walk_next_ = now + std::chrono::milliseconds(xen_obs::auto_walk_interval_ms());
         } else if (now >= walk_until_) {
@@ -1400,16 +1405,7 @@ private:
                 last_images_payload_["recommended_throw_time"].is_string())
                 throw_time = last_images_payload_["recommended_throw_time"].get<std::string>();
             { std::lock_guard lock(hud_mutex_); hud_throw_time_ = throw_time; }
-            const bool has_auto_plan = auto_hud.value("matched",false) &&
-                !auto_hud.value("plan",std::string{}).empty();
             Json display = auto_hud;
-            const auto selectedPlanId = current && current->selection.contains("actual_plan_id") &&
-                current->selection["actual_plan_id"].is_string()
-                ? current->selection["actual_plan_id"].get<std::string>() : std::string{};
-            if (has_auto_plan) last_auto_plan_ = auto_hud;
-            else if (config.menu_capture_visible && current && !selectedPlanId.empty() &&
-                     last_auto_plan_.value("plan_id",std::string{}) == selectedPlanId)
-                display = last_auto_plan_;
             { std::lock_guard lock(hud_mutex_); hud_display_ = display; }
             const bool display_has_plan = display.value("matched",false) &&
                 !display.value("plan",std::string{}).empty();
@@ -1747,7 +1743,6 @@ private:
     std::string hud_url_;
     Json auto_hud_ = Json::object();
     Json hud_display_ = Json::object();
-    Json last_auto_plan_ = Json::object();
     std::mutex hud_mutex_;
     Json last_images_payload_ = Json::object();
     Json radar_position_ = Json::object();

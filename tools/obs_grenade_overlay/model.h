@@ -81,6 +81,8 @@ bool auto_walk_settled(bool settled, bool new_target, bool has_distance, double 
 double auto_walk_max_distance() noexcept;
 int auto_walk_pulse_ms(double distance) noexcept;
 int auto_walk_interval_ms() noexcept;
+// 自动走位只在当前手持道具与 HUD 点位道具标签匹配时触发，避免空手/错道具仍被拉回。
+std::string grenade_utility_label(std::string_view utility);
 // HUD 的剩余移动量：当前位置到目标距离超出 5u 匹配门禁的部分，已进入时返回 0。
 double hud_position_excess(double distance, double match_distance = 5.0) noexcept;
 }

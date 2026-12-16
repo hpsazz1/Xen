@@ -201,12 +201,20 @@ check('雷达站位映射自动选瞄点',()=>{
     }}}}};
     const radar={valid:true,radar_x:100,radar_y:100,yaw_game:10};
     assert.equal(autoPick(radar,'smoke',[a,b],mapping,'de_mirage','T').id,'b');
-    assert.equal(autoPick(radar,'flash',[a,b],mapping,'de_mirage','T').id,'b');
+    assert.equal(autoPick(radar,'flash',[a,b],mapping,'de_mirage','T'),null);
     assert.equal(autoPick({...radar,radar_x:120},'smoke',[a,b],mapping,'de_mirage','T'),null);
     const world={valid:true,x:489.95,y:1943.97,yaw_game:10};
     assert.equal(autoPick(world,'smoke',[a,b],mapping,'de_mirage','T').id,'b');
     assert.equal(autoPick({...world,x:1000},'smoke',[a,b],mapping,'de_mirage','T'),null);
     assert.equal(planUsage(a),1);assert.equal(planUsage(b),999);
+});
+check('自动推荐必须手持对应点位道具',()=>{
+    const p=pin('s','A 烟',[100,100]);
+    const mapping={maps:{de_mirage:{T:{plans:{s:{utility:'smoke',radar_x:100,radar_y:100,yaw:0}}}}}};
+    const radar={valid:true,x:100,y:100,yaw_game:0};
+    assert.equal(autoPick(radar,'smoke',[p],mapping,'de_mirage','T',200,['smoke','flash'],'live').id,'s');
+    assert.equal(autoPick(radar,'flash',[p],mapping,'de_mirage','T',200,['smoke','flash'],'live'),null);
+    assert.equal(autoPick(radar,'',[p],mapping,'de_mirage','T',200,['smoke'],'live'),null);
 });
 check('自动推荐覆盖未进入雷达映射的目录方案',()=>{
     const p=pin('t','T右楼梯 跳台烟',[1422.97,-248.04,-104]);
