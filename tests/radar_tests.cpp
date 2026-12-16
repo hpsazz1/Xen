@@ -94,7 +94,8 @@ void detector_evidence(const std::filesystem::path& root) {
     cv::Mat green_box(479,479,CV_8UC3,cv::Scalar::all(30));
     cv::rectangle(green_box,{60,99,80,3},cv::Scalar(0,255,0),-1);
     cv::circle(green_box,{100,100},10,cv::Scalar(0,255,255),-1);
-    cv::rectangle(green_box,{96,84,8,8},cv::Scalar::all(255),-1);
+    cv::fillConvexPoly(green_box,std::vector<cv::Point>{{95,89},{105,89},{100,83}},
+        cv::Scalar::all(255),cv::LINE_AA);
     const auto green_detection = radar::detect_self(green_box);
     expect(green_detection.valid,"雷达图绿框贴着黄色自身圆时仍应唯一锁定自身：" + green_detection.reason);
     expect(green_detection.refined,
@@ -106,7 +107,8 @@ void detector_evidence(const std::filesystem::path& root) {
     cv::Mat colored_radar(479,479,CV_8UC3,cv::Scalar::all(30));
     cv::rectangle(colored_radar,{40,60,150,160},cv::Scalar(100,160,200),-1);
     cv::circle(colored_radar,{100,100},10,cv::Scalar(0,255,255),-1);
-    cv::rectangle(colored_radar,{96,84,8,8},cv::Scalar::all(255),-1);
+    cv::fillConvexPoly(colored_radar,std::vector<cv::Point>{{95,89},{105,89},{100,83}},
+        cv::Scalar::all(255),cv::LINE_AA);
     const auto colored_detection = radar::detect_self(colored_radar);
     expect(colored_detection.valid,"彩色雷达底图与黄色自身圆相连时仍应唯一锁定自身：" + colored_detection.reason);
     expect(colored_detection.refined,
@@ -119,8 +121,8 @@ void marker_rotation_unit() {
     constexpr double pi=3.14159265358979323846;
     // 复现真实图标几何：彩色圆中心相对玩家锚点有固定偏移，白尖三角围绕锚点旋转。
     // 正式输出以 fit_anchor 为准，必须还原到旋转不变的玩家锚点。
-    constexpr double kCenterOffsetPerRadiusX=-0.059684641;
-    constexpr double kCenterOffsetPerRadiusY=-0.051411045;
+    constexpr double kCenterOffsetPerRadiusX=-0.060011392;
+    constexpr double kCenterOffsetPerRadiusY=-0.051676181;
     constexpr double kRadius=10.0;
     const cv::Point2d baseA(-5.0,-12.5), baseB(5.0,-12.5), tip(0.0,-19.5);
     const cv::Point2d offset(kCenterOffsetPerRadiusX*kRadius,
@@ -306,6 +308,122 @@ void nuke_edge_regression(const std::filesystem::path& root) {
         ++checked;
     }
     if (checked>0) std::cout << "Nuke 边缘回归集合数=" << checked << "\n";
+}
+void color_fallback_unit() {
+    // 通用回退必须覆盖紫/绿/橙等任意高饱和标记色：底图本身高饱和并与圆盘相连时，
+    // 高饱和通用掩码会合并失效，此时依赖白尖三角形几何预测圆盘中心并自适应取色。
+    struct ColorCase { const char* name; cv::Scalar marker; int dominant; };
+    const ColorCase cases[] = {
+        {"紫",cv::Scalar(220,60,160),0},
+        {"绿",cv::Scalar(80,200,40),1},
+        {"橙",cv::Scalar(20,140,255),2},
+    };
+    for (const auto& item : cases) {
+        for (int saturated_background = 0; saturated_background <= 1; ++saturated_background) {
+            cv::Mat panel(479,479,CV_8UC3,cv::Scalar::all(30));
+            if (saturated_background == 1) {
+                // 与圆盘同属高饱和的大面积底图，通用掩码会把二者合并成超大色块。
+                cv::rectangle(panel,{30,50,180,180},cv::Scalar(200,160,100),-1);
+            }
+            cv::circle(panel,{100,100},10,item.marker,-1,cv::LINE_AA);
+            const std::vector<cv::Point> triangle{{95,89},{105,89},{100,83}};
+            cv::fillConvexPoly(panel,triangle,cv::Scalar::all(255),cv::LINE_AA);
+            const auto detection = radar::detect_self(panel);
+            const std::string label = std::string(item.name) +
+                (saturated_background ? "色底回退" : "灰底通用");
+            expect(detection.valid,std::string("颜色通用检测必须有效：") + label + " " +
+                detection.reason);
+            if (!detection.valid) continue;
+            expect(detection.refined,std::string("颜色通用检测必须通过亚像素拟合：") + label);
+            expect(detection.circle_count >= 1 && detection.pair_count == 1,
+                std::string("颜色通用检测唯一配对：") + label);
+            expect(std::hypot(detection.circle_x - 100.0,detection.circle_y - 100.0) <= 2.0,
+                std::string("颜色通用检测中心偏移：") + label + " 实测=" +
+                std::to_string(detection.circle_x) + "," + std::to_string(detection.circle_y));
+            const int marker[3] = {detection.marker_b,detection.marker_g,detection.marker_r};
+            const int highest = std::max({marker[0],marker[1],marker[2]});
+            const int lowest = std::min({marker[0],marker[1],marker[2]});
+            expect(highest - lowest >= 40,
+                std::string("颜色通用检测 marker 必须高饱和：") + label);
+            expect(marker[item.dominant] >= highest - 20,
+                std::string("颜色通用检测 marker 主通道不符：") + label);
+            if (saturated_background == 1) {
+                // 回退路径不应依赖黄/蓝固定色域：绿、紫、橙都必须能识别。
+                expect(std::hypot(detection.fit_circle_x - 100.0,
+                    detection.fit_circle_y - 100.0) <= 2.0,
+                    std::string("色底回退拟合圆心不得偏移：") + label);
+            }
+        }
+    }
+}
+void color_recolor_regression(const std::filesystem::path& root) {
+    const auto directory = root / "docs/evidence/XEN-RADAR-ICON-COLORS-20261216-001/frames/color";
+    if (!std::filesystem::exists(directory)) {
+        std::cout << "[跳过] 未找到离线颜色替换真实帧证据，跳过颜色鲁棒性回归\n";
+        return;
+    }
+    struct Target { const char* file; const char* name; int dominant; };
+    const Target targets[] = {
+        {"purple.png","紫",0},{"green.png","绿",1},{"orange.png","橙",2}};
+    Json evidence = Json::array();
+    int checked = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(directory)) {
+        if (!entry.is_directory()) continue;
+        const auto original_path = entry.path() / "original.jpg";
+        const auto original = cv::imread(original_path.string());
+        expect(!original.empty(),"读取颜色回归原始帧失败：" + original_path.string());
+        if (original.empty()) continue;
+        const auto baseline = radar::detect_self(original);
+        expect(baseline.valid && baseline.refined,
+            "颜色回归原始帧必须有效且 refined：" + entry.path().filename().string() + " " +
+            baseline.reason);
+        if (!baseline.valid || !baseline.refined) continue;
+        Json item{{"case",entry.path().filename().string()},
+            {"original",{{"anchor_x",baseline.fit_anchor_x},{"anchor_y",baseline.fit_anchor_y},
+                {"marker_b",baseline.marker_b},{"marker_g",baseline.marker_g},
+                {"marker_r",baseline.marker_r}}}};
+        for (const auto& target : targets) {
+            const auto path = entry.path() / target.file;
+            if (!std::filesystem::exists(path)) continue;
+            const auto frame = cv::imread(path.string());
+            expect(!frame.empty(),"读取颜色回归替换帧失败：" + path.string());
+            if (frame.empty()) continue;
+            const auto detection = radar::detect_self(frame);
+            const std::string label = entry.path().filename().string() + "/" + target.name;
+            expect(detection.valid,std::string("离线颜色替换帧必须有效：") + label + " " +
+                detection.reason);
+            if (!detection.valid) continue;
+            expect(detection.refined,std::string("离线颜色替换帧必须通过亚像素拟合：") + label);
+            expect(std::abs(detection.circle_x - detection.fit_anchor_x) < 1e-9 &&
+                std::abs(detection.circle_y - detection.fit_anchor_y) < 1e-9,
+                std::string("离线颜色替换帧正式位置必须等于 fit_anchor：") + label);
+            const int marker[3] = {detection.marker_b,detection.marker_g,detection.marker_r};
+            const int highest = std::max({marker[0],marker[1],marker[2]});
+            const int lowest = std::min({marker[0],marker[1],marker[2]});
+            expect(highest - lowest >= 40,
+                std::string("离线颜色替换 marker 必须高饱和：") + label);
+            expect(marker[target.dominant] >= highest - 20,
+                std::string("离线颜色替换 marker 主通道不符：") + label);
+            const double difference = std::hypot(detection.fit_anchor_x - baseline.fit_anchor_x,
+                detection.fit_anchor_y - baseline.fit_anchor_y);
+            expect(difference <= 0.75,
+                std::string("离线颜色替换不得显著改变锚点：") + label + " diff=" +
+                std::to_string(difference));
+            item["targets"].push_back({{"name",target.name},
+                {"anchor_x",detection.fit_anchor_x},{"anchor_y",detection.fit_anchor_y},
+                {"anchor_diff_px",difference},
+                {"marker_b",detection.marker_b},{"marker_g",detection.marker_g},
+                {"marker_r",detection.marker_r}});
+        }
+        evidence.push_back(item);
+        ++checked;
+    }
+    expect(checked > 0,"离线颜色替换真实帧证据集不得为空");
+    if (checked > 0) {
+        write_json(root / "temp/XEN-RADAR-ICON-COLORS-20261216-001/radar-tests/recolor-regression.json",
+            evidence);
+        std::cout << "离线颜色替换真实帧回归用例数=" << checked << "\n";
+    }
 }
 void calibration_unit() {
     const radar::CalibrationPoint t{417.5,170.7,1216.0,-115.0};
@@ -513,7 +631,9 @@ void service_unit(const std::filesystem::path& root) {
             metadata["position"].value("team",std::string{}) == "T" &&
             metadata["position"].value("refined",false) &&
             metadata["position"].contains("fit_circle_x") &&
-            metadata["position"].contains("fit_anchor_y"),
+            metadata["position"].contains("fit_anchor_y") &&
+            metadata.contains("round_phase") &&
+            metadata.value("round_phase",std::string{}) == "unknown",
             "雷达帧元数据必须保存当前检测/位置快照");
         const auto after_export = service->latest(Clock::now());
         expect(after_export && after_export->valid &&
@@ -917,6 +1037,8 @@ int main(int argc,char** argv) {
         marker_rotation_unit();
         marker_yaw_reference_unit(root);
         nuke_edge_regression(root);
+        color_fallback_unit();
+        color_recolor_regression(root);
         calibration_unit();
         anchors_unit();
         service_unit(root);

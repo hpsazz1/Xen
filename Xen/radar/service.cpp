@@ -521,6 +521,7 @@ bool Service::export_frame_snapshot(std::string& frame_path,std::string& metadat
     std::vector<std::uint8_t> frame;
     Position position;
     Clock::time_point received{};
+    RoundPhase phase = RoundPhase::UNKNOWN;
     {
         std::lock_guard lock(mutex_);
         if (last_frame_.empty()) { error = "尚无雷达帧"; return false; }
@@ -528,6 +529,7 @@ bool Service::export_frame_snapshot(std::string& frame_path,std::string& metadat
         frame = last_frame_;
         position = latest_;
         received = latest_received_;
+        phase = phase_;
     }
     const auto now = Clock::now();
     position.age_ms = std::max<std::int64_t>(0,
@@ -572,6 +574,7 @@ bool Service::export_frame_snapshot(std::string& frame_path,std::string& metadat
             {"saved_at_unix_ms",unix_ms},
             {"frame_age_ms",position.age_ms},
             {"frame",frame_file.filename().string()},
+            {"round_phase",round_phase_name(phase)},
             {"position",position_fields_json(position)}};
         const auto temporary = root / (name + ".json.tmp");
         {

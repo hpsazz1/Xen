@@ -20,13 +20,19 @@ constexpr double kSelfMarkerOffsetPerPairX = -0.03759;
 constexpr double kSelfMarkerOffsetPerPairY = -0.02072;
 // 亚像素圆边缘拟合得到的是图标彩色圆的当前帧中心，它相对玩家锚点仍有一圈
 // 与朝向相关的几何偏移。下面两个常数按拟合半径归一化，分别描述“圆中心相对
-// 锚点的偏移”和“既有标定使用的朝向 0° 彩色质心参考偏移”。中心偏移在全部
-// 10 图真实旋转帧上用 1° 射线、±37° 白尖锥、内/外环差 25 与过渡带线性拟合
-// 重新标定；参考偏移保持既有朝向 0° 彩色质心约定，供只读诊断对照。
-constexpr double kSelfMarkerCenterOffsetPerRadiusX = -0.059684641;
-constexpr double kSelfMarkerCenterOffsetPerRadiusY = -0.051411045;
+// 锚点的偏移”和“既有标定使用的朝向 0° 彩色质心参考偏移”。中心偏移由本轮
+// 10 图 × T/CT × 3 点真实旋转帧（白尖亚像素 yaw、颜色无关自适应回退）重新
+// 标定；参考偏移保持既有朝向 0° 彩色质心约定，供只读诊断对照。
+constexpr double kSelfMarkerCenterOffsetPerRadiusX = -0.060011392;
+constexpr double kSelfMarkerCenterOffsetPerRadiusY = -0.051676181;
 constexpr double kSelfMarkerReferenceOffsetPerRadiusX = -0.050106;
 constexpr double kSelfMarkerReferenceOffsetPerRadiusY = -0.032557;
+// 通用回退：白尖三角形几何预测圆盘中心、自适应采样 marker 色，再按色差与
+// 配对距离（圆盘中心到白尖质心约 13px）唯一锁定。阈值不含任何固定色相。
+constexpr double kAdaptiveMarkerBaseDistance = 10.0;
+constexpr double kAdaptiveMarkerColorThreshold = 90.0;
+constexpr double kAdaptiveMarkerPairMin = 8.0;
+constexpr double kAdaptiveMarkerPairMax = 17.5;
 struct Blob {
     int label = 0;
     int area = 0;
@@ -519,6 +525,93 @@ cv::Point2d farthest_point(const cv::Mat& labels, int label, const cv::Point2d& 
     }
     return best;
 }
+
+struct TipGeometry {
+    bool valid = false;
+    cv::Vec3d marker_seed{};
+};
+
+// 颜色无关的回退定位：白尖三角形以最长边为底、对角顶点为尖，箭头方向指向尖顶。
+// 圆盘中心位于底边中点沿箭头反方向约一个图标半径处；从该预测中心附近采样
+// 高饱和像素得到 marker 颜色种子，用于后续自适应色差分割，不依赖黄/蓝等固定色域。
+TipGeometry tip_geometry(const cv::Mat& frame, const cv::Mat& white_labels,
+                         const Blob& tip, double base_distance) {
+    TipGeometry result;
+    std::vector<cv::Point2f> pixels;
+    for (int y = tip.box.y; y < tip.box.y + tip.box.height; ++y) {
+        if (y < 0 || y >= white_labels.rows) continue;
+        const auto* row = white_labels.ptr<int>(y);
+        for (int x = tip.box.x; x < tip.box.x + tip.box.width; ++x) {
+            if (x < 0 || x >= white_labels.cols || row[x] != tip.label) continue;
+            pixels.emplace_back(static_cast<float>(x) + 0.5f,
+                                static_cast<float>(y) + 0.5f);
+        }
+    }
+    if (pixels.size() < 4) return result;
+    std::vector<cv::Point2f> hull;
+    cv::convexHull(pixels, hull);
+    if (hull.size() < 3) return result;
+    // 三角形底边是三条边中最长的一条；用凸包直径（最远两点）找底边，避免
+    // 二值/抗锯齿边界把同一条底边拆成多个近似共线的凸包短边而误选侧边。
+    double best_length = -1;
+    cv::Point2f base_a{}, base_b{};
+    for (std::size_t i = 0; i < hull.size(); ++i) {
+        for (std::size_t j = i + 1; j < hull.size(); ++j) {
+            const double length = cv::norm(hull[j] - hull[i]);
+            if (length > best_length) {
+                best_length = length;
+                base_a = hull[i];
+                base_b = hull[j];
+            }
+        }
+    }
+    if (best_length < 3.0) return result;
+    const cv::Point2f base_mid = (base_a + base_b) * 0.5f;
+    const cv::Point2f base_dir = (base_b - base_a) / static_cast<float>(best_length);
+    const cv::Point2f normal(-base_dir.y, base_dir.x);
+    double farthest = -1;
+    cv::Point2f apex{};
+    for (const auto& point : hull) {
+        const double distance = std::abs(
+            double(point.x - base_mid.x) * normal.x + double(point.y - base_mid.y) * normal.y);
+        if (distance > farthest) { farthest = distance; apex = point; }
+    }
+    if (farthest < 2.0) return result;
+    cv::Point2f arrow = apex - base_mid;
+    const double arrow_length = cv::norm(arrow);
+    if (arrow_length < 1e-6) return result;
+    arrow *= static_cast<float>(1.0 / arrow_length);
+    const cv::Point2d predicted(base_mid.x - arrow.x * base_distance,
+                                base_mid.y - arrow.y * base_distance);
+    std::vector<cv::Vec3d> samples;
+    const int cx = std::clamp(static_cast<int>(std::lround(predicted.x)), 0, frame.cols - 1);
+    const int cy = std::clamp(static_cast<int>(std::lround(predicted.y)), 0, frame.rows - 1);
+    for (int dy = -5; dy <= 5; ++dy) {
+        const int y = cy + dy;
+        if (y < 0 || y >= frame.rows) continue;
+        const auto* row = frame.ptr<cv::Vec3b>(y);
+        for (int dx = -5; dx <= 5; ++dx) {
+            if (dx * dx + dy * dy > 25) continue;
+            const int x = cx + dx;
+            if (x < 0 || x >= frame.cols) continue;
+            const auto pixel = row[x];
+            const int low = std::min({pixel[0], pixel[1], pixel[2]});
+            const int high = std::max({pixel[0], pixel[1], pixel[2]});
+            if (high - low <= 45 || high <= 90) continue;
+            samples.push_back({double(pixel[0]), double(pixel[1]), double(pixel[2])});
+        }
+    }
+    if (samples.size() < 4) return result;
+    for (int channel = 0; channel < 3; ++channel) {
+        std::vector<double> values;
+        values.reserve(samples.size());
+        for (const auto& sample : samples) values.push_back(sample[channel]);
+        std::sort(values.begin(), values.end());
+        result.marker_seed[channel] = values[values.size() / 2];
+    }
+    result.valid = true;
+    return result;
+}
 }
 
 Detection detect_self(const cv::Mat& bgr) {
@@ -586,86 +679,139 @@ Detection detect_self(const cv::Mat& bgr) {
         return pairs;
     };
     auto pairs = pairs_from(circles,tips);
-    // 只有原始高饱和色块路径建立过旧朝向 0° 彩色质心参考补偿；绿色覆盖/
-    // 箭头色域补检是后来的兼容路径，旧参考仅保留诊断，正式输出统一走下面的
-    // 亚像素玩家锚点拟合。
+    // 只有原始高饱和色块路径建立过旧朝向 0° 彩色质心参考补偿；颜色无关
+    // 自适应回退只保留诊断，正式输出统一走下面的亚像素玩家锚点拟合。
     bool primary_path = true;
-    // 记录当前配对所用的彩色掩码标签；绿色排除/窄色域补检也要在同一掩码上
-    // 做亚像素圆拟合，否则这些地图只能停留在旧彩色质心参考。
+    // 记录当前配对所用的彩色掩码标签；自适应回退也要在同一掩码上做亚像素
+    // 圆拟合，否则这些地图只能停留在旧彩色质心参考。
     cv::Mat chosen_labels = color_labels;
     result.circle_count = static_cast<int>(circles.size());
     result.white_count = static_cast<int>(tips.size());
     result.pair_count = static_cast<int>(pairs.size());
     if (pairs.size() != 1) {
-        // 练习图在雷达上可能画绿色区域边框；它贴着黄色或蓝色自身圆时，
-        // 通用饱和度掩码会把两者合并，导致原本存在的唯一配对消失。仅在
-        // 原检测找不到配对时排除绿边再试一次，原始检测路径仍优先。
+        // 有些地图的雷达底图本身就是高饱和彩色（如 Anubis 的黄褐/青绿），
+        // 通用高饱和掩码会和自身圆连成大片区域，导致唯一配对消失。回退时从
+        // 白尖三角形几何预测圆盘中心，并在预测中心附近自适应采样 marker 色，
+        // 再用色差与几何唯一配对；整条路径不依赖具体颜色、站位、相位或 yaw。
         if (pairs.empty()) {
-            cv::Mat greenless(frame.size(),CV_8U,cv::Scalar(0));
-            for (int y = 0; y < frame.rows; ++y) {
-                const auto* source = frame.ptr<cv::Vec3b>(y);
-                auto* row = greenless.ptr<unsigned char>(y);
-                for (int x = 0; x < frame.cols; ++x) {
-                    const auto pixel = source[x];
-                    const int low = std::min({pixel[0],pixel[1],pixel[2]});
-                    const int high = std::max({pixel[0],pixel[1],pixel[2]});
-                    if (high - low <= 70 || high <= 120) continue;
-                    const int green = pixel[1];
-                    if (green * 4 > pixel[2] * 5 && green * 4 > pixel[0] * 5) continue;
-                    row[x] = 255;
+            bool found = false;
+            bool ambiguous = false;
+            cv::Mat adaptive_labels;
+            Blob adaptive_circle;
+            int adaptive_tip_index = -1;
+            // 以给定 marker 颜色种子构建自适应色差掩码，并要求与白尖唯一配对。
+            const auto collect_from_seed = [&](const cv::Vec3d& seed, int tip_index) {
+                cv::Mat adaptive_mask(frame.size(),CV_8U,cv::Scalar(0));
+                for (int y = 0; y < frame.rows; ++y) {
+                    const auto* source = frame.ptr<cv::Vec3b>(y);
+                    auto* row = adaptive_mask.ptr<unsigned char>(y);
+                    for (int x = 0; x < frame.cols; ++x) {
+                        const auto pixel = source[x];
+                        const int low = std::min({pixel[0],pixel[1],pixel[2]});
+                        const int high = std::max({pixel[0],pixel[1],pixel[2]});
+                        if (high - low <= 45 || high <= 90) continue;
+                        const double dr = double(pixel[0]) - seed[0];
+                        const double dg = double(pixel[1]) - seed[1];
+                        const double db = double(pixel[2]) - seed[2];
+                        if (std::sqrt(dr * dr + dg * dg + db * db) <=
+                            kAdaptiveMarkerColorThreshold) row[x] = 255;
+                    }
+                }
+                cv::Mat labels;
+                cv::morphologyEx(adaptive_mask,adaptive_mask,cv::MORPH_OPEN,denoise);
+                const auto blobs = components(adaptive_mask,labels);
+                const auto adaptive_circles = circles_from(blobs);
+                const auto& tip = tips[static_cast<std::size_t>(tip_index)];
+                int matches = 0;
+                Blob match;
+                for (const auto& circle : adaptive_circles) {
+                    const double distance = cv::norm(circle.center - tip.center);
+                    if (distance < kAdaptiveMarkerPairMin ||
+                        distance > kAdaptiveMarkerPairMax) continue;
+                    ++matches;
+                    match = circle;
+                }
+                if (matches == 0) return;
+                if (matches > 1) { ambiguous = true; return; }
+                if (found) {
+                    if (adaptive_tip_index == tip_index &&
+                        cv::norm(adaptive_circle.center - match.center) <= 1.5) return;
+                    ambiguous = true;
+                    return;
+                }
+                found = true;
+                adaptive_labels = labels;
+                adaptive_circle = match;
+                adaptive_tip_index = tip_index;
+            };
+            // 首选：白尖三角形几何预测圆盘中心，从预测中心附近自适应取 marker 色。
+            for (std::size_t tip_index = 0; tip_index < tips.size() && !ambiguous &&
+                 !found; ++tip_index) {
+                const TipGeometry geometry = tip_geometry(
+                    frame,white_labels,tips[tip_index],kAdaptiveMarkerBaseDistance);
+                if (!geometry.valid) continue;
+                collect_from_seed(geometry.marker_seed, static_cast<int>(tip_index));
+            }
+            // 次选：白尖附近局部中值背景对比找到候选圆，取候选圆核心色作 seed 后再做
+            // 自适应色差分割，仍要求唯一配对；用于白尖被彩色圆盘遮挡、三角形不完整时。
+            if (!found && !ambiguous) {
+                cv::Mat background;
+                cv::medianBlur(frame,background,31);
+                cv::Mat local_mask(frame.size(),CV_8U,cv::Scalar(0));
+                for (int y = 0; y < frame.rows; ++y) {
+                    const auto* source = frame.ptr<cv::Vec3b>(y);
+                    const auto* bg_row = background.ptr<cv::Vec3b>(y);
+                    auto* row = local_mask.ptr<unsigned char>(y);
+                    for (int x = 0; x < frame.cols; ++x) {
+                        const auto pixel = source[x];
+                        const auto background_pixel = bg_row[x];
+                        const int low = std::min({pixel[0],pixel[1],pixel[2]});
+                        const int high = std::max({pixel[0],pixel[1],pixel[2]});
+                        if (high - low <= 45 || high <= 90) continue;
+                        if (low >= 225 && high - low <= 18) continue;
+                        const int db = int(pixel[0]) - int(background_pixel[0]);
+                        const int dg = int(pixel[1]) - int(background_pixel[1]);
+                        const int dr = int(pixel[2]) - int(background_pixel[2]);
+                        if (std::sqrt(double(db) * db + double(dg) * dg + double(dr) * dr) >
+                            40.0) row[x] = 255;
+                    }
+                }
+                cv::Mat local_labels;
+                cv::morphologyEx(local_mask,local_mask,cv::MORPH_OPEN,denoise);
+                const auto local_blobs = components(local_mask,local_labels);
+                const auto local_circles = circles_from(local_blobs);
+                for (std::size_t tip_index = 0; tip_index < tips.size() && !ambiguous &&
+                     !found; ++tip_index) {
+                    for (const auto& circle : local_circles) {
+                        const double distance = cv::norm(circle.center - tips[tip_index].center);
+                        if (distance < kAdaptiveMarkerPairMin ||
+                            distance > kAdaptiveMarkerPairMax) continue;
+                        cv::Vec3d seed;
+                        if (!marker_core_color(frame,local_labels,circle.label,circle.box,seed))
+                            continue;
+                        collect_from_seed(seed, static_cast<int>(tip_index));
+                        if (ambiguous || found) break;
+                    }
                 }
             }
-            cv::Mat greenless_labels;
-            cv::morphologyEx(greenless,greenless,cv::MORPH_OPEN,denoise);
-            const auto greenless_colors = components(greenless,greenless_labels);
-            auto greenless_circles = circles_from(greenless_colors);
-            auto greenless_pairs = pairs_from(greenless_circles,tips);
-            if (greenless_pairs.size() == 1) {
-                circles = std::move(greenless_circles);
-                pairs = std::move(greenless_pairs);
+            if (found && !ambiguous) {
+                circles.clear();
+                circles.push_back(adaptive_circle);
+                pairs.clear();
+                const double distance = cv::norm(circles.back().center -
+                    tips[adaptive_tip_index].center);
+                pairs.push_back({&circles.back(),&tips[adaptive_tip_index],distance});
                 primary_path = false;
-                chosen_labels = greenless_labels;
-                result.circle_count = static_cast<int>(circles.size());
+                chosen_labels = adaptive_labels;
+                result.circle_count = 1;
+                result.white_count = static_cast<int>(tips.size());
                 result.pair_count = 1;
             }
         }
         if (pairs.size() != 1) {
-            // 有些地图的雷达底图本身就是高饱和彩色（如 Anubis 的黄褐/青绿），
-            // 通用色块会和自身箭头连成大面积区域。再按自身箭头常见的黄/蓝
-            // 高饱和窄色域补检一次；仍要求唯一的白尖+彩色圆配对。
-            if (pairs.empty()) {
-                cv::Mat arrow_colors(frame.size(),CV_8U,cv::Scalar(0));
-                cv::Mat hsv;
-                cv::cvtColor(frame,hsv,cv::COLOR_BGR2HSV);
-                for (int y = 0; y < hsv.rows; ++y) {
-                    const auto* source = hsv.ptr<cv::Vec3b>(y);
-                    auto* row = arrow_colors.ptr<unsigned char>(y);
-                    for (int x = 0; x < hsv.cols; ++x) {
-                        const auto pixel = source[x];
-                        const bool yellow = pixel[0] >= 15 && pixel[0] <= 40;
-                        const bool blue = pixel[0] >= 90 && pixel[0] <= 140;
-                        if (pixel[1] > 150 && pixel[2] > 150 && (yellow || blue)) row[x] = 255;
-                    }
-                }
-                cv::Mat arrow_labels;
-                cv::morphologyEx(arrow_colors,arrow_colors,cv::MORPH_OPEN,denoise);
-                const auto arrow_blobs = components(arrow_colors,arrow_labels);
-                auto arrow_circles = circles_from(arrow_blobs);
-                auto arrow_pairs = pairs_from(arrow_circles,tips);
-                if (arrow_pairs.size() == 1) {
-                    circles = std::move(arrow_circles);
-                    pairs = std::move(arrow_pairs);
-                    primary_path = false;
-                    chosen_labels = arrow_labels;
-                    result.circle_count = static_cast<int>(circles.size());
-                    result.pair_count = 1;
-                }
-            }
-            if (pairs.size() != 1) {
-                result.reason = pairs.empty() ? "未找到唯一的自身白尖+彩色圆配对" :
-                    "存在多个白尖+彩色圆配对，无法唯一锁定自身";
-                return result;
-            }
+            result.reason = pairs.empty() ? "未找到唯一的自身白尖+彩色圆配对" :
+                "存在多个白尖+彩色圆配对，无法唯一锁定自身";
+            return result;
         }
     }
     const auto& pair = pairs.front();
@@ -709,14 +855,33 @@ Detection detect_self(const cv::Mat& bgr) {
             }
         }
     }
-    // 所有唯一配对路径（原始色块、去绿边、窄色域补检）都用同一套抗锯齿
+    // 所有唯一配对路径（原始色块、自适应色差回退）都用同一套抗锯齿
     // 圆边缘拟合估计真实玩家锚点；拟合质量门禁仍沿用半径/残差/边缘点约束。
     {
         CircleFit fit;
         if (fit_subpixel_circle(frame,chosen_labels,pair.circle->label,pair.circle->box,
                 center,result.yaw_screen_deg,pair.distance * 0.75,fit) &&
             cv::norm(fit.center - center) <= 8.0) {
-            const double radians = result.yaw_screen_deg / kDegreesPerRadian;
+            result.refined = true;
+            result.fit_circle_x = fit.center.x;
+            result.fit_circle_y = fit.center.y;
+            result.fit_radius = fit.radius;
+            result.fit_residual = fit.residual;
+            result.fit_edges = fit.edges;
+            cv::Point2d refined_tip;
+            double refined_yaw = 0;
+            if (fit_tip_from_white(white_labels,pair.tip->label,pair.tip->box,
+                    fit.center,fit.radius,refined_tip,refined_yaw)) {
+                result.fit_tip_valid = true;
+                result.fit_tip_x = refined_tip.x;
+                result.fit_tip_y = refined_tip.y;
+                result.fit_yaw_screen_deg = refined_yaw;
+            }
+            // 锚点旋转使用亚像素白尖 yaw（无效时退回白尖最远点 yaw），减少白尖
+            // 量化对图标几何偏移的污染；常量与参考点均与标定文件保持一致。
+            const double anchor_yaw_deg = result.fit_tip_valid ? result.fit_yaw_screen_deg :
+                result.yaw_screen_deg;
+            const double radians = anchor_yaw_deg / kDegreesPerRadian;
             const double cosine = std::cos(radians), sine = std::sin(radians);
             const cv::Point2d rotated_center_offset(
                 cosine * kSelfMarkerCenterOffsetPerRadiusX * fit.radius -
@@ -728,25 +893,10 @@ Detection detect_self(const cv::Mat& bgr) {
                 kSelfMarkerReferenceOffsetPerRadiusX * fit.radius,
                 kSelfMarkerReferenceOffsetPerRadiusY * fit.radius);
             const cv::Point2d refined_position = anchor + reference_offset;
-            result.refined = true;
-            result.fit_circle_x = fit.center.x;
-            result.fit_circle_y = fit.center.y;
-            result.fit_radius = fit.radius;
-            result.fit_residual = fit.residual;
-            result.fit_edges = fit.edges;
             result.fit_anchor_x = anchor.x;
             result.fit_anchor_y = anchor.y;
             result.fit_reference_x = refined_position.x;
             result.fit_reference_y = refined_position.y;
-            cv::Point2d refined_tip;
-            double refined_yaw = 0;
-            if (fit_tip_from_white(white_labels,pair.tip->label,pair.tip->box,
-                    fit.center,fit.radius,refined_tip,refined_yaw)) {
-                result.fit_tip_valid = true;
-                result.fit_tip_x = refined_tip.x;
-                result.fit_tip_y = refined_tip.y;
-                result.fit_yaw_screen_deg = refined_yaw;
-            }
         }
     }
     result.valid = true;
