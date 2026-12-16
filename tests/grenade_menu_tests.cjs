@@ -38,11 +38,11 @@ const createPage = sharedStorage => {
             if(options&&options.method==='POST')requests.push({url,body:options.body});
             return new Promise(()=>{});
         },AbortController,AbortSignal,console,localStorage:storage};
-    vm.runInNewContext(script+`\nglobalThis.menu={state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage,planStationDistance,maybeAutoSelect,stopAutoForManual,toggleAutoSelection,rememberSelection,restoreSelection,applyContext,applySelection,updateAutoButton,SELECTION_KEY,MANUAL_MATCH_DISTANCE,MANUAL_HUD_HOLD_MS};`,context);
+    vm.runInNewContext(script+`\nglobalThis.menu={state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage,planStationDistance,maybeAutoSelect,stopAutoForManual,toggleAutoSelection,rememberSelection,restoreSelection,applyContext,applySelection,updateAutoButton,selectDefaultStationPoint,SELECTION_KEY,MANUAL_MATCH_DISTANCE,MANUAL_HUD_HOLD_MS};`,context);
     return {context,menu:context.menu,nodes,requests,storage,clock,document};
 };
 const page=createPage();
-const {state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage,planStationDistance,maybeAutoSelect,stopAutoForManual,toggleAutoSelection,rememberSelection,restoreSelection,applyContext,applySelection,updateAutoButton,SELECTION_KEY,MANUAL_MATCH_DISTANCE,MANUAL_HUD_HOLD_MS} = page.menu;
+const {state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage,planStationDistance,maybeAutoSelect,stopAutoForManual,toggleAutoSelection,rememberSelection,restoreSelection,applyContext,applySelection,updateAutoButton,selectDefaultStationPoint,SELECTION_KEY,MANUAL_MATCH_DISTANCE,MANUAL_HUD_HOLD_MS} = page.menu;
 const {requests,storage,clock}=page;
 const plan = (id,name,map='de_mirage',team='T') => ({id,name,map,team});
 const pin = (id,name,position,map='de_mirage',team='T') => ({...plan(id,name,map,team),anchor:{position,valid:true}});
@@ -95,6 +95,31 @@ check('按站位使用实际中文报点',()=>{
         ['CT-Outside-Main Silo HE','外场主'],
     ];
     for(const [name,label] of cases)assert.equal(stationZh({...plan('a',name,'de_nuke','CT'),name_zh:''}),label);
+});
+check('选择站位后默认选择第一个瞄点',()=>{
+    const a=pin('a','T1 瞄点甲',[100,100]),b=pin('b','T1 瞄点乙',[100,100]);
+    reset([b,a]);state.marks=new Map();state.mode='station';state.group=null;state.selected=null;state.plan=null;state.pending=null;
+    const group=groups()[0];assert.equal(group.plans.length,2);
+    state.group=group.key;
+    const expected=groupPlans()[0].id;
+    selectDefaultStationPoint();
+    assert.equal(state.pending?.planId,expected);
+    assert.equal(state.plan?.id,expected);
+    const request=requests.find(item=>item.url==='/select.json');assert.ok(request);
+    assert.equal(JSON.parse(request.body).plan_id,expected);
+});
+check('选择站位时不覆盖已有有效瞄点',()=>{
+    const a=pin('a','T1 瞄点甲',[100,100]),b=pin('b','T1 瞄点乙',[100,100]);
+    reset([b,a]);state.marks=new Map();state.mode='station';state.group=groups()[0].key;state.pending=null;
+    state.selected=groupPlans()[0].id;
+    selectDefaultStationPoint();
+    assert.equal(state.pending,null);
+});
+check('落点模式不自动选择瞄点',()=>{
+    const a=pin('a','T1 瞄点甲',[100,100]),b=pin('b','T1 瞄点乙',[100,100]);
+    reset([b,a]);state.marks=new Map();state.mode='target';state.group=groups()[0].key;state.pending=null;
+    selectDefaultStationPoint();
+    assert.equal(state.pending,null);
 });
 check('按落点使用源中文名并本地化报点',()=>{
     const targetOf=(name,name_zh)=>targetZh({...plan('a',name,'de_nuke','CT'),name_zh});

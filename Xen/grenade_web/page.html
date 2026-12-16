@@ -461,7 +461,7 @@ function applyContext(value,started){
  if(changed){resetSelection();state.spawnImageFailed='';state.radarPaintedFor='';}state.map=value.map;state.team=value.team;state.roundPhase=roundPhase;state.contextKey=key;state.serviceGeneration=String(value.generation);state.deadline=deadline;
   clearTimeout(expiryTimer);expiryTimer=setTimeout(clearContext,deadline-now);if(changed&&!restoreSelection())render();state.heldItem=value.held_item?.utility||'';state.inventory=Array.isArray(value.inventory)?value.inventory:[];if(switchToAuto)resumeAutoSelection();maybeAutoSelect();
 }
-$('list').addEventListener('click',event=>{const row=event.target.closest('[data-group]');if(row){stopAutoForManual();showGroup(row.dataset.group);}});
+$('list').addEventListener('click',event=>{const row=event.target.closest('[data-group]');if(row){stopAutoForManual();showGroup(row.dataset.group);selectDefaultStationPoint();}});
 $('cards').addEventListener('click',event=>{const card=event.target.closest('[data-id]');if(card){stopAutoForManual();selectPlan(card.dataset.id);}});
 $('mark-bar').addEventListener('click',event=>{const button=event.target.closest('[data-mark]');if(button&&!button.disabled)toggleMark(button.dataset.mark);});
 $('name-fix-open').addEventListener('click',()=>{const input=$('name-fix-input');input.value=$('title').textContent||'';$('name-fix-row').classList.toggle('hidden',false);input.focus();input.select();});
@@ -476,6 +476,11 @@ for(const mode of ['station','target'])$('by-'+mode).addEventListener('click',()
 $('only-common').addEventListener('click',()=>{state.onlyCommon=!state.onlyCommon;state.group=null;state.groupSignature='';history.replaceState(null,'',location.pathname);render();});
 $('auto-select').addEventListener('click',toggleAutoSelection);
 window.addEventListener('popstate',event=>{if(event.state?.group&&event.state.generation===state.generation){state.mode=event.state.mode;showGroup(event.state.group,false);}else{state.group=null;render();history.replaceState(null,'',location.pathname);}});
+function selectDefaultStationPoint(){
+  if(state.mode!=='station'||state.pending||selectedPlanId())return;
+  const first=groupPlans()[0];
+  if(first)selectPlan(first.id);
+}
  async function selectPlan(planId){
   const plan=findPlan(planId);if(!plan||state.pending)return;state.plan=plan;resetManualHudCache();rememberSelection();const generation=state.generation;state.pending={planId,requestId:''};updateChoice();$('action-note').textContent='正在载入 '+planName(plan)+'…';
   try{const response=await fetch('/select.json',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({plan_id:planId,generation:state.serviceGeneration}),signal:AbortSignal.timeout(3000)});const result=await response.json();if(generation!==state.generation)return;if(!response.ok||result.state!=='pending'||typeof result.request_id!=='string')throw Error(result.reason||'方案选择未完成');state.pending={planId,requestId:result.request_id};}
