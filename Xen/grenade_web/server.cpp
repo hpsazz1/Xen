@@ -436,6 +436,7 @@ struct Server::Impl {
     std::mutex auto_hud_mutex;
     Json auto_hud = Json{{"schema_version",1},{"matched",false},{"auto_selected",false},
         {"position_matched",false},{"position_distance",0.0},{"selected",false},
+        {"auto_walk_range",200.0},{"spawn",false},
         {"station",""},{"coordinate",""},{"held",""},{"target_item",""},{"plan",""},{"plan_id",""},{"reason",""}};
     Snapshot state;
     Config config;
@@ -829,10 +830,15 @@ struct Server::Impl {
         // 用户已确认恢复 OBS 自动走位：新目标的初次触发仍需距离 >8u（插件
         // walk_settled_ 初始 true），<=5u 停止；出生点范围内由插件继续禁止走位。
         const bool auto_recommendation = body.value("auto_recommended", body.value("auto_selected", false));
+        double auto_walk_range = body.value("auto_walk_range", 200.0);
+        if (!std::isfinite(auto_walk_range)) auto_walk_range = 200.0;
+        auto_walk_range = std::clamp(auto_walk_range, 8.0, 200.0);
         Json document{{"schema_version",1},
             {"matched",body.value("matched",false)},
             {"auto_selected",auto_recommendation},
             {"auto_recommended",auto_recommendation},
+            {"auto_walk_range",auto_walk_range},
+            {"spawn",body.value("spawn",false)},
             {"position_matched",body.value("position_matched",false)},
             {"position_distance",body.value("position_distance",0.0)},
             {"selected",body.value("selected",false)},

@@ -10,6 +10,7 @@
 .app{height:100vh;border:1px solid #45464a;border-radius:12px;overflow:hidden;display:flex;flex-direction:column;background:#181818}
 .top{min-height:50px;flex:none;padding:6px 14px;display:flex;align-items:center;gap:14px;border-bottom:1px solid var(--line)}.brand{font-size:17px;font-weight:650;flex:none}.brand span{font-size:13px;font-weight:400;color:var(--muted);margin-left:7px}.tag{font-size:12px;color:var(--muted);flex:none;white-space:nowrap}.game-state{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}.game-state strong{font-size:14px;line-height:1.4;min-width:0;overflow-wrap:anywhere}.game-state span{font-size:11px;color:var(--muted)}.top-actions{display:flex;flex:none;align-items:center;gap:10px}
 .debug-open{padding:5px 12px;border:1px solid #3a6fb0;border-radius:6px;background:#213a5a;color:#dceaff;font-size:12px}.debug-open:hover{background:#2a4a73}.filter-toggle{padding:5px 10px;border:1px solid #46566d;border-radius:6px;background:#242428;color:var(--muted);font-size:12px;white-space:nowrap}.filter-toggle.active{border-color:#c79736;background:#3b3120;color:#ffe2a1}
+.range-setting{display:flex;align-items:center;gap:4px;font-size:12px;color:var(--muted);white-space:nowrap}.range-setting input{width:56px;padding:4px 6px;border:1px solid #46566d;border-radius:5px;background:#242428;color:#dceaff;font:inherit;text-align:right}
 .batch{display:flex;align-items:center;gap:8px;flex:none}.batch button{padding:5px 10px;border:1px solid #3a6fb0;border-radius:6px;background:#213a5a;color:#dceaff;font-size:12px}.batch span{font-size:11px;color:var(--muted);max-width:260px;overflow-wrap:anywhere}
 .calibration{position:fixed;z-index:30;top:50%;left:50%;transform:translate(-50%,-50%);width:min(560px,calc(100vw - 40px));padding:16px 18px;border:1px solid #4b5d76;border-radius:10px;background:#1b2330;box-shadow:0 12px 40px rgba(0,0,0,.55);font-size:13px;line-height:1.5}.calibration h3{margin:0 0 8px;font-size:15px}.calibration label{display:flex;align-items:center;gap:8px;margin:8px 0}.calibration input,.calibration select{width:64px;padding:4px 6px;border:1px solid #4b5d76;border-radius:5px;background:#10141a;color:#e8f1ff}.calibration select{width:56px}.calibration button{padding:4px 9px;border:1px solid #3a6fb0;border-radius:5px;background:#213a5a;color:#dceaff;font-size:12px}.calibration .cal-actions{display:flex;gap:8px;margin-top:12px}.calibration .cal-note{color:var(--muted);overflow-wrap:anywhere}.calibration .cal-point{color:#9fd0ff}
 .radar{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;padding:6px 16px;flex:none;background:#1e2a3c;border-bottom:1px solid var(--line);font-size:12px;line-height:1.45}.radar strong{color:#c9dfff;font-size:13px;white-space:nowrap}.radar span{color:#b4c4dc;overflow-wrap:anywhere}
@@ -34,6 +35,7 @@
     <div class="brand">Xen<span>道具</span></div>
     <div class="game-state" aria-live="polite"><strong id="game-state">等待游戏状态</strong><span id="sync-state">GSI 未同步</span></div>
     <div class="top-actions">
+      <label class="range-setting" for="auto-walk-range" title="自动走位最大距离，8-200u；只影响自动走位范围">自动走位范围 <input id="auto-walk-range" type="number" min="8" max="200" step="1" value="200" inputmode="numeric" aria-label="自动走位最大范围，单位u"> u</label>
 <button id="only-common" class="filter-toggle" type="button" aria-pressed="true" title="隐藏 sybz=0 和已移除；保留 sybz=1 与现役">仅常用</button>
       <button id="auto-select" class="filter-toggle active" type="button" aria-pressed="true" title="雷达位置和手持道具自动选择瞄点">自动选择</button>
       <button id="debug-open" class="debug-open" type="button" aria-expanded="false" aria-controls="debug-backdrop">调试</button>
@@ -87,7 +89,7 @@
 </div>
 <script>
 const state={plans:[],catalogLoaded:false,catalogError:false,map:'',team:'',contextKey:'',serviceGeneration:'',deadline:0,generation:0,
-mode:'station',group:null,plan:null,selected:null,pending:null,refs:new Map(),marks:new Map(),nameFixes:new Map(),referenceLoading:false,groupSignature:'',radar:null,debugOpen:false,onlyCommon:true,stationRadar:null,heldItem:'',inventory:[],autoSelect:true,autoHold:false,roundPhase:'',autoSwitchGeneration:null,lastAutoHud:null,lastAutoAt:0};
+mode:'station',group:null,plan:null,selected:null,pending:null,refs:new Map(),marks:new Map(),nameFixes:new Map(),referenceLoading:false,groupSignature:'',radar:null,debugOpen:false,onlyCommon:true,stationRadar:null,heldItem:'',inventory:[],autoSelect:true,autoHold:false,autoWalkRange:200,roundPhase:'',autoSwitchGeneration:null,lastAutoHud:null,lastAutoAt:0};
 const $=id=>document.getElementById(id);
 const mapNames={de_mirage:'Mirage',de_dust2:'Dust II',de_inferno:'Inferno',de_ancient:'Ancient',de_anubis:'Anubis',de_nuke:'Nuke',de_vertigo:'Vertigo',de_train:'Train',de_cache:'Cache',de_overpass:'Overpass',cs_office:'Office',cs_italy:'Italy',ar_baggage:'Baggage',ar_shoots:'Shoots',ar_pool_day:'Pool Day'};
 const markLabels={keep:'保留',remove:'移除',inaccurate:'投掷不准确'};
@@ -190,7 +192,7 @@ function autoPick(radar,held,plans,mapping,map,team,threshold=200,inventory=null
   for(const plan of visible.values()){
     const entry=entries[plan.id];
     const utility=entry?.utility||inferredUtility(plan);
-    if(!utility||held!==utility)continue;
+    if(!utility)continue;
     if(Array.isArray(inventory)&&!inventory.includes(utility))continue;
     const spawnNumber=spawnStationNumber(plan);
     // 出生点方案只在玩家实际位于其对应出生点槽位时参与推荐；不依赖回合阶段，
@@ -219,7 +221,7 @@ function autoPick(radar,held,plans,mapping,map,team,threshold=200,inventory=null
     // 附近列表与主候选使用同一出生点槽位条件。
     if(spawnNumber>0&&!(atSpawn&&playerSpawn===spawnNumber))continue;
     const utility=item.utility_type||inferredUtility(plan);
-    if(!utility||held!==utility)continue;
+    if(!utility)continue;
     if(Array.isArray(inventory)&&!inventory.includes(utility))continue;
     const distance=Number(item.distance_units);
     if(!Number.isFinite(distance)||distance>threshold)continue;
@@ -334,6 +336,19 @@ function loadStationRadar(){
   }).then(value=>{if(value&&value.maps&&typeof value.maps==='object')state.stationRadar=value;}).catch(()=>{});
 }
 let lastAutoHudSignature='';
+const AUTO_WALK_RANGE_KEY='xen.menu.autoWalkRange.v1';
+function normalizeAutoWalkRange(value){
+  if(value===null||value===undefined||value==='')return 200;
+  const number=Number(value);if(!Number.isFinite(number))return 200;
+  return Math.max(8,Math.min(200,Math.round(number)));
+}
+function applyAutoWalkRange(value,save=true){
+  const range=normalizeAutoWalkRange(value);state.autoWalkRange=range;
+  const input=$('auto-walk-range');if(input)input.value=String(range);
+  if(save){try{localStorage.setItem(AUTO_WALK_RANGE_KEY,String(range));}catch{}}
+  if(save)maybeAutoSelect();
+  return range;
+}
 function heldLabel(value){return {smoke:'烟雾弹',flash:'闪光弹',molotov:'燃烧弹',he:'高爆手雷',decoy:'诱饵弹'}[value]||'';}
 function targetItemFor(plan,mapping){
   const entry=mapping?.maps?.[plan.map]?.[plan.team]?.plans?.[plan.id];
@@ -368,7 +383,8 @@ function resumeAutoSelection(){
   updateAutoButton();rememberSelection();
 }
 function publishAutoHud(summary){
-  const signature=JSON.stringify(summary);if(signature===lastAutoHudSignature)return;lastAutoHudSignature=signature;
+  const payload={...summary,auto_walk_range:state.autoWalkRange};
+  const signature=JSON.stringify(payload);if(signature===lastAutoHudSignature)return;lastAutoHudSignature=signature;
   fetch('/auto-hud.json',{method:'POST',headers:{'Content-Type':'application/json'},body:signature,signal:AbortSignal.timeout(1500)}).catch(()=>{});
 }
 function maybeAutoSelect(){
@@ -417,7 +433,7 @@ function maybeAutoSelect(){
   state.lastAutoAt=performance.now();
   publishAutoHud({matched:true,auto_selected:true,position_matched:positionDistance<=5,position_distance:positionDistance,
     selected:state.selected===chosen.id,station,coordinate,held:heldLabel(state.heldItem),
-    target_item:target,plan,plan_id:chosen.id,reason:''});
+    target_item:target,plan,plan_id:chosen.id,spawn:spawnStationNumber(chosen)>0,reason:''});
   if(state.pending)return;
   const row=$('name-fix-row');
   if(row&&row.classList&&typeof row.classList.contains==='function'&&!row.classList.contains('hidden'))return;
@@ -485,6 +501,7 @@ $('standing-lightbox').addEventListener('click',()=>{$('standing-lightbox').clas
 $('back').addEventListener('click',()=>history.back());
 $('only-common').addEventListener('click',()=>{state.onlyCommon=!state.onlyCommon;state.group=null;state.groupSignature='';history.replaceState(null,'',location.pathname);render();});
 $('auto-select').addEventListener('click',toggleAutoSelection);
+$('auto-walk-range').addEventListener('change',event=>applyAutoWalkRange(event.target.value));
 window.addEventListener('popstate',event=>{if(event.state?.group&&event.state.generation===state.generation){showGroup(event.state.group,false);}else{state.group=null;render();history.replaceState(null,'',location.pathname);}});
 function selectDefaultStationPoint(){
   if(state.pending||selectedPlanId())return;
@@ -757,7 +774,7 @@ $('cal-save').addEventListener('click',async()=>{
     try{localStorage.removeItem(CAL_DRAFT_PREFIX+state.map);}catch{}
   }catch(error){$('cal-note').textContent='保存失败：'+(error.message||'未知错误');}
 });
-history.replaceState(null,'',location.pathname);render();pollContext();pollRadar();loadMarks();loadNameFixes();loadStationRadar();setInterval(refreshReferences,1500);
+history.replaceState(null,'',location.pathname);let savedAutoWalkRange=null;try{savedAutoWalkRange=localStorage.getItem(AUTO_WALK_RANGE_KEY);}catch{}applyAutoWalkRange(savedAutoWalkRange,false);render();pollContext();pollRadar();loadMarks();loadNameFixes();loadStationRadar();setInterval(refreshReferences,1500);
 setInterval(refreshBatch,1500);
  fetch('/catalog.json',{cache:'no-store'}).then(response=>{if(!response.ok)throw Error('读取清单失败');return response.json();}).then(data=>{if(!Array.isArray(data)||data.some(plan=>!plan||typeof plan.id!=='string'||typeof plan.name!=='string'||typeof plan.map!=='string'||!['T','CT',''].includes(plan.team)))throw Error('清单字段无效');state.plans=data;state.catalogLoaded=true;render();restoreSelection();}).catch(()=>{state.catalogError=true;clearContext();});
 </script>

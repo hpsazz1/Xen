@@ -1307,6 +1307,12 @@ private:
         const auto targetItem = hud.value("target_item",std::string{});
         const bool holdingTargetItem = !targetItem.empty() &&
             targetItem == xen_obs::grenade_utility_label(held);
+        double autoWalkRange = xen_obs::auto_walk_max_distance();
+        if (hud.contains("auto_walk_range") && hud["auto_walk_range"].is_number()) {
+            autoWalkRange = std::clamp(hud["auto_walk_range"].get<double>(),8.0,
+                xen_obs::auto_walk_max_distance());
+        }
+        const bool spawnTarget = hud.value("spawn",false);
         bool w = false, a = false, s = false, d = false;
         int pulse_ms = 80;
         bool walk_shift = false;
@@ -1324,7 +1330,7 @@ private:
             hud.value("coordinate",std::string{});
         if (targetKey != walk_target_) { walk_target_ = targetKey; walk_settled_ = true; }
         if (config.enabled && foreground_is_game_ && hud_content_visible_ && !assist_hold_ &&
-            is_grenade_utility(held) && holdingTargetItem &&
+            is_grenade_utility(held) && holdingTargetItem && !spawnTarget &&
             radar.value("valid",false) && hud.value("auto_selected",false)) {
             const auto coordinate = hud.value("coordinate",std::string{});
             std::istringstream stream(coordinate);
@@ -1335,7 +1341,7 @@ private:
                 const double dx = sx - rx, dy = sy - ry;
                 const double distance = std::hypot(dx, dy);
                 walk_settled_ = xen_obs::auto_walk_settled(walk_settled_, false, true, distance);
-                if (!walk_settled_ && distance > 5.0 && distance <= xen_obs::auto_walk_max_distance()) {
+                if (!walk_settled_ && distance > 5.0 && distance <= autoWalkRange) {
                     pulse_ms = xen_obs::auto_walk_pulse_ms(distance);
                     // 远场跑步快速接近；进入 20u 内改按 Shift 走路做最后修正，避免高速越过目标。
                     walk_shift = distance <= 20.0;

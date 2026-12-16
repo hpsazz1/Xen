@@ -314,20 +314,25 @@ void selection_tests(const std::filesystem::path& root) {
     }
     {
         const auto fill = post_json(port,"/auto-hud.json",{{"matched",true},{"auto_selected",true},
+            {"auto_walk_range",42.5},{"spawn",true},
             {"station","A小箱子里侧"},{"coordinate","489.97, 1943.97, 96.03"},{"held","烟雾弹"},
             {"plan","Dust 2 A Boost 过点烟雾弹（A Short 投）"},{"plan_id","t.json"}});
         expect(fill.status==200 && fill.json()["matched"]==true &&
-            fill.json()["auto_selected"]==true && fill.json()["auto_recommended"]==true,
+            fill.json()["auto_selected"]==true && fill.json()["auto_recommended"]==true &&
+            fill.json()["auto_walk_range"]==42.5 && fill.json()["spawn"]==true,
             "自动点位 HUD 可写入，自动推荐恢复为 OBS 自动走位触发");
         const auto read = get(port,"/auto-hud.json").json();
         expect(read["station"]=="A小箱子里侧" && read["held"]=="烟雾弹" &&
             read["plan"]=="Dust 2 A Boost 过点烟雾弹（A Short 投）" &&
-            read["auto_selected"]==true && read["auto_recommended"]==true,
+            read["auto_selected"]==true && read["auto_recommended"]==true &&
+            read["auto_walk_range"]==42.5 && read["spawn"]==true,
             "自动点位 HUD 可回读且自动走位触发与自动推荐一致");
         const auto empty = post_json(port,"/auto-hud.json",{{"matched",false},{"held",""},
             {"station",""},{"coordinate",""},{"target_item",""},{"plan",""},{"plan_id",""}});
         expect(empty.status==200 && empty.json()["matched"]==false &&
-            empty.json()["station"]=="" && empty.json()["plan"]=="", "自动点位 HUD 未匹配置空");
+            empty.json()["station"]=="" && empty.json()["plan"]=="" &&
+            empty.json()["auto_walk_range"]==200.0 && empty.json()["spawn"]==false,
+            "自动点位 HUD 未匹配置空并重置走位范围/出生点标记");
         const auto hud = get(port,"/auto-hud");
         expect(hud.status==200 &&
             hud.body.find("自动瞄点")!=std::string::npos &&

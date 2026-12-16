@@ -287,6 +287,10 @@ int main() {
         check(source.find("holdingTargetItem") != std::string::npos &&
             source.find("last_auto_plan_") == std::string::npos,
             "错手持/投掷后不保留旧自动瞄点，自动走位按目标道具标签再次校验");
+        check(source.find("autoWalkRange") != std::string::npos &&
+            source.find("spawnTarget") != std::string::npos &&
+            source.find("!spawnTarget") != std::string::npos,
+            "自动走位读取页面自定义范围并跳过出生点方案");
     }
     {
         std::ifstream page(std::filesystem::path(__FILE__).parent_path() / "reference.html", std::ios::binary);

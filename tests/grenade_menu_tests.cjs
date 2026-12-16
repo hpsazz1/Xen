@@ -38,18 +38,18 @@ const createPage = sharedStorage => {
             if(options&&options.method==='POST')requests.push({url,body:options.body});
             return new Promise(()=>{});
         },AbortController,AbortSignal,console,localStorage:storage};
-    vm.runInNewContext(script+`\nglobalThis.menu={state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage,planStationDistance,maybeAutoSelect,stopAutoForManual,toggleAutoSelection,rememberSelection,restoreSelection,applyContext,applySelection,updateAutoButton,selectDefaultStationPoint,SELECTION_KEY,MANUAL_MATCH_DISTANCE,MANUAL_HUD_HOLD_MS};`,context);
+    vm.runInNewContext(script+`\nglobalThis.menu={state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage,planStationDistance,maybeAutoSelect,stopAutoForManual,toggleAutoSelection,rememberSelection,restoreSelection,applyContext,applySelection,updateAutoButton,selectDefaultStationPoint,normalizeAutoWalkRange,applyAutoWalkRange,AUTO_WALK_RANGE_KEY,SELECTION_KEY,MANUAL_MATCH_DISTANCE,MANUAL_HUD_HOLD_MS};`,context);
     return {context,menu:context.menu,nodes,requests,storage,clock,document};
 };
 const page=createPage();
-const {state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage,planStationDistance,maybeAutoSelect,stopAutoForManual,toggleAutoSelection,rememberSelection,restoreSelection,applyContext,applySelection,updateAutoButton,selectDefaultStationPoint,SELECTION_KEY,MANUAL_MATCH_DISTANCE,MANUAL_HUD_HOLD_MS} = page.menu;
+const {state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage,planStationDistance,maybeAutoSelect,stopAutoForManual,toggleAutoSelection,rememberSelection,restoreSelection,applyContext,applySelection,updateAutoButton,selectDefaultStationPoint,normalizeAutoWalkRange,applyAutoWalkRange,AUTO_WALK_RANGE_KEY,SELECTION_KEY,MANUAL_MATCH_DISTANCE,MANUAL_HUD_HOLD_MS} = page.menu;
 const {requests,storage,clock}=page;
 const plan = (id,name,map='de_mirage',team='T') => ({id,name,map,team});
 const pin = (id,name,position,map='de_mirage',team='T') => ({...plan(id,name,map,team),anchor:{position,valid:true}});
 const reset = (plans,_mode='station',group=null,selected=null) => {
     state.plans=plans;state.map='de_mirage';state.team='T';state.deadline=10000;
     state.mode='station';state.group=group;state.selected=selected;state.refs.clear();state.onlyCommon=true;
-    state.plan=null;state.pending=null;state.autoSelect=true;state.autoHold=false;state.radar=null;
+    state.plan=null;state.pending=null;state.autoSelect=true;state.autoHold=false;state.autoWalkRange=200;state.radar=null;
     state.stationRadar=null;state.heldItem='';state.inventory=[];state.roundPhase='';state.autoSwitchGeneration=null;
     state.lastAutoHud=null;state.lastAutoAt=0;requests.length=0;storage.clear();clock.now=100;
     updateAutoButton();
@@ -201,20 +201,37 @@ check('雷达站位映射自动选瞄点',()=>{
     }}}}};
     const radar={valid:true,radar_x:100,radar_y:100,yaw_game:10};
     assert.equal(autoPick(radar,'smoke',[a,b],mapping,'de_mirage','T').id,'b');
-    assert.equal(autoPick(radar,'flash',[a,b],mapping,'de_mirage','T'),null);
+    assert.equal(autoPick(radar,'flash',[a,b],mapping,'de_mirage','T').id,'b');
     assert.equal(autoPick({...radar,radar_x:120},'smoke',[a,b],mapping,'de_mirage','T'),null);
     const world={valid:true,x:489.95,y:1943.97,yaw_game:10};
     assert.equal(autoPick(world,'smoke',[a,b],mapping,'de_mirage','T').id,'b');
     assert.equal(autoPick({...world,x:1000},'smoke',[a,b],mapping,'de_mirage','T'),null);
     assert.equal(planUsage(a),1);assert.equal(planUsage(b),999);
 });
-check('自动推荐必须手持对应点位道具',()=>{
+check('自动推荐按背包道具过滤，不要求已经手持',()=>{
     const p=pin('s','A 烟',[100,100]);
     const mapping={maps:{de_mirage:{T:{plans:{s:{utility:'smoke',radar_x:100,radar_y:100,yaw:0}}}}}};
     const radar={valid:true,x:100,y:100,yaw_game:0};
     assert.equal(autoPick(radar,'smoke',[p],mapping,'de_mirage','T',200,['smoke','flash'],'live').id,'s');
-    assert.equal(autoPick(radar,'flash',[p],mapping,'de_mirage','T',200,['smoke','flash'],'live'),null);
-    assert.equal(autoPick(radar,'',[p],mapping,'de_mirage','T',200,['smoke'],'live'),null);
+    assert.equal(autoPick(radar,'flash',[p],mapping,'de_mirage','T',200,['smoke','flash'],'live').id,'s');
+    assert.equal(autoPick(radar,'flash',[p],mapping,'de_mirage','T',200,['flash'],'live'),null);
+    assert.equal(autoPick(radar,'',[p],mapping,'de_mirage','T',200,['smoke'],'live').id,'s');
+});
+check('自动走位范围可在主页面设置并随HUD发送，出生点方案带spawn标记',()=>{
+    const spawn=pin('s','T1 VIP烟',[100,100,0]);spawn.spawn_slot=1;
+    reset([spawn]);
+    state.heldItem='flash';state.inventory=['smoke','flash'];
+    state.radar={valid:true,x:100,y:100,yaw_game:0,spawn_slot:1,spawn_distance_units:0,spawn_margin_units:20};
+    state.stationRadar={maps:{de_mirage:{T:{plans:{s:{utility:'smoke',radar_x:100,radar_y:100,yaw:0}}}}}};
+    applyAutoWalkRange(37);
+    maybeAutoSelect();
+    const hud=lastHud();assert.ok(hud);
+    assert.equal(hud.plan_id,'s');assert.equal(hud.auto_walk_range,37);assert.equal(hud.spawn,true);
+    assert.equal(state.autoWalkRange,37);assert.equal(storage.getItem(AUTO_WALK_RANGE_KEY),'37');
+    assert.equal(applyAutoWalkRange(999),200);
+    assert.equal(applyAutoWalkRange(1),8);
+    assert.equal(applyAutoWalkRange(''),200);
+    assert.equal(normalizeAutoWalkRange('abc'),200);
 });
 check('自动推荐覆盖未进入雷达映射的目录方案',()=>{
     const p=pin('t','T右楼梯 跳台烟',[1422.97,-248.04,-104]);
