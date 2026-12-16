@@ -66,7 +66,9 @@ function render(data){
   const coordinate=matched?esc(d.coordinate||''):'';
   const held=esc(d.held||'');
   const plan=matched?esc(d.plan||''):'';
-  const selected=matched&&d.auto_selected===true;
+  // 自动推荐仍由页面产生；auto_selected 被服务端固定为 false，只用于阻止旧 OBS
+  // 插件继续按该字段合成 WASD 自动走位，因此“已自动选中”改读 auto_recommended。
+  const selected=matched&&(d.auto_recommended===true||d.auto_selected===true);
   if(side==='left'){
     root.innerHTML=`<div class="row"><span class="label">目标站位</span><span class="value">${station}</span><span class="coord">${coordinate}</span></div>
       <div class="row"><span class="label">手持道具</span><span class="value">${held}</span></div>`;
@@ -826,9 +828,14 @@ struct Server::Impl {
                 throw std::runtime_error("自动点位 HUD 字段非法");
             return value;
         };
+        // 旧 OBS 插件把 auto_selected=true 当成“自动修正站位”触发条件并发送
+        // WASD；页面自动推荐本身仍保留，记录在 auto_recommended 中供 HUD 展示。
+        // 这里固定对插件暴露 false，确保传送后不再自动走位。
+        const bool auto_recommendation = body.value("auto_recommended", body.value("auto_selected", false));
         Json document{{"schema_version",1},
             {"matched",body.value("matched",false)},
-            {"auto_selected",body.value("auto_selected",false)},
+            {"auto_selected",false},
+            {"auto_recommended",auto_recommendation},
             {"position_matched",body.value("position_matched",false)},
             {"position_distance",body.value("position_distance",0.0)},
             {"selected",body.value("selected",false)},
