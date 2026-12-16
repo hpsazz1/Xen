@@ -12,9 +12,10 @@ namespace radar {
 struct Detection {
     bool valid = false;
     std::string reason;
+    // 正式位置：refined=true 时是朝向无关的亚像素玩家锚点 fit_anchor；
+    // refined=false 时仅供诊断保留旧彩色质心 0° 参考，服务层不会作为位置输出。
     double circle_x = 0, circle_y = 0;
-    // 未校正的彩色可见质心；circle_x/y 会按朝向还原到标定使用的 0° 参考位置。
-    // 两者保留给回归和现场诊断区分“标记渲染漂移”和“真实位置变化”。
+    // 未校正的彩色可见质心；保留给回归和现场诊断区分“标记渲染漂移”和“真实位置变化”。
     double raw_circle_x = 0, raw_circle_y = 0;
     bool anchor_corrected = false;
     double tip_x = 0, tip_y = 0;
@@ -25,16 +26,15 @@ struct Detection {
     // 只读诊断：选中彩色圆中心的平均 BGR，用于区分自身雷达颜色/阵营配色
     // 对图标质心残差的影响；不参与检测判定。
     int marker_b = 0, marker_g = 0, marker_r = 0;
-    // 亚像素中心/白尖估计的只读诊断。refined=true 表示抗锯齿边缘圆拟合和
-    // 固定图标几何偏移得到了一组可用估计；circle_x/y 仍保持既有标定参考，
-    // 只有完成地图参考重标定后才允许把 fit_reference 提升为位置输出。
+    // 亚像素中心/白尖估计诊断。refined=true 表示抗锯齿边缘圆拟合和固定图标
+    // 几何偏移得到了一组可用估计，且已提升为正式 circle_x/y 位置。
     bool refined = false;
     double fit_circle_x = 0, fit_circle_y = 0; // 当前帧亚像素拟合圆中心
     double fit_radius = 0;
     double fit_residual = 0; // 圆边缘平均径向残差
     int fit_edges = 0; // 参与最终圆拟合的边缘点数
     double fit_anchor_x = 0, fit_anchor_y = 0; // 去掉图标几何偏移后的玩家锚点
-    // 若把亚像素锚点提升为位置，按既有彩色质心参考换算出的只读位置。
+    // 只读对照：按旧彩色质心朝向 0° 参考换算出的位置，不参与正式输出。
     double fit_reference_x = 0, fit_reference_y = 0;
     bool fit_tip_valid = false;
     double fit_tip_x = 0, fit_tip_y = 0; // 白尖两侧直线交点（亚像素）

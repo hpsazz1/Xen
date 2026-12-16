@@ -62,6 +62,10 @@ void detector_evidence(const std::filesystem::path& root) {
         expect(detection.pair_count == 1 && detection.circle_count >= 1,
             std::string("已有样本配对数量：") + item.file);
         if (!detection.valid) continue;
+        expect(detection.refined &&
+            std::abs(detection.circle_x - detection.fit_anchor_x) < 1e-9 &&
+            std::abs(detection.circle_y - detection.fit_anchor_y) < 1e-9,
+            std::string("正式位置必须等于亚像素玩家锚点：") + item.file);
         const int markerHigh = std::max({detection.marker_b,detection.marker_g,detection.marker_r});
         const int markerLow = std::min({detection.marker_b,detection.marker_g,detection.marker_r});
         expect(markerHigh >= 100 && markerHigh - markerLow >= 40,
@@ -93,6 +97,8 @@ void detector_evidence(const std::filesystem::path& root) {
     cv::rectangle(green_box,{96,84,8,8},cv::Scalar::all(255),-1);
     const auto green_detection = radar::detect_self(green_box);
     expect(green_detection.valid,"雷达图绿框贴着黄色自身圆时仍应唯一锁定自身：" + green_detection.reason);
+    expect(green_detection.refined,
+        "绿框排除路径也必须走亚像素锚点拟合：" + green_detection.reason);
     expect(green_detection.valid &&
         std::hypot(green_detection.circle_x - 100.0,green_detection.circle_y - 100.0) <= 2.0,
         "排除绿框后自身圆中心不得偏移");
@@ -103,26 +109,22 @@ void detector_evidence(const std::filesystem::path& root) {
     cv::rectangle(colored_radar,{96,84,8,8},cv::Scalar::all(255),-1);
     const auto colored_detection = radar::detect_self(colored_radar);
     expect(colored_detection.valid,"彩色雷达底图与黄色自身圆相连时仍应唯一锁定自身：" + colored_detection.reason);
+    expect(colored_detection.refined,
+        "彩色底图窄色域补检路径也必须走亚像素锚点拟合：" + colored_detection.reason);
     expect(colored_detection.valid &&
         std::hypot(colored_detection.circle_x - 100.0,colored_detection.circle_y - 100.0) <= 2.0,
         "彩色底图补检后自身圆中心不得偏移");
 }
 void marker_rotation_unit() {
     constexpr double pi=3.14159265358979323846;
-    // 复现旧标定使用的自身图标形态：彩色可见质心相对图标旋转锚点有固定偏移，
-    // 白尖三角围绕锚点旋转。输出位置仍须还原到朝向 0° 的旧参考点。
-    constexpr double kOffsetPerPairX=-0.03759;
-    constexpr double kOffsetPerPairY=-0.02072;
+    // 复现真实图标几何：彩色圆中心相对玩家锚点有固定偏移，白尖三角围绕锚点旋转。
+    // 正式输出以 fit_anchor 为准，必须还原到旋转不变的玩家锚点。
+    constexpr double kCenterOffsetPerRadiusX=-0.056769;
+    constexpr double kCenterOffsetPerRadiusY=-0.053623;
+    constexpr double kRadius=10.0;
     const cv::Point2d baseA(-5.0,-12.5), baseB(5.0,-12.5), tip(0.0,-19.5);
-    const cv::Point2d whiteCentroid((baseA.x+baseB.x+tip.x)/3.0,
-        (baseA.y+baseB.y+tip.y)/3.0);
-    const double k2=kOffsetPerPairX*kOffsetPerPairX+kOffsetPerPairY*kOffsetPerPairY;
-    const double uk=whiteCentroid.x*kOffsetPerPairX+whiteCentroid.y*kOffsetPerPairY;
-    const double u2=whiteCentroid.x*whiteCentroid.x+whiteCentroid.y*whiteCentroid.y;
-    // 解 v = k * |u_white - v|，让圆的可见质心偏移正好等于检测器要还原的量。
-    const double pairDistance=(-2.0*uk+std::sqrt(4.0*uk*uk+4.0*(1.0-k2)*u2))/
-        (2.0*(1.0-k2));
-    const cv::Point2d offset(kOffsetPerPairX*pairDistance,kOffsetPerPairY*pairDistance);
+    const cv::Point2d offset(kCenterOffsetPerRadiusX*kRadius,
+        kCenterOffsetPerRadiusY*kRadius);
     constexpr int kScale=4;
     const cv::Point2d anchor(100.0,100.0);
     std::vector<cv::Point2d> reported, raw;
@@ -139,7 +141,7 @@ void marker_rotation_unit() {
         cv::circle(canvas,
             {static_cast<int>(std::lround(circleCenter.x*kScale)),
              static_cast<int>(std::lround(circleCenter.y*kScale))},
-            10*kScale,cv::Scalar(0,255,255),-1,cv::LINE_AA);
+            static_cast<int>(kRadius*kScale),cv::Scalar(0,255,255),-1,cv::LINE_AA);
         const auto a=rotate(baseA), b=rotate(baseB), t=rotate(tip);
         const std::vector<cv::Point> triangle{
             {static_cast<int>(std::lround(a.x*kScale)),static_cast<int>(std::lround(a.y*kScale))},
@@ -152,6 +154,7 @@ void marker_rotation_unit() {
         expect(detection.valid,"旋转白尖标记必须可检测："+detection.reason);
         if (!detection.valid) continue;
         expect(detection.anchor_corrected,"真实形态标记必须应用朝向补偿");
+        expect(detection.refined,"真实形态标记必须进入亚像素锚点拟合："+detection.reason);
         expect(std::hypot(detection.circle_x-100.0,detection.circle_y-100.0)<=1.5,
             "旋转白尖不得改变玩家中心：angle="+std::to_string(angle)+
             " 实测="+std::to_string(detection.circle_x)+","+std::to_string(detection.circle_y));
@@ -189,6 +192,9 @@ void marker_yaw_reference_unit(const std::filesystem::path& root) {
             " "+detection.reason);
         if (!detection.valid) continue;
         expect(detection.refined,"实景帧必须使用亚像素圆中心路径："+std::string(item.file));
+        expect(std::abs(detection.circle_x-detection.fit_anchor_x)<1e-9 &&
+            std::abs(detection.circle_y-detection.fit_anchor_y)<1e-9,
+            "正式位置必须等于亚像素玩家锚点："+std::string(item.file));
         expect(detection.fit_edges >= 20,"实景帧亚像素圆边缘点数不足："+std::string(item.file));
         expect(detection.pair_count==1,"实景帧必须恰好一对白尖+彩色圆："+std::string(item.file));
         expect(detection.anchor_corrected,"实景帧必须应用朝向补偿："+std::string(item.file));
@@ -383,13 +389,15 @@ void service_unit(const std::filesystem::path& root) {
     auto service = make_service(root);
     radar::Calibration calibration;
     std::string error;
-    const bool calibrated = service->calibrate("de_mirage","T",1,417.5,170.7,2,447.5,200.7,
-        std::make_optional(std::make_pair(3,std::make_pair(475.9,229.2))),calibration,error);
+    const bool calibrated = service->calibrate("de_mirage","T",1,417.997464755,170.936959868,
+        2,447.997464755,200.936959868,
+        std::make_optional(std::make_pair(3,std::make_pair(476.2,229.5))),calibration,error);
     expect(calibrated,"服务两点标定（含第三点）应通过：" + error);
     expect(calibration.valid && calibration.a * calibration.c < 0,"服务标定结果必须轴对齐");
     radar::Calibration rejected;
-    const bool bad_third = service->calibrate("de_mirage","T",1,417.5,170.7,2,447.5,200.7,
-        std::make_optional(std::make_pair(3,std::make_pair(475.9,233.0))),rejected,error);
+    const bool bad_third = service->calibrate("de_mirage","T",1,417.997464755,170.936959868,
+        2,447.997464755,200.936959868,
+        std::make_optional(std::make_pair(3,std::make_pair(476.2,233.5))),rejected,error);
     expect(!bad_third && error.find("残差") != std::string::npos,"第三点残差过大必须拒绝");
 
     const auto frame = mirage_frame(root);
@@ -467,6 +475,23 @@ void service_unit(const std::filesystem::path& root) {
         expect(after_export && after_export->valid &&
             std::abs(after_export->radar_x - position_json.value("radar_x",0.0)) < 1e-9,
             "只读帧导出不得改变最新检测位置");
+    }
+    {
+        // 有效配对但圆边缘门禁不通过（方形色块）：不得退回旧彩色质心标定参考。
+        cv::Mat square(479,479,CV_8UC3,cv::Scalar(30,30,30));
+        cv::rectangle(square,{91,91,18,18},cv::Scalar(0,255,255),-1);
+        cv::rectangle(square,{96,82,8,8},cv::Scalar::all(255),-1);
+        std::vector<std::uint8_t> square_bytes;
+        cv::imencode(".jpg",square,square_bytes,{cv::IMWRITE_JPEG_QUALITY,95});
+        const auto rejected_frame = service->submit_frame(square_bytes,metadata,Clock::now());
+        expect(!rejected_frame.valid &&
+            rejected_frame.reason.find("亚像素") != std::string::npos,
+            "锚点拟合门禁失败的帧必须拒绝输出位置：" + rejected_frame.reason);
+        const auto rejected_position = service->latest(Clock::now());
+        expect(rejected_position && rejected_position->detected &&
+            !rejected_position->refined && !rejected_position->valid &&
+            rejected_position->reason.find("亚像素") != std::string::npos,
+            "拒绝位置时仍须保留检测与只读诊断原因");
     }
 
     const auto context = Json::parse(service->context_json(Clock::now()));

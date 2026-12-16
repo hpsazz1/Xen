@@ -240,7 +240,7 @@ bool marker_core_color(const cv::Mat& frame,const cv::Mat& color_labels,int labe
 }
 bool fit_subpixel_circle(const cv::Mat& frame,const cv::Mat& color_labels,int label,
                          const cv::Rect& label_box,const cv::Point2d& initial_center,
-                         double yaw_deg,CircleFit& fit) {
+                         double yaw_deg,double estimated_radius,CircleFit& fit) {
     cv::Vec3d marker;
     if (!marker_core_color(frame,color_labels,label,label_box,marker)) return false;
     // 局部白尖软掩码只建在图标周围，避免整帧额外扫描；软权重来自抗锯齿白度。
@@ -269,41 +269,95 @@ bool fit_subpixel_circle(const cv::Mat& frame,const cv::Mat& color_labels,int la
     for (int iteration = 0; iteration < 3; ++iteration) {
         std::vector<cv::Point2d> edges;
         edges.reserve(220);
+        struct Ray {
+            int degree = 0;
+            double dx = 0, dy = 0;
+            cv::Vec3d local{};
+            cv::Vec3d contrast{};
+            double denominator = 0;
+        };
+        std::vector<Ray> rays;
+        rays.reserve(180);
         for (int degree = 0; degree < 360; degree += 2) {
             const double angle = degree / kDegreesPerRadian;
             const cv::Point2d direction(std::cos(angle),std::sin(angle));
             if (direction.dot(arrow) > 0.5) continue;
-            std::array<std::array<double,7>,3> background{};
+            // 背景同时取贴近图标的内环和较远的外环：两者一致时用外环抑制
+            // 抗锯齿/压缩拖尾；外环跨入地图边界或装饰线时退回内环。
+            std::array<std::array<double,7>,3> inner{};
+            std::array<std::array<double,7>,3> outer{};
             for (int sample = 0; sample < 7; ++sample) {
-                const double radius = 14.0 + sample;
-                cv::Vec3d value;
-                bilinear_bgr(frame,current.x + radius * direction.x,
-                    current.y + radius * direction.y,value);
-                for (int channel = 0; channel < 3; ++channel) background[channel][sample] = value[channel];
+                const double inner_radius = estimated_radius + 1.5 + sample * 0.25;
+                const double outer_radius = estimated_radius + 4.0 + sample * 1.0;
+                cv::Vec3d inner_value,outer_value;
+                bilinear_bgr(frame,current.x + inner_radius * direction.x,
+                    current.y + inner_radius * direction.y,inner_value);
+                bilinear_bgr(frame,current.x + outer_radius * direction.x,
+                    current.y + outer_radius * direction.y,outer_value);
+                for (int channel = 0; channel < 3; ++channel) {
+                    inner[channel][sample] = inner_value[channel];
+                    outer[channel][sample] = outer_value[channel];
+                }
             }
-            double local[3] = {};
+            double inner_local[3] = {}, outer_local[3] = {};
             for (int channel = 0; channel < 3; ++channel) {
-                std::array<double,7> values = background[channel];
-                std::sort(values.begin(),values.end());
-                local[channel] = values[3];
+                std::array<double,7> inner_values = inner[channel];
+                std::array<double,7> outer_values = outer[channel];
+                std::sort(inner_values.begin(),inner_values.end());
+                std::sort(outer_values.begin(),outer_values.end());
+                inner_local[channel] = inner_values[3];
+                outer_local[channel] = outer_values[3];
             }
+            const cv::Vec3d ring_difference(
+                inner_local[0] - outer_local[0],inner_local[1] - outer_local[1],
+                inner_local[2] - outer_local[2]);
+            const double* local = std::sqrt(ring_difference.dot(ring_difference)) > 40.0
+                ? inner_local : outer_local;
             const cv::Vec3d contrast(marker[0] - local[0],marker[1] - local[1],marker[2] - local[2]);
             const double denominator = contrast.dot(contrast);
             if (denominator < 900.0) continue;
+            rays.push_back({degree,direction.x,direction.y,{local[0],local[1],local[2]},contrast,denominator});
+        }
+        if (rays.size() < 20) return false;
+        // 底图若存在与多数环带颜色显著不同的局部结构（绿框、墙体边缘等），
+        // 其 alpha 投影会污染圆心；仅当多数背景一致时才按中位背景剔除离群方向，
+        // 背景本身分成两大片时保留全部方向，避免只剩局部弧段导致拟合病态。
+        cv::Vec3d median_background{};
+        for (int channel = 0; channel < 3; ++channel) {
+            std::vector<double> values;
+            values.reserve(rays.size());
+            for (const auto& ray : rays) values.push_back(ray.local[channel]);
+            std::sort(values.begin(),values.end());
+            median_background[channel] = values[values.size() / 2];
+        }
+        std::vector<Ray> consistent_rays;
+        consistent_rays.reserve(rays.size());
+        for (const auto& ray : rays) {
+            const cv::Vec3d difference = ray.local - median_background;
+            if (std::sqrt(difference.dot(difference)) <= 40.0)
+                consistent_rays.push_back(ray);
+        }
+        if (consistent_rays.size() * 10 >= rays.size() * 6 && consistent_rays.size() >= 50)
+            rays = std::move(consistent_rays);
+        for (const auto& ray : rays) {
+            const double direction_x = ray.dx, direction_y = ray.dy;
+            const double local[3] = {ray.local[0],ray.local[1],ray.local[2]};
+            const cv::Vec3d contrast = ray.contrast;
+            const double denominator = ray.denominator;
             std::array<double,101> alphas{};
             for (int sample = 0; sample < 101; ++sample) {
                 const double radius = 5.0 + sample * 0.1;
                 cv::Vec3d value;
-                bilinear_bgr(frame,current.x + radius * direction.x,
-                    current.y + radius * direction.y,value);
+                bilinear_bgr(frame,current.x + radius * direction_x,
+                    current.y + radius * direction_y,value);
                 const cv::Vec3d pixel(value[0] - local[0],value[1] - local[1],value[2] - local[2]);
                 alphas[sample] = pixel.dot(contrast) / denominator;
             }
             bool white_near = false;
             for (int sample = 10; sample <= 80; ++sample) {
                 const double radius = 5.0 + sample * 0.1;
-                const double x = current.x + radius * direction.x - roi_x;
-                const double y = current.y + radius * direction.y - roi_y;
+                const double x = current.x + radius * direction_x - roi_x;
+                const double y = current.y + radius * direction_y - roi_y;
                 if (bilinear_score(white_score_map,x,y) > 0.35) { white_near = true; break; }
             }
             if (white_near) continue;
@@ -320,8 +374,17 @@ bool fit_subpixel_circle(const cv::Mat& frame,const cv::Mat& color_labels,int la
                 }
             }
             if (!found || crossing <= 7.0 || crossing >= 12.5) continue;
-            edges.emplace_back(current.x + crossing * direction.x,
-                current.y + crossing * direction.y);
+            // 过渡前后也必须是干净的实心/背景，避免把相邻色块边缘算进圆拟合。
+            const int crossing_index = std::clamp(
+                static_cast<int>((crossing - 5.0) / 0.1),0,100);
+            double before_min = 1.0, after_max = 0.0;
+            for (int sample = 0; sample <= std::max(0,crossing_index - 4); ++sample)
+                before_min = std::min(before_min,alphas[sample]);
+            for (int sample = std::min(100,crossing_index + 4); sample <= 100; ++sample)
+                after_max = std::max(after_max,alphas[sample]);
+            if (before_min < 0.3 || after_max > 0.5) continue;
+            edges.emplace_back(current.x + crossing * direction_x,
+                current.y + crossing * direction_y);
         }
         if (edges.size() < 20) return false;
         if (!fit_robust_circle(edges,result)) return false;
@@ -495,9 +558,13 @@ Detection detect_self(const cv::Mat& bgr) {
         return pairs;
     };
     auto pairs = pairs_from(circles,tips);
-    // 只有原始高饱和色块路径建立过历史标定；绿色覆盖/箭头色域补检是后来的
-    // 兼容路径，没有朝向 0° 参考点约定，保持几何中心输出，不套用本补偿。
+    // 只有原始高饱和色块路径建立过旧朝向 0° 彩色质心参考补偿；绿色覆盖/
+    // 箭头色域补检是后来的兼容路径，旧参考仅保留诊断，正式输出统一走下面的
+    // 亚像素玩家锚点拟合。
     bool primary_path = true;
+    // 记录当前配对所用的彩色掩码标签；绿色排除/窄色域补检也要在同一掩码上
+    // 做亚像素圆拟合，否则这些地图只能停留在旧彩色质心参考。
+    cv::Mat chosen_labels = color_labels;
     result.circle_count = static_cast<int>(circles.size());
     result.white_count = static_cast<int>(tips.size());
     result.pair_count = static_cast<int>(pairs.size());
@@ -529,6 +596,7 @@ Detection detect_self(const cv::Mat& bgr) {
                 circles = std::move(greenless_circles);
                 pairs = std::move(greenless_pairs);
                 primary_path = false;
+                chosen_labels = greenless_labels;
                 result.circle_count = static_cast<int>(circles.size());
                 result.pair_count = 1;
             }
@@ -560,6 +628,7 @@ Detection detect_self(const cv::Mat& bgr) {
                     circles = std::move(arrow_circles);
                     pairs = std::move(arrow_pairs);
                     primary_path = false;
+                    chosen_labels = arrow_labels;
                     result.circle_count = static_cast<int>(circles.size());
                     result.pair_count = 1;
                 }
@@ -612,14 +681,13 @@ Detection detect_self(const cv::Mat& bgr) {
             }
         }
     }
-    // 正常高饱和色块路径上再估计一次抗锯齿圆边缘中心，仅作为只读诊断。
-    // 该拟合使用真实图标几何，但会把位置参考从旧彩色质心移到玩家锚点；
-    // 现有地图标定都按旧参考建立，未完成重标定前不能提升为 circle_x/y。
-    if (primary_path && anchor_corrected) {
+    // 所有唯一配对路径（原始色块、去绿边、窄色域补检）都用同一套抗锯齿
+    // 圆边缘拟合估计真实玩家锚点；拟合质量门禁仍沿用半径/残差/边缘点约束。
+    {
         CircleFit fit;
-        if (fit_subpixel_circle(frame,color_labels,pair.circle->label,pair.circle->box,
-                center,result.yaw_screen_deg,fit) &&
-            cv::norm(fit.center - center) <= 3.0) {
+        if (fit_subpixel_circle(frame,chosen_labels,pair.circle->label,pair.circle->box,
+                center,result.yaw_screen_deg,pair.distance * 0.75,fit) &&
+            cv::norm(fit.center - center) <= 8.0) {
             const double radians = result.yaw_screen_deg / kDegreesPerRadian;
             const double cosine = std::cos(radians), sine = std::sin(radians);
             const cv::Point2d rotated_center_offset(
@@ -632,32 +700,32 @@ Detection detect_self(const cv::Mat& bgr) {
                 kSelfMarkerReferenceOffsetPerRadiusX * fit.radius,
                 kSelfMarkerReferenceOffsetPerRadiusY * fit.radius);
             const cv::Point2d refined_position = anchor + reference_offset;
-            if (cv::norm(refined_position - raw_center) <= 2.0) {
-                result.refined = true;
-                result.fit_circle_x = fit.center.x;
-                result.fit_circle_y = fit.center.y;
-                result.fit_radius = fit.radius;
-                result.fit_residual = fit.residual;
-                result.fit_edges = fit.edges;
-                result.fit_anchor_x = anchor.x;
-                result.fit_anchor_y = anchor.y;
-                result.fit_reference_x = refined_position.x;
-                result.fit_reference_y = refined_position.y;
-                cv::Point2d refined_tip;
-                double refined_yaw = 0;
-                if (fit_tip_from_white(white_labels,pair.tip->label,pair.tip->box,
-                        fit.center,fit.radius,refined_tip,refined_yaw)) {
-                    result.fit_tip_valid = true;
-                    result.fit_tip_x = refined_tip.x;
-                    result.fit_tip_y = refined_tip.y;
-                    result.fit_yaw_screen_deg = refined_yaw;
-                }
+            result.refined = true;
+            result.fit_circle_x = fit.center.x;
+            result.fit_circle_y = fit.center.y;
+            result.fit_radius = fit.radius;
+            result.fit_residual = fit.residual;
+            result.fit_edges = fit.edges;
+            result.fit_anchor_x = anchor.x;
+            result.fit_anchor_y = anchor.y;
+            result.fit_reference_x = refined_position.x;
+            result.fit_reference_y = refined_position.y;
+            cv::Point2d refined_tip;
+            double refined_yaw = 0;
+            if (fit_tip_from_white(white_labels,pair.tip->label,pair.tip->box,
+                    fit.center,fit.radius,refined_tip,refined_yaw)) {
+                result.fit_tip_valid = true;
+                result.fit_tip_x = refined_tip.x;
+                result.fit_tip_y = refined_tip.y;
+                result.fit_yaw_screen_deg = refined_yaw;
             }
         }
     }
     result.valid = true;
-    result.circle_x = position.x;
-    result.circle_y = position.y;
+    // 正式位置统一使用朝向无关的亚像素玩家锚点；未通过拟合门禁的帧只保留
+    // 旧彩色质心参考作诊断，由服务层明确拒绝输出，不能与新标定混用。
+    result.circle_x = result.refined ? result.fit_anchor_x : position.x;
+    result.circle_y = result.refined ? result.fit_anchor_y : position.y;
     result.raw_circle_x = raw_center.x;
     result.raw_circle_y = raw_center.y;
     result.anchor_corrected = anchor_corrected;

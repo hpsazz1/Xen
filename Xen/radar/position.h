@@ -14,6 +14,7 @@ struct Position {
     bool detected = false;
     std::string reason;
     std::string map, team;
+    // 正式雷达位置：朝向无关的亚像素玩家锚点（fit_anchor），经重标定 calibration 换算世界坐标。
     double radar_x = 0, radar_y = 0;
     double world_x = 0, world_y = 0;
     double yaw_screen_deg = 0, yaw_game_deg = 0;

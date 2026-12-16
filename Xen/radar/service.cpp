@@ -281,6 +281,18 @@ UploadReply Service::submit_frame(const std::vector<std::uint8_t>& jpeg, const F
         reply.reason = latest_.reason;
         return reply;
     }
+    if (!detection.refined) {
+        // 新地图标定以真实图标锚点 fit_anchor 为统一参考；未通过亚像素圆边缘
+        // 拟合质量门禁的帧不能退回旧彩色质心参考，必须明确拒绝位置输出。
+        position.reason = "亚像素圆/白尖锚点拟合未通过质量门禁，拒绝输出位置";
+        latest_ = std::move(position);
+        latest_received_ = now;
+        latest_request_id_ = metadata.request_id;
+        has_latest_ = true;
+        condition_.notify_all();
+        reply.reason = latest_.reason;
+        return reply;
+    }
     position.valid = true;
     position.world_x = radar_to_world_x(calibration->second,position.radar_x);
     position.world_y = radar_to_world_y(calibration->second,position.radar_y);
