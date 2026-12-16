@@ -1026,6 +1026,41 @@ void radar_endpoints(const std::filesystem::path& root,
         last_frame.body.size() > 2 && static_cast<unsigned char>(last_frame.body[0]) == 0xFF &&
         static_cast<unsigned char>(last_frame.body[1]) == 0xD8,
         "验证面板必须能读取最近一帧原始JPEG");
+    const auto exported = post_json(port,"/radar/frame-export.json",Json::object());
+    const auto export_json = exported.json();
+    expect(exported.status == 200 && export_json.value("ok",false) &&
+        export_json.value("directory",std::string{}) == "frame-samples" &&
+        !export_json.value("frame",std::string{}).empty() &&
+        !export_json.value("metadata",std::string{}).empty(),
+        "只读雷达帧导出必须返回保存的帧和元数据名称");
+    if (exported.status == 200 && export_json.value("ok",false)) {
+        const auto samples = cache / "frame-samples";
+        const auto frame_file = samples / export_json.value("frame",std::string{});
+        const auto metadata_file = samples / export_json.value("metadata",std::string{});
+        expect(std::filesystem::exists(frame_file) && std::filesystem::exists(metadata_file),
+            "帧导出文件必须落在 cache/frame-samples");
+        std::ifstream input(frame_file,std::ios::binary);
+        const std::vector<unsigned char> saved(
+            (std::istreambuf_iterator<char>(input)),std::istreambuf_iterator<char>());
+        expect(saved == std::vector<unsigned char>(jpeg.begin(),jpeg.end()),
+            "帧导出必须保持上传 JPEG 原始字节");
+        std::ifstream metadata_input(metadata_file,std::ios::binary);
+        Json metadata;
+        metadata_input >> metadata;
+        expect(metadata.value("schema_version",0) == 1 && metadata.contains("position") &&
+            metadata["position"].value("map",std::string{}) == "de_mirage" &&
+            metadata["position"].value("team",std::string{}) == "T" &&
+            metadata["position"].contains("fit_circle_x"),
+            "帧导出元数据必须保存检测位置与亚像素诊断");
+        const auto after_export = get(port,"/radar/position.json").json();
+        expect(std::abs(after_export.value("radar_x",0.0) - position.value("radar_x",0.0)) < 1e-9 &&
+            std::abs(after_export.value("radar_y",0.0) - position.value("radar_y",0.0)) < 1e-9,
+            "只读帧导出不得改变最新位置");
+    }
+    const auto invalid_export = http_exchange(port,
+        "POST /radar/frame-export.json HTTP/1.1\r\nHost: localhost\r\n"
+        "Content-Type: application/json\r\nContent-Length: 2\r\n\r\n[]");
+    expect(invalid_export.status == 409,"帧导出请求必须是 JSON 对象");
     const auto verify = post_json(port,"/radar/verify-spawn.json",
         Json{{"map","de_mirage"},{"team","T"},{"slot",4},{"verified",true}});
     expect(verify.status == 200 && verify.json().value("ok",false),

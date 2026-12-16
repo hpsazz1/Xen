@@ -82,6 +82,10 @@ public:
     std::string context_json(std::chrono::steady_clock::time_point now);
     // 最近一次上传的原始JPEG；用于OBS菜单验证时显示检测点，不写日志、不落盘。
     std::vector<std::uint8_t> last_frame() const;
+    // 只读诊断：把最近上传帧与当前检测/位置快照保存到 cache_root/frame-samples，
+    // 不改检测判定、标定、门禁或控制输出；由显式诊断入口触发。
+    bool export_frame_snapshot(std::string& frame_path,std::string& metadata_path,
+                               std::string& error) const;
     // 用户确认/否定当前号位后写回 spawns.json，并更新内存出生点表。
     bool set_spawn_verified(const std::string& map, const std::string& team, int slot,
                             bool verified, std::string& error);

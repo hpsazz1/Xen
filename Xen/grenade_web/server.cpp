@@ -305,6 +305,7 @@ int request_target(std::string_view request, std::string& method, std::string& t
     const auto path = line.substr(first + 1, last - first - 1);
     if (path.empty() || path.size() > 1024 || path.front() != '/') return 400;
     const bool radar_frame = path == "/radar/frame" || path.starts_with("/radar/frame?");
+    const bool radar_frame_export = path == "/radar/frame-export.json";
     const bool radar_calibration = path == "/radar/calibrate.json";
     const bool radar_verify = path == "/radar/verify-spawn.json";
     const bool teleport = path == "/teleport.json";
@@ -330,6 +331,7 @@ int request_target(std::string_view request, std::string& method, std::string& t
         if (name == "content-length") {
             const auto parsed = std::from_chars(value.data(), value.data() + value.size(), length);
             const auto maximum = radar_frame ? kMaximumRadarFrameBody :
+                radar_frame_export ? kMaximumTeleportBody :
                 radar_calibration ? kMaximumRadarCalibrationBody :
                 radar_verify ? kMaximumRadarVerifyBody :
                 teleport ? kMaximumTeleportBody :
@@ -349,7 +351,8 @@ int request_target(std::string_view request, std::string& method, std::string& t
     target = path;
     if (method == "POST" && target != "/select.json" && target != "/sync-marker.json" &&
         !radar_frame && !radar_calibration && !radar_verify && !teleport &&
-        !teleport_ack && !capture_note && !batch_start && !batch_stop && !marks && !name_fixes && !auto_hud) return 405;
+        !teleport_ack && !capture_note && !batch_start && !batch_stop && !marks && !name_fixes &&
+        !auto_hud && !radar_frame_export) return 405;
     if (method == "GET" && length != 0) return 400;
     const auto expected_type = radar_frame ? std::string("image/jpeg") : std::string("application/json");
     if (method == "POST" && (!length_seen || length == 0 || content_type != expected_type ||
@@ -1449,6 +1452,7 @@ struct Server::Impl {
             if (status != 200) respond(client,status,"text/plain; charset=utf-8","请求格式或入口不支持",deadline);
             else if (method == "POST") {
                 const bool radar_frame = target == "/radar/frame" || target.starts_with("/radar/frame?");
+                const bool radar_frame_export = target == "/radar/frame-export.json";
                 const bool radar_calibration = target == "/radar/calibrate.json";
                 const bool radar_verify = target == "/radar/verify-spawn.json";
                 const bool teleport = target == "/teleport.json";
@@ -1568,6 +1572,29 @@ struct Server::Impl {
                     } catch (const std::exception& error) {
                         respond(client,409,"application/json; charset=utf-8",
                             Json{{"ok",false},{"reason",error.what()}}.dump(),deadline);
+                    }
+                    return;
+                }
+                if (radar_frame_export) {
+                    const auto document = Json::parse(body,nullptr,false);
+                    if (!document.is_object()) {
+                        respond(client,409,"application/json; charset=utf-8",
+                            Json{{"ok",false},{"reason","雷达帧导出请求必须为JSON对象"}}.dump(),deadline);
+                    } else if (!radar) {
+                        respond(client,503,"application/json; charset=utf-8",
+                            Json{{"ok",false},{"reason","雷达服务未启用"}}.dump(),deadline);
+                    } else {
+                        std::string frame_path, metadata_path, reason;
+                        if (!radar->export_frame_snapshot(frame_path,metadata_path,reason)) {
+                            respond(client,409,"application/json; charset=utf-8",
+                                Json{{"ok",false},{"reason",reason}}.dump(),deadline);
+                        } else {
+                            respond(client,200,"application/json; charset=utf-8",
+                                Json{{"ok",true},
+                                    {"frame",std::filesystem::path(frame_path).filename().string()},
+                                    {"metadata",std::filesystem::path(metadata_path).filename().string()},
+                                    {"directory","frame-samples"}}.dump(),deadline);
+                        }
                     }
                     return;
                 }

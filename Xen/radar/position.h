@@ -25,6 +25,17 @@ struct Position {
     int circle_area = 0, white_area = 0;
     int circle_count = 0, white_count = 0, pair_count = 0;
     int marker_b = 0, marker_g = 0, marker_r = 0;
+    // 只读诊断：亚像素拟合圆中心、半径、残差、边缘点数、去几何偏移后的
+    // 玩家锚点，以及由白尖两侧直线交点得到的只读亚像素白尖/yaw。
+    bool refined = false;
+    double fit_circle_x = 0, fit_circle_y = 0;
+    double fit_radius = 0, fit_residual = 0;
+    int fit_edges = 0;
+    double fit_anchor_x = 0, fit_anchor_y = 0;
+    double fit_reference_x = 0, fit_reference_y = 0;
+    bool fit_tip_valid = false;
+    double fit_tip_x = 0, fit_tip_y = 0;
+    double fit_yaw_screen_deg = 0;
     int spawn_slot = 0;
     std::string spawn_confidence;
     std::string spawn_reason;

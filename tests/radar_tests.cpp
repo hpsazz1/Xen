@@ -109,8 +109,8 @@ void detector_evidence(const std::filesystem::path& root) {
 }
 void marker_rotation_unit() {
     constexpr double pi=3.14159265358979323846;
-    // 复现真实自身图标的形态：彩色圆可见质心相对图标旋转锚点有固定偏移，
-    // 白尖三角围绕锚点旋转。检测器应把位置还原到朝向 0° 的参考点。
+    // 复现旧标定使用的自身图标形态：彩色可见质心相对图标旋转锚点有固定偏移，
+    // 白尖三角围绕锚点旋转。输出位置仍须还原到朝向 0° 的旧参考点。
     constexpr double kOffsetPerPairX=-0.03759;
     constexpr double kOffsetPerPairY=-0.02072;
     const cv::Point2d baseA(-5.0,-12.5), baseB(5.0,-12.5), tip(0.0,-19.5);
@@ -188,6 +188,8 @@ void marker_yaw_reference_unit(const std::filesystem::path& root) {
         expect(detection.valid,std::string("实景帧必须唯一锁定自身：")+item.file+
             " "+detection.reason);
         if (!detection.valid) continue;
+        expect(detection.refined,"实景帧必须使用亚像素圆中心路径："+std::string(item.file));
+        expect(detection.fit_edges >= 20,"实景帧亚像素圆边缘点数不足："+std::string(item.file));
         expect(detection.pair_count==1,"实景帧必须恰好一对白尖+彩色圆："+std::string(item.file));
         expect(detection.anchor_corrected,"实景帧必须应用朝向补偿："+std::string(item.file));
         expect(circular_difference(detection.yaw_screen_deg,item.yaw)<=5.0,
@@ -201,10 +203,17 @@ void marker_yaw_reference_unit(const std::filesystem::path& root) {
             {"white_area",detection.white_area},{"circle_count",detection.circle_count},
             {"pair_count",detection.pair_count},{"anchor_corrected",detection.anchor_corrected},
             {"marker_b",detection.marker_b},{"marker_g",detection.marker_g},
-            {"marker_r",detection.marker_r}});
+            {"marker_r",detection.marker_r},{"refined",detection.refined},
+            {"fit_circle_x",detection.fit_circle_x},{"fit_circle_y",detection.fit_circle_y},
+            {"fit_radius",detection.fit_radius},{"fit_residual",detection.fit_residual},
+            {"fit_edges",detection.fit_edges},
+            {"fit_anchor_x",detection.fit_anchor_x},{"fit_anchor_y",detection.fit_anchor_y},
+            {"fit_tip_valid",detection.fit_tip_valid},
+            {"fit_tip_x",detection.fit_tip_x},{"fit_tip_y",detection.fit_tip_y},
+            {"fit_yaw_screen",detection.fit_yaw_screen_deg}});
     }
     if (detections.size()!=5) return;
-    double correctedSpread=0.0, rawSpread=0.0;
+    double correctedSpread=0.0, rawSpread=0.0, fitAnchorSpread=0.0, fitReferenceSpread=0.0;
     double positiveX=0,positiveY=0,negativeX=0,negativeY=0;
     int positive=0,negative=0;
     for (std::size_t i=0;i<detections.size();++i) {
@@ -215,6 +224,12 @@ void marker_yaw_reference_unit(const std::filesystem::path& root) {
             rawSpread=std::max(rawSpread,
                 std::hypot(detections[i].raw_circle_x-detections[j].raw_circle_x,
                     detections[i].raw_circle_y-detections[j].raw_circle_y));
+            fitAnchorSpread=std::max(fitAnchorSpread,
+                std::hypot(detections[i].fit_anchor_x-detections[j].fit_anchor_x,
+                    detections[i].fit_anchor_y-detections[j].fit_anchor_y));
+            fitReferenceSpread=std::max(fitReferenceSpread,
+                std::hypot(detections[i].fit_reference_x-detections[j].fit_reference_x,
+                    detections[i].fit_reference_y-detections[j].fit_reference_y));
         }
         if (circular_difference(detections[i].yaw_screen_deg,-115.0)<=45.0) {
             negativeX+=detections[i].circle_x; negativeY+=detections[i].circle_y; ++negative;
@@ -232,9 +247,15 @@ void marker_yaw_reference_unit(const std::filesystem::path& root) {
         std::to_string(clusterDifference));
     expect(rawSpread>=0.6,"实景证据必须复现未补偿的旋转漂移，实际最大差="+
         std::to_string(rawSpread));
+    expect(fitAnchorSpread<=0.20,"亚像素拟合锚点跨朝向必须稳定，实际最大差="+
+        std::to_string(fitAnchorSpread));
+    expect(fitReferenceSpread<=0.20,"亚像素参考位置跨朝向必须稳定，实际最大差="+
+        std::to_string(fitReferenceSpread));
     write_json(root/"temp/XEN-RADAR-POSITION-YAW-20261216-001/radar-tests/yaw-frames.json",
         {{"corrected_spread_px",correctedSpread},{"raw_spread_px",rawSpread},
-         {"cluster_center_difference_px",clusterDifference},{"frames",evidence}});
+         {"cluster_center_difference_px",clusterDifference},
+         {"fit_anchor_spread_px",fitAnchorSpread},
+         {"fit_reference_spread_px",fitReferenceSpread},{"frames",evidence}});
 }
 void calibration_unit() {
     const radar::CalibrationPoint t{417.5,170.7,1216.0,-115.0};
@@ -418,6 +439,35 @@ void service_unit(const std::filesystem::path& root) {
     expect(position_json.value("valid",false) && position_json.contains("nearby") &&
         position_json.contains("age_ms") && position_json.value("spawn_slot",0) == 1,
         "position.json 字段完整");
+    expect(position_json.value("refined",false) &&
+        position_json.contains("fit_circle_x") && position_json.contains("fit_radius") &&
+        position_json.contains("fit_tip_x"),
+        "position.json 必须暴露亚像素中心/白尖只读诊断");
+    std::string export_frame, export_metadata, export_error;
+    const bool exported = service->export_frame_snapshot(export_frame,export_metadata,export_error);
+    expect(exported,"雷达帧只读导出失败：" + export_error);
+    if (exported) {
+        expect(std::filesystem::exists(export_frame) && std::filesystem::exists(export_metadata),
+            "雷达帧只读导出必须写出帧和元数据文件");
+        std::ifstream frame_input(export_frame,std::ios::binary);
+        std::vector<std::uint8_t> exported_frame(
+            (std::istreambuf_iterator<char>(frame_input)),std::istreambuf_iterator<char>());
+        expect(exported_frame == frame,"雷达帧导出必须保持上传的原始JPEG字节");
+        std::ifstream metadata_input(export_metadata,std::ios::binary);
+        Json metadata;
+        metadata_input >> metadata;
+        expect(metadata.value("schema_version",0) == 1 && metadata.contains("position") &&
+            metadata["position"].value("map",std::string{}) == "de_mirage" &&
+            metadata["position"].value("team",std::string{}) == "T" &&
+            metadata["position"].value("refined",false) &&
+            metadata["position"].contains("fit_circle_x") &&
+            metadata["position"].contains("fit_anchor_y"),
+            "雷达帧元数据必须保存当前检测/位置快照");
+        const auto after_export = service->latest(Clock::now());
+        expect(after_export && after_export->valid &&
+            std::abs(after_export->radar_x - position_json.value("radar_x",0.0)) < 1e-9,
+            "只读帧导出不得改变最新检测位置");
+    }
 
     const auto context = Json::parse(service->context_json(Clock::now()));
     expect(context.value("round_phase",std::string{}) == "unknown" &&

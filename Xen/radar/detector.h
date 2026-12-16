@@ -25,6 +25,20 @@ struct Detection {
     // 只读诊断：选中彩色圆中心的平均 BGR，用于区分自身雷达颜色/阵营配色
     // 对图标质心残差的影响；不参与检测判定。
     int marker_b = 0, marker_g = 0, marker_r = 0;
+    // 亚像素中心/白尖估计的只读诊断。refined=true 表示抗锯齿边缘圆拟合和
+    // 固定图标几何偏移得到了一组可用估计；circle_x/y 仍保持既有标定参考，
+    // 只有完成地图参考重标定后才允许把 fit_reference 提升为位置输出。
+    bool refined = false;
+    double fit_circle_x = 0, fit_circle_y = 0; // 当前帧亚像素拟合圆中心
+    double fit_radius = 0;
+    double fit_residual = 0; // 圆边缘平均径向残差
+    int fit_edges = 0; // 参与最终圆拟合的边缘点数
+    double fit_anchor_x = 0, fit_anchor_y = 0; // 去掉图标几何偏移后的玩家锚点
+    // 若把亚像素锚点提升为位置，按既有彩色质心参考换算出的只读位置。
+    double fit_reference_x = 0, fit_reference_y = 0;
+    bool fit_tip_valid = false;
+    double fit_tip_x = 0, fit_tip_y = 0; // 白尖两侧直线交点（亚像素）
+    double fit_yaw_screen_deg = 0; // 由亚像素白尖得到的只读 yaw
 };
 
 // bgr 支持 CV_8UC3 / CV_8UC4；返回像素坐标均相对输入图像左上角。

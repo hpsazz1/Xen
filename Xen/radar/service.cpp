@@ -3,6 +3,7 @@
 #include "radar/radar.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -17,6 +18,7 @@ namespace radar {
 namespace {
 using Json = nlohmann::json;
 using Clock = std::chrono::steady_clock;
+constexpr std::size_t kMaximumFrameExports = 5000;
 Json nearby_json(const std::vector<Nearby>& values) {
     Json result = Json::array();
     for (const auto& value : values)
@@ -24,6 +26,55 @@ Json nearby_json(const std::vector<Nearby>& values) {
             {"distance_units",value.distance_units},{"spawn_slot",value.spawn_slot},
             {"same_slot",value.same_slot},{"different_layer",value.different_layer},
             {"source",value.source},{"plan_id",value.plan_id},{"verified",value.verified}});
+    return result;
+}
+Json position_fields_json(const Position& position) {
+    Json result{{"valid",position.valid},
+        {"detected",position.detected},
+        {"reason",position.reason},
+        {"map",position.map},
+        {"team",position.team},
+        {"x",position.world_x},{"y",position.world_y},
+        {"radar_x",position.radar_x},
+        {"radar_y",position.radar_y},
+        {"yaw_screen",position.yaw_screen_deg},
+        {"yaw_game",position.yaw_game_deg},
+        {"raw_circle_x",position.raw_circle_x},
+        {"raw_circle_y",position.raw_circle_y},
+        {"anchor_corrected",position.anchor_corrected},
+        {"tip_x",position.tip_x},
+        {"tip_y",position.tip_y},
+        {"pair_distance",position.pair_distance},
+        {"circle_area",position.circle_area},
+        {"white_area",position.white_area},
+        {"circle_count",position.circle_count},
+        {"white_count",position.white_count},
+        {"pair_count",position.pair_count},
+        {"marker_b",position.marker_b},
+        {"marker_g",position.marker_g},
+        {"marker_r",position.marker_r},
+        {"refined",position.refined},
+        {"fit_circle_x",position.fit_circle_x},
+        {"fit_circle_y",position.fit_circle_y},
+        {"fit_radius",position.fit_radius},
+        {"fit_residual",position.fit_residual},
+        {"fit_edges",position.fit_edges},
+        {"fit_anchor_x",position.fit_anchor_x},
+        {"fit_anchor_y",position.fit_anchor_y},
+        {"fit_reference_x",position.fit_reference_x},
+        {"fit_reference_y",position.fit_reference_y},
+        {"fit_tip_valid",position.fit_tip_valid},
+        {"fit_tip_x",position.fit_tip_x},
+        {"fit_tip_y",position.fit_tip_y},
+        {"fit_yaw_screen",position.fit_yaw_screen_deg},
+        {"spawn_slot",position.spawn_slot},
+        {"confidence",position.spawn_confidence},
+        {"spawn_reason",position.spawn_reason},
+        {"spawn_distance_units",position.spawn_distance_units},
+        {"spawn_margin_units",position.spawn_margin_units},
+        {"candidate",position.has_candidate ? Json{{"x",position.candidate_x},
+            {"y",position.candidate_y},{"z",position.candidate_z}} : Json(nullptr)},
+        {"age_ms",position.age_ms}};
     return result;
 }
 // Windows 的 std::filesystem::rename 不覆盖已有目标；先尝试原子改名，
@@ -152,10 +203,6 @@ std::optional<Request> Service::active_request(Clock::time_point now) {
 UploadReply Service::submit_frame(const std::vector<std::uint8_t>& jpeg, const FrameMetadata& metadata,
                                   Clock::time_point now) {
     UploadReply reply;
-    if (!jpeg.empty()) {
-        std::lock_guard lock(mutex_);
-        last_frame_ = jpeg;
-    }
     Position position;
     position.map = normalize_map_name(metadata.map);
     position.team = normalize_team(metadata.team);
@@ -163,6 +210,7 @@ UploadReply Service::submit_frame(const std::vector<std::uint8_t>& jpeg, const F
     if (frame.empty()) {
         position.reason = "雷达帧解码失败或为空";
         std::lock_guard lock(mutex_);
+        if (!jpeg.empty()) last_frame_ = jpeg;
         if (metadata.request_id && pending_ && pending_->id == metadata.request_id) clear_pending_locked();
         latest_ = std::move(position);
         latest_received_ = now;
@@ -174,6 +222,7 @@ UploadReply Service::submit_frame(const std::vector<std::uint8_t>& jpeg, const F
     }
     auto detection = detect_self(frame);
     std::lock_guard lock(mutex_);
+    if (!jpeg.empty()) last_frame_ = jpeg;
     if (position.map.empty()) position.map = map_;
     if (position.team.empty()) position.team = team_;
     if (metadata.request_id && pending_ && pending_->id == metadata.request_id) clear_pending_locked();
@@ -206,6 +255,20 @@ UploadReply Service::submit_frame(const std::vector<std::uint8_t>& jpeg, const F
     position.marker_b = detection.marker_b;
     position.marker_g = detection.marker_g;
     position.marker_r = detection.marker_r;
+    position.refined = detection.refined;
+    position.fit_circle_x = detection.fit_circle_x;
+    position.fit_circle_y = detection.fit_circle_y;
+    position.fit_radius = detection.fit_radius;
+    position.fit_residual = detection.fit_residual;
+    position.fit_edges = detection.fit_edges;
+    position.fit_anchor_x = detection.fit_anchor_x;
+    position.fit_anchor_y = detection.fit_anchor_y;
+    position.fit_reference_x = detection.fit_reference_x;
+    position.fit_reference_y = detection.fit_reference_y;
+    position.fit_tip_valid = detection.fit_tip_valid;
+    position.fit_tip_x = detection.fit_tip_x;
+    position.fit_tip_y = detection.fit_tip_y;
+    position.fit_yaw_screen_deg = detection.fit_yaw_screen_deg;
     const auto calibration = calibrations_.find(position.map);
     if (calibration == calibrations_.end() || !calibration->second.valid) {
         position.reason = calibration != calibrations_.end() && !calibration->second.error.empty()
@@ -291,40 +354,10 @@ std::string Service::position_json(Clock::time_point now) const {
             }
         }
     }
-    Json result{{"valid",position && position->valid},
-        {"detected",position && position->detected},
-        {"reason",position ? position->reason : std::string("尚无雷达位置")},
-        {"map",position ? position->map : std::string{}},
-        {"team",position ? position->team : std::string{}},
-        {"x",position ? position->world_x : 0.0},{"y",position ? position->world_y : 0.0},
-        {"radar_x",position ? position->radar_x : 0.0},
-        {"radar_y",position ? position->radar_y : 0.0},
-        {"yaw_screen",position ? position->yaw_screen_deg : 0.0},
-        {"yaw_game",position ? position->yaw_game_deg : 0.0},
-        {"raw_circle_x",position ? position->raw_circle_x : 0.0},
-        {"raw_circle_y",position ? position->raw_circle_y : 0.0},
-        {"anchor_corrected",position ? position->anchor_corrected : false},
-        {"tip_x",position ? position->tip_x : 0.0},
-        {"tip_y",position ? position->tip_y : 0.0},
-        {"pair_distance",position ? position->pair_distance : 0.0},
-        {"circle_area",position ? position->circle_area : 0},
-        {"white_area",position ? position->white_area : 0},
-        {"circle_count",position ? position->circle_count : 0},
-        {"white_count",position ? position->white_count : 0},
-        {"pair_count",position ? position->pair_count : 0},
-        {"marker_b",position ? position->marker_b : 0},
-        {"marker_g",position ? position->marker_g : 0},
-        {"marker_r",position ? position->marker_r : 0},
-        {"spawn_slot",position ? position->spawn_slot : 0},
-        {"confidence",position ? position->spawn_confidence : std::string{}},
-        {"spawn_reason",position ? position->spawn_reason : std::string{}},
-        {"spawn_distance_units",position ? position->spawn_distance_units : 0.0},
-        {"spawn_margin_units",position ? position->spawn_margin_units : 0.0},
-        {"candidate",position && position->has_candidate ? Json{{"x",position->candidate_x},
-            {"y",position->candidate_y},{"z",position->candidate_z}} : Json(nullptr)},
-        {"spawn_map",std::move(spawn_map)},
-        {"age_ms",position ? position->age_ms : 0},
-        {"nearby",position ? nearby_json(position->nearby) : Json::array()}};
+    Json result = position_fields_json(position ? *position : Position{});
+    if (!position) result["reason"] = "尚无雷达位置";
+    result["spawn_map"] = std::move(spawn_map);
+    result["nearby"] = position ? nearby_json(position->nearby) : Json::array();
     return result.dump();
 }
 std::string Service::context_json(Clock::time_point now) {
@@ -469,6 +502,86 @@ std::optional<Position> Service::latest_position() {
 std::vector<std::uint8_t> Service::last_frame() const {
     std::lock_guard lock(mutex_);
     return last_frame_;
+}
+bool Service::export_frame_snapshot(std::string& frame_path,std::string& metadata_path,
+                                    std::string& error) const {
+    error.clear();
+    std::vector<std::uint8_t> frame;
+    Position position;
+    Clock::time_point received{};
+    {
+        std::lock_guard lock(mutex_);
+        if (last_frame_.empty()) { error = "尚无雷达帧"; return false; }
+        if (!has_latest_) { error = "尚无雷达位置"; return false; }
+        frame = last_frame_;
+        position = latest_;
+        received = latest_received_;
+    }
+    const auto now = Clock::now();
+    position.age_ms = std::max<std::int64_t>(0,
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - received).count());
+    const auto root = std::filesystem::u8path(config_.cache_root) / "frame-samples";
+    std::error_code code;
+    std::filesystem::create_directories(root,code);
+    if (code) {
+        error = "雷达帧样本目录创建失败：" + code.message();
+        return false;
+    }
+    std::size_t samples = 0;
+    for (std::filesystem::directory_iterator it(root,code), end;
+         !code && it != end; it.increment(code)) {
+        const auto& entry = *it;
+        if (entry.is_regular_file(code) && !code &&
+            entry.path().extension() == ".jpg") ++samples;
+    }
+    if (code) {
+        error = "雷达帧样本目录读取失败：" + code.message();
+        return false;
+    }
+    if (samples >= kMaximumFrameExports) {
+        error = "雷达帧样本已达上限，请先清理 frame-samples"; return false;
+    }
+    static std::atomic<std::uint64_t> sequence{0};
+    const auto unix_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    const auto name = std::to_string(unix_ms) + "-" +
+        std::to_string(sequence.fetch_add(1,std::memory_order_relaxed) + 1);
+    const auto frame_file = root / (name + ".jpg");
+    const auto metadata_file = root / (name + ".json");
+    try {
+        {
+            std::ofstream output(frame_file,std::ios::binary | std::ios::trunc);
+            output.write(reinterpret_cast<const char*>(frame.data()),
+                static_cast<std::streamsize>(frame.size()));
+            output.close();
+            if (!output) throw std::runtime_error("雷达帧文件写入失败");
+        }
+        const Json metadata{{"schema_version",1},
+            {"saved_at_unix_ms",unix_ms},
+            {"frame_age_ms",position.age_ms},
+            {"frame",frame_file.filename().string()},
+            {"position",position_fields_json(position)}};
+        const auto temporary = root / (name + ".json.tmp");
+        {
+            std::ofstream output(temporary,std::ios::binary | std::ios::trunc);
+            output << metadata.dump(1) << '\n';
+            output.close();
+            if (!output) throw std::runtime_error("雷达帧元数据写入失败");
+        }
+        std::filesystem::rename(temporary,metadata_file,code);
+        if (code) {
+            std::filesystem::remove(temporary,code);
+            throw std::runtime_error("雷达帧元数据替换失败");
+        }
+        frame_path = frame_file.string();
+        metadata_path = metadata_file.string();
+        return true;
+    } catch (const std::exception& exception) {
+        std::filesystem::remove(frame_file,code);
+        std::filesystem::remove(root / (name + ".json.tmp"),code);
+        error = std::string("雷达帧样本保存失败：") + exception.what();
+        return false;
+    }
 }
 bool Service::set_spawn_verified(const std::string& map, const std::string& team, int slot,
                                  bool verified, std::string& error) {
