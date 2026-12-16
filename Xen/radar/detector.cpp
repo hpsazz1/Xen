@@ -20,10 +20,11 @@ constexpr double kSelfMarkerOffsetPerPairX = -0.03759;
 constexpr double kSelfMarkerOffsetPerPairY = -0.02072;
 // 亚像素圆边缘拟合得到的是图标彩色圆的当前帧中心，它相对玩家锚点仍有一圈
 // 与朝向相关的几何偏移。下面两个常数按拟合半径归一化，分别描述“圆中心相对
-// 锚点的偏移”和“既有标定使用的朝向 0° 彩色质心参考偏移”。数值来自
-// 两段 240fps/2560x1440 原地旋转录像的联合拟合，与 OBS 干净帧交叉核对。
-constexpr double kSelfMarkerCenterOffsetPerRadiusX = -0.056769;
-constexpr double kSelfMarkerCenterOffsetPerRadiusY = -0.053623;
+// 锚点的偏移”和“既有标定使用的朝向 0° 彩色质心参考偏移”。中心偏移在全部
+// 10 图真实旋转帧上用 1° 射线、±37° 白尖锥、内/外环差 25 与过渡带线性拟合
+// 重新标定；参考偏移保持既有朝向 0° 彩色质心约定，供只读诊断对照。
+constexpr double kSelfMarkerCenterOffsetPerRadiusX = -0.059684641;
+constexpr double kSelfMarkerCenterOffsetPerRadiusY = -0.051411045;
 constexpr double kSelfMarkerReferenceOffsetPerRadiusX = -0.050106;
 constexpr double kSelfMarkerReferenceOffsetPerRadiusY = -0.032557;
 struct Blob {
@@ -278,10 +279,12 @@ bool fit_subpixel_circle(const cv::Mat& frame,const cv::Mat& color_labels,int la
         };
         std::vector<Ray> rays;
         rays.reserve(180);
-        for (int degree = 0; degree < 360; degree += 2) {
+        for (int degree = 0; degree < 360; ++degree) {
             const double angle = degree / kDegreesPerRadian;
             const cv::Point2d direction(std::cos(angle),std::sin(angle));
-            if (direction.dot(arrow) > 0.5) continue;
+            // 白尖真实像素由 white_near 排除；固定锥只保留紧贴白尖的保守范围，
+            // 避免把其余干净圆弧一起丢掉而放大非圆图标形状的拟合偏差。
+            if (direction.dot(arrow) > 0.8) continue;
             // 背景同时取贴近图标的内环和较远的外环：两者一致时用外环抑制
             // 抗锯齿/压缩拖尾；外环跨入地图边界或装饰线时退回内环。
             std::array<std::array<double,7>,3> inner{};
@@ -311,7 +314,7 @@ bool fit_subpixel_circle(const cv::Mat& frame,const cv::Mat& color_labels,int la
             const cv::Vec3d ring_difference(
                 inner_local[0] - outer_local[0],inner_local[1] - outer_local[1],
                 inner_local[2] - outer_local[2]);
-            const double* local = std::sqrt(ring_difference.dot(ring_difference)) > 40.0
+            const double* local = std::sqrt(ring_difference.dot(ring_difference)) > 25.0
                 ? inner_local : outer_local;
             const cv::Vec3d contrast(marker[0] - local[0],marker[1] - local[1],marker[2] - local[2]);
             const double denominator = contrast.dot(contrast);
@@ -374,6 +377,31 @@ bool fit_subpixel_circle(const cv::Mat& frame,const cv::Mat& color_labels,int la
                 }
             }
             if (!found || crossing <= 7.0 || crossing >= 12.5) continue;
+            // 只用 0.5 交点时，单点量化会把亚像素边缘噪声带入圆心；在过渡带
+            // （alpha 0.15..0.85）做线性拟合再取 0.5，平均掉两侧采样噪声。
+            {
+                const int crossing_index = std::clamp(
+                    static_cast<int>((crossing - 5.0) / 0.1),0,100);
+                double sum_r = 0, sum_a = 0, sum_rr = 0, sum_ra = 0;
+                int count = 0;
+                for (int sample = std::max(0,crossing_index - 15);
+                     sample <= std::min(100,crossing_index + 15); ++sample) {
+                    if (alphas[sample] < 0.15 || alphas[sample] > 0.85) continue;
+                    const double radius = 5.0 + sample * 0.1;
+                    sum_r += radius;
+                    sum_a += alphas[sample];
+                    sum_rr += radius * radius;
+                    sum_ra += radius * alphas[sample];
+                    ++count;
+                }
+                const double denominator = count * sum_rr - sum_r * sum_r;
+                if (count < 3 || std::abs(denominator) < 1e-12) continue;
+                const double slope = (count * sum_ra - sum_r * sum_a) / denominator;
+                const double intercept = (sum_a - slope * sum_r) / count;
+                if (slope >= -0.05) continue;
+                crossing = (0.5 - intercept) / slope;
+                if (crossing <= 7.0 || crossing >= 12.5) continue;
+            }
             // 过渡前后也必须是干净的实心/背景，避免把相邻色块边缘算进圆拟合。
             const int crossing_index = std::clamp(
                 static_cast<int>((crossing - 5.0) / 0.1),0,100);

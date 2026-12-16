@@ -119,8 +119,8 @@ void marker_rotation_unit() {
     constexpr double pi=3.14159265358979323846;
     // 复现真实图标几何：彩色圆中心相对玩家锚点有固定偏移，白尖三角围绕锚点旋转。
     // 正式输出以 fit_anchor 为准，必须还原到旋转不变的玩家锚点。
-    constexpr double kCenterOffsetPerRadiusX=-0.056769;
-    constexpr double kCenterOffsetPerRadiusY=-0.053623;
+    constexpr double kCenterOffsetPerRadiusX=-0.059684641;
+    constexpr double kCenterOffsetPerRadiusY=-0.051411045;
     constexpr double kRadius=10.0;
     const cv::Point2d baseA(-5.0,-12.5), baseB(5.0,-12.5), tip(0.0,-19.5);
     const cv::Point2d offset(kCenterOffsetPerRadiusX*kRadius,
@@ -262,6 +262,50 @@ void marker_yaw_reference_unit(const std::filesystem::path& root) {
          {"cluster_center_difference_px",clusterDifference},
          {"fit_anchor_spread_px",fitAnchorSpread},
          {"fit_reference_spread_px",fitReferenceSpread},{"frames",evidence}});
+}
+void nuke_edge_regression(const std::filesystem::path& root) {
+    const auto base=root/"docs/evidence/XEN-RADAR-POSITION-NOISE-20261216-001/anchor/frames/de_nuke";
+    if (!std::filesystem::exists(base)) {
+        std::cout << "[跳过] 未找到 Nuke 真实帧证据，跳过平台边界边缘回归\n";
+        return;
+    }
+    const char* sets[][2]={{"T","vT1"},{"T","vCT1"},{"T","vT8"},
+        {"CT","vT1"},{"CT","vCT1"},{"CT","vT8"}};
+    int checked=0;
+    for (const auto& item : sets) {
+        const auto directory=base/item[0]/item[1];
+        if (!std::filesystem::exists(directory)) continue;
+        std::vector<radar::Detection> detections;
+        for (const auto& entry : std::filesystem::directory_iterator(directory)) {
+            if (!entry.is_regular_file() || entry.path().extension()!=".jpg") continue;
+            const auto frame=cv::imread(entry.path().string());
+            expect(!frame.empty(),"读取 Nuke 真实帧失败："+entry.path().string());
+            if (frame.empty()) continue;
+            const auto detection=radar::detect_self(frame);
+            expect(detection.valid,"Nuke 真实帧必须锁定自身："+entry.path().string()+" "+
+                detection.reason);
+            if (!detection.valid) continue;
+            expect(detection.refined,"Nuke 真实帧必须通过亚像素圆拟合门禁："+
+                entry.path().string());
+            expect(std::abs(detection.circle_x-detection.fit_anchor_x)<1e-9 &&
+                std::abs(detection.circle_y-detection.fit_anchor_y)<1e-9,
+                "Nuke 正式位置必须等于亚像素玩家锚点："+entry.path().string());
+            detections.push_back(detection);
+        }
+        if (detections.size()<2) continue;
+        double spreadX=0,spreadY=0;
+        for (const auto& detection : detections) {
+            for (const auto& other : detections) {
+                spreadX=std::max(spreadX,std::abs(detection.fit_anchor_x-other.fit_anchor_x));
+                spreadY=std::max(spreadY,std::abs(detection.fit_anchor_y-other.fit_anchor_y));
+            }
+        }
+        expect(spreadX<=0.35 && spreadY<=0.35,
+            "Nuke 平台边界多朝向锚点散布必须受控："+std::string(item[0])+"/"+item[1]+
+            " spread="+std::to_string(spreadX)+","+std::to_string(spreadY));
+        ++checked;
+    }
+    if (checked>0) std::cout << "Nuke 边缘回归集合数=" << checked << "\n";
 }
 void calibration_unit() {
     const radar::CalibrationPoint t{417.5,170.7,1216.0,-115.0};
@@ -872,6 +916,7 @@ int main(int argc,char** argv) {
         detector_evidence(root);
         marker_rotation_unit();
         marker_yaw_reference_unit(root);
+        nuke_edge_regression(root);
         calibration_unit();
         anchors_unit();
         service_unit(root);
