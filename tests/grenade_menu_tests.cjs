@@ -38,11 +38,11 @@ const createPage = sharedStorage => {
             if(options&&options.method==='POST')requests.push({url,body:options.body});
             return new Promise(()=>{});
         },AbortController,AbortSignal,console,localStorage:storage};
-    vm.runInNewContext(script+`\nglobalThis.menu={state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage,planStationDistance,maybeAutoSelect,stopAutoForManual,toggleAutoSelection,rememberSelection,restoreSelection,applyContext,applySelection,updateAutoButton,selectDefaultStationPoint,aimZoomBox,SELECTION_KEY,MANUAL_MATCH_DISTANCE,MANUAL_HUD_HOLD_MS};`,context);
+    vm.runInNewContext(script+`\nglobalThis.menu={state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage,planStationDistance,maybeAutoSelect,stopAutoForManual,toggleAutoSelection,rememberSelection,restoreSelection,applyContext,applySelection,updateAutoButton,selectDefaultStationPoint,SELECTION_KEY,MANUAL_MATCH_DISTANCE,MANUAL_HUD_HOLD_MS};`,context);
     return {context,menu:context.menu,nodes,requests,storage,clock,document};
 };
 const page=createPage();
-const {state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage,planStationDistance,maybeAutoSelect,stopAutoForManual,toggleAutoSelection,rememberSelection,restoreSelection,applyContext,applySelection,updateAutoButton,selectDefaultStationPoint,aimZoomBox,SELECTION_KEY,MANUAL_MATCH_DISTANCE,MANUAL_HUD_HOLD_MS} = page.menu;
+const {state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage,planStationDistance,maybeAutoSelect,stopAutoForManual,toggleAutoSelection,rememberSelection,restoreSelection,applyContext,applySelection,updateAutoButton,selectDefaultStationPoint,SELECTION_KEY,MANUAL_MATCH_DISTANCE,MANUAL_HUD_HOLD_MS} = page.menu;
 const {requests,storage,clock}=page;
 const plan = (id,name,map='de_mirage',team='T') => ({id,name,map,team});
 const pin = (id,name,position,map='de_mirage',team='T') => ({...plan(id,name,map,team),anchor:{position,valid:true}});
@@ -245,18 +245,9 @@ check('按站位不能拿另一自定义站位图片',()=>{
     const a=plan('a','T垃圾桶左 快跳台烟'),b=plan('b','T垃圾桶右 拱门烟');
     reset([a,b],'station',station(a).key,'a');standing('b');assert.equal(standingSource(),null);
 });
-check('瞄点图默认放大点位附近',()=>{
-    const g={source_width:2560,source_height:1440,roi_x:1120,roi_y:560,roi_width:320,roi_height:320,scale_x:1,scale_y:1};
-    const box=aimZoomBox(g,160,160);
-    assert.equal(box.x,1160);assert.equal(box.y,600);assert.equal(box.width,240);assert.equal(box.height,240);
-    const edge=aimZoomBox({...g,roi_x:0,roi_y:0},0,0);
-    assert.equal(edge.width,240);assert.ok(edge.x>=0&&edge.y>=0);
-});
-check('道具助手已移除按落点入口并保持瞄点图在上',()=>{
+check('道具助手已移除按落点入口',()=>{
     assert.equal(html.includes('by-target'),false);
     assert.equal(html.includes('按落点'),false);
-    assert.ok(html.includes('.detail-body>#standing-block{order:2}'));
-    assert.ok(html.includes('.detail-body>div:not(#standing-block){order:1}'));
 });
 check('原Mirage T1到T5带编号共图仍可复用',()=>{
     const a=plan('a','T1 VIP烟'),b=plan('b','T2 过点烟');

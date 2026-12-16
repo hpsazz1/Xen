@@ -32,11 +32,15 @@ bool auto_walk_settled(bool settled, bool new_target, bool has_distance, double 
 }
 
 double auto_walk_max_distance() noexcept {
-    return 50.0;
+    return 200.0;
 }
 
 int auto_walk_pulse_ms(double distance) noexcept {
     return distance <= 20.0 ? 30 : 80;
+}
+
+int auto_walk_interval_ms() noexcept {
+    return 120;
 }
 
 double hud_position_excess(double distance, double match_distance) noexcept {

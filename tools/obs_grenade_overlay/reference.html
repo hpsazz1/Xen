@@ -30,6 +30,10 @@
   body.images header, body.images .state, body.images h2, body.images .tactics,
   body.images .info, body.images .recommended, body.images .notice-body { display:none !important; }
   body.images .frame { border-radius:0; background:#111; }
+  body.images .aim-section { order:1; }
+  body.images .standing-section { order:2; }
+  /* 浮窗图像模式：瞄点图用 SVG 局部放大，隐藏原始整图 img，站位图仍在下方。 */
+  body.images #aim-image { display:none; }
   .recommended { display:inline-block; margin-top:6px; padding:2px 8px; border-radius:5px;
     background:#243653; color:#dceaff; font-size:12px; line-height:18px; }
   .recommended[hidden] { display:none; }
@@ -134,7 +138,7 @@ const hintText=string(value.message)||string(value.reason)||'站好位置后，�
     return Math.min(w/width,h/height);
   };
 
-  function drawAim(svg,width,height) {
+  function drawAim(svg,width,height,viewWidth,viewHeight) {
     const g=value.geometry;
     if(!g||![g.roi_x,g.roi_y,g.scale_x,g.scale_y].every(finite)||g.scale_x<=0||g.scale_y<=0)return;
     const roiWidth=(finite(g.roi_width)?g.roi_width:320)*g.scale_x;
@@ -142,7 +146,8 @@ const hintText=string(value.message)||string(value.reason)||'站好位置后，�
     if(roiWidth<=0||roiHeight<=0)return;
     outline(svg,'rect',{x:g.roi_x,y:g.roi_y,width:roiWidth,height:roiHeight});
     const tx=finite(value.target_x)?value.target_x:160,ty=finite(value.target_y)?value.target_y:160;
-    const cx=g.roi_x+tx*g.scale_x,cy=g.roi_y+ty*g.scale_y,arm=7/frameScale('aim',width,height);
+    const cx=g.roi_x+tx*g.scale_x,cy=g.roi_y+ty*g.scale_y;
+    const arm=7/frameScale('aim',viewWidth||width,viewHeight||height);
     outline(svg,'path',{d:`M ${cx-arm} ${cy} H ${cx+arm} M ${cx} ${cy-arm} V ${cy+arm}`});
   }
 
@@ -156,6 +161,26 @@ const hintText=string(value.message)||string(value.reason)||'站好位置后，�
     image.onload=()=>{
       const width=image.naturalWidth,height=image.naturalHeight;
       if(!width||!height){failed();return;}
+      let viewWidth=width,viewHeight=height;
+      if(document.body.classList.contains('images')){
+        const g=value.geometry;
+        if(g&&[g.roi_x,g.roi_y,g.scale_x,g.scale_y].every(finite)&&g.scale_x>0&&g.scale_y>0){
+          const roiWidth=(finite(g.roi_width)?g.roi_width:320)*g.scale_x;
+          const roiHeight=(finite(g.roi_height)?g.roi_height:320)*g.scale_y;
+          if(roiWidth>0&&roiHeight>0){
+            viewHeight=Math.min(height,Math.max(90,roiHeight*1.10));
+            viewWidth=Math.min(width,viewHeight*16/9);
+            const tx=finite(value.target_x)?value.target_x:160,ty=finite(value.target_y)?value.target_y:160;
+            const cx=g.roi_x+tx*g.scale_x,cy=g.roi_y+ty*g.scale_y;
+            const x=clamp(cx-viewWidth/2,0,width-viewWidth);
+            const y=clamp(cy-viewHeight/2,0,height-viewHeight);
+            svg.setAttribute('viewBox',`${x} ${y} ${viewWidth} ${viewHeight}`);
+            svg.replaceChildren(element('image',{href:image.src,x:0,y:0,width,height}));
+            drawAim(svg,width,height,viewWidth,viewHeight);
+            frame.dataset.status='ready';return;
+          }
+        }
+      }
       svg.setAttribute('viewBox',`0 0 ${width} ${height}`);svg.replaceChildren();
       drawAim(svg,width,height);frame.dataset.status='ready';
     };

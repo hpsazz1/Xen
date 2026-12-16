@@ -389,7 +389,7 @@ public:
         return {desktop.left + configuration_.radar_roi_x + 4,
                 desktop.top + configuration_.radar_roi_y + configuration_.radar_roi_height + 80,
                 std::max(360L, static_cast<long>(configuration_.radar_roi_width)),
-                170};
+                132};
     }
     std::string hud_base() const {
         std::string url = configuration_.url;
@@ -491,24 +491,35 @@ public:
             RECT rect{x,y,right,y+22};
             draw(text,rect,statusFont,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX,color);
         };
+        const auto measuredPlanHeight = [&] {
+            RECT rect{0,0,std::max(1,static_cast<int>(client.right)-84),0};
+            const HFONT previous = valueFont ? static_cast<HFONT>(SelectObject(dc,valueFont)) : nullptr;
+            DrawTextW(dc,plan.c_str(),-1,&rect,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);
+            if (previous) SelectObject(dc,previous);
+            return std::clamp<int>(static_cast<int>(rect.bottom-rect.top),24,50);
+        }();
+        const int planBottom = 2 + measuredPlanHeight;
+        const int positionTop = planBottom + 2;
+        const int itemTop = positionTop + 24;
+        const int timeTop = itemTop + 24;
         const double positionDistance = data.value("position_distance",0.0);
         const double positionExcess = xen_obs::hud_position_excess(positionDistance);
         label(L"自动瞄点",8,2);
-        planValue(plan,78,2,client.right-6,58);
+        planValue(plan,78,2,client.right-6,planBottom);
         if (matched) {
             std::wostringstream positionText;
             positionText << (positionMatched ? L"位置匹配 " : L"位置不匹配 ")
                          << std::fixed << std::setprecision(1) << positionDistance << L"u"
                          << L" · 还差 " << positionExcess << L"u";
-            status(positionText.str(),78,58,client.right-6,
+            status(positionText.str(),78,positionTop,client.right-6,
                 positionMatched?RGB(127,227,163):RGB(255,180,80));
         }
-        label(L"目标道具",8,90);
-        value(target,78,90,194);
-        label(L"手持道具",200,90);
-        value(held,270,90,client.right-6);
-        label(L"投掷时间",8,116);
-        value(wide(throwTime),78,116,client.right-6);
+        label(L"目标道具",8,itemTop);
+        value(target,78,itemTop,194);
+        label(L"手持道具",200,itemTop);
+        value(held,270,itemTop,client.right-6);
+        label(L"投掷时间",8,timeTop);
+        value(wide(throwTime),78,timeTop,client.right-6);
         if (labelFont) DeleteObject(labelFont);
         if (valueFont) DeleteObject(valueFont);
         if (statusFont) DeleteObject(statusFont);
@@ -1334,9 +1345,10 @@ private:
         const bool desired = w || a || s || d;
         const auto now = Clock::now();
         if (desired && now >= walk_next_) {
-            send_walk_keys(w, a, s, d, true);
+            // 不按 Shift，直接以跑步速度走位；近场短脉冲和 5/8 滞回负责停稳。
+            send_walk_keys(w, a, s, d, false);
             walk_until_ = now + std::chrono::milliseconds(pulse_ms);
-            walk_next_ = now + std::chrono::milliseconds(300);
+            walk_next_ = now + std::chrono::milliseconds(xen_obs::auto_walk_interval_ms());
         } else if (now >= walk_until_) {
             send_walk_keys(false, false, false, false, false);
         }

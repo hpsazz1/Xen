@@ -248,9 +248,10 @@ int main() {
         check(settled, "停止后 7u 不能重新启动（8u 滞回）");
         settled = xen_obs::auto_walk_settled(settled, false, true, 8.01);
         check(!settled, "只有 >8u 才重新武装");
-        check(xen_obs::auto_walk_max_distance()==50.0, "自动走位上限扩大到 50u");
+        check(xen_obs::auto_walk_max_distance()==200.0, "自动走位范围与页面自动推荐一致到 200u");
         check(xen_obs::auto_walk_pulse_ms(7.0)==30 && xen_obs::auto_walk_pulse_ms(20.0)==30 &&
             xen_obs::auto_walk_pulse_ms(20.01)==80, "近场缩短脉冲，远场保留 80ms");
+        check(xen_obs::auto_walk_interval_ms()==120, "走位脉冲间隔缩短为 120ms");
         check(xen_obs::hud_position_excess(4.4)==0.0 &&
             std::abs(xen_obs::hud_position_excess(12.3)-7.3)<1e-9,
             "HUD 显示超出 5u 匹配门禁的剩余距离");
@@ -269,6 +270,12 @@ int main() {
         check(source.find("SetTimer(window, 2, 10, nullptr)") != std::string::npos &&
             source.find("message == WM_TIMER && wp == 2") != std::string::npos,
             "自动走位使用 10ms 专用定时器按真实脉冲时长释放按键");
+        check(source.find("const int itemTop = positionTop + 24;") != std::string::npos &&
+            source.find("const int timeTop = itemTop + 24;") != std::string::npos &&
+            source.find("measuredPlanHeight") != std::string::npos,
+            "HUD 按实测瞄点文本高度紧凑排列位置/道具/投掷时间");
+        check(source.find("send_walk_keys(w, a, s, d, false)") != std::string::npos,
+            "自动走位不按 Shift，使用跑步速度");
     }
     {
         std::ifstream page(std::filesystem::path(__FILE__).parent_path() / "reference.html", std::ios::binary);
@@ -276,6 +283,11 @@ int main() {
         check(html.find("recommended_throw_time") != std::string::npos &&
             html.find("推荐投掷时间") != std::string::npos,
             "右上角参考页必须渲染推荐投掷时间");
+        check(html.find("body.images .aim-section { order:1; }") != std::string::npos &&
+            html.find("body.images .standing-section { order:2; }") != std::string::npos &&
+            html.find("roiHeight*1.10") != std::string::npos &&
+            html.find("svg.setAttribute('viewBox'") != std::string::npos,
+            "图1浮窗图像模式：瞄点图局部放大在上，站位图在下");
     }
     return failures ? 1 : 0;
 }
