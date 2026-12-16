@@ -1320,7 +1320,7 @@ private:
         }
         const auto targetKey = hud.value("plan_id",std::string{}) + "|" +
             hud.value("coordinate",std::string{});
-        if (targetKey != walk_target_) { walk_target_ = targetKey; walk_settled_ = false; }
+        if (targetKey != walk_target_) { walk_target_ = targetKey; walk_settled_ = true; }
         if (config.enabled && foreground_is_game_ && hud_content_visible_ && !assist_hold_ &&
             is_grenade_utility(held) &&
             radar.value("valid",false) && hud.value("auto_selected",false)) {
@@ -1332,8 +1332,7 @@ private:
                 const double yaw = radar.value("yaw_game",0.0);
                 const double dx = sx - rx, dy = sy - ry;
                 const double distance = std::hypot(dx, dy);
-                if (distance <= 5.0) walk_settled_ = true;
-                else if (distance > 8.0) walk_settled_ = false;
+                walk_settled_ = xen_obs::auto_walk_settled(walk_settled_, false, true, distance);
                 if (!walk_settled_ && distance > 5.0 && distance <= 20.0) {
                     const double relative = std::remainder(
                         std::atan2(dy, dx) * 180.0 / 3.141592653589793 - yaw, 360.0);

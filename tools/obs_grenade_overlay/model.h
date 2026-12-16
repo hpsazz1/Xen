@@ -73,5 +73,9 @@ bool sync_show_expired(const SyncShowPermit& permit, std::int64_t now) noexcept;
 
 // 同步状态故障只关闭同步入口；不抛到原道具publication轮询的异常边界。
 bool sync_status_available(const Json& reply) noexcept;
+
+// 自动走位滞回：新目标先视为已稳定（必须 >8u 才启动），<=5u 稳定；>8u 重新武装。
+// has_distance 仅在已获得目标坐标且其余走位条件满足时由调用方传入。
+bool auto_walk_settled(bool settled, bool new_target, bool has_distance, double distance) noexcept;
 }
 #endif

@@ -117,8 +117,12 @@ function spawnStationNumber(plan){
 function target(plan){const name=title(plan),space=name.search(/\s/);return space<0?name:name.slice(space).trimStart()||name;}
 function planName(plan){return plan.name_zh||plan.name||'';}
 function stationAnchor(plan){const p=plan&&plan.anchor&&plan.anchor.position;if(!Array.isArray(p)||p.length<3)return null;const values=p.slice(0,3).map(Number);return values.every(Number.isFinite)?values:null;}
-function coordinateTenths(value){return Math.round(Math.round(Number(value.toFixed(2))*100)/10);}
-function stationPositionKey(plan){const p=stationAnchor(plan);return p?p.map(v=>(coordinateTenths(v)/10).toFixed(1)).join(','):station(plan).key;}
+function stationPositionKey(plan){
+  const p=stationAnchor(plan);
+  // 0.1u 网格会把 1422.94/1422.97 这种同一站位的 setpos 落在两个格子里；
+  // 0.5u 仍按实际站位聚类，不按名称合并，只吸收小于半个单位的测量/取整差。
+  return p?p.map(v=>(Math.round(Number(v.toFixed(2))*2)/2).toFixed(1)).join(','):station(plan).key;
+}
 function stationCoordinate(plan){const p=stationAnchor(plan);return p?p.map(v=>v.toFixed(2)).join(', '):'';}
 const calloutZhByMap={"de_dust2":{"A Boost":"A高台","A Car":"车位","A Default":"A默认","A Long":"A大","A Long Pit":"A大坑","A Short":"A小","A Site":"A包点","B":"B包","B Close":"B近点","B Doors":"B门","B Plat":"B平台","B Site":"B包点","B Site Boost":"B包高台","B Site Closet":"B包小间","B Window":"B窗","Back Plat":"后平台","Back Site":"包后","Behind T Spawn":"T家后","Big Box":"大箱","Blue":"蓝箱","Catwalk":"猫道","Close Mid Doors":"中门近点","CT Mid":"CT中路","Double Stack":"双架","Elevator":"电梯位","Goose":"鹅位","Long Barrel":"A大桶","Long Block Cross":"A大封烟过点","Long Blue":"A大蓝箱","Long Corner":"A大拐角","Long Cross":"A大过点","Long Doors":"A大门","Lower Tunnels":"下B洞","Mid":"中路","Mid B":"中B","Mid Doors":"中门","Near Taxi":"出租车旁","Outside Long":"A大外","Outside Tunnels":"B洞外","Pit":"A坑","Pit Plat":"A坑平台","Right Side Mid":"中门右侧","Short":"A小","Short Boost":"A小高台","Short Waterfall Cross":"A小瀑布过点","Stairs":"A小楼梯","Suicide":"自杀位","Top Mid":"上中路","Tunnels":"B洞","Tunnels Exit":"B洞口","Upper Tunnels":"上B洞","XBOX":"XBOX"},"de_mirage":{"A Site":"A包点","Apex":"顶点","B Apartments":"B二楼","B Bench":"B长椅","B Default":"B默认","B Plat":"B平台","B Short":"B小","B Site":"B包点","Back Alley":"后巷","Balcony":"阳台","Cart":"推车","Connector":"连接","Cubby":"凹槽","Deep Jungle":"深丛林","Fire Box":"火箱","Jungle":"丛林","Kitchen":"厨房","Ladder Room":"梯房","Market Window":"超市窗","Mid":"中路","Mid Bench":"中路长椅","Ninja":"忍者","Outside Market":"超市外","Outside TV":"电视房外","Palace":"皇宫","Ramp":"斜坡","Ramp Lamp":"斜坡灯","Roof":"屋顶","Sandwich":"三明治","Stairs":"跳台","T Roof":"屋顶","Tetris":"俄罗斯方块","Ticket Booth":"售票亭","Top Connector":"上连接","Top Mid":"上中路","Triple":"三架","Under Palace":"皇宫下","Underpass":"下水道","Vent":"通风口","Window":"窗口"},"de_inferno":{"1st + 2nd Orange":"一箱+二箱","1st Orange":"一箱","2nd Orange":"二箱","A Long":"A大","A Short":"A小","Alt Mid":"二楼","Alt Mid Close Back Alley":"二楼后巷近点","Alt Mid Close Bridge":"二楼桥近点","Alt Mid Corner":"二楼拐角","Apps Stairs":"公寓楼梯","Arch":"拱门","B Antena":"B天线","B Site":"B包点","B Site (CT)":"B包(警家)","Banana":"香蕉道","Boiler":"锅炉房","Bottom Banana":"下香蕉道","Bottom Mid":"下中路","Bottom Mid Close Underpass":"下中路地通道近点","Bridge":"桥","CT Boost":"CT高台","Car":"车位","Coffins":"棺材","Dark":"暗房","Deep Banana":"深香蕉道","Fountain":"喷泉","Half Wall":"半墙","Library":"图书馆","Light Room":"灯房","Logs":"木头","Long Hall":"长廊","Mid":"中路","Moto":"摩托","New Box":"新箱","Pit":"坑","Pool":"泳池","Sandbags":"沙袋","Stairs":"楼梯","T Stairs":"T楼梯","Top Banana":"上香蕉","Top Mid":"上中路","Top Of Alt Mid":"二楼顶","Tree":"树","Under Balcony":"阳台下"},"de_ancient":{"A CT":"A警家","A CT Triple":"A警家三架","B Cubby":"B凹槽","B Doors":"B门","B Long":"B大","B Short":"B小","B Short Close Pillar":"B小近点柱子","B Site":"B包点","Catwalk":"猫道","Cave":"洞穴","Cave (Brollan)":"洞穴(Brollan)","Connector":"连接","Deep Elbow":"深拐角","Donut":"甜甜圈","Donut (Mid)":"甜甜圈(中路)","Elbow":"拐角","Heaven":"天堂","Heaven B Boost":"天堂B高台","Jaguar (Cave)":"美洲豹(洞穴)","Jaguar (Cave) Catwalk":"美洲豹(洞穴)猫道","Jungle":"丛林","Mid":"中路","Mid XBOX":"中路XBOX","Outside A":"A外","Outside B":"B外","Outside B Corner":"B外拐角","Pillar":"柱子","Ramp":"斜坡","Ramp B Boost":"斜坡B高台","Red Room":"红房","Split":"分叉","Split Close T Stairs":"分叉近点T楼梯","T Stairs":"T楼梯","T Spawn Close Tunnel":"T家隧道近点","Top Mid":"上中路","Water":"水"},"de_anubis":{"A Back Site":"A包后","A Entrance":"A入口","A Main":"A主道","A Main Entrance":"A主道入口","A Pillar":"A柱子","A Site":"A包点","A Site (Right Window)":"A包点(右窗)","Alley":"小巷","A Plat":"A平台","Alley Corner":"小巷拐角","Arches":"拱门","B Left Side":"B左侧","B Long":"B大","B Main":"B主道","B Pillar":"B柱子","B Site":"B包点","Boat":"船","Box":"箱子","Bricks":"砖块","Broken":"破墙","Camera":"摄像头","Carpet":"地毯","Catwalk":"猫道","Con":"连接","Con (Water)":"连接(水)","Con B Side":"连接B侧","Con Water Side":"连接水侧","Doors":"门","Drop":"下落","Drop Drop":"下落点","Gap":"缝隙","Gap Fast":"缝隙快","Half Wall":"半墙","Headshot":"爆头位","Heaven":"天堂","Hell":"地狱","Mid":"中路","Ninja":"忍者","Ruins":"废墟","Ruins Close Trash":"废墟近点垃圾桶","T Stairs":"T楼梯","Temple":"神庙","Top Mid":"上中路","Trash":"垃圾桶","Water":"水","Window":"窗口","Window Fast":"窗口快"},"de_cache":{"A Back Site":"A包后","A Default":"A默认","A Long":"A大","A Main":"A主道","A New Box":"A新箱","A Site":"A包点","B Default":"B默认","B Default + Headshot":"B默认+爆头","B Halls":"B大厅","B Main":"B主道","B Site":"B包点","B Site Headshot":"B包爆头位","Barrel Under Heaven":"天堂下桶","Barrel Under Mid Boost":"中路高台下桶","Barrel (Under Heaven)":"天堂下桶","Barrel (Under Mid Boost)":"中路高台下桶","CT Halls":"CT大厅","Catwalk":"猫道","Checkers":"棋盘","EBox":"电箱","Garage":"车库","Garage Entrance Left Side":"车库入口左侧","Halls":"大厅","Headshot":"爆头位","Highway":"高速公路","Mid":"中路","Mid A Main":"中路A主道","Mid Boost":"中路高台","Mid Boost Fast":"中路高台快","Outside A":"A外","Rafters":"椽子","Sandbags":"沙袋","Sun Room":"阳光房","T Truck":"T卡车","Toxic":"毒气房","Tree":"树","Truck":"卡车","Vents":"通风口","White Box":"白箱","Z":"Z位"},"de_nuke":{"A Default":"A默认","A Site":"A包点","A Site (Left Window)":"A包点(左窗)","A Site Back Default":"A包点后默认","Behind Truck":"车后","Beside Truck":"车旁","Big Box":"大箱","CT Box":"CT箱","Garage":"车库","Heaven":"天堂","Hell":"地狱","Hut":"小屋","Outside":"外场","Outside Lobby":"外场大厅","Outside Main":"外场主","Outside (Main)":"外场主","Radio":"电台","Red":"红房","Roof":"屋顶","Roof Ladder":"屋顶梯","Roof (Ladder)":"屋顶梯","Secret":"密室","Silo":"筒仓","Squeaky":"吱吱","Start":"T家","T Outside":"T外场","T Red":"红房","T Roof":"屋顶","T Spawn Door":"T家门","Top Hut":"上层小屋","Top Of Truck":"车顶","Top Ramp":"上斜坡","Main":"主厅","Trophy":"奖杯房"}};
 const calloutTables={},calloutKeysByMap={};
@@ -159,7 +163,7 @@ function stationZh(plan){
 }
 function targetZh(plan){return localizeCallouts(withoutMapPrefix(plan,planName(plan)),plan.map);}
 function ready(){return Boolean(state.map&&state.team&&performance.now()<state.deadline);}
-function visiblePlans(){return ready()?state.plans.filter(plan=>plan.map===state.map&&plan.team===state.team&&(!state.onlyCommon||plan.sybz!==0)&&state.marks.get(plan.id)?.mark!=='remove').sort((a,b)=>a.name.localeCompare(b.name,'zh-CN',{numeric:true})):[];}
+function visiblePlans(){return ready()?state.plans.filter(plan=>plan.map===state.map&&plan.team===state.team&&(!state.onlyCommon||plan.sybz!==0)&&state.marks.get(plan.id)?.mark!=='remove').sort((a,b)=>(Number(b.sybz===1)-Number(a.sybz===1))||a.name.localeCompare(b.name,'zh-CN',{numeric:true})):[];}
 function findPlan(id){return visiblePlans().find(plan=>plan.id===id)||null;}
 function groupKey(plan){return state.mode==='station'?stationPositionKey(plan):target(plan);}
 function groupPlans(){return state.group?visiblePlans().filter(plan=>groupKey(plan)===state.group):[];}
@@ -190,7 +194,9 @@ function autoPick(radar,held,plans,mapping,map,team,threshold=200,inventory=null
     const utility=entry?.utility||inferredUtility(plan);
     if(Array.isArray(inventory)&&(!utility||!inventory.includes(utility)))continue;
     const spawnNumber=spawnStationNumber(plan);
-    if(spawnNumber>0&&!(roundPhase==='freezetime'&&atSpawn&&playerSpawn===spawnNumber))continue;
+    // 出生点方案只在玩家实际位于其对应出生点槽位时参与推荐；不依赖回合阶段，
+    // 这样 T1 等单点出生点方案在练习/live 仍可推荐，离开出生点立即排除。
+    if(spawnNumber>0&&!(atSpawn&&playerSpawn===spawnNumber))continue;
     let distance=NaN;let pixelFallback=false;
     const position=Array.isArray(plan.anchor?.position)?plan.anchor.position:entry?.setpos;
     if(worldValid&&Array.isArray(position)&&position.length>=2){
@@ -211,7 +217,8 @@ function autoPick(radar,held,plans,mapping,map,team,threshold=200,inventory=null
     if(item.source!=='plan'||!item.plan_id)continue;
     const plan=visible.get(item.plan_id);if(!plan)continue;
     const spawnNumber=spawnStationNumber(plan);
-    if(spawnNumber>0&&!(roundPhase==='freezetime'&&atSpawn&&playerSpawn===spawnNumber))continue;
+    // 附近列表与主候选使用同一出生点槽位条件。
+    if(spawnNumber>0&&!(atSpawn&&playerSpawn===spawnNumber))continue;
     const utility=item.utility_type||inferredUtility(plan);
     if(Array.isArray(inventory)&&(!utility||!inventory.includes(utility)))continue;
     const distance=Number(item.distance_units);
@@ -222,7 +229,14 @@ function autoPick(radar,held,plans,mapping,map,team,threshold=200,inventory=null
     if(!seen.has(plan.id)){seen.add(plan.id);candidates.push({plan,distance,yawDiff});}
   }
   candidates.sort((a,b)=>a.distance-b.distance||a.yawDiff-b.yawDiff||planUsage(b.plan)-planUsage(a.plan)||a.plan.name.localeCompare(b.plan.name));
-  if(candidates.length){candidates[0].plan._autoDistance=candidates[0].distance;return candidates[0].plan;}
+  if(candidates.length){
+    // 先按既有“最近+朝向”找到当前站位，再在该站位内优先 sybz=1 的常用方案。
+    // 这只在同站位/0.5u 聚类内换首选，不放宽跨站位距离/朝向门禁。
+    const nearestStation=stationPositionKey(candidates[0].plan);
+    const common=candidates.find(item=>item.plan.sybz===1&&stationPositionKey(item.plan)===nearestStation);
+    const chosen=common||candidates[0];
+    chosen.plan._autoDistance=chosen.distance;return chosen.plan;
+  }
   return null;
 }
 function groups(){const values=new Map();for(const plan of visiblePlans()){const key=groupKey(plan);if(!values.has(key)){let label=state.mode==='station'?stationZh(plan):targetZh(plan);const coordinate=state.mode==='station'?stationCoordinate(plan):'';const fix=state.nameFixes.get(nameFixKey(state.map,state.team,state.mode,key));if(fix&&fix.label)label=fix.label;values.set(key,{key,label,coordinate,plans:[]});}values.get(key).plans.push(plan);}return [...values.values()];}

@@ -190,7 +190,7 @@ check('按站位按setpos拆分，不按名称合并',()=>{
     const merged=values.find(item=>item.key==='490.0,1944.0,96.0');
     assert.ok(merged);assert.equal(merged.plans.length,2);
     assert.equal(merged.coordinate,'489.97, 1943.97, 96.03');
-    const goose=values.find(item=>item.key==='273.3,1737.2,79.6');
+    const goose=values.find(item=>item.key==='273.5,1737.0,79.5');
     assert.ok(goose);assert.equal(goose.plans.length,1);
     assert.equal(goose.coordinate,'273.32, 1737.22, 79.56');
     state.nameFixes=new Map([[nameFixKey('de_mirage','T','station','490.0,1944.0,96.0'),{label:'A小箱子里侧'}]]);
@@ -221,14 +221,29 @@ check('自动推荐覆盖未进入雷达映射的目录方案',()=>{
     assert.equal(autoPick(radar,'smoke',[p],mapping,'de_mirage','T',200,['smoke'],'live').id,'t');
     assert.equal(autoPick(radar,'flash',[p],mapping,'de_mirage','T',200,['flash'],'live'),null);
 });
-check('T-Spawn名称方案按站位和开局固定出生点过滤',()=>{
+check('同站位微小坐标差合并且优先常用方案',()=>{
+    const arch=pin('a','T右楼梯 拱门内侧烟',[1422.94,-248.03,-104]);
+    const under=pin('b','T右楼梯 跳台下烟',[1422.97,-248.03,-104]);
+    const platform=pin('c','T右楼梯 跳台烟',[1422.97,-248.04,-104]);platform.sybz=1;
+    reset([arch,under,platform]);
+    const values=groups();assert.equal(values.length,1);assert.equal(values[0].plans.length,3);
+    state.group=values[0].key;assert.equal(groupPlans()[0].id,'c');
+    state.selected=null;state.pending=null;state.plan=null;
+    selectDefaultStationPoint();
+    assert.equal(state.pending?.planId,'c');
+    const radar={valid:true,x:1422.94,y:-248.03,yaw_game:-145.35};
+    const mapping={maps:{de_mirage:{T:{plans:{}}}}};
+    assert.equal(autoPick(radar,'smoke',[arch,under,platform],mapping,'de_mirage','T',200,['smoke'],'live').id,'c');
+    assert.equal(autoPick({...radar,yaw_game:-155.37},'smoke',[arch,under,platform],mapping,'de_mirage','T',200,['smoke'],'live').id,'c');
+});
+check('T-Spawn名称方案只在实际出生点槽位开放，不依赖回合阶段',()=>{
     const s=pin('s','T-Spawn-S10 Top Mid Smoke',[100,100,0]);
     const mapping={maps:{de_mirage:{T:{plans:{s:{utility:'smoke',radar_x:100,radar_y:100}}}}}};
     const radar={valid:true,x:100,y:100,radar_x:100,radar_y:100,yaw_game:0,
         spawn_slot:10,spawn_distance_units:0,spawn_margin_units:20};
     assert.equal(autoPick(radar,'smoke',[s],mapping,'de_mirage','T',200,['smoke'],'freezetime').id,'s');
-    for(const phase of ['live','warmup','over','unknown'])
-        assert.equal(autoPick(radar,'smoke',[s],mapping,'de_mirage','T',200,['smoke'],phase),null,phase);
+    for(const phase of ['live','warmup','over','unknown',''])
+        assert.equal(autoPick(radar,'smoke',[s],mapping,'de_mirage','T',200,['smoke'],phase).id,'s',phase);
     assert.equal(autoPick({...radar,spawn_slot:9},'smoke',[s],mapping,'de_mirage','T',200,['smoke'],'freezetime'),null);
     assert.equal(autoPick({...radar,spawn_distance_units:50},'smoke',[s],mapping,'de_mirage','T',200,['smoke'],'freezetime'),null);
 });
@@ -324,24 +339,22 @@ check('手动选中方案后自动关闭时不被自动推荐覆盖',()=>{
     assert.equal(state.autoSelect,false);assert.equal(state.plan.id,'m');
     assert.equal(requests.some(item=>item.url==='/select.json'),false);
 });
-check('自动推荐只在freezetime且对应固定出生点开放出生点方案',()=>{
+check('自动推荐只在对应固定出生点槽位开放出生点方案，不依赖回合阶段',()=>{
     const spawn=plan('s','T1 快烟');spawn.spawn_slot=1;
-    const normal=plan('n','中门烟');
     const mapping={maps:{de_mirage:{T:{plans:{
         s:{utility:'smoke',radar_x:100,radar_y:100,yaw:0,spawn_slot:1},
-        n:{utility:'smoke',radar_x:100,radar_y:100,yaw:0}}}}}};
+        }}}}};
     const radar={valid:true,radar_x:100,radar_y:100,yaw_game:0,spawn_slot:1,
         spawn_distance_units:0,spawn_margin_units:20};
     assert.equal(autoPick(radar,'smoke',[spawn],mapping,'de_mirage','T',200,null,'freezetime').id,'s');
     for(const phase of ['live','warmup','over','unknown',''])
-        assert.equal(autoPick(radar,'smoke',[spawn],mapping,'de_mirage','T',200,null,phase),null,phase);
-    assert.equal(autoPick(radar,'smoke',[spawn,normal],mapping,'de_mirage','T',200,null,'live').id,'n');
+        assert.equal(autoPick(radar,'smoke',[spawn],mapping,'de_mirage','T',200,null,phase).id,'s',phase);
     const far={...radar,spawn_distance_units:50,spawn_margin_units:20};
     assert.equal(autoPick(far,'smoke',[spawn],mapping,'de_mirage','T',200,null,'freezetime'),null);
     const otherSlot={...radar,spawn_slot:2};
     assert.equal(autoPick(otherSlot,'smoke',[spawn],mapping,'de_mirage','T',200,null,'freezetime'),null);
 });
-check('附近道具列表同样仅为开局固定出生点开放出生点方案',()=>{
+check('附近道具列表同样只在实际出生点槽位开放出生点方案',()=>{
     const spawn=plan('s','T1 快烟');spawn.spawn_slot=1;
     const normal=plan('n','中门烟');
     const mapping={maps:{de_mirage:{T:{plans:{}}}}};
@@ -350,12 +363,12 @@ check('附近道具列表同样仅为开局固定出生点开放出生点方案'
     const radar={valid:true,radar_x:100,radar_y:100,yaw_game:0,spawn_slot:1,
         spawn_distance_units:0,spawn_margin_units:20,nearby:[nearby(spawn)]};
     assert.equal(autoPick(radar,'smoke',[spawn],mapping,'de_mirage','T',200,['smoke'],'freezetime').id,'s');
-    for(const phase of ['live','warmup','over','unknown'])
-        assert.equal(autoPick(radar,'smoke',[spawn],mapping,'de_mirage','T',200,['smoke'],phase),null,phase);
+    for(const phase of ['live','warmup','over','unknown',''])
+        assert.equal(autoPick(radar,'smoke',[spawn],mapping,'de_mirage','T',200,['smoke'],phase).id,'s',phase);
     const liveRadar={...radar,nearby:[nearby(normal)]};
     assert.equal(autoPick(liveRadar,'smoke',[normal],mapping,'de_mirage','T',200,['smoke'],'live').id,'n');
 });
-check('页面保存round_phase并据此过滤自动推荐出生点',()=>{
+check('页面保存round_phase，出生点推荐由实际出生点槽位决定',()=>{
     const spawn=plan('s','T1 快烟');spawn.spawn_slot=1;
     reset([spawn],'station','T1',null);
     state.heldItem='smoke';state.inventory=['smoke'];
@@ -365,7 +378,7 @@ check('页面保存round_phase并据此过滤自动推荐出生点',()=>{
         s:{utility:'smoke',radar_x:100,radar_y:100,yaw:0,spawn_slot:1}}}}}};
     applyContext(contextBody({round_phase:'live'}),clock.now);
     assert.equal(state.roundPhase,'live');
-    assert.ok(!lastHud()||lastHud().plan_id!=='s');
+    assert.equal(lastHud()?.plan_id,'s');assert.equal(lastHud().auto_selected,true);
     applyContext(contextBody({round_phase:'freezetime'}),clock.now);
     assert.equal(state.roundPhase,'freezetime');
     const hud=lastHud();

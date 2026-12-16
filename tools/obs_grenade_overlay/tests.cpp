@@ -232,6 +232,23 @@ int main() {
     choice["state"] = "pending"; menu.open(choice); choice["state"] = "selected";
     check(!menu.should_close(choice), "打开之前已经存在的pending完成不能误关闭");
     {
+        // 新目标初始稳定：5~8u 不启动，必须 >8u；进入 <=5u 后停止，7u 不重启，>8u 才重新武装。
+        bool settled = xen_obs::auto_walk_settled(false, true, false, 0.0);
+        check(settled, "新目标初始 walk_settled 必须为 true");
+        settled = xen_obs::auto_walk_settled(settled, false, true, 7.0);
+        check(settled, "新目标在 7u 不能被 5u 启动阈值触发");
+        settled = xen_obs::auto_walk_settled(settled, false, true, 8.01);
+        check(!settled, "新目标超过 8u 才解除稳定并允许自动走位");
+        settled = xen_obs::auto_walk_settled(settled, false, true, 7.0);
+        check(!settled, "已启动后 7u 继续走位直到 <=5u");
+        settled = xen_obs::auto_walk_settled(settled, false, true, 5.0);
+        check(settled, "距离 <=5u 停止自动走位");
+        settled = xen_obs::auto_walk_settled(settled, false, true, 7.0);
+        check(settled, "停止后 7u 不能重新启动（8u 滞回）");
+        settled = xen_obs::auto_walk_settled(settled, false, true, 8.01);
+        check(!settled, "只有 >8u 才重新武装");
+    }
+    {
         std::ifstream page(std::filesystem::path(__FILE__).parent_path() / "reference.html", std::ios::binary);
         const std::string html((std::istreambuf_iterator<char>(page)), {});
         check(html.find("recommended_throw_time") != std::string::npos &&

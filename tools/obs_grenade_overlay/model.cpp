@@ -21,6 +21,15 @@ bool positive_stamp(const Json& object, const char* key) noexcept {
 }
 }
 
+bool auto_walk_settled(bool settled, bool new_target, bool has_distance, double distance) noexcept {
+    if (new_target) settled = true;
+    if (has_distance) {
+        if (distance <= 5.0) settled = true;
+        else if (distance > 8.0) settled = false;
+    }
+    return settled;
+}
+
 Json sync_paint_packet(const std::string& marker_id, const std::string& source_session,
                        std::int64_t paint_begin, std::int64_t paint_end, std::int64_t paint_system) {
     if (marker_id.empty() || source_session.empty() || paint_begin <= 0 || paint_end < paint_begin || paint_system <= 0)
