@@ -328,6 +328,14 @@ void selection_tests(const std::filesystem::path& root) {
             {"station",""},{"coordinate",""},{"target_item",""},{"plan",""},{"plan_id",""}});
         expect(empty.status==200 && empty.json()["matched"]==false &&
             empty.json()["station"]=="" && empty.json()["plan"]=="", "自动点位 HUD 未匹配置空");
+        const auto hud = get(port,"/auto-hud");
+        expect(hud.status==200 &&
+            hud.body.find("自动瞄点")!=std::string::npos &&
+            hud.body.find("位置匹配")!=std::string::npos &&
+            hud.body.find("还差")!=std::string::npos &&
+            hud.body.find("目标站位")==std::string::npos &&
+            hud.body.find("已自动选中")==std::string::npos,
+            "自动 HUD 已移除重复站位/已选中文字，位置距离与还差并入自动瞄点");
     }
     for (const auto* previous_state:{"hidden","aligned"}) {
         selected.grenade_guidance_state=previous_state;

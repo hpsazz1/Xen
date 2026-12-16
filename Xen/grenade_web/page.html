@@ -9,13 +9,13 @@
 *{box-sizing:border-box}html,body{height:100%;margin:0;overflow:hidden}html{scrollbar-width:thin;scrollbar-color:#555 #181818}button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}.hidden{display:none!important}
 .app{height:100vh;border:1px solid #45464a;border-radius:12px;overflow:hidden;display:flex;flex-direction:column;background:#181818}
 .top{min-height:50px;flex:none;padding:6px 14px;display:flex;align-items:center;gap:14px;border-bottom:1px solid var(--line)}.brand{font-size:17px;font-weight:650;flex:none}.brand span{font-size:13px;font-weight:400;color:var(--muted);margin-left:7px}.tag{font-size:12px;color:var(--muted);flex:none;white-space:nowrap}.game-state{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}.game-state strong{font-size:14px;line-height:1.4;min-width:0;overflow-wrap:anywhere}.game-state span{font-size:11px;color:var(--muted)}.top-actions{display:flex;flex:none;align-items:center;gap:10px}
-.tabs{display:flex;flex:none;width:176px;padding:3px;background:#242428;border-radius:8px}.tabs button{width:50%;padding:5px 0;border:0;border-radius:5px;background:transparent;color:var(--muted);font-size:13px}.tabs button.active{background:#34445e;color:#c9dfff;font-weight:600}.debug-open{padding:5px 12px;border:1px solid #3a6fb0;border-radius:6px;background:#213a5a;color:#dceaff;font-size:12px}.debug-open:hover{background:#2a4a73}.filter-toggle{padding:5px 10px;border:1px solid #46566d;border-radius:6px;background:#242428;color:var(--muted);font-size:12px;white-space:nowrap}.filter-toggle.active{border-color:#c79736;background:#3b3120;color:#ffe2a1}
+.debug-open{padding:5px 12px;border:1px solid #3a6fb0;border-radius:6px;background:#213a5a;color:#dceaff;font-size:12px}.debug-open:hover{background:#2a4a73}.filter-toggle{padding:5px 10px;border:1px solid #46566d;border-radius:6px;background:#242428;color:var(--muted);font-size:12px;white-space:nowrap}.filter-toggle.active{border-color:#c79736;background:#3b3120;color:#ffe2a1}
 .batch{display:flex;align-items:center;gap:8px;flex:none}.batch button{padding:5px 10px;border:1px solid #3a6fb0;border-radius:6px;background:#213a5a;color:#dceaff;font-size:12px}.batch span{font-size:11px;color:var(--muted);max-width:260px;overflow-wrap:anywhere}
 .calibration{position:fixed;z-index:30;top:50%;left:50%;transform:translate(-50%,-50%);width:min(560px,calc(100vw - 40px));padding:16px 18px;border:1px solid #4b5d76;border-radius:10px;background:#1b2330;box-shadow:0 12px 40px rgba(0,0,0,.55);font-size:13px;line-height:1.5}.calibration h3{margin:0 0 8px;font-size:15px}.calibration label{display:flex;align-items:center;gap:8px;margin:8px 0}.calibration input,.calibration select{width:64px;padding:4px 6px;border:1px solid #4b5d76;border-radius:5px;background:#10141a;color:#e8f1ff}.calibration select{width:56px}.calibration button{padding:4px 9px;border:1px solid #3a6fb0;border-radius:5px;background:#213a5a;color:#dceaff;font-size:12px}.calibration .cal-actions{display:flex;gap:8px;margin-top:12px}.calibration .cal-note{color:var(--muted);overflow-wrap:anywhere}.calibration .cal-point{color:#9fd0ff}
 .radar{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;padding:6px 16px;flex:none;background:#1e2a3c;border-bottom:1px solid var(--line);font-size:12px;line-height:1.45}.radar strong{color:#c9dfff;font-size:13px;white-space:nowrap}.radar span{color:#b4c4dc;overflow-wrap:anywhere}
 .radar-verify{display:flex;align-items:stretch;gap:12px;padding:8px 16px;flex:none;background:#1b2330;border-bottom:1px solid var(--line);font-size:12px;line-height:1.45}.rv-preview{width:180px;height:180px;flex:none;border:1px solid #3b4b62;border-radius:8px;overflow:hidden;background:#10141a}.rv-preview canvas{display:block;width:100%;height:100%}.rv-info{flex:1;min-width:0;display:flex;flex-direction:column;gap:5px;color:#b4c4dc}.rv-info strong{font-size:14px;color:#e8f1ff}.rv-info .rv-row{overflow-wrap:anywhere}.rv-info .rv-warn{color:#ffcf7a}.rv-actions{flex:none;display:flex;flex-direction:column;justify-content:center;gap:8px}.rv-actions button{padding:7px 14px;border:1px solid var(--accent);border-radius:6px;background:#243653;color:#dceaff;font-size:13px}.rv-actions button.danger{border-color:#7a4b4b;background:#352427;color:#ffd8d8}.rv-actions button:disabled{opacity:.45;cursor:default}
 .workspace{display:flex;min-height:0;flex:1}.workspace #catalog,.workspace #catalog.hidden{display:block!important;width:clamp(208px,22vw,264px);flex:none;border-right:1px solid var(--line);overflow:auto}.list-label{display:flex;justify-content:space-between;gap:5px;padding:12px 12px 6px;font-size:11px;color:var(--muted)}.list{padding:0 8px}.group{width:100%;padding:13px 8px;display:flex;align-items:flex-start;justify-content:space-between;text-align:left;background:transparent;border:0;border-bottom:1px solid var(--line);gap:8px}.group strong{flex:1;min-width:0;font-size:14px;font-weight:600;line-height:1.5;white-space:normal;overflow-wrap:anywhere}.group span{flex:none;font-size:11px;line-height:1.9;color:var(--muted);white-space:nowrap}.group b{font-size:16px;font-weight:400;margin-left:5px}.group:hover{background:#242428}.group.selected{background:#243653;box-shadow:inset 3px 0 0 var(--accent)}.group.selected strong{color:#fff}
-.detail{flex:1;min-width:0;overflow:auto;padding:12px 16px}.back{display:none}.detail h1{font-size:18px;font-weight:600;line-height:1.45;overflow-wrap:anywhere;margin:0 0 10px}.detail-body{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:18px;align-items:start}.detail-body>div{min-width:0}.section{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:5px;margin:0 0 8px;font-size:13px;font-weight:600;overflow-wrap:anywhere}.section strong{min-width:0}.section span{font-size:11px;font-weight:400;color:var(--muted)}.hint{font-size:12px;line-height:1.5;overflow-wrap:anywhere;color:var(--muted);margin:8px 0}
+.detail{flex:1;min-width:0;overflow:auto;padding:12px 16px}.back{display:none}.detail h1{font-size:18px;font-weight:600;line-height:1.45;overflow-wrap:anywhere;margin:0 0 10px}.detail-body{display:flex;flex-direction:column;gap:18px;align-items:stretch}.detail-body>#standing-block{order:2}.detail-body>div:not(#standing-block){order:1}.detail-body>div{min-width:0}.section{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:5px;margin:0 0 8px;font-size:13px;font-weight:600;overflow-wrap:anywhere}.section strong{min-width:0}.section span{font-size:11px;font-weight:400;color:var(--muted)}.hint{font-size:12px;line-height:1.5;overflow-wrap:anywhere;color:var(--muted);margin:8px 0}
 .detail-actions{display:flex;align-items:center;gap:10px;margin:0 0 10px}.detail-actions button{padding:6px 12px;border:1px solid #3a6fb0;border-radius:6px;background:#213a5a;color:#dceaff;font-size:12px}.detail-actions button:disabled{opacity:.45;cursor:default}.detail-actions span{font-size:11px;color:var(--muted);overflow-wrap:anywhere}
 .name-fix{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 8px;font-size:12px}.name-fix button{padding:3px 9px;border:1px solid #46566d;border-radius:5px;background:#242428;color:#dceaff;font-size:11px}.name-fix input{width:min(360px,60vw);padding:4px 8px;border:1px solid #46566d;border-radius:5px;background:#10141a;color:#e8f1ff;font:inherit}.name-fix-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px}.hidden{display:none!important}
 .group .group-coord{display:block;margin-top:2px;font-size:10px;font-weight:400;line-height:1.35;color:var(--muted);white-space:nowrap}.station-coord{margin:-4px 0 8px;font-size:11px;line-height:1.4;color:var(--muted);white-space:nowrap}
@@ -28,14 +28,12 @@
 @media(max-width:680px){.game-state span{display:none}.workspace #catalog,.workspace #catalog.hidden{width:clamp(140px,28vw,188px)}.detail{padding:8px 10px}.section span{display:none}.card-copy{padding:8px}.actions{padding:8px 10px}.list-label #group-hint{display:none}}
 .debug-backdrop{position:fixed;inset:0;z-index:24;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(7,10,14,.72)}.debug-panel{width:min(940px,100%);max-height:calc(100vh - 48px);overflow:auto;border:1px solid #4b5d76;border-radius:12px;background:#1b2330;box-shadow:0 18px 60px rgba(0,0,0,.6)}.debug-head{position:sticky;top:0;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 18px;background:#1b2330;border-bottom:1px solid #354a63}.debug-head strong{font-size:16px}.debug-head span{font-size:11px;color:var(--muted);margin-left:8px}.debug-head button{padding:5px 12px;border:1px solid #3a6fb0;border-radius:6px;background:#213a5a;color:#dceaff;font-size:12px}.debug-body{padding:0 18px 18px}.debug-section{padding-top:14px}.debug-section+.debug-section{margin-top:8px;border-top:1px solid var(--line)}.debug-section-title{margin-bottom:8px;font-size:12px;font-weight:600;color:#c9dfff}.debug-hint{margin:8px 0 0;font-size:11px;line-height:1.5;color:var(--muted);overflow-wrap:anywhere}.debug-panel .radar,.debug-panel .radar-verify{padding:8px 0;background:transparent;border-bottom:0}.debug-panel .radar-verify{padding-top:10px}.debug-panel .batch{flex-wrap:wrap}.debug-panel .batch span{max-width:100%}
 @media(max-width:1080px){.top .tag{display:none}}
-@media(max-width:900px){.tabs{width:150px}}
 </style>
 <main class="app">
   <header class="top">
     <div class="brand">Xen<span>道具</span></div>
     <div class="game-state" aria-live="polite"><strong id="game-state">等待游戏状态</strong><span id="sync-state">GSI 未同步</span></div>
     <div class="top-actions">
-      <div class="tabs" role="tablist" aria-label="推荐方式"><button id="by-station" class="active" type="button" role="tab" aria-selected="true">按站位</button><button id="by-target" type="button" role="tab" aria-selected="false">按落点</button></div>
 <button id="only-common" class="filter-toggle" type="button" aria-pressed="true" title="隐藏 sybz=0 和已移除；保留 sybz=1 与现役">仅常用</button>
       <button id="auto-select" class="filter-toggle active" type="button" aria-pressed="true" title="雷达位置和手持道具自动选择瞄点">自动选择</button>
       <button id="debug-open" class="debug-open" type="button" aria-expanded="false" aria-controls="debug-backdrop">调试</button>
@@ -43,7 +41,7 @@
     </div>
   </header>
   <div class="workspace"><section id="catalog"><div class="list-label"><span id="count">等待同步</span><span id="group-hint">先选站位</span></div><div id="list" class="list"></div></section>
-  <section id="details" class="detail hidden"><button class="back" id="back">‹ 返回</button><h1 id="title"></h1><div class="station-coord hidden" id="station-coord"></div><div class="name-fix" id="name-fix"><button id="name-fix-open" type="button">改中文名</button><span id="name-fix-row" class="name-fix-row hidden"><input id="name-fix-input" type="text" maxlength="120" placeholder="输入正确的中文名"><button id="name-fix-save" type="button">保存</button><button id="name-fix-reset" type="button">恢复</button><button id="name-fix-cancel" type="button">取消</button></span></div><div class="detail-actions"><button id="teleport-plan" type="button" disabled>一键传送并采集</button><button id="teleport-only" type="button" disabled>一键传送</button><span id="teleport-note">先在右侧点选一个瞄点方案</span></div><div class="mark-bar" id="mark-bar"><span class="mark-label">标记</span><button type="button" data-mark="keep" disabled>保留</button><button type="button" data-mark="remove" disabled>移除</button><button type="button" data-mark="inaccurate" disabled>投掷不准确</button><span class="hint" id="mark-note">选中瞄点后可标记</span></div><div class="detail-body"><div id="standing-block"><div class="section">站位图<span id="standing-label">先站到这里 · 点击放大</span></div><div id="standing" class="reference" title="点击放大查看站位图"></div><p class="hint" id="standing-note"></p></div><div><div class="section"><strong id="cards-title">选择瞄点</strong><span>点选后留在本页，可一键传送</span></div><div id="cards" class="cards"></div><p class="hint" id="reference-note">PgDn 采集后会自动更新。</p></div></div></section><div id="welcome" class="welcome">从左侧选择站位或落点</div></div>
+  <section id="details" class="detail hidden"><button class="back" id="back">‹ 返回</button><h1 id="title"></h1><div class="station-coord hidden" id="station-coord"></div><div class="name-fix" id="name-fix"><button id="name-fix-open" type="button">改中文名</button><span id="name-fix-row" class="name-fix-row hidden"><input id="name-fix-input" type="text" maxlength="120" placeholder="输入正确的中文名"><button id="name-fix-save" type="button">保存</button><button id="name-fix-reset" type="button">恢复</button><button id="name-fix-cancel" type="button">取消</button></span></div><div class="detail-actions"><button id="teleport-plan" type="button" disabled>一键传送并采集</button><button id="teleport-only" type="button" disabled>一键传送</button><span id="teleport-note">先在右侧点选一个瞄点方案</span></div><div class="mark-bar" id="mark-bar"><span class="mark-label">标记</span><button type="button" data-mark="keep" disabled>保留</button><button type="button" data-mark="remove" disabled>移除</button><button type="button" data-mark="inaccurate" disabled>投掷不准确</button><span class="hint" id="mark-note">选中瞄点后可标记</span></div><div class="detail-body"><div id="standing-block"><div class="section">站位图<span id="standing-label">先站到这里 · 点击放大</span></div><div id="standing" class="reference" title="点击放大查看站位图"></div><p class="hint" id="standing-note"></p></div><div><div class="section"><strong id="cards-title">选择瞄点</strong><span>点选后留在本页，可一键传送</span></div><div id="cards" class="cards"></div><p class="hint" id="reference-note">PgDn 采集后会自动更新。</p></div></div></section><div id="welcome" class="welcome">从左侧选择站位</div></div>
   <div id="standing-lightbox" class="hidden" aria-label="站位图放大预览"><div class="zoom-stage"><img id="standing-lightbox-img" alt="站位图放大"></div><span>点击任意处或按 Esc 关闭放大</span></div>
   <div id="cal-panel" class="calibration hidden" aria-label="雷达两点标定">
     <h3>雷达两点标定 <span id="cal-context" class="cal-note"></span></h3>
@@ -165,7 +163,7 @@ function targetZh(plan){return localizeCallouts(withoutMapPrefix(plan,planName(p
 function ready(){return Boolean(state.map&&state.team&&performance.now()<state.deadline);}
 function visiblePlans(){return ready()?state.plans.filter(plan=>plan.map===state.map&&plan.team===state.team&&(!state.onlyCommon||plan.sybz!==0)&&state.marks.get(plan.id)?.mark!=='remove').sort((a,b)=>(Number(b.sybz===1)-Number(a.sybz===1))||a.name.localeCompare(b.name,'zh-CN',{numeric:true})):[];}
 function findPlan(id){return visiblePlans().find(plan=>plan.id===id)||null;}
-function groupKey(plan){return state.mode==='station'?stationPositionKey(plan):target(plan);}
+function groupKey(plan){return stationPositionKey(plan);}
 function groupPlans(){return state.group?visiblePlans().filter(plan=>groupKey(plan)===state.group):[];}
 function sharedSpawn(plan){return state.map==='de_mirage'&&state.team==='T'&&station(plan).number>=1&&station(plan).number<=5;}
 function nameFixKey(map,team,mode,key){return [map,team,mode,key].join('\u001f');}
@@ -239,27 +237,25 @@ function autoPick(radar,held,plans,mapping,map,team,threshold=200,inventory=null
   }
   return null;
 }
-function groups(){const values=new Map();for(const plan of visiblePlans()){const key=groupKey(plan);if(!values.has(key)){let label=state.mode==='station'?stationZh(plan):targetZh(plan);const coordinate=state.mode==='station'?stationCoordinate(plan):'';const fix=state.nameFixes.get(nameFixKey(state.map,state.team,state.mode,key));if(fix&&fix.label)label=fix.label;values.set(key,{key,label,coordinate,plans:[]});}values.get(key).plans.push(plan);}return [...values.values()];}
+function groups(){const values=new Map();for(const plan of visiblePlans()){const key=groupKey(plan);if(!values.has(key)){let label=stationZh(plan),coordinate=stationCoordinate(plan);const fix=state.nameFixes.get(nameFixKey(state.map,state.team,'station',key));if(fix&&fix.label)label=fix.label;values.set(key,{key,label,coordinate,plans:[]});}values.get(key).plans.push(plan);}return [...values.values()];}
 function render(){
   $('game-state').textContent=state.map?(mapNames[state.map]||state.map)+(state.team?' · '+state.team:''):'等待游戏状态';
   $('sync-state').textContent=!state.map?'GSI 未同步':state.team?'GSI 已同步':'等待本地阵营';
-  $('by-station').classList.toggle('active',state.mode==='station');$('by-target').classList.toggle('active',state.mode==='target');
-  $('by-station').setAttribute('aria-selected',state.mode==='station'?'true':'false');$('by-target').setAttribute('aria-selected',state.mode==='target'?'true':'false');
   $('only-common').classList.toggle('active',state.onlyCommon);$('only-common').setAttribute('aria-pressed',state.onlyCommon?'true':'false');
   updateAutoButton();
-  $('group-hint').textContent=state.mode==='station'?'先选站位':'先选落点';
+  $('group-hint').textContent='先选站位';
   const values=groups();
-  $('count').textContent=ready()?values.length+(state.mode==='station'?' 个站位':' 个落点'):'等待同步';
+  $('count').textContent=ready()?values.length+' 个站位':'等待同步';
   $('list').innerHTML=!ready()?'<div class="empty">进入游戏后自动同步地图与阵营</div>':state.catalogError?'<div class="empty">暂时无法读取方案，请刷新页面。</div>':!state.catalogLoaded?'<div class="empty">正在读取方案…</div>':values.length?values.map(group=>`<button class="group${state.group===group.key?' selected':''}" data-group="${escapeText(group.key)}" aria-current="${state.group===group.key?'true':'false'}"><strong>${escapeText(group.label)}${group.coordinate?`<small class="group-coord">${escapeText(group.coordinate)}</small>`:''}</strong><span>${group.plans.length} 套道具<b>›</b></span></button>`).join(''):'<div class="empty">这个阵营还没有已保存的方案</div>';
   const plans=groupPlans();if(state.group&&!plans.length)state.group=null;
   $('catalog').classList.toggle('hidden',Boolean(state.group));$('details').classList.toggle('hidden',!state.group);$('welcome').classList.toggle('hidden',Boolean(state.group));
   if(!state.group){state.groupSignature='';return;}
-  const currentGroup=values.find(group=>group.key===state.group);const label=currentGroup?currentGroup.label:(state.mode==='station'?stationZh(plans[0]):targetZh(plans[0]));
-  $('title').textContent=label;$('back').textContent=state.mode==='station'?'‹ 全部站位':'‹ 全部落点';
+  const currentGroup=values.find(group=>group.key===state.group);const label=currentGroup?currentGroup.label:stationZh(plans[0]);
+  $('title').textContent=label;$('back').textContent='‹ 全部站位';
   $('station-coord').textContent=currentGroup&&currentGroup.coordinate?currentGroup.coordinate:'';$('station-coord').classList.toggle('hidden',!currentGroup||!currentGroup.coordinate);
-  $('cards-title').textContent=state.mode==='station'?'选择瞄点':'选择站位';
-  $('name-fix').classList.toggle('hidden',state.mode!=='station');
-  const signature=JSON.stringify([state.mode,state.group,plans.map(plan=>plan.id)]);
+  $('cards-title').textContent='选择瞄点';
+  $('name-fix').classList.remove('hidden');
+  const signature=JSON.stringify([state.group,plans.map(plan=>plan.id)]);
   if(signature!==state.groupSignature){state.groupSignature=signature;$('standing').replaceChildren();$('standing').dataset.revision='';
     $('cards').innerHTML=plans.map(plan=>{
       const meta=plan.sybz===1?'sybz=1 常用':plan.sybz===0?'sybz=0':'';
@@ -323,7 +319,7 @@ async function loadNameFixes(){
 async function saveNameFix(label){
   const group=state.group;if(!group)return;
   try{
-    const response=await fetch('/name-corrections.json',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({map:state.map,team:state.team,mode:state.mode,group_key:group,label}),signal:AbortSignal.timeout(3000)});
+    const response=await fetch('/name-corrections.json',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({map:state.map,team:state.team,mode:'station',group_key:group,label}),signal:AbortSignal.timeout(3000)});
     const result=await response.json();if(!response.ok)throw Error(result.reason||'中文名保存失败');
     state.nameFixes=new Map(Object.entries(result.corrections||{}));
     $('name-fix-row').classList.toggle('hidden',true);render();
@@ -424,11 +420,11 @@ function maybeAutoSelect(){
   const row=$('name-fix-row');
   if(row&&row.classList&&typeof row.classList.contains==='function'&&!row.classList.contains('hidden'))return;
   if(state.selected===chosen.id)return;
-  const group=state.mode==='station'?stationPositionKey(chosen):target(chosen);
-  if(state.group!==group){state.group=group;rememberSelection();state.groupSignature='';history.replaceState({group,mode:state.mode,generation:state.generation},'','#group');render();refreshReferences();}
+  const group=stationPositionKey(chosen);
+  if(state.group!==group){state.group=group;rememberSelection();state.groupSignature='';history.replaceState({group,generation:state.generation},'','#group');render();refreshReferences();}
   selectPlan(chosen.id);
 }
-function showGroup(key,push=true){if(!groups().some(group=>group.key===key))return;state.group=key;rememberSelection();$('name-fix-row').classList.toggle('hidden',true);render();if(push)history.pushState({group:key,mode:state.mode,generation:state.generation},'','#group');window.scrollTo(0,0);refreshReferences();}
+function showGroup(key,push=true){if(!groups().some(group=>group.key===key))return;state.group=key;rememberSelection();$('name-fix-row').classList.toggle('hidden',true);render();if(push)history.pushState({group:key,generation:state.generation},'','#group');window.scrollTo(0,0);refreshReferences();}
 function resetSelection(){state.generation++;state.group=null;state.plan=null;state.selected=null;state.pending=null;state.refs.clear();state.referenceLoading=false;state.groupSignature='';resetManualHudCache();$('action-note').textContent='先选站位，再点选瞄点';history.replaceState(null,'',location.pathname);}
 const SELECTION_KEY='xen.menu.selection.v1';
 function rememberSelection(){
@@ -439,8 +435,7 @@ function restoreSelection(){
   if(state.group||!state.map||!state.team||!state.plans.length)return false;
   try{
     const value=JSON.parse(localStorage.getItem(SELECTION_KEY)||'null');
-    if(!value||value.map!==state.map||value.team!==state.team||!['station','target'].includes(value.mode))return false;
-    if(value.mode!==state.mode)state.mode=value.mode;
+    if(!value||value.map!==state.map||value.team!==state.team||value.mode!=='station')return false;
     const values=groups();
     if(!value.group||!values.some(group=>group.key===value.group))return false;
     state.group=value.group;state.groupSignature='';
@@ -451,7 +446,7 @@ function restoreSelection(){
       state.autoHold=typeof value.autoHold==='boolean'?value.autoHold:false;
       resetManualHudCache();updateAutoButton();rememberSelection();
     }
-    history.replaceState({group:state.group,mode:state.mode,generation:state.generation},'','#group');
+    history.replaceState({group:state.group,generation:state.generation},'','#group');
     render();refreshReferences();return true;
   }catch{return false;}
 }
@@ -486,12 +481,11 @@ $('name-fix-input').addEventListener('keydown',event=>{if(event.key==='Enter'){e
 $('standing').addEventListener('click',()=>{const img=$('standing').querySelector?.('img');if(!img||!img.src)return;$('standing-lightbox-img').src=img.src;$('standing-lightbox').classList.toggle('hidden',false);});
 $('standing-lightbox').addEventListener('click',()=>{$('standing-lightbox').classList.toggle('hidden',true);});
 $('back').addEventListener('click',()=>history.back());
-for(const mode of ['station','target'])$('by-'+mode).addEventListener('click',()=>{state.mode=mode;state.group=null;state.groupSignature='';history.replaceState(null,'',location.pathname);render();});
 $('only-common').addEventListener('click',()=>{state.onlyCommon=!state.onlyCommon;state.group=null;state.groupSignature='';history.replaceState(null,'',location.pathname);render();});
 $('auto-select').addEventListener('click',toggleAutoSelection);
-window.addEventListener('popstate',event=>{if(event.state?.group&&event.state.generation===state.generation){state.mode=event.state.mode;showGroup(event.state.group,false);}else{state.group=null;render();history.replaceState(null,'',location.pathname);}});
+window.addEventListener('popstate',event=>{if(event.state?.group&&event.state.generation===state.generation){showGroup(event.state.group,false);}else{state.group=null;render();history.replaceState(null,'',location.pathname);}});
 function selectDefaultStationPoint(){
-  if(state.mode!=='station'||state.pending||selectedPlanId())return;
+  if(state.pending||selectedPlanId())return;
   const first=groupPlans()[0];
   if(first)selectPlan(first.id);
 }
@@ -504,11 +498,19 @@ function imageUrl(kind,id,revision){return '/reference/'+kind+'.png?plan_id='+en
 function aimPreviewUrl(id,revision){return '/reference/aim-preview.jpg?plan_id='+encodeURIComponent(id)+'&revision='+encodeURIComponent(revision);}
 function svgElement(tag,attributes){const item=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const[name,value]of Object.entries(attributes))item.setAttribute(name,String(value));return item;}
 function imageReady(value,kind){return (value?.[kind+'_ready']??value?.ready)===true;}
+function aimZoomBox(g,targetX,targetY){
+  const sourceWidth=Number(g.source_width),sourceHeight=Number(g.source_height),scaleX=Number(g.scale_x),scaleY=Number(g.scale_y);
+  const roiWidth=Number(g.roi_width)*scaleX,roiHeight=Number(g.roi_height)*scaleY;
+  const side=Math.min(sourceWidth,sourceHeight,Math.max(64,Math.min(roiWidth,roiHeight)*0.75));
+  const tx=Number(targetX),ty=Number(targetY);
+  const centerX=Number(g.roi_x)+(Number.isFinite(tx)?tx:Number(g.roi_width)/2)*scaleX;
+  const centerY=Number(g.roi_y)+(Number.isFinite(ty)?ty:Number(g.roi_height)/2)*scaleY;
+  return {x:Math.max(0,Math.min(sourceWidth-side,centerX-side/2)),y:Math.max(0,Math.min(sourceHeight-side,centerY-side/2)),width:side,height:side};
+}
 function renderAim(container,plan,value){
   const revision=imageReady(value,'aim')?value.revision:'missing';if(container.dataset.revision===revision)return;container.dataset.revision=revision;
   if(!imageReady(value,'aim')){container.innerHTML='<span class="placeholder">瞄点待采集</span>';return;}
-  const g=value.geometry,width=Math.min(g.source_width,g.roi_width*g.scale_x*2),height=Math.min(g.source_height,g.roi_height*g.scale_y*2);
-  const x=Math.max(0,Math.min(g.source_width-width,g.roi_x+g.roi_width*g.scale_x/2-width/2)),y=Math.max(0,Math.min(g.source_height-height,g.roi_y+g.roi_height*g.scale_y/2-height/2));
+  const g=value.geometry;const {x,y,width,height}=aimZoomBox(g,value.target_x,value.target_y);
   const svg=svgElement('svg',{viewBox:`${x} ${y} ${width} ${height}`,role:'img','aria-label':target(plan)+'瞄点'});
   const full=imageUrl('aim',plan.id,value.revision),preview=aimPreviewUrl(plan.id,value.revision);
   const image=svgElement('image',{href:preview,x,y,width,height});
@@ -524,8 +526,7 @@ function renderAim(container,plan,value){
 }
 function standingSource(){
   const plans=groupPlans(),chosen=plans.find(plan=>plan.id===state.selected);
-  // 按落点可能列出不同站位；未选或所选缺图时不能借用另一站位的图片。
-  const candidates=state.mode==='target'?(chosen?[chosen]:plans.length===1?plans:[]):chosen?[chosen,...plans.filter(plan=>plan!==chosen)]:plans;
+  const candidates=chosen?[chosen,...plans.filter(plan=>plan!==chosen)]:plans;
   const own=candidates.find(plan=>imageReady(state.refs.get(plan.id),'standing'));if(own)return own;
   if(candidates.length&&candidates.every(sharedSpawn))return visiblePlans().find(plan=>sharedSpawn(plan)&&imageReady(state.refs.get(plan.id),'standing')&&state.refs.get(plan.id).standing_marker)||null;
   return null;
@@ -563,7 +564,7 @@ function renderSpawnImage(container,slot){
 function renderImages(){
   const plans=groupPlans();if(!plans.length)return;
   for(const container of $('cards').querySelectorAll('[data-image]')){const plan=plans.find(item=>item.id===container.dataset.image);if(plan)renderAim(container,plan,state.refs.get(plan.id));}
-  if(state.mode==='station'&&state.group&&plans.every(plan=>station(plan).number>0)){
+  if(state.group&&plans.every(plan=>station(plan).number>0)){
     const slot=station(plans[0]).number,container=$('standing');
     if(renderSpawnImage(container,slot)){
       $('standing-label').textContent=`${state.team||''}出生点图`;
@@ -577,16 +578,16 @@ function renderImages(){
   }
   const source=standingSource(),shared=plans.every(sharedSpawn)&&Boolean(state.refs.get(source?.id)?.standing_marker),container=$('standing');$('standing-label').textContent=shared?'出生点共用一张图':'先站到这里';
   if(!source){if(container.dataset.revision!=='missing'){container.innerHTML='<div class="placeholder">站位图待采集</div>';container.dataset.revision='missing';}$('standing-note').textContent='PgUp 采集站位图后会自动显示。';return;}
-  const value=state.refs.get(source.id),marker=state.mode==='station'&&groupKey(source)===state.group?value.standing_marker:null;
+  const value=state.refs.get(source.id),marker=groupKey(source)===state.group?value.standing_marker:null;
   const revision=value.revision+':'+(marker?state.group:'shared');if(container.dataset.revision!==revision){container.dataset.revision=revision;const image=document.createElement('img');image.alt='站位图';image.src=imageUrl('standing',source.id,value.revision);image.onerror=()=>{container.dataset.revision='';container.innerHTML='<span class="placeholder">图片读取失败，稍后重试</span>';};const svg=svgElement('svg',{viewBox:`0 0 ${value.standing_width} ${value.standing_height}`});if(marker)svg.append(svgElement('circle',{cx:marker.x*value.standing_width,cy:marker.y*value.standing_height,r:value.standing_width*.026,fill:'none',stroke:'#ffdf36','stroke-width':value.standing_width*.006}));container.replaceChildren(image,svg);}
   $('standing-note').textContent=shared?'1–5 号位共用出生点图，按图中编号站位。':value.standing_note||'按图站好位置。';
 }
 async function refreshReferences(){
-  if(state.referenceLoading||!ready()||!state.group||document.hidden)return;state.referenceLoading=true;const generation=state.generation,group=state.group,mode=state.mode;
+  if(state.referenceLoading||!ready()||!state.group||document.hidden)return;state.referenceLoading=true;const generation=state.generation,group=state.group;
   const fetchOne=async plan=>{try{const response=await fetch('/reference.json?plan_id='+encodeURIComponent(plan.id),{cache:'no-store',signal:AbortSignal.timeout(4000)});const value=await response.json();if(generation!==state.generation)return;const previous=state.refs.get(plan.id);state.refs.set(plan.id,response.ok&&(imageReady(value,'aim')||imageReady(value,'standing'))?value:{ready:false});if(previous?.revision&&value.revision&&previous.revision!==value.revision)$('reference-note').textContent='新截图已同步。PgUp 更新站位，PgDn 更新瞄点。';}catch{if(generation===state.generation)state.refs.set(plan.id,{ready:false});}};
   try{const wanted=groupPlans();for(const extra of [findPlan(state.selected),standingSource()])if(extra&&!wanted.some(plan=>plan.id===extra.id))wanted.push(extra);
-    for(const plan of wanted){await fetchOne(plan);if(generation!==state.generation||group!==state.group||mode!==state.mode)return;renderImages();}
-    const plans=groupPlans();if(plans.length&&plans.every(sharedSpawn)&&!standingSource()){for(const plan of visiblePlans().filter(sharedSpawn)){if(plans.some(item=>item.id===plan.id))continue;await fetchOne(plan);if(generation!==state.generation||group!==state.group||mode!==state.mode)return;if(standingSource()){renderImages();break;}}}}
+    for(const plan of wanted){await fetchOne(plan);if(generation!==state.generation||group!==state.group)return;renderImages();}
+    const plans=groupPlans();if(plans.length&&plans.every(sharedSpawn)&&!standingSource()){for(const plan of visiblePlans().filter(sharedSpawn)){if(plans.some(item=>item.id===plan.id))continue;await fetchOne(plan);if(generation!==state.generation||group!==state.group)return;if(standingSource()){renderImages();break;}}}}
   finally{if(generation===state.generation)state.referenceLoading=false;}
 }
 function applySelection(value){if(!value||value.generation!==state.serviceGeneration)return;const waiting=Boolean(state.pending);
@@ -630,7 +631,7 @@ function renderRadar(value){
   const bar=$('radar-bar'),panel=$('radar-verify');
   state.radar=value||null;
   maybeAutoSelect();
-  if(state.mode==='station'&&state.group&&state.radar){
+  if(state.group&&state.radar){
     const key=`${state.map}:${state.team}:${state.group}`;
     if(state.radarPaintedFor!==key){state.radarPaintedFor=key;renderImages();}
   }

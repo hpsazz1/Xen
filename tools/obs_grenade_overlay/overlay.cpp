@@ -371,6 +371,9 @@ public:
         for (size_t index=0;index<hotkey_ids_.size();++index)
             hotkey_ids_[index] = GlobalAddAtomW(xen_obs::kHotkeys[index].atom_name);
         SetTimer(window, 1, 100, nullptr);
+        // 自动走位单独用 10ms 定时器释放脉冲，避免 100ms 主定时器把 80ms/30ms 脉冲
+        // 实际延长到约 100ms；雷达位置仍由雷达线程约 80ms 更新。主 tick 不再调用走位。
+        SetTimer(window, 2, 10, nullptr);
         worker_ = std::thread([this] { poll(); });
         radar_worker_ = std::thread([this] { radar_loop(); });
         blog(LOG_INFO, "[xen-obs-overlay] 已加载：OBS私有浏览器源与桌面显示，不加入NDI场景");
@@ -449,14 +452,11 @@ public:
         { std::lock_guard lock(hud_mutex_); data = hud_display_; throwTime = hud_throw_time_; }
         const bool matched = data.value("matched",false);
         const bool positionMatched = data.value("position_matched",false);
-        const bool selected = data.value("selected",false);
         const auto u8 = [&](const char* key) {
             std::string value;
             if (data.contains(key) && data[key].is_string()) value = data[key].get<std::string>();
             return wide(value);
         };
-        const auto station = matched ? u8("station") : std::wstring{};
-        const auto coordinate = matched ? u8("coordinate") : std::wstring{};
         const auto held = u8("held");
         const auto plan = matched ? u8("plan") : std::wstring{};
         const auto target = u8("target_item");
@@ -464,9 +464,6 @@ public:
             OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,
             L"Microsoft YaHei UI");
         HFONT labelFont = CreateFontW(-15,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,
-            L"Microsoft YaHei UI");
-        HFONT smallFont = CreateFontW(-12,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,
             L"Microsoft YaHei UI");
         HFONT statusFont = CreateFontW(-13,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
@@ -494,41 +491,26 @@ public:
             RECT rect{x,y,right,y+22};
             draw(text,rect,statusFont,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX,color);
         };
-        const auto textWidth = [&](const std::wstring& text, HFONT font) {
-            const HFONT previous = font ? static_cast<HFONT>(SelectObject(dc,font)) : nullptr;
-            SIZE size{}; GetTextExtentPoint32W(dc,text.c_str(),static_cast<int>(text.size()),&size);
-            if (previous) SelectObject(dc,previous);
-            return size.cx;
-        };
-        label(L"目标站位",8,2);
-        const int stationWidth = textWidth(station,valueFont);
-        value(station,78,2,client.right-6);
-        const int coordinateX = std::min<int>(static_cast<int>(client.right)-176,78+stationWidth+6);
-        if (!coordinate.empty()) {
-            RECT coord{coordinateX,2,coordinateX+112,22};
-            draw(coordinate,coord,smallFont,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX,RGB(215,225,240));
-        }
-        const int coordinateWidth = coordinate.empty() ? 0 : textWidth(coordinate,smallFont);
         const double positionDistance = data.value("position_distance",0.0);
-        std::wostringstream positionText;
-        positionText << (positionMatched ? L"位置匹配 " : L"位置不匹配 ");
-        if (positionMatched) positionText << std::fixed << std::setprecision(1) << positionDistance << L"u";
-        if (matched) status(positionText.str(),
-            std::min<int>(static_cast<int>(client.right)-104,coordinateX+std::min<int>(coordinateWidth,112)+8),2,client.right-6,
-            positionMatched?RGB(127,227,163):RGB(255,180,80));
-        label(L"自动瞄点",8,32);
-        planValue(plan,78,32,client.right-64,82);
-        if (matched) status(selected?L"已选中":L"未选中",client.right-58,32,client.right-6,
-            selected?RGB(127,227,163):RGB(180,190,205));
-        label(L"目标道具",8,88);
-        value(target,78,88,194);
-        label(L"手持道具",200,88);
-        value(held,270,88,client.right-6);
-        label(L"投掷时间",8,114);
-        value(wide(throwTime),78,114,client.right-6);
+        const double positionExcess = xen_obs::hud_position_excess(positionDistance);
+        label(L"自动瞄点",8,2);
+        planValue(plan,78,2,client.right-6,58);
+        if (matched) {
+            std::wostringstream positionText;
+            positionText << (positionMatched ? L"位置匹配 " : L"位置不匹配 ")
+                         << std::fixed << std::setprecision(1) << positionDistance << L"u"
+                         << L" · 还差 " << positionExcess << L"u";
+            status(positionText.str(),78,58,client.right-6,
+                positionMatched?RGB(127,227,163):RGB(255,180,80));
+        }
+        label(L"目标道具",8,90);
+        value(target,78,90,194);
+        label(L"手持道具",200,90);
+        value(held,270,90,client.right-6);
+        label(L"投掷时间",8,116);
+        value(wide(throwTime),78,116,client.right-6);
         if (labelFont) DeleteObject(labelFont);
         if (valueFont) DeleteObject(valueFont);
-        if (smallFont) DeleteObject(smallFont);
         if (statusFont) DeleteObject(statusFont);
     }
     LRESULT hud_message(HWND window, UINT message, WPARAM wp, LPARAM lp) noexcept {
@@ -1216,6 +1198,10 @@ private:
         if (message == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
         if (message == WM_NCHITTEST) return HTTRANSPARENT;
         if (message == WM_ERASEBKGND) return 1;
+        if (self && message == WM_TIMER && wp == 2) {
+            self->update_auto_walk(self->loaded_configuration());
+            return 0;
+        }
         if (self && (message == WM_TIMER || message == kApplySettings)) { self->tick(); return 0; }
         if (message == WM_CLOSE) { ShowWindow(window, SW_HIDE); return 0; }
         return DefWindowProcW(window, message, wp, lp);
@@ -1308,6 +1294,7 @@ private:
         std::string held;
         { std::lock_guard lock(hud_mutex_); hud = auto_hud_; radar = radar_position_; held = held_utility_; }
         bool w = false, a = false, s = false, d = false;
+        int pulse_ms = 80;
         if ((GetAsyncKeyState(VK_UP) | GetAsyncKeyState(VK_DOWN) | GetAsyncKeyState(VK_LEFT)) & 0x8000) {
             send_walk_keys(false, false, false, false, false);
             return;
@@ -1333,7 +1320,8 @@ private:
                 const double dx = sx - rx, dy = sy - ry;
                 const double distance = std::hypot(dx, dy);
                 walk_settled_ = xen_obs::auto_walk_settled(walk_settled_, false, true, distance);
-                if (!walk_settled_ && distance > 5.0 && distance <= 20.0) {
+                if (!walk_settled_ && distance > 5.0 && distance <= xen_obs::auto_walk_max_distance()) {
+                    pulse_ms = xen_obs::auto_walk_pulse_ms(distance);
                     const double relative = std::remainder(
                         std::atan2(dy, dx) * 180.0 / 3.141592653589793 - yaw, 360.0);
                     if (relative > -45.0 && relative < 45.0) w = true;
@@ -1347,11 +1335,15 @@ private:
         const auto now = Clock::now();
         if (desired && now >= walk_next_) {
             send_walk_keys(w, a, s, d, true);
-            walk_until_ = now + std::chrono::milliseconds(80);
+            walk_until_ = now + std::chrono::milliseconds(pulse_ms);
             walk_next_ = now + std::chrono::milliseconds(300);
         } else if (now >= walk_until_) {
             send_walk_keys(false, false, false, false, false);
         }
+    }
+    Configuration loaded_configuration() {
+        std::lock_guard lock(mutex_);
+        return configuration_;
     }
     void tick() noexcept {
         try {
@@ -1425,7 +1417,6 @@ private:
                 if (hud_left_window_) InvalidateRect(hud_left_window_,nullptr,FALSE);
                 if (hud_right_window_) InvalidateRect(hud_right_window_,nullptr,FALSE);
             }
-            update_auto_walk(config);
             expire_sync_show();
             if (sync_window_ && IsWindowVisible(sync_window_) &&
                 (Clock::now()>=sync_until_ || !config.enabled || !foreground_is_game_))

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "model.h"
 #include <charconv>
+#include <cmath>
 #include <stdexcept>
 
 namespace xen_obs {
@@ -28,6 +29,19 @@ bool auto_walk_settled(bool settled, bool new_target, bool has_distance, double 
         else if (distance > 8.0) settled = false;
     }
     return settled;
+}
+
+double auto_walk_max_distance() noexcept {
+    return 50.0;
+}
+
+int auto_walk_pulse_ms(double distance) noexcept {
+    return distance <= 20.0 ? 30 : 80;
+}
+
+double hud_position_excess(double distance, double match_distance) noexcept {
+    if (!std::isfinite(distance) || !std::isfinite(match_distance)) return 0.0;
+    return distance > match_distance ? distance - match_distance : 0.0;
 }
 
 Json sync_paint_packet(const std::string& marker_id, const std::string& source_session,

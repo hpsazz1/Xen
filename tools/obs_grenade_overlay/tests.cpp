@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "model.h"
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -247,6 +248,27 @@ int main() {
         check(settled, "停止后 7u 不能重新启动（8u 滞回）");
         settled = xen_obs::auto_walk_settled(settled, false, true, 8.01);
         check(!settled, "只有 >8u 才重新武装");
+        check(xen_obs::auto_walk_max_distance()==50.0, "自动走位上限扩大到 50u");
+        check(xen_obs::auto_walk_pulse_ms(7.0)==30 && xen_obs::auto_walk_pulse_ms(20.0)==30 &&
+            xen_obs::auto_walk_pulse_ms(20.01)==80, "近场缩短脉冲，远场保留 80ms");
+        check(xen_obs::hud_position_excess(4.4)==0.0 &&
+            std::abs(xen_obs::hud_position_excess(12.3)-7.3)<1e-9,
+            "HUD 显示超出 5u 匹配门禁的剩余距离");
+    }
+    {
+        // HUD 只保留自动瞄点、位置匹配/距离/还差；旧的站位行与已选中文字不再出现。
+        std::ifstream overlay(std::filesystem::path(__FILE__).parent_path() / "overlay.cpp", std::ios::binary);
+        const std::string source((std::istreambuf_iterator<char>(overlay)), {});
+        check(source.find("label(L\"目标站位\"") == std::string::npos &&
+            source.find("L\"已选中\"") == std::string::npos &&
+            source.find("L\"未选中\"") == std::string::npos,
+            "HUD 已移除重复站位与已选中文字");
+        check(source.find("L\"自动瞄点\"") != std::string::npos &&
+            source.find("L\" · 还差 \"") != std::string::npos,
+            "HUD 自动瞄点块同时显示位置匹配/距离/还差");
+        check(source.find("SetTimer(window, 2, 10, nullptr)") != std::string::npos &&
+            source.find("message == WM_TIMER && wp == 2") != std::string::npos,
+            "自动走位使用 10ms 专用定时器按真实脉冲时长释放按键");
     }
     {
         std::ifstream page(std::filesystem::path(__FILE__).parent_path() / "reference.html", std::ios::binary);

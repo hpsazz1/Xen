@@ -38,17 +38,17 @@ const createPage = sharedStorage => {
             if(options&&options.method==='POST')requests.push({url,body:options.body});
             return new Promise(()=>{});
         },AbortController,AbortSignal,console,localStorage:storage};
-    vm.runInNewContext(script+`\nglobalThis.menu={state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage,planStationDistance,maybeAutoSelect,stopAutoForManual,toggleAutoSelection,rememberSelection,restoreSelection,applyContext,applySelection,updateAutoButton,selectDefaultStationPoint,SELECTION_KEY,MANUAL_MATCH_DISTANCE,MANUAL_HUD_HOLD_MS};`,context);
+    vm.runInNewContext(script+`\nglobalThis.menu={state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage,planStationDistance,maybeAutoSelect,stopAutoForManual,toggleAutoSelection,rememberSelection,restoreSelection,applyContext,applySelection,updateAutoButton,selectDefaultStationPoint,aimZoomBox,SELECTION_KEY,MANUAL_MATCH_DISTANCE,MANUAL_HUD_HOLD_MS};`,context);
     return {context,menu:context.menu,nodes,requests,storage,clock,document};
 };
 const page=createPage();
-const {state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage,planStationDistance,maybeAutoSelect,stopAutoForManual,toggleAutoSelection,rememberSelection,restoreSelection,applyContext,applySelection,updateAutoButton,selectDefaultStationPoint,SELECTION_KEY,MANUAL_MATCH_DISTANCE,MANUAL_HUD_HOLD_MS} = page.menu;
+const {state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage,planStationDistance,maybeAutoSelect,stopAutoForManual,toggleAutoSelection,rememberSelection,restoreSelection,applyContext,applySelection,updateAutoButton,selectDefaultStationPoint,aimZoomBox,SELECTION_KEY,MANUAL_MATCH_DISTANCE,MANUAL_HUD_HOLD_MS} = page.menu;
 const {requests,storage,clock}=page;
 const plan = (id,name,map='de_mirage',team='T') => ({id,name,map,team});
 const pin = (id,name,position,map='de_mirage',team='T') => ({...plan(id,name,map,team),anchor:{position,valid:true}});
-const reset = (plans,mode='station',group=null,selected=null) => {
+const reset = (plans,_mode='station',group=null,selected=null) => {
     state.plans=plans;state.map='de_mirage';state.team='T';state.deadline=10000;
-    state.mode=mode;state.group=group;state.selected=selected;state.refs.clear();state.onlyCommon=true;
+    state.mode='station';state.group=group;state.selected=selected;state.refs.clear();state.onlyCommon=true;
     state.plan=null;state.pending=null;state.autoSelect=true;state.autoHold=false;state.radar=null;
     state.stationRadar=null;state.heldItem='';state.inventory=[];state.roundPhase='';state.autoSwitchGeneration=null;
     state.lastAutoHud=null;state.lastAutoAt=0;requests.length=0;storage.clear();clock.now=100;
@@ -112,12 +112,6 @@ check('选择站位时不覆盖已有有效瞄点',()=>{
     const a=pin('a','T1 瞄点甲',[100,100]),b=pin('b','T1 瞄点乙',[100,100]);
     reset([b,a]);state.marks=new Map();state.mode='station';state.group=groups()[0].key;state.pending=null;
     state.selected=groupPlans()[0].id;
-    selectDefaultStationPoint();
-    assert.equal(state.pending,null);
-});
-check('落点模式不自动选择瞄点',()=>{
-    const a=pin('a','T1 瞄点甲',[100,100]),b=pin('b','T1 瞄点乙',[100,100]);
-    reset([b,a]);state.marks=new Map();state.mode='target';state.group=groups()[0].key;state.pending=null;
     selectDefaultStationPoint();
     assert.equal(state.pending,null);
 });
@@ -251,24 +245,18 @@ check('按站位不能拿另一自定义站位图片',()=>{
     const a=plan('a','T垃圾桶左 快跳台烟'),b=plan('b','T垃圾桶右 拱门烟');
     reset([a,b],'station',station(a).key,'a');standing('b');assert.equal(standingSource(),null);
 });
-check('按落点优先已选方案的站位图',()=>{
-    const a=plan('a','T垃圾桶左 快跳台烟'),b=plan('b','T垃圾桶右 快跳台烟');
-    reset([b,a],'target',target(a),'a');assert.equal(groupPlans().length,2);
-    standing('a');standing('b');assert.equal(standingSource().id,'a');
+check('瞄点图默认放大点位附近',()=>{
+    const g={source_width:2560,source_height:1440,roi_x:1120,roi_y:560,roi_width:320,roi_height:320,scale_x:1,scale_y:1};
+    const box=aimZoomBox(g,160,160);
+    assert.equal(box.x,1160);assert.equal(box.y,600);assert.equal(box.width,240);assert.equal(box.height,240);
+    const edge=aimZoomBox({...g,roi_x:0,roi_y:0},0,0);
+    assert.equal(edge.width,240);assert.ok(edge.x>=0&&edge.y>=0);
 });
-check('已选方案缺图时不能借另一站位图',()=>{
-    const a=plan('a','T垃圾桶左 快跳台烟'),b=plan('b','T垃圾桶右 快跳台烟');
-    reset([a,b],'target',target(a),'a');assert.equal(groupPlans().length,2);
-    standing('b');assert.equal(standingSource(),null);
-});
-check('按落点未选站位时不任取多站位图片',()=>{
-    const a=plan('a','T垃圾桶左 快跳台烟'),b=plan('b','T垃圾桶右 快跳台烟');
-    reset([a,b],'target',target(a));assert.equal(groupPlans().length,2);
-    standing('b');assert.equal(standingSource(),null);
-});
-check('仅一个站位的落点可以显示其自己的站位图',()=>{
-    const a=plan('a','T垃圾桶左 快跳台烟');reset([a],'target',target(a));standing('a');
-    assert.equal(standingSource().id,'a');
+check('道具助手已移除按落点入口并保持瞄点图在上',()=>{
+    assert.equal(html.includes('by-target'),false);
+    assert.equal(html.includes('按落点'),false);
+    assert.ok(html.includes('.detail-body>#standing-block{order:2}'));
+    assert.ok(html.includes('.detail-body>div:not(#standing-block){order:1}'));
 });
 check('原Mirage T1到T5带编号共图仍可复用',()=>{
     const a=plan('a','T1 VIP烟'),b=plan('b','T2 过点烟');
@@ -422,7 +410,7 @@ check('地图、阵营或模式不匹配的记录不恢复自动开关',()=>{
         autoSelect:true,autoHold:false,...overrides});
     reset([manual],'station',null,null);
     state.autoSelect=false;state.autoHold=true;
-    for(const value of [record({map:'de_dust2'}),record({team:'CT'}),record({mode:'other'})]){
+    for(const value of [record({map:'de_dust2'}),record({team:'CT'}),record({mode:'other'}),record({mode:'target'})]){
         storage.setItem(SELECTION_KEY,value);
         assert.equal(restoreSelection(),false);
         assert.equal(state.autoSelect,false);assert.equal(state.autoHold,true);

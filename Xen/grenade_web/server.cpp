@@ -62,19 +62,17 @@ const root=document.getElementById('hud');
 function render(data){
   const d=data&&typeof data==='object'?data:{};
   const matched=d.matched===true;
-  const station=matched?esc(d.station||''):'';
-  const coordinate=matched?esc(d.coordinate||''):'';
   const held=esc(d.held||'');
   const plan=matched?esc(d.plan||''):'';
-  // 自动推荐由页面产生；用户已确认按新目标 8u 启动、5u 停止恢复 OBS 自动走位，
-  // auto_selected 与 auto_recommended 同步暴露，HUD 仍兼容两种字段。
-  const selected=matched&&(d.auto_recommended===true||d.auto_selected===true);
+  const distance=Number(d.position_distance)||0;
+  const positionMatched=d.position_matched===true;
+  const excess=Math.max(0,distance-5).toFixed(1);
+  const position=matched?`<div class="row"><span class="status" style="color:${positionMatched?'#7fe3a3':'#ffb450'}">${positionMatched?'位置匹配':'位置不匹配'} ${distance.toFixed(1)}u · 还差 ${excess}u</span></div>`:'';
   if(side==='left'){
-    root.innerHTML=`<div class="row"><span class="label">目标站位</span><span class="value">${station}</span><span class="coord">${coordinate}</span></div>
+    root.innerHTML=`<div class="row"><span class="label">自动瞄点</span><span class="value">${plan}</span></div>${position}
       <div class="row"><span class="label">手持道具</span><span class="value">${held}</span></div>`;
   }else{
-    root.innerHTML=`<div class="row"><span class="label">自动瞄点</span><span class="value">${plan}</span></div>
-      <div class="row"><span class="${selected?'status':'status hidden'}">已自动选中</span></div>`;
+    root.innerHTML=`<div class="row"><span class="label">自动瞄点</span><span class="value">${plan}</span></div>${position}`;
   }
 }
 async function poll(){

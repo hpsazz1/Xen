@@ -77,5 +77,10 @@ bool sync_status_available(const Json& reply) noexcept;
 // 自动走位滞回：新目标先视为已稳定（必须 >8u 才启动），<=5u 稳定；>8u 重新武装。
 // has_distance 仅在已获得目标坐标且其余走位条件满足时由调用方传入。
 bool auto_walk_settled(bool settled, bool new_target, bool has_distance, double distance) noexcept;
+// 自动走位：扩大到 50u；近场（<=20u）缩短脉冲，降低 80ms 脉冲越过 5u 停止带的概率。
+double auto_walk_max_distance() noexcept;
+int auto_walk_pulse_ms(double distance) noexcept;
+// HUD 的剩余移动量：当前位置到目标距离超出 5u 匹配门禁的部分，已进入时返回 0。
+double hud_position_excess(double distance, double match_distance = 5.0) noexcept;
 }
 #endif
