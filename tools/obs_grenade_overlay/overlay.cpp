@@ -476,7 +476,7 @@ public:
         const int spIdx = data.value("station_plan_index", 0);
         const int spCnt = data.value("station_plan_count", 0);
         if (matched && spCnt >= 2 && spIdx >= 1) {
-            plan += L"  [" + std::to_wstring(spIdx) + L"/" + std::to_wstring(spCnt) + L" · ]/Num5切点]";
+            plan += L"  [" + std::to_wstring(spIdx) + L"/" + std::to_wstring(spCnt) + L" · ]切点]";
         }
         const auto target = u8("target_item");
         HFONT valueFont = CreateFontW(-19,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
@@ -516,7 +516,12 @@ public:
                 if (moveHud.contains(key) && moveHud[key].is_string()) value = moveHud[key].get<std::string>();
                 return wide(value);
             };
-            const auto mName = mu8("name");
+            std::wstring mName = mu8("name");
+            const int mCandIdx = moveHud.value("candidate_index", 0);
+            const int mCandCnt = moveHud.value("candidate_count", 0);
+            if (mCandCnt >= 2 && mCandIdx >= 1) {
+                mName += L"  [" + std::to_wstring(mCandIdx) + L"/" + std::to_wstring(mCandCnt) + L" · ]切点]";
+            }
             const auto mState = moveHud.value("state",std::string{});
             const auto mMsg = mu8("message");
             const double mDist = moveHud.value("distance",0.0);
@@ -1344,7 +1349,7 @@ private:
         const SHORT blocked = GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) |
             GetAsyncKeyState(VK_UP) | GetAsyncKeyState(VK_DOWN) | GetAsyncKeyState(VK_LEFT) |
             GetAsyncKeyState(VK_RIGHT) | GetAsyncKeyState(VK_NUMPAD6) |
-            GetAsyncKeyState(VK_NUMPAD5) | GetAsyncKeyState(VK_OEM_6) | GetAsyncKeyState(VK_END) |
+            GetAsyncKeyState(VK_OEM_6) | GetAsyncKeyState(VK_END) |
             GetAsyncKeyState('W') | GetAsyncKeyState('A') | GetAsyncKeyState('S') | GetAsyncKeyState('D');
         return (blocked & 0x8000) == 0;
     }
@@ -1487,7 +1492,7 @@ private:
         const bool manualBlock =
             ((GetAsyncKeyState(VK_UP) | GetAsyncKeyState(VK_DOWN) | GetAsyncKeyState(VK_LEFT) |
               GetAsyncKeyState(VK_RIGHT) | GetAsyncKeyState(VK_NUMPAD6) |
-              GetAsyncKeyState(VK_NUMPAD5) | GetAsyncKeyState(VK_OEM_6) |
+              GetAsyncKeyState(VK_OEM_6) |
               GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000) != 0;
         // 固定出生点不需要修正站位：在出生点范围内不自动走位，离开后再恢复。
         const bool inSpawnMargin = radar.value("valid",false) && radar.value("spawn_slot",0) > 0 &&

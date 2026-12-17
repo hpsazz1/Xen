@@ -90,25 +90,55 @@ bool load_movement_anchors(const std::filesystem::path& cache_root,
     }
 }
 
+std::vector<MovementAnchorMatch> select_movement_anchors(
+    const std::vector<MovementAnchor>& anchors,
+    const std::string& map,
+    double x,
+    double y) {
+    std::vector<MovementAnchorMatch> out;
+    if (!std::isfinite(x) || !std::isfinite(y)) return out;
+    const auto map_key = normalize_map_name(map);
+    if (map_key.empty()) return out;
+    for (const auto& anchor : anchors) {
+        if (!anchor.valid || anchor.map != map_key) continue;
+        const double dist = std::hypot(anchor.x - x, anchor.y - y);
+        if (!std::isfinite(dist) || dist > anchor.recommend_radius_u) continue;
+        if (!anchor.group.empty()) {
+            bool merged = false;
+            for (auto& existing : out) {
+                if (existing.anchor.group == anchor.group) {
+                    if (dist < existing.distance_units ||
+                        (dist == existing.distance_units && anchor.id < existing.anchor.id)) {
+                        existing = MovementAnchorMatch{anchor, dist};
+                    }
+                    merged = true;
+                    break;
+                }
+            }
+            if (merged) continue;
+        }
+        out.push_back(MovementAnchorMatch{anchor, dist});
+    }
+    std::sort(out.begin(), out.end(), [](const MovementAnchorMatch& a, const MovementAnchorMatch& b) {
+        if (a.anchor.id != b.anchor.id) return a.anchor.id < b.anchor.id;
+        return a.distance_units < b.distance_units;
+    });
+    return out;
+}
+
 std::optional<MovementAnchorMatch> select_movement_anchor(
     const std::vector<MovementAnchor>& anchors,
     const std::string& map,
     double x,
     double y) {
-    if (!std::isfinite(x) || !std::isfinite(y)) return std::nullopt;
-    const auto map_key = normalize_map_name(map);
-    if (map_key.empty()) return std::nullopt;
-    std::optional<MovementAnchorMatch> best;
-    for (const auto& anchor : anchors) {
-        if (!anchor.valid || anchor.map != map_key) continue;
-        const double dist = std::hypot(anchor.x - x, anchor.y - y);
-        if (!std::isfinite(dist) || dist > anchor.recommend_radius_u) continue;
-        if (!best || dist < best->distance_units ||
-            (dist == best->distance_units && anchor.id < best->anchor.id)) {
-            best = MovementAnchorMatch{anchor, dist};
-        }
-    }
-    return best;
+    const auto candidates = select_movement_anchors(anchors, map, x, y);
+    if (candidates.empty()) return std::nullopt;
+    const auto best = std::min_element(candidates.begin(), candidates.end(),
+        [](const MovementAnchorMatch& a, const MovementAnchorMatch& b) {
+            if (a.distance_units != b.distance_units) return a.distance_units < b.distance_units;
+            return a.anchor.id < b.anchor.id;
+        });
+    return *best;
 }
 
 } // namespace radar

@@ -154,6 +154,10 @@ public:
     // true 表示身法助手正在驱动 KMBOX 输出（走位/水平转/执行身法），主循环应与 Runtime 互斥。
     bool active() const noexcept;
 
+    // 同点位/附近存在多个身法候选时，按 ']' 键请求循环切换到下一个身法点位。
+    void request_cycle_anchor() noexcept;
+    bool has_multiple_candidates() const noexcept;
+
     // 返回供 /movement-hud.json 输出的只读 JSON 字符串。
     std::string hud_json() const;
 

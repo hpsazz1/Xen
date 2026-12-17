@@ -1189,6 +1189,8 @@ struct Service::Impl {
 
     std::atomic<bool> running{false};
     std::atomic<bool> output_active{false};
+    std::atomic<std::uint64_t> cycle_generation{0};
+    std::atomic<int> candidate_count{0};
     std::thread worker;
 
     // 方案简单缓存，避免每 10ms 重读磁盘；按 mtime 自动刷新。
@@ -1238,6 +1240,8 @@ struct Service::Impl {
         State sticky_state = State::IDLE;
         std::string sticky_msg;
         Clock::time_point sticky_until{};
+        std::string pinned_anchor_id;
+        std::uint64_t seen_cycle_gen = 0;
 
         while (running.load(std::memory_order_relaxed)) {
             AppConfig cfg;
@@ -1280,20 +1284,56 @@ struct Service::Impl {
             const bool holding_knife = is_holding_knife_snapshot(weapon_snap, Clock::now());
 
             if (!enabled || !pos || !pos->valid || !pos->refined || pos->age_ms > 1500 || anchors.empty()) {
+                candidate_count.store(0, std::memory_order_relaxed);
+                pinned_anchor_id.clear();
                 publish_hud({{"matched", false}, {"state", "idle"}, {"enabled", enabled}});
                 std::this_thread::sleep_for(std::chrono::milliseconds(15));
                 continue;
             }
 
-            const auto match = radar::select_movement_anchor(anchors, pos->map, pos->world_x, pos->world_y);
-            if (!match) {
+            const auto candidates = radar::select_movement_anchors(anchors, pos->map, pos->world_x, pos->world_y);
+            candidate_count.store(static_cast<int>(candidates.size()), std::memory_order_relaxed);
+            if (candidates.empty()) {
+                pinned_anchor_id.clear();
                 publish_hud({{"matched", false}, {"state", "idle"}, {"enabled", enabled}});
                 std::this_thread::sleep_for(std::chrono::milliseconds(15));
                 continue;
             }
 
-            const auto& anchor = match->anchor;
-            const double dist = match->distance_units;
+            std::size_t selected_idx = 0;
+            bool found_pinned = false;
+            if (!pinned_anchor_id.empty()) {
+                for (std::size_t i = 0; i < candidates.size(); ++i) {
+                    if (candidates[i].anchor.id == pinned_anchor_id) {
+                        selected_idx = i;
+                        found_pinned = true;
+                        break;
+                    }
+                }
+                if (!found_pinned) pinned_anchor_id.clear();
+            }
+            if (!found_pinned) {
+                for (std::size_t i = 1; i < candidates.size(); ++i) {
+                    if (candidates[i].distance_units < candidates[selected_idx].distance_units) {
+                        selected_idx = i;
+                    }
+                }
+            }
+            const auto cur_cycle = cycle_generation.load(std::memory_order_acquire);
+            if (cur_cycle != seen_cycle_gen) {
+                seen_cycle_gen = cur_cycle;
+                if (candidates.size() >= 2) {
+                    selected_idx = (selected_idx + 1) % candidates.size();
+                    pinned_anchor_id = candidates[selected_idx].anchor.id;
+                    sticky_until = Clock::time_point{};
+                }
+            }
+
+            const auto& match = candidates[selected_idx];
+            const auto& anchor = match.anchor;
+            const double dist = match.distance_units;
+            const int cand_idx_1based = static_cast<int>(selected_idx) + 1;
+            const int cand_cnt = static_cast<int>(candidates.size());
             const double dyaw = wrap_signed_deg(anchor.yaw - pos->yaw_game_deg);
             const bool in_walk_range = anchor.allow_auto_walk && dist <= anchor.walk_radius_u;
             const bool need_knife = anchor.required_weapon == "knife" && !holding_knife;
@@ -1316,6 +1356,8 @@ struct Service::Impl {
                     {"group", anchor.group},
                     {"name", anchor.name},
                     {"plan_file", anchor.plan_file},
+                    {"candidate_index", cand_idx_1based},
+                    {"candidate_count", cand_cnt},
                     {"distance", std::round(d * 10.0) / 10.0},
                     {"yaw_delta", std::round(dy * 10.0) / 10.0},
                     {"target_yaw", anchor.yaw},
@@ -1538,6 +1580,15 @@ void Service::set_output_lease_acquirer(OutputLeaseAcquirer acquirer) noexcept {
 
 bool Service::active() const noexcept {
     return impl_ && impl_->output_active.load(std::memory_order_acquire);
+}
+
+void Service::request_cycle_anchor() noexcept {
+    if (!impl_) return;
+    impl_->cycle_generation.fetch_add(1, std::memory_order_release);
+}
+
+bool Service::has_multiple_candidates() const noexcept {
+    return impl_ && impl_->candidate_count.load(std::memory_order_relaxed) >= 2;
 }
 
 std::string Service::hud_json() const {

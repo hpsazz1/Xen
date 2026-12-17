@@ -894,19 +894,34 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 debug_workspace.select_grenade(request,interface_context)) bridge_selection=std::move(selected);
             else grenade_bridge.finish_selection(*selected,nullptr,"当前操作未结束，或道具辅助尚未启用，请稍后点选");
         }
-        // 同站位多点位快捷键循环切换（小键盘5 VK_NUMPAD5=0x65 / 右方括号] VK_OEM_6=0xDD，避免与 OBS 菜单 Right/Num6 冲突）。
+        // 同站位多道具 / 同区域多身法统一使用 ']' 键（VK_OEM_6=0xDD）循环切换。
         {
             bool cycle_held = false;
             if (input_device && input_device->status() == MouseStatus::READY &&
-                !actions.hotkey_capture_consumed && active_keyboard_config.grenade_assist_enabled) {
+                !actions.hotkey_capture_consumed &&
+                (active_keyboard_config.grenade_assist_enabled || active_keyboard_config.movement_assist_enabled)) {
                 InputSnapshot snap;
                 if (input_device->poll_input(snap) && snap.state_valid) {
-                    cycle_held = snap.virtual_keys[0x65] || snap.virtual_keys[0xDD];
+                    cycle_held = snap.virtual_keys[0xDD];
                 }
             }
             if (cycle_held && !prev_cycle_station_key_held && !interface_blocked) {
-                if (debug_workspace.busy()) debug_workspace.cancel_grenade("已切换同站位其他点位");
-                grenade_bridge.request_cycle_station();
+                bool holding_grenade = false;
+                if (shared_gsi) {
+                    const auto w = shared_gsi->snapshot();
+                    if (w.state == weapon::WeaponState::ACTIVE) {
+                        holding_grenade =
+                            w.raw_name == "weapon_smokegrenade" || w.raw_name == "weapon_flashbang" ||
+                            w.raw_name == "weapon_molotov" || w.raw_name == "weapon_incgrenade" ||
+                            w.raw_name == "weapon_hegrenade" || w.raw_name == "weapon_decoy";
+                    }
+                }
+                if (!holding_grenade && movement_radar_assist.has_multiple_candidates()) {
+                    movement_radar_assist.request_cycle_anchor();
+                } else if (active_keyboard_config.grenade_assist_enabled) {
+                    if (debug_workspace.busy()) debug_workspace.cancel_grenade("已切换同站位其他点位");
+                    grenade_bridge.request_cycle_station();
+                }
             }
             prev_cycle_station_key_held = cycle_held;
         }

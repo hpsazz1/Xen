@@ -43,6 +43,14 @@ bool load_movement_anchors(const std::filesystem::path& cache_root,
                            std::vector<MovementAnchor>& anchors,
                            std::string& error);
 
+// 在当前地图与坐标下返回全部命中 recommend_radius_u 的有效身法候选（同 group 仅保留最近者，按 id 稳定排序），
+// 供同区域多身法点位按 ']' 键循环切换。
+std::vector<MovementAnchorMatch> select_movement_anchors(
+    const std::vector<MovementAnchor>& anchors,
+    const std::string& map,
+    double x,
+    double y);
+
 // 在当前地图与坐标下挑选最近的有效身法锚点（需满足 distance <= recommend_radius_u）。
 // 同组含远/近多锚点时自动优先最近者，玩家走过远起点即可直接衔接近起点。
 std::optional<MovementAnchorMatch> select_movement_anchor(

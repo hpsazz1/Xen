@@ -686,6 +686,33 @@ void test_flying_start_cycle_and_anchor_fields() {
     }
 }
 
+void test_multi_anchor_selection_and_group_dedup() {
+    radar::MovementAnchor a1;
+    a1.id = "MH-MIRAGE-11"; a1.group = "MH-MIRAGE-11"; a1.name = "VIP上B小";
+    a1.map = "de_mirage"; a1.plan_file = "m11.json"; a1.x = 100.0; a1.y = 200.0; a1.recommend_radius_u = 180.0; a1.valid = true;
+
+    radar::MovementAnchor a1_far = a1;
+    a1_far.id = "MH-MIRAGE-11-FAR"; a1_far.x = 140.0; a1_far.y = 200.0;
+
+    radar::MovementAnchor a2;
+    a2.id = "MH-MIRAGE-13"; a2.group = "MH-MIRAGE-13"; a2.name = "VIP走黑屋";
+    a2.map = "de_mirage"; a2.plan_file = "m13.json"; a2.x = 105.0; a2.y = 205.0; a2.recommend_radius_u = 180.0; a2.valid = true;
+
+    radar::MovementAnchor a3;
+    a3.id = "MH-MIRAGE-15"; a3.group = "MH-MIRAGE-15"; a3.name = "VIP走警家";
+    a3.map = "de_mirage"; a3.plan_file = "m15.json"; a3.x = 102.0; a3.y = 198.0; a3.recommend_radius_u = 180.0; a3.valid = true;
+
+    const std::vector<radar::MovementAnchor> anchors{a3, a1_far, a2, a1};
+    const auto cands = radar::select_movement_anchors(anchors, "de_mirage", 101.0, 200.0);
+    expect(cands.size() == 3, "同区域 3 个不同身法组应全部入选，且同组远/近自动去重为 1 个");
+    expect(cands[0].anchor.id == "MH-MIRAGE-11" && cands[1].anchor.id == "MH-MIRAGE-13" &&
+           cands[2].anchor.id == "MH-MIRAGE-15",
+           "多身法候选应按 id 稳定排序以便 ']' 循环切点顺序不跳动");
+    const auto nearest = radar::select_movement_anchor(anchors, "de_mirage", 101.0, 200.0);
+    expect(nearest.has_value() && nearest->anchor.id == "MH-MIRAGE-11",
+           "默认推荐仍应优先返回最近锚点");
+}
+
 } // namespace
 
 int main() {
@@ -695,10 +722,11 @@ int main() {
     test_stuck_guard_and_release_cancel();
     test_hotkey_config_validation();
     test_flying_start_cycle_and_anchor_fields();
+    test_multi_anchor_selection_and_group_dedup();
     if (g_failures != 0) {
         std::cerr << "movement_radar_assist_tests failed: " << g_failures << "\n";
         return 1;
     }
-    std::cout << "movement_radar_assist_tests passed (6/6)\n";
+    std::cout << "movement_radar_assist_tests passed (7/7)\n";
     return 0;
 }
