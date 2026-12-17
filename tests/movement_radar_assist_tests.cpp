@@ -208,10 +208,41 @@ void test_walk_command_and_knife_check() {
     knife_snap.state = weapon::WeaponState::ACTIVE;
     knife_snap.raw_name = "weapon_knife_t";
     const auto now = std::chrono::steady_clock::now();
+    knife_snap.player_health = 100;
     knife_snap.valid_until = now + std::chrono::seconds(2);
     expect(is_holding_knife_snapshot(knife_snap, now), "NON_FIREARM 且 valid=false 的新鲜持刀快照必须识别为持刀");
+    knife_snap.player_health = 0;
+    expect(!is_holding_knife_snapshot(knife_snap, now), "生命归零时必须拒绝持刀就绪");
+    knife_snap.player_health = 100;
     knife_snap.valid_until = now - std::chrono::milliseconds(10);
     expect(!is_holding_knife_snapshot(knife_snap, now), "过期持刀快照必须拒绝");
+
+    // ① 掉血即停判断
+    expect(!is_health_dropped(100, 100), "血量未变不应判掉血");
+    expect(is_health_dropped(100, 74), "血量下降必须判掉血即停");
+    expect(is_health_dropped(100, 0), "血量归零必须判掉血即停");
+    expect(is_health_dropped(std::nullopt, 0), "无初始血量但当前归零也应判停止");
+    expect(!is_health_dropped(std::nullopt, 100), "缺失初始血量且满血不应误触发");
+
+    // ② 物理左/右键或 WASD 主动让权判断
+    InputSnapshot phys;
+    phys.state_valid = true;
+    expect(!has_manual_override_input(phys), "无物理按键不应触发让权");
+    phys.virtual_keys[0x12] = true; // Alt 触发键本身不计为手动冲突
+    expect(!has_manual_override_input(phys), "按下 Alt 触发键本身不应误判为让权冲突");
+    phys.virtual_keys[0x01] = true;
+    expect(has_manual_override_input(phys), "按下物理左键必须触发主动让权");
+    phys.virtual_keys[0x01] = false;
+    phys.virtual_keys[0x02] = true;
+    expect(has_manual_override_input(phys), "按下物理右键必须触发主动让权");
+    phys.virtual_keys[0x02] = false;
+    phys.virtual_keys['W'] = true;
+    expect(has_manual_override_input(phys), "按下物理 W 必须触发主动让权");
+    phys.virtual_keys['W'] = false;
+    phys.virtual_keys['D'] = true;
+    expect(has_manual_override_input(phys), "按下物理 D 必须触发主动让权");
+    phys.state_valid = false;
+    expect(!has_manual_override_input(phys), "监听快照无效时不能误判物理让权");
 
     // 玩家在 (0,0) 朝 +x (yaw=0)，目标在 (50,0) -> 纯 W 跑步（远场 >45u）
     const auto fwd = compute_walk_command(0, 0, 0, 50, 0, 3.0);
@@ -366,6 +397,7 @@ void test_stuck_guard_and_release_cancel() {
         CycleConfig ccfg;
         CycleCallbacks cb;
         cb.active = [&]() { return polls.fetch_add(1) < 3; };
+        cb.cancel_reason = []() { return std::string("受击掉血，已自动中止并交还控制权"); };
         cb.latest_position = [&]() {
             radar::Position p;
             p.valid = true; p.refined = true; p.world_x = dev.sim_x; p.world_y = dev.sim_y;
@@ -376,16 +408,27 @@ void test_stuck_guard_and_release_cancel() {
 
         const auto res = run_assist_cycle(dev, anchor, plan, mcfg, ccfg, cb);
         expect(res.canceled && res.cleanup_known && dev.space_downs == 0,
-               "松开触发键必须立即中止并释放全部按键");
+               "受击/取消必须立即中止并释放全部按键");
+        expect(res.message.find("受击掉血") != std::string::npos,
+               "自定义中止原因必须透传给 HUD 与结果消息");
     }
 }
 
 void test_hotkey_config_validation() {
     AppConfig cfg;
+    cfg.keyboard.aim_hold_virtual_keys = {0x02, 0x05};
+    cfg.trigger.enabled = true;
+    cfg.trigger.hold_virtual_key = 0x05;
+    cfg.auto_stop.enabled = true;
+    cfg.auto_stop.activation_virtual_key = 0x05;
     cfg.keyboard.movement_assist_enabled = true;
-    cfg.keyboard.movement_assist_virtual_keys = {0x06}; // VK_XBUTTON2
+    cfg.keyboard.movement_assist_virtual_keys = {0x12}; // VK_MENU (Alt)
     expect(valid_keyboard_config(cfg.keyboard) && !config::detail::hotkey_config_conflicts(cfg),
-           "默认侧键2绑定不得与现有热键冲突");
+           "默认键盘 Alt 绑定不得与自瞄/扳机/急停/道具热键冲突");
+
+    cfg.keyboard.movement_assist_virtual_keys = {0x05}; // 与侧键 1 自瞄/扳机冲突
+    expect(!valid_keyboard_config(cfg.keyboard) || config::detail::hotkey_config_conflicts(cfg),
+           "与侧键 1 扳机/自瞄冲突的身法键必须被拒绝");
 
     cfg.keyboard.movement_assist_virtual_keys = {0x02}; // 与 aim_hold 冲突
     expect(!valid_keyboard_config(cfg.keyboard) || config::detail::hotkey_config_conflicts(cfg),

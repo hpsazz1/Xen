@@ -66,6 +66,7 @@ bool is_knife_weapon_name(const std::string& raw_name) noexcept {
 bool is_holding_knife_snapshot(const weapon::WeaponSnapshot& snap,
                                std::chrono::steady_clock::time_point now) noexcept {
     if (!snap.identity_match || !snap.player_playing) return false;
+    if (snap.player_health && *snap.player_health <= 0) return false;
     if (snap.status == weapon::Status::DISABLED ||
         snap.status == weapon::Status::UNAVAILABLE ||
         snap.status == weapon::Status::EXPIRED ||
@@ -74,6 +75,19 @@ bool is_holding_knife_snapshot(const weapon::WeaponSnapshot& snap,
     if (snap.valid_until != std::chrono::steady_clock::time_point{} && now >= snap.valid_until)
         return false;
     return snap.state == weapon::WeaponState::ACTIVE && is_knife_weapon_name(snap.raw_name);
+}
+
+bool is_health_dropped(std::optional<int> start_health,
+                       std::optional<int> current_health) noexcept {
+    if (current_health && *current_health <= 0) return true;
+    return start_health && current_health && *current_health < *start_health;
+}
+
+bool has_manual_override_input(const InputSnapshot& snap) noexcept {
+    if (!snap.state_valid) return false;
+    return snap.virtual_keys[0x01] || snap.virtual_keys[0x02] ||
+        snap.virtual_keys['W'] || snap.virtual_keys['A'] ||
+        snap.virtual_keys['S'] || snap.virtual_keys['D'];
 }
 
 WalkCommand compute_walk_command(double rx, double ry, double yaw_game_deg,
@@ -153,6 +167,13 @@ CycleResult run_assist_cycle(IMouseController& device,
     const auto notify = [&](State st, const std::string& msg, double dist, double dyaw) {
         if (cb.on_state) cb.on_state(st, msg, dist, dyaw);
     };
+    const auto resolve_cancel_message = [&](const char* fallback) {
+        if (cb.cancel_reason) {
+            const auto custom = cb.cancel_reason();
+            if (!custom.empty()) return custom;
+        }
+        return std::string(fallback);
+    };
     const auto cleanup_keys = [&]() {
         if (!keyboard_debt) return true;
         const bool ok = ack(device.cleanup_wasd_keyboard());
@@ -186,7 +207,7 @@ CycleResult run_assist_cycle(IMouseController& device,
                 if (!cb.active()) {
                     result.canceled = true;
                     result.final_state = State::IDLE;
-                    result.message = "已松开触发键或许可撤销，停止走位";
+                    result.message = resolve_cancel_message("已中止并停止走位");
                     result.cleanup_known = cleanup_keys();
                     return result;
                 }
@@ -266,7 +287,7 @@ CycleResult run_assist_cycle(IMouseController& device,
                 if (!pulse_ok) {
                     result.canceled = true;
                     result.final_state = State::IDLE;
-                    result.message = "走位途中松开触发键，已停止并释放";
+                    result.message = resolve_cancel_message("走位途中已中止并释放");
                     result.cleanup_known = cleanup_keys();
                     return result;
                 }
@@ -274,7 +295,7 @@ CycleResult run_assist_cycle(IMouseController& device,
                 if (!sleep_while_active(wait_rest, cb.active)) {
                     result.canceled = true;
                     result.final_state = State::IDLE;
-                    result.message = "走位间隔中松开触发键，已停止";
+                    result.message = resolve_cancel_message("走位间隔中已中止并停止");
                     result.cleanup_known = cleanup_keys();
                     return result;
                 }
@@ -298,7 +319,7 @@ CycleResult run_assist_cycle(IMouseController& device,
             if (result.walk_steps > 0 && !sleep_while_active(cfg.settle_wait_ms, cb.active)) {
                 result.canceled = true;
                 result.final_state = State::IDLE;
-                result.message = "停稳期间松开触发键，已停止";
+                result.message = resolve_cancel_message("停稳期间已中止并停止");
                 return result;
             }
 
@@ -348,7 +369,7 @@ CycleResult run_assist_cycle(IMouseController& device,
             if (yres.canceled) {
                 result.canceled = true;
                 result.final_state = State::IDLE;
-                result.message = "视角对齐期间松开触发键，已停止";
+                result.message = resolve_cancel_message("视角对齐期间已中止并停止");
                 return result;
             }
             if (!yres.aligned && std::abs(yres.final_delta_deg) > anchor.yaw_tolerance_deg + 0.35) {
@@ -397,7 +418,7 @@ CycleResult run_assist_cycle(IMouseController& device,
         } else if (tres.outcome == movement::timeline::Outcome::CANCELED) {
             result.canceled = true;
             result.final_state = State::IDLE;
-            result.message = "身法已中途取消并释放输入";
+            result.message = resolve_cancel_message("身法已中途取消并释放输入");
         } else {
             result.final_state = State::FAILED;
             result.message = tres.error.empty() ? "身法执行失败" : tres.error;
@@ -477,7 +498,7 @@ struct Service::Impl {
     }
 
     void loop() {
-        bool wait_release = false;
+        bool prev_trigger_held = false;
         State sticky_state = State::IDLE;
         std::string sticky_msg;
         Clock::time_point sticky_until{};
@@ -496,14 +517,16 @@ struct Service::Impl {
             const bool enabled = cfg.keyboard.movement_assist_enabled &&
                 !cfg.keyboard.movement_assist_virtual_keys.empty();
 
-            // 检查触发键实时按住状态与急停状态
+            // 检查触发键上升沿、急停状态与物理手动干预（左/右键或 WASD）
             bool trigger_held = false;
             bool emergency_held = false;
+            bool manual_override = false;
             bool device_ready = false;
             if (dev && dev->status() == MouseStatus::READY && dev->output_owner_exclusive()) {
                 InputSnapshot snap;
                 if (dev->poll_input(snap) && snap.state_valid) {
                     device_ready = true;
+                    manual_override = has_manual_override_input(snap);
                     for (int vk : cfg.keyboard.movement_assist_virtual_keys)
                         if (vk > 0 && vk < 256 && snap.virtual_keys[static_cast<std::size_t>(vk)])
                             trigger_held = true;
@@ -512,7 +535,8 @@ struct Service::Impl {
                             emergency_held = true;
                 }
             }
-            if (!trigger_held) wait_release = false;
+            const bool trigger_pressed_edge = trigger_held && !prev_trigger_held;
+            prev_trigger_held = trigger_held;
 
             const auto pos = radar ? radar->latest(Clock::now()) : std::nullopt;
             const auto anchors = radar ? radar->movement_anchors() : std::vector<radar::MovementAnchor>{};
@@ -541,9 +565,9 @@ struct Service::Impl {
             const auto now = Clock::now();
             State view_state = need_knife ? State::NEED_KNIFE : State::NEARBY;
             std::string view_msg = need_knife
-                ? "请切刀后再按住触发键"
-                : (in_walk_range ? "按住身法键自动走位并起跳" : "靠近点位后按住身法键");
-            if (now < sticky_until && !trigger_held) {
+                ? "请切刀后再按身法键"
+                : (in_walk_range ? "轻按身法键自动走位并起跳（再按/操作/掉血即停）" : "靠近点位后轻按身法键");
+            if (now < sticky_until) {
                 view_state = sticky_state;
                 view_msg = sticky_msg;
             }
@@ -570,9 +594,17 @@ struct Service::Impl {
 
             publish_hud(make_hud(view_state, view_msg, dist, dyaw));
 
-            // 触发条件：按住触发键、未等待松键、非阻塞、设备就绪、持刀、在走位范围内且允许发送输入。
-            if (trigger_held && !wait_release && !blocked_now && !emergency_held &&
+            // 单击触发（上升沿）：若此刻手指正按着 WASD 或左右键，先提示松开避免抢输入。
+            if (trigger_pressed_edge && !blocked_now && !emergency_held &&
                 device_ready && !need_knife && in_walk_range && cfg.mouse.allow_send_input) {
+                if (manual_override) {
+                    sticky_state = State::NEARBY;
+                    sticky_msg = "请先松开方向键/鼠标键后再触发";
+                    sticky_until = Clock::now() + std::chrono::milliseconds(1200);
+                    publish_hud(make_hud(sticky_state, sticky_msg, dist, dyaw));
+                    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+                    continue;
+                }
                 movement::timeline::Plan plan;
                 std::string plan_err;
                 if (!load_plan(anchor.plan_file, plan, plan_err)) {
@@ -580,11 +612,19 @@ struct Service::Impl {
                     sticky_state = State::FAILED;
                     sticky_msg = plan_err;
                     sticky_until = Clock::now() + std::chrono::seconds(2);
-                    wait_release = true;
                     publish_hud(make_hud(State::FAILED, plan_err, dist, dyaw));
                     std::this_thread::sleep_for(std::chrono::milliseconds(15));
                     continue;
                 }
+
+                const std::optional<int> start_health = weapon_snap.player_health;
+                std::atomic<bool> trigger_released_since_start{false};
+                std::mutex reason_mutex;
+                std::string abort_reason;
+                const auto set_abort_reason = [&](const char* msg) {
+                    std::lock_guard lock(reason_mutex);
+                    if (abort_reason.empty()) abort_reason = msg;
+                };
 
                 output_active.store(true, std::memory_order_release);
                 CycleCallbacks cb;
@@ -601,24 +641,54 @@ struct Service::Impl {
                     }
                     if (cur_blocked || !cur_cfg.keyboard.movement_assist_enabled ||
                         !cur_cfg.mouse.allow_send_input || !cur_dev || cur_dev != dev ||
-                        cur_dev->status() != MouseStatus::READY || !cur_dev->output_owner_exclusive())
+                        cur_dev->status() != MouseStatus::READY || !cur_dev->output_owner_exclusive()) {
+                        set_abort_reason("运行许可撤销或被其他模块抢占，已停止");
                         return false;
+                    }
                     InputSnapshot snap;
-                    if (!cur_dev->poll_input(snap) || !snap.state_valid) return false;
+                    if (!cur_dev->poll_input(snap) || !snap.state_valid) {
+                        set_abort_reason("键鼠监听状态无效，已停止");
+                        return false;
+                    }
                     for (int vk : cur_cfg.keyboard.emergency_virtual_keys)
-                        if (vk > 0 && vk < 256 && snap.virtual_keys[static_cast<std::size_t>(vk)])
+                        if (vk > 0 && vk < 256 && snap.virtual_keys[static_cast<std::size_t>(vk)]) {
+                            set_abort_reason("触发安全急停，已中止");
                             return false;
+                        }
+                    // ② 物理左/右键或 WASD 主动让权
+                    if (has_manual_override_input(snap)) {
+                        set_abort_reason("检测到手动操作（左/右键或 WASD），已让权停止");
+                        return false;
+                    }
+                    // 单击启停：首次抬起触发键后，再次按下触发键即手动取消
                     bool still_held = false;
                     for (int vk : cur_cfg.keyboard.movement_assist_virtual_keys)
                         if (vk > 0 && vk < 256 && snap.virtual_keys[static_cast<std::size_t>(vk)])
                             still_held = true;
-                    if (!still_held) return false;
-                    if (anchor.required_weapon == "knife" && gsi) {
+                    if (!still_held) {
+                        trigger_released_since_start.store(true, std::memory_order_relaxed);
+                    } else if (trigger_released_since_start.load(std::memory_order_relaxed)) {
+                        set_abort_reason("已手动取消身法并释放");
+                        return false;
+                    }
+                    if (gsi) {
                         const auto w = gsi->snapshot();
-                        if (!is_holding_knife_snapshot(w, Clock::now()))
+                        // ① 受击掉血即停
+                        if (is_health_dropped(start_health, w.player_health)) {
+                            set_abort_reason("受击掉血，已自动中止并交还控制权");
                             return false;
+                        }
+                        if (anchor.required_weapon == "knife" &&
+                            !is_holding_knife_snapshot(w, Clock::now())) {
+                            set_abort_reason("已切枪或死亡，停止身法");
+                            return false;
+                        }
                     }
                     return true;
+                };
+                cb.cancel_reason = [&]() -> std::string {
+                    std::lock_guard lock(reason_mutex);
+                    return abort_reason;
                 };
                 cb.latest_position = [&]() {
                     return radar ? radar->latest(Clock::now()) : std::nullopt;
@@ -636,11 +706,21 @@ struct Service::Impl {
                     static_cast<int>(std::lround(cfg.aim.control_delay_ms)) + 85, 60, 220);
                 ccfg.yaw_frame_timeout_ms = std::clamp(cfg.radar.coarse_frame_timeout_ms, 150, 500);
 
-                LOG_INFO("movement", "启动身法雷达闭环 anchor={} dist={:.1f}u dyaw={:.1f}deg",
-                         anchor.id, dist, dyaw);
+                LOG_INFO("movement", "启动身法雷达闭环 anchor={} dist={:.1f}u dyaw={:.1f}deg hp={}",
+                         anchor.id, dist, dyaw, start_health ? *start_health : -1);
                 const auto res = run_assist_cycle(*dev, anchor, plan, cfg.movement, ccfg, cb);
                 output_active.store(false, std::memory_order_release);
-                wait_release = true;
+                // 刷新触发键基线，防止刚按取消键的那次按下立即在下一轮重新触发。
+                {
+                    InputSnapshot post_snap;
+                    bool post_held = false;
+                    if (dev->poll_input(post_snap) && post_snap.state_valid) {
+                        for (int vk : cfg.keyboard.movement_assist_virtual_keys)
+                            if (vk > 0 && vk < 256 && post_snap.virtual_keys[static_cast<std::size_t>(vk)])
+                                post_held = true;
+                    }
+                    prev_trigger_held = post_held;
+                }
 
                 LOG_INFO("movement", "身法雷达闭环结束 anchor={} state={} walk={} yaw={} dist={:.1f}u dyaw={:.2f}deg cleanup={} msg={}",
                          anchor.id, state_name(res.final_state), res.walk_steps, res.yaw_steps,

@@ -36,9 +36,14 @@ const char* state_name(State s) noexcept;
 
 // 判断 GSI 原始武器名是否为匕首/刀（持刀跑速 250 u/s）。
 bool is_knife_weapon_name(const std::string& raw_name) noexcept;
-// 判断 GSI 快照是否处于新鲜、存活且当前手持刀状态（注意：刀/手雷在 GSI 中 status=NON_FIREARM、valid=false）。
+// 判断 GSI 快照是否处于新鲜、存活（health>0）且当前手持刀状态（注意：刀/手雷在 GSI 中 status=NON_FIREARM、valid=false）。
 bool is_holding_knife_snapshot(const weapon::WeaponSnapshot& snap,
                                std::chrono::steady_clock::time_point now) noexcept;
+// 判断执行期间是否发生受击掉血或生命归零。
+bool is_health_dropped(std::optional<int> start_health,
+                       std::optional<int> current_health) noexcept;
+// 判断物理键鼠是否存在主动人工干预（物理左键、右键或 WASD 任意按下）。
+bool has_manual_override_input(const InputSnapshot& snap) noexcept;
 
 struct WalkCommand {
     bool settled = false;
@@ -68,8 +73,10 @@ struct CycleConfig {
 };
 
 struct CycleCallbacks {
-    // 持续按住触发键且无急停/无切枪/前台有效/无互斥阻塞时返回 true；false 立即中止并清理。
+    // 无取消/无掉血/无手动让权/无急停/无切枪/前台有效/无互斥阻塞时返回 true；false 立即中止并清理。
     std::function<bool()> active;
+    // 可选：当 active() 返回 false 时提供具体中止原因文案（如“受击掉血”“手动让权”“再按取消”）。
+    std::function<std::string()> cancel_reason;
     // 读取最新雷达位置快照（含 valid/refined/world_x/world_y/yaw_game/age_ms）。
     std::function<std::optional<radar::Position>()> latest_position;
     // 请求一帧新雷达朝向（用于水平 yaw 闭环）。
