@@ -493,16 +493,19 @@ CycleResult run_assist_cycle(IMouseController& device,
                 if (after_repo) init_pos = after_repo;
             }
 
-            // 1. 一次干脆的水平预转向锁准起跳朝向 anchor.yaw（最多 2 步，误差 ≤ 0.50°，dy=0）。
-            //    CS2 跑动本身不改变视角，预锁准后行进间不再高频发鼠标修正，彻底消除雷达延迟振荡并让观战视角自然稳健。
+            // 1. 静止态一次干脆的水平预转向锁准起跳朝向 anchor.yaw（最多 2 步，误差 ≤ 0.45°，dy=0）。
+            //    CS2 跑动本身绝不改变视角；行进间雷达背景滚动会给 10px 白尖带来 ±1.5° 测量噪声，
+            //    因此静止锁准后行进间不再触碰鼠标，也绝不用行进间噪声朝向误杀过门起跳。
+            double locked_dyaw = wrap_signed_deg(anchor.yaw - init_pos->yaw_game_deg);
             {
                 CycleConfig fast_turn_cfg = cfg;
                 fast_turn_cfg.max_counts_per_chunk = 46;
                 fast_turn_cfg.chunk_interval_ms = 2;
                 for (int turn_attempt = 0; turn_attempt < 2; ++turn_attempt) {
                     const double yaw_err = wrap_signed_deg(anchor.yaw - init_pos->yaw_game_deg);
+                    locked_dyaw = yaw_err;
                     result.final_yaw_delta_deg = yaw_err;
-                    if (std::abs(yaw_err) <= 0.50) break;
+                    if (std::abs(yaw_err) <= 0.45) break;
                     notify(State::ALIGNING_YAW, "顺滑转向起跳朝向", init_pp.s_remaining_u, yaw_err);
                     const int pre_counts = static_cast<int>(std::lround(-yaw_err / deg_per_count));
                     if (pre_counts == 0) break;
@@ -530,18 +533,21 @@ CycleResult run_assist_cycle(IMouseController& device,
                         result.cleanup_known = cleanup_keys();
                         return result;
                     }
-                    if (after_turn) init_pos = after_turn;
+                    if (after_turn) {
+                        init_pos = after_turn;
+                        locked_dyaw = wrap_signed_deg(anchor.yaw - init_pos->yaw_game_deg);
+                        result.final_yaw_delta_deg = locked_dyaw;
+                    }
                 }
             }
 
-            // 2. 全速持续按住 W + 确定性单切 W+A/W+D 惯性合流（无 30ms 雷达微分噪声、无左右抽搐、末段纯 W 250u/s 无缝过门起跳）！
+            // 2. 全速持续按住 W + 确定性单切 W+A/W+D 惯性合流（末段 35u 纯 W 250u/s 消零横速无缝过门起跳）！
             init_pp = compute_pure_pursuit(init_pos->world_x, init_pos->world_y,
                                            anchor.gate_x, anchor.gate_y, anchor.yaw);
-            notify(State::WALKING, "满速合流切入起跳", init_pp.s_remaining_u,
-                   wrap_signed_deg(anchor.yaw - init_pos->yaw_game_deg));
+            notify(State::WALKING, "满速合流切入起跳", init_pp.s_remaining_u, locked_dyaw);
             keyboard_debt = true;
             std::uint8_t active_mask = 1; // W 始终保持按下，仅按几何偏差 + 确定性滑行距离单次切入 A(2)/D(8)
-            if (init_pp.s_remaining_u > 30.0) {
+            if (init_pp.s_remaining_u > 35.0) {
                 if (init_pp.lateral_err_u > 2.5) active_mask = 9;       // W + D 向右合流
                 else if (init_pp.lateral_err_u < -2.5) active_mask = 3; // W + A 向左合流
             }
@@ -555,13 +561,9 @@ CycleResult run_assist_cycle(IMouseController& device,
             const auto sprint_start = Clock::now();
             auto prev_tick = sprint_start;
             auto pure_w_since = sprint_start;
-            auto last_yaw_trim_time = sprint_start;
-            std::uint64_t last_yaw_trim_seq = init_pos->frame_seq;
-            int sprint_yaw_trims = 0;
 
             double est_x = init_pos->world_x;
             double est_y = init_pos->world_y;
-            double est_yaw = init_pos->yaw_game_deg;
             auto est_time = sprint_start;
             std::int64_t est_age_ms = init_pos->age_ms;
             std::uint64_t last_seq = init_pos->frame_seq;
@@ -603,12 +605,10 @@ CycleResult run_assist_cycle(IMouseController& device,
                     v_lat_model += (target_vl - v_lat_model) * (1.0 - std::exp(-dt_tick / tau_lat));
                 }
 
-                bool fresh_radar_frame = false;
                 const auto p = cb.latest_position();
                 if (p && p->valid && p->refined && p->age_ms <= cfg.position_max_age_ms) {
                     last_valid_time = now;
                     if (p->frame_seq == 0 || p->frame_seq != last_seq) {
-                        fresh_radar_frame = true;
                         // 零滞后 α 融合（带 6u 新息门限）：抑制单帧像素量化跳变，同时保留撞墙瞬时检出。
                         const double dt_cap = std::clamp(
                             std::chrono::duration<double>(now - est_time).count() +
@@ -627,13 +627,6 @@ CycleResult run_assist_cycle(IMouseController& device,
                         est_time = now;
                         est_age_ms = p->age_ms;
                         last_seq = p->frame_seq;
-                        // 仅接收明显晚于上次鼠标微调之后的新雷达朝向，杜绝陈旧帧回写触发振荡。
-                        const auto since_yaw_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                            now - last_yaw_trim_time).count();
-                        if (since_yaw_ms >= 110 &&
-                            (last_yaw_trim_seq == 0 || p->frame_seq == 0 || p->frame_seq > last_yaw_trim_seq)) {
-                            est_yaw = p->yaw_game_deg;
-                        }
                     }
                 } else if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_valid_time).count() >
                            cfg.radar_glitch_grace_ms) {
@@ -652,9 +645,8 @@ CycleResult run_assist_cycle(IMouseController& device,
 
                 const double s_pred = (anchor.gate_x - pred_x) * fx + (anchor.gate_y - pred_y) * fy;
                 const double lat_pred = (pred_x - anchor.gate_x) * lx + (pred_y - anchor.gate_y) * ly;
-                const double cur_dyaw = wrap_signed_deg(anchor.yaw - est_yaw);
                 result.final_distance_u = std::hypot(s_pred, lat_pred);
-                result.final_yaw_delta_deg = cur_dyaw;
+                result.final_yaw_delta_deg = locked_dyaw;
 
                 // 卡死保护：750ms 内纵向未拉近 5u 即判受阻停止。
                 if (s_pred <= best_s - 5.0) {
@@ -665,7 +657,7 @@ CycleResult run_assist_cycle(IMouseController& device,
                     result.final_state = State::STUCK;
                     result.message = "助跑路径受阻，请避开障碍后重试";
                     result.cleanup_known = cleanup_keys();
-                    notify(State::STUCK, result.message, s_pred, cur_dyaw);
+                    notify(State::STUCK, result.message, s_pred, locked_dyaw);
                     return result;
                 }
 
@@ -675,19 +667,7 @@ CycleResult run_assist_cycle(IMouseController& device,
                         (void)ack(device.set_wasd_keyboard(1));
                         active_mask = 1;
                     }
-                    if (std::abs(lat_pred) <= 5.5 && std::abs(cur_dyaw) <= 1.8 && t_sprint_s >= 0.25) {
-                        const auto since_yaw_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                            now - last_yaw_trim_time).count();
-                        if (std::abs(cur_dyaw) > 0.55 && since_yaw_ms >= 120) {
-                            const int final_trim = std::clamp(
-                                static_cast<int>(std::lround(-cur_dyaw / deg_per_count)), -20, 20);
-                            if (std::abs(final_trim) >= 2) {
-                                (void)device.move({final_trim, 0});
-                                est_yaw = wrap_signed_deg(est_yaw - final_trim * deg_per_count);
-                                result.final_yaw_delta_deg = wrap_signed_deg(anchor.yaw - est_yaw);
-                                ++result.yaw_steps;
-                            }
-                        }
+                    if (std::abs(lat_pred) <= 5.5 && t_sprint_s >= 0.25) {
                         gate_triggered = true;
                         break;
                     }
@@ -695,28 +675,28 @@ CycleResult run_assist_cycle(IMouseController& device,
                         result.final_state = State::FAILED;
                         result.message = "行进未对正起跳线，已取消起跳";
                         result.cleanup_known = cleanup_keys();
-                        notify(State::FAILED, result.message, std::abs(lat_pred), cur_dyaw);
+                        notify(State::FAILED, result.message, std::abs(lat_pred), locked_dyaw);
                         return result;
                     }
                 }
 
-                // 确定性单切合流：按 CS2 真实 sv_friction=5.2 横向滑行距离 coast_u 提前松开 A/D 回纯 W，
-                // 末段 30u 强制纯 W 满速 250u/s 消零横速，回纯 W 后保留 180ms 阻尼静置冷却杜绝来回抽搐！
+                // 确定性单切合流：按真实 OBS 延迟标定后的滑行系数 0.145 提前松开 A/D 回纯 W，
+                // 末段 35u 强制纯 W 满速 250u/s 彻底消零横速，回纯 W 后保留 160ms 阻尼冷却避免反复切换！
                 std::uint8_t want_mask = active_mask;
-                if (s_pred <= 30.0) {
+                if (s_pred <= 35.0) {
                     want_mask = 1;
                 } else if (active_mask == 1) {
                     const auto pure_w_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                         now - pure_w_since).count();
-                    if (pure_w_ms >= 180) {
+                    if (pure_w_ms >= 160) {
                         if (lat_pred > 2.5) want_mask = 9;       // W + D 向右合流
                         else if (lat_pred < -2.5) want_mask = 3; // W + A 向左合流
                     }
                 } else if (active_mask == 9) { // W + D（向右，lat 减小）
-                    const double coast_u = std::max(1.8, std::abs(v_lat_model) * 0.175);
+                    const double coast_u = std::max(1.8, std::abs(v_lat_model) * 0.145);
                     if (lat_pred <= coast_u) want_mask = 1;
                 } else if (active_mask == 3) { // W + A（向左，lat 增大）
-                    const double coast_u = std::max(1.8, std::abs(v_lat_model) * 0.175);
+                    const double coast_u = std::max(1.8, std::abs(v_lat_model) * 0.145);
                     if (lat_pred >= -coast_u) want_mask = 1;
                 }
 
@@ -731,28 +711,7 @@ CycleResult run_assist_cycle(IMouseController& device,
                     ++result.walk_steps;
                 }
 
-                // 行进间最多允许 1 次轻量水平微补（仅在收到全新稳定帧且误差 > 0.65° 时触发，绝不追逐陈旧帧）。
-                const auto since_yaw_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                    now - last_yaw_trim_time).count();
-                if (fresh_radar_frame && sprint_yaw_trims < 1 && s_pred > 25.0 &&
-                    since_yaw_ms >= 140 && std::abs(cur_dyaw) > 0.65) {
-                    const int counts = std::clamp(
-                        static_cast<int>(std::lround(-cur_dyaw / deg_per_count)), -35, 35);
-                    if (std::abs(counts) >= 2) {
-                        if (!device.move({counts, 0}).succeeded) {
-                            result.final_state = State::FAILED;
-                            result.message = "助跑水平微补输出失败";
-                            result.cleanup_known = cleanup_keys();
-                            return result;
-                        }
-                        est_yaw = wrap_signed_deg(est_yaw - counts * deg_per_count);
-                        last_yaw_trim_time = now;
-                        last_yaw_trim_seq = last_seq;
-                        ++sprint_yaw_trims;
-                        ++result.yaw_steps;
-                    }
-                }
-                notify(State::WALKING, "满速合流切入起跳", s_pred, cur_dyaw);
+                notify(State::WALKING, "满速合流切入起跳", s_pred, locked_dyaw);
                 std::this_thread::sleep_for(std::chrono::milliseconds(s_pred < 25.0 ? 2 : 8));
             }
 

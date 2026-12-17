@@ -30,6 +30,7 @@ public:
     double sim_yaw_game = 0.0;
     double deg_per_count = 1.4 * 0.022;
     bool freeze_pos = false;
+    bool step_on_set_wasd = true;
 
     int total_move_dx = 0;
     int total_move_dy = 0;
@@ -73,7 +74,7 @@ public:
 
     KeyboardReceipt set_wasd_keyboard(std::uint8_t mask) noexcept override {
         current_wasd = mask;
-        if (!freeze_pos && mask != 0) {
+        if (!freeze_pos && step_on_set_wasd && mask != 0) {
             const double rad = sim_yaw_game / radar::kDegreesPerRadian;
             const double fx = std::cos(rad), fy = std::sin(rad);
             const double lx = -std::sin(rad), ly = std::cos(rad);
@@ -541,6 +542,7 @@ void test_flying_start_cycle_and_anchor_fields() {
     // 2. 端到端行进间起跳闭环仿真（水平预转 + 连续 W/W+D 合流 + 不停顿过门触发 plan）
     {
         FakeMouseDevice dev;
+        dev.step_on_set_wasd = false;
         dev.sim_x = -565.0;
         dev.sim_y = -2260.0;
         dev.sim_yaw_game = -110.0;
@@ -552,9 +554,9 @@ void test_flying_start_cycle_and_anchor_fields() {
         anchor.x = -524.8;
         anchor.y = -2280.9;
         anchor.yaw = 16.2;
-        anchor.gate_x = -425.0;
-        anchor.gate_y = -2251.9;
-        anchor.lead_ms = 26.0;
+        anchor.gate_x = -423.1;
+        anchor.gate_y = -2251.3;
+        anchor.lead_ms = 0.0;
         anchor.min_runway_u = 85.0;
         anchor.walk_radius_u = 230.0;
 
@@ -640,6 +642,7 @@ void test_flying_start_cycle_and_anchor_fields() {
     // 3. 行进间起跳顶墙卡死保护
     {
         FakeMouseDevice dev;
+        dev.step_on_set_wasd = false;
         dev.sim_x = -565.0;
         dev.sim_y = -2260.0;
         dev.sim_yaw_game = 16.2;
