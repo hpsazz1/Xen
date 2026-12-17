@@ -1,4 +1,5 @@
 #include "radar/service.h"
+#include "log/log.h"
 #include "radar/detector.h"
 #include "radar/radar.h"
 
@@ -128,6 +129,10 @@ bool Service::load(std::string& error) {
     } else {
         library_error_.clear();
     }
+    std::string movement_error;
+    if (!load_movement_anchors(root,movement_anchors_,movement_error) && !movement_error.empty()) {
+        LOG_WARN("radar", "{}", movement_error);
+    }
     try {
         std::ifstream input(root / "calibrations.json",std::ios::binary);
         if (input) {
@@ -239,8 +244,10 @@ UploadReply Service::submit_frame(const std::vector<std::uint8_t>& jpeg, const F
     position.detected = true;
     position.radar_x = detection.circle_x;
     position.radar_y = detection.circle_y;
-    position.yaw_screen_deg = detection.yaw_screen_deg;
-    position.yaw_game_deg = wrap_degrees(90.0 - detection.yaw_screen_deg);
+    const double formal_yaw_screen = (detection.refined && detection.fit_tip_valid)
+        ? detection.fit_yaw_screen_deg : detection.yaw_screen_deg;
+    position.yaw_screen_deg = formal_yaw_screen;
+    position.yaw_game_deg = wrap_degrees(90.0 - formal_yaw_screen);
     position.raw_circle_x = detection.raw_circle_x;
     position.raw_circle_y = detection.raw_circle_y;
     position.anchor_corrected = detection.anchor_corrected;
@@ -510,6 +517,18 @@ std::optional<YawReading> Service::latest_yaw() {
 }
 std::optional<Position> Service::latest_position() {
     return latest(Clock::now());
+}
+std::vector<MovementAnchor> Service::movement_anchors() const {
+    std::lock_guard lock(mutex_);
+    return movement_anchors_;
+}
+bool Service::reload_movement_anchors(std::string& error) {
+    std::vector<MovementAnchor> loaded;
+    if (!load_movement_anchors(std::filesystem::u8path(config_.cache_root), loaded, error))
+        return false;
+    std::lock_guard lock(mutex_);
+    movement_anchors_ = std::move(loaded);
+    return true;
 }
 std::vector<std::uint8_t> Service::last_frame() const {
     std::lock_guard lock(mutex_);

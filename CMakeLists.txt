@@ -572,10 +572,14 @@ target_link_libraries(grenade_alignment PUBLIC capture movement source_context m
 # 雷达位置服务：纯算法与数据模型，不依赖OBS/Runtime，可独立单测。
 add_library(radar STATIC
     Xen/radar/radar.cpp Xen/radar/detector.cpp Xen/radar/calibration.cpp
-    Xen/radar/anchors.cpp Xen/radar/service.cpp Xen/radar/yaw_assist.cpp)
+    Xen/radar/anchors.cpp Xen/radar/movement_anchors.cpp Xen/radar/service.cpp Xen/radar/yaw_assist.cpp)
 target_include_directories(radar PUBLIC ${PROJECT_SOURCE_DIR}/Xen ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(radar PUBLIC nlohmann_json::nlohmann_json
     PRIVATE log ${OpenCV_LIBS})
+add_library(movement_radar_assist STATIC Xen/movement/radar_assist.cpp)
+target_include_directories(movement_radar_assist PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
+target_link_libraries(movement_radar_assist PUBLIC movement radar weapon config
+    PRIVATE log Threads::Threads)
 target_include_directories(debug_session PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
 target_link_libraries(debug_session PUBLIC runtime weapon nlohmann_json::nlohmann_json
     PRIVATE debug_runner grenade_alignment radar recoil_archive recoil_calibration_io recoil_tuner capture log Threads::Threads)
@@ -649,7 +653,7 @@ add_custom_target(model_workspace_tools
     VERBATIM)
 add_dependencies(xen_app model_workspace_tools)
 target_link_libraries(xen_app PRIVATE
-    overlay app_input app_startup runtime xen_debug config crash log app_release grenade_web)
+    overlay app_input app_startup runtime xen_debug config crash log app_release grenade_web movement_radar_assist)
 if(WIN32)
     xen_deploy_runtime_dlls(xen_app OPENCV ORT NDI)
 endif()
@@ -1612,6 +1616,11 @@ if(BUILD_TESTING)
     add_test(NAME radar_tests COMMAND radar_tests "${PROJECT_SOURCE_DIR}")
     xen_deploy_runtime_dlls(radar_tests OPENCV)
     set_tests_properties(radar_tests PROPERTIES TIMEOUT 60)
+    add_executable(movement_radar_assist_tests tests/movement_radar_assist_tests.cpp)
+    target_link_libraries(movement_radar_assist_tests PRIVATE movement_radar_assist)
+    add_test(NAME movement_radar_assist_tests COMMAND movement_radar_assist_tests)
+    xen_deploy_runtime_dlls(movement_radar_assist_tests OPENCV)
+    set_tests_properties(movement_radar_assist_tests PROPERTIES TIMEOUT 60)
     add_test(NAME import_radar_library_tests COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
         "${PROJECT_SOURCE_DIR}/tests/import_radar_library_tests.py")
     set_tests_properties(import_radar_library_tests PROPERTIES TIMEOUT 60)

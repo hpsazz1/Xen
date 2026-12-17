@@ -1,0 +1,134 @@
+#ifndef MOVEMENT_RADAR_ASSIST_H
+#define MOVEMENT_RADAR_ASSIST_H
+
+#include "config/config.h"
+#include "mouse/mouse.h"
+#include "movement/timeline.h"
+#include "radar/movement_anchors.h"
+#include "radar/position.h"
+#include "radar/service.h"
+#include "weapon/weapon.h"
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+
+namespace movement::radar_assist {
+
+enum class State {
+    IDLE,
+    NEARBY,
+    NEED_KNIFE,
+    WALKING,
+    ALIGNING_YAW,
+    RUNNING,
+    STUCK,
+    COMPLETED,
+    FAILED,
+    COOLDOWN,
+};
+
+const char* state_name(State s) noexcept;
+
+// 判断 GSI 原始武器名是否为匕首/刀（持刀跑速 250 u/s）。
+bool is_knife_weapon_name(const std::string& raw_name) noexcept;
+// 判断 GSI 快照是否处于新鲜、存活且当前手持刀状态（注意：刀/手雷在 GSI 中 status=NON_FIREARM、valid=false）。
+bool is_holding_knife_snapshot(const weapon::WeaponSnapshot& snap,
+                               std::chrono::steady_clock::time_point now) noexcept;
+
+struct WalkCommand {
+    bool settled = false;
+    bool w = false, a = false, s = false, d = false, shift = false;
+    int pulse_ms = 0;
+    int interval_ms = 0;
+    double distance_u = 0;
+    double relative_angle_deg = 0;
+};
+
+// 8 方向分级雷达走位决策（纯函数，便于离线回归测试）。
+WalkCommand compute_walk_command(double rx, double ry, double yaw_game_deg,
+                                 double target_x, double target_y,
+                                 double pos_tolerance_u) noexcept;
+
+struct CycleConfig {
+    int max_walk_steps = 45;
+    int stuck_step_limit = 5;
+    double stuck_progress_u = 1.5;
+    int settle_wait_ms = 160;
+    int yaw_max_steps = 6;
+    int yaw_wait_after_move_ms = 110;
+    int yaw_frame_timeout_ms = 250;
+    int max_counts_per_chunk = 14;
+    int chunk_interval_ms = 5;
+    int position_max_age_ms = 800;
+};
+
+struct CycleCallbacks {
+    // 持续按住触发键且无急停/无切枪/前台有效/无互斥阻塞时返回 true；false 立即中止并清理。
+    std::function<bool()> active;
+    // 读取最新雷达位置快照（含 valid/refined/world_x/world_y/yaw_game/age_ms）。
+    std::function<std::optional<radar::Position>()> latest_position;
+    // 请求一帧新雷达朝向（用于水平 yaw 闭环）。
+    std::function<std::optional<radar::YawReading>(std::chrono::milliseconds)> request_yaw;
+    // 状态变化回调（用于实时更新 /movement-hud.json）。
+    std::function<void(State, const std::string&, double dist_u, double dyaw_deg)> on_state;
+};
+
+struct CycleResult {
+    State final_state = State::FAILED;
+    bool completed = false;
+    bool canceled = false;
+    bool stuck = false;
+    bool cleanup_known = true;
+    int walk_steps = 0;
+    int yaw_steps = 0;
+    double final_distance_u = 0;
+    double final_yaw_delta_deg = 0;
+    std::string message;
+};
+
+// 同步串行执行：APPROACH_POS（8方向分级走位+防卡死+停稳）→ ALIGN_YAW（仅水平dx，不动pitch）
+// → 位置复核 → movement::timeline::run_plan；全程由单一 KMBOX 独占，任何中止均执行键盘清理。
+CycleResult run_assist_cycle(IMouseController& device,
+                             const radar::MovementAnchor& anchor,
+                             const movement::timeline::Plan& plan,
+                             const movement::Config& move_config,
+                             const CycleConfig& cycle_config,
+                             const CycleCallbacks& callbacks) noexcept;
+
+// 后台托管服务：由 Xen 主程序持有；10ms 周期发布身法 HUD 快照，按住触发键且持刀时串行执行。
+class Service final {
+public:
+    Service();
+    ~Service();
+    Service(const Service&) = delete;
+    Service& operator=(const Service&) = delete;
+
+    bool start(std::shared_ptr<radar::Service> radar,
+               std::shared_ptr<weapon::GsiReceiver> gsi,
+               std::filesystem::path plans_root = "cache/movement/plans") noexcept;
+    void stop() noexcept;
+
+    // 主线程每轮更新最新运行态上下文（设备、配置、是否被急停/道具/调试阻塞）。
+    void update_context(const AppConfig& config,
+                        std::shared_ptr<IMouseController> device,
+                        bool blocked) noexcept;
+
+    // true 表示身法助手正在驱动 KMBOX 输出（走位/水平转/执行身法），主循环应与 Runtime 互斥。
+    bool active() const noexcept;
+
+    // 返回供 /movement-hud.json 输出的只读 JSON 字符串。
+    std::string hud_json() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace movement::radar_assist
+
+#endif

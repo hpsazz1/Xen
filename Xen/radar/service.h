@@ -4,6 +4,7 @@
 #include "radar/anchors.h"
 #include "radar/assist.h"
 #include "radar/calibration.h"
+#include "radar/movement_anchors.h"
 #include "radar/position.h"
 
 #include <chrono>
@@ -109,6 +110,8 @@ public:
     std::optional<YawReading> latest_yaw() override;
     std::optional<YawReading> request_yaw(std::chrono::milliseconds timeout) override;
     std::optional<Position> latest_position() override;
+    std::vector<MovementAnchor> movement_anchors() const;
+    bool reload_movement_anchors(std::string& error);
 
 private:
     void clear_pending_locked();
@@ -120,6 +123,7 @@ private:
     mutable std::mutex mutex_;
     mutable std::condition_variable condition_;
     Library library_;
+    std::vector<MovementAnchor> movement_anchors_;
     std::map<std::string,Calibration> calibrations_; // key: 归一化地图名
     std::string library_error_;
     std::string map_, team_;

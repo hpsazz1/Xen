@@ -39,6 +39,8 @@ struct KeyboardConfig {
     std::vector<int> grenade_align_virtual_keys{0x26}; // VK_UP，按下后对齐。
     std::vector<int> grenade_throw_virtual_keys{0x28}; // VK_DOWN，按下后投掷一次。
     std::vector<int> grenade_cancel_virtual_keys{0x25,0x64}; // VK_LEFT/VK_NUMPAD4，对齐/投掷中取消，空闲切回自动推荐。
+    bool movement_assist_enabled = false;
+    std::vector<int> movement_assist_virtual_keys{0x06}; // VK_XBUTTON2，持刀按住自动走位+水平对yaw+起跳，松手即停。
 };
 
 // 空集合表示该功能未绑定；集合内任意键均可生效。所有已启用的全局语义
@@ -62,6 +64,9 @@ inline bool valid_keyboard_config(const KeyboardConfig& config) noexcept {
     for (const int key : config.anomaly_mark_virtual_keys) {
         if (key == 1 || key == 'W' || key == 'A' || key == 'S' || key == 'D') return false;
     }
+    for (const int key : config.movement_assist_virtual_keys) {
+        if (key == 1 || key == 'W' || key == 'A' || key == 'S' || key == 'D') return false;
+    }
     if (!claim(config.aim_hold_virtual_keys) ||
         !claim(config.emergency_virtual_keys) ||
         !claim(config.runtime_toggle_virtual_keys) ||
@@ -71,6 +76,7 @@ inline bool valid_keyboard_config(const KeyboardConfig& config) noexcept {
         (!claim(config.grenade_align_virtual_keys) ||
          !claim(config.grenade_throw_virtual_keys) ||
          !claim(config.grenade_cancel_virtual_keys))) return false;
+    if (config.movement_assist_enabled && !claim(config.movement_assist_virtual_keys)) return false;
     // 未启用功能只校验各绑定自身键值和重复，草稿不占用其他功能按键。
     if (!config.debug_test_enabled) {
         assigned.fill(false);
@@ -83,6 +89,10 @@ inline bool valid_keyboard_config(const KeyboardConfig& config) noexcept {
             assigned.fill(false);
             if (!claim(*keys)) return false;
         }
+    }
+    if (!config.movement_assist_enabled) {
+        assigned.fill(false);
+        if (!claim(config.movement_assist_virtual_keys)) return false;
     }
     return true;
 }

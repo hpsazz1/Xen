@@ -490,6 +490,7 @@ struct Server::Impl {
     };
     std::optional<TeleportRequest> teleport_request;
     std::uint64_t teleport_sequence = 0;
+    std::string movement_hud_payload = R"({"matched":false,"state":"idle"})";
     struct BatchState {
         bool running = false;
         std::size_t total = 0, done = 0;
@@ -1217,6 +1218,16 @@ struct Server::Impl {
                     result["held_item"] = Json{{"raw",weapon_snapshot.raw_name},{"utility",utility},
                         {"state","active"},{"valid",weapon_snapshot.valid},
                         {"status",weapon::status_name(weapon_snapshot.status)}};
+                const bool is_knife = weapon_snapshot.raw_name == "weapon_knife" ||
+                    weapon_snapshot.raw_name == "weapon_knife_t" ||
+                    weapon_snapshot.raw_name == "weapon_bayonet" ||
+                    weapon_snapshot.raw_name.starts_with("weapon_knife_");
+                const bool fresh = weapon_snapshot.identity_match && weapon_snapshot.player_playing &&
+                    weapon_snapshot.status != weapon::Status::EXPIRED &&
+                    weapon_snapshot.status != weapon::Status::UNAVAILABLE;
+                result["held_weapon"] = Json{{"raw",weapon_snapshot.raw_name},
+                    {"is_knife",is_knife},{"fresh",fresh},
+                    {"status",weapon::status_name(weapon_snapshot.status)}};
             }
         }
         {
@@ -1740,6 +1751,11 @@ struct Server::Impl {
                 respond(client,200,"text/html; charset=utf-8",kAutoHudPage,deadline);
             else if (target == "/auto-hud.json")
                 respond(client,200,"application/json; charset=utf-8",auto_hud_json(),deadline);
+            else if (target == "/movement-hud.json") {
+                std::string payload;
+                { std::lock_guard lock(mutex); payload = movement_hud_payload; }
+                respond(client,200,"application/json; charset=utf-8",payload,deadline);
+            }
             else if (target == "/sync-status.json") respond(client,200,"application/json; charset=utf-8",sync_status_json(),deadline);
             else if (target == "/context.json") respond(client,200,"application/json; charset=utf-8",context_json(),deadline);
             else if (target == "/acquire/status.json") respond(client,200,"application/json; charset=utf-8",batch_status_json(),deadline);
@@ -2043,7 +2059,9 @@ void Server::stop() noexcept {
     impl_->listener = INVALID_SOCKET;
     if (impl_->winsock) WSACleanup();
     impl_->winsock = false; impl_->gsi.reset();
-    std::lock_guard lock(impl_->mutex); impl_->state.running = false;
+    std::lock_guard lock(impl_->mutex);
+    impl_->movement_hud_payload = R"({"matched":false,"state":"idle"})";
+    impl_->state.running = false;
     impl_->batch = {};
     impl_->capture_selection.reset(); impl_->capture_available = false; impl_->capture_received = {};
     impl_->selection_request.reset(); impl_->selection_state = "idle"; impl_->selection_context.clear();
@@ -2054,5 +2072,12 @@ Snapshot Server::snapshot() const {
     std::lock_guard lock(impl_->mutex);
     auto result = impl_->state; result.video_sync_discarded_records = impl_->sync_discarded_records;
     return result;
+}
+void Server::publish_movement_hud(std::string payload) noexcept {
+    try {
+        std::lock_guard lock(impl_->mutex);
+        impl_->movement_hud_payload = payload.empty()
+            ? std::string(R"({"matched":false,"state":"idle"})") : std::move(payload);
+    } catch (...) {}
 }
 }

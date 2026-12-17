@@ -18,6 +18,7 @@
 #include "runtime/runtime.h"
 #include "model_workspace/model_workspace.h"
 #include "grenade_web/server.h"
+#include "movement/radar_assist.h"
 #include "radar/service.h"
 
 #include <Windows.h>
@@ -311,6 +312,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     if (!grenade_bridge.start({},shared_gsi,radar_service)) {
         append_message(app_message,"OBS道具接口未启动：" + grenade_bridge.snapshot().error);
+    }
+    // 辅机身法雷达闭环服务：持刀+按住触发键时通过同一把 KMBOX 串行完成走位、水平对齐与身法执行。
+    movement::radar_assist::Service movement_radar_assist;
+    if (radar_service) {
+        movement_radar_assist.start(radar_service, shared_gsi, "cache/movement/plans");
     }
 
     const auto drain_debug_samples = [&](bool final_drain = false, const RuntimeSnapshot* frozen = nullptr) noexcept {
@@ -755,7 +761,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
         for (const auto& intent : actions.runtime_intents) {
             if (!app::detail::allow_runtime_intent(intent, report_lifecycle.stopping() || report_lifecycle.stop_pending() ||
-                overlay.close_requested() || (debug_workspace.busy() && debug_workspace.snapshot()->physical))) continue;
+                overlay.close_requested() || movement_radar_assist.active() ||
+                (debug_workspace.busy() && debug_workspace.snapshot()->physical))) continue;
             if (!runtime.post_intent(intent)) {
                 app_message = "意图被安全门拒绝。";
             }
@@ -888,6 +895,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
         // PgUp/PgDn只读当前已保存选择；每轮心跳撤销旧许可，不在网页线程访问可变App状态。
         interface_context.config.keyboard = active_keyboard_config;
+        interface_context.config.keyboard.movement_assist_enabled =
+            active_keyboard_config.movement_assist_enabled && config.keyboard.movement_assist_enabled;
+        const bool movement_assist_blocked = interface_blocked || actions.hotkey_capture_consumed ||
+            debug_workspace.busy() || !interface_context.input_recording_idle ||
+            !interface_context.cleanup_known || !keyboard_poll.input_healthy;
+        movement_radar_assist.update_context(interface_context.config, input_device, movement_assist_blocked);
+        grenade_bridge.publish_movement_hud(movement_radar_assist.hud_json());
         grenade_bridge.publish_capture(debug_workspace.snapshot(),interface_context.config,
             (interface_context.runtime_idle || interface_context.runtime) && interface_context.input_recording_idle && interface_context.cleanup_known &&
             !debug_workspace.busy() && !interface_blocked && !actions.hotkey_capture_consumed,
@@ -924,6 +938,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
 
     // 渲染失败和系统退出同样经过屏障；不可先关闭后台仍使用的设备或日志。
+    movement_radar_assist.stop();
     if (!report_lifecycle.busy())
         app::detail::revoke_video_sync(grenade_bridge, session_archive, config, session_archive_active);
     grenade_bridge.stop();

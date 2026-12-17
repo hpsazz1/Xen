@@ -448,9 +448,10 @@ public:
         HBRUSH brush = CreateSolidBrush(RGB(0,0,0));
         FillRect(dc,&client,brush); DeleteObject(brush);
         SetBkMode(dc,TRANSPARENT);
-        Json data; std::string throwTime;
-        { std::lock_guard lock(hud_mutex_); data = hud_display_; throwTime = hud_throw_time_; }
+        Json data; std::string throwTime; Json moveHud;
+        { std::lock_guard lock(hud_mutex_); data = hud_display_; throwTime = hud_throw_time_; moveHud = movement_hud_; }
         const bool matched = data.value("matched",false);
+        const bool moveMatched = !matched && moveHud.value("matched",false);
         const bool positionMatched = data.value("position_matched",false);
         const auto u8 = [&](const char* key) {
             std::string value;
@@ -491,6 +492,39 @@ public:
             RECT rect{x,y,right,y+22};
             draw(text,rect,statusFont,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX,color);
         };
+        if (moveMatched) {
+            const auto mu8 = [&](const char* key) {
+                std::string value;
+                if (moveHud.contains(key) && moveHud[key].is_string()) value = moveHud[key].get<std::string>();
+                return wide(value);
+            };
+            const auto mName = mu8("name");
+            const auto mState = moveHud.value("state",std::string{});
+            const auto mMsg = mu8("message");
+            const double mDist = moveHud.value("distance",0.0);
+            const double mDyaw = moveHud.value("yaw_delta",0.0);
+            const bool mKnife = moveHud.value("holding_knife",false);
+            label(L"身法点位",8,2);
+            planValue(mName,78,2,client.right-6,52);
+            std::wostringstream posLine;
+            posLine << L"距离 " << std::fixed << std::setprecision(1) << mDist << L"u · 水平差 "
+                    << (mDyaw >= 0 ? L"+" : L"") << mDyaw << L"°";
+            const COLORREF stateColor = (mState == "completed" || mState == "running")
+                ? RGB(127,227,163)
+                : (mState == "stuck" || mState == "failed" || mState == "need_knife")
+                    ? RGB(255,150,90)
+                    : RGB(130,210,255);
+            status(posLine.str(),78,54,client.right-6,stateColor);
+            label(L"当前状态",8,78);
+            value(mMsg,78,78,client.right-6,stateColor);
+            label(L"持刀校验",8,102);
+            value(mKnife ? L"已持刀（就绪）" : L"未持刀（请切刀）",78,102,client.right-6,
+                  mKnife ? RGB(127,227,163) : RGB(255,180,80));
+            if (labelFont) DeleteObject(labelFont);
+            if (valueFont) DeleteObject(valueFont);
+            if (statusFont) DeleteObject(statusFont);
+            return;
+        }
         const auto measuredPlanHeight = [&] {
             RECT rect{0,0,std::max(1,static_cast<int>(client.right)-84),0};
             const HFONT previous = valueFont ? static_cast<HFONT>(SelectObject(dc,valueFont)) : nullptr;
@@ -1400,8 +1434,8 @@ private:
             if (hud_left_window_) SetWindowDisplayAffinity(hud_left_window_, hud_affinity);
             if (hud_right_window_) SetWindowDisplayAffinity(hud_right_window_, hud_affinity);
             if (const auto reference = handle_.load()) SetWindowDisplayAffinity(reference, hud_affinity);
-            Json auto_hud;
-            { std::lock_guard lock(hud_mutex_); auto_hud = auto_hud_; }
+            Json auto_hud, move_hud;
+            { std::lock_guard lock(hud_mutex_); auto_hud = auto_hud_; move_hud = movement_hud_; }
             std::string throw_time;
             if (current && current->view.payload.contains("recommended_throw_time") &&
                 current->view.payload["recommended_throw_time"].is_string())
@@ -1415,6 +1449,7 @@ private:
             { std::lock_guard lock(hud_mutex_); hud_display_ = display; }
             const bool display_has_plan = display.value("matched",false) &&
                 !display.value("plan",std::string{}).empty();
+            const bool movement_has_anchor = !display_has_plan && move_hud.value("matched",false);
             std::string guidance_state;
             if (current && current->selection.contains("guidance") &&
                 current->selection["guidance"].is_object())
@@ -1422,9 +1457,9 @@ private:
             const bool guidance_active = !guidance_state.empty() && guidance_state != "hidden";
             assist_hold_ = guidance_state == "aligning" || guidance_state == "aligned" ||
                 (guidance_state == "failed" && auto_hud.value("position_matched",false));
-            const bool content_visible = display_has_plan &&
+            const bool content_visible = movement_has_anchor || (display_has_plan &&
                 (config.menu_capture_visible || guidance_active ||
-                 display.value("position_matched",false));
+                 display.value("position_matched",false)));
             hud_content_visible_ = content_visible;
             show_hud_windows(config.enabled && foreground_is_game_ && content_visible);
             if (hud_visible_) {
@@ -1600,6 +1635,13 @@ private:
                         auto_hud_ = std::move(hud.document);
                     }
                 } catch (...) {}
+                try {
+                    const auto mhud = get_json(session.value,connection.value,"/movement-hud.json");
+                    if (mhud.status == 200 && mhud.document.is_object()) {
+                        std::lock_guard lock(hud_mutex_);
+                        movement_hud_ = std::move(mhud.document);
+                    }
+                } catch (...) {}
                 auto next = std::make_shared<Publication>();
                 next->view = model.update(selection.document, reference, catalog, target.base);
                 next->selection = selection.document;
@@ -1749,6 +1791,7 @@ private:
     std::string hud_url_;
     Json auto_hud_ = Json::object();
     Json hud_display_ = Json::object();
+    Json movement_hud_ = Json::object();
     std::mutex hud_mutex_;
     Json last_images_payload_ = Json::object();
     Json radar_position_ = Json::object();

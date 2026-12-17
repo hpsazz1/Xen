@@ -14,7 +14,7 @@ namespace config::detail {
 enum class HotkeyTarget {
     NONE, RUNTIME_TOGGLE, AIM_HOLD, EMERGENCY, AUTO_STOP, AUTO_STOP_RELEASE,
     TRIGGER, DEBUG_TEST, ANOMALY_MARK, MOVEMENT_SPIN, MOVEMENT_LARGE,
-    GRENADE_MENU, GRENADE_ALIGN, GRENADE_THROW, GRENADE_CANCEL
+    GRENADE_MENU, GRENADE_ALIGN, GRENADE_THROW, GRENADE_CANCEL, MOVEMENT_ASSIST
 };
 
 struct HotkeyBindingView {
@@ -28,11 +28,12 @@ inline auto hotkey_bindings(const AppConfig& config) noexcept {
     using Target = HotkeyTarget;
     const auto& keyboard = config.keyboard;
     const auto& move = config.movement;
-    return std::array<HotkeyBindingView, 14>{{
+    return std::array<HotkeyBindingView, 15>{{
         {Target::GRENADE_MENU, {}, false},
         {Target::GRENADE_ALIGN, keyboard.grenade_align_virtual_keys, keyboard.grenade_assist_enabled},
         {Target::GRENADE_THROW, keyboard.grenade_throw_virtual_keys, keyboard.grenade_assist_enabled},
         {Target::GRENADE_CANCEL, keyboard.grenade_cancel_virtual_keys, keyboard.grenade_assist_enabled},
+        {Target::MOVEMENT_ASSIST, keyboard.movement_assist_virtual_keys, keyboard.movement_assist_enabled},
         {Target::RUNTIME_TOGGLE, keyboard.runtime_toggle_virtual_keys, true},
         {Target::AIM_HOLD, keyboard.aim_hold_virtual_keys, true},
         {Target::EMERGENCY, keyboard.emergency_virtual_keys, true},
@@ -67,7 +68,8 @@ inline bool hotkey_binding_conflicts(
     if (key == 0) return false;
     const bool wasd = key == 'W' || key == 'A' || key == 'S' || key == 'D';
     if (key < 0 || key > 255 ||
-        ((target == Target::DEBUG_TEST || target == Target::ANOMALY_MARK) && (key == 1 || wasd)) ||
+        ((target == Target::DEBUG_TEST || target == Target::ANOMALY_MARK ||
+          target == Target::MOVEMENT_ASSIST) && (key == 1 || wasd)) ||
         ((target == Target::AUTO_STOP || target == Target::AUTO_STOP_RELEASE) && wasd) ||
         (target == Target::TRIGGER && (key == 1 || key == 0x23 || key == 0x77 || wasd))) return true;
 

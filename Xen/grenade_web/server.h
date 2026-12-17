@@ -47,6 +47,8 @@ public:
                             const std::string& reason = {}) noexcept;
     // 游戏内“切换自动推荐”按键只递增页面轮询代际；由页面重新推荐并提交选择。
     void request_auto_select() noexcept;
+    // 发布身法雷达助手只读状态快照，供主机 OBS 插件在 /movement-hud.json 展示。
+    void publish_movement_hud(std::string payload) noexcept;
     // 每个paint/receipt只交付一次；JSON保留原始时钟及映射误差，由App后台归档。
     std::optional<std::string> poll_video_sync() noexcept;
     std::optional<SelectionRequest> poll_selection() noexcept;

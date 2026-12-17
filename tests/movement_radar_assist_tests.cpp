@@ -1,0 +1,409 @@
+#include "config/config.h"
+#include "config/hotkey_config_internal.h"
+#include "movement/radar_assist.h"
+#include "radar/movement_anchors.h"
+#include "radar/radar.h"
+
+#include <atomic>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <vector>
+
+namespace {
+
+int g_failures = 0;
+
+void expect(bool cond, const std::string& msg) {
+    if (!cond) {
+        ++g_failures;
+        std::cerr << "[FAIL] " << msg << "\n";
+    }
+}
+
+class FakeMouseDevice final : public IMouseController {
+public:
+    double sim_x = 0.0;
+    double sim_y = 0.0;
+    double sim_yaw_game = 0.0;
+    double deg_per_count = 1.4 * 0.022;
+    bool freeze_pos = false;
+
+    int total_move_dx = 0;
+    int total_move_dy = 0;
+    int cleanup_calls = 0;
+    int space_downs = 0;
+    std::uint8_t current_wasd = 0;
+    bool current_shift = false;
+    bool current_space = false;
+
+    bool open() noexcept override { return true; }
+    void close() noexcept override {}
+    MouseStatus status() const noexcept override { return MouseStatus::READY; }
+    std::string last_error() const override { return {}; }
+    bool output_owner_exclusive() const noexcept override { return true; }
+    bool supports_wasd_keyboard() const noexcept override { return true; }
+    bool supports_left_ctrl_key() const noexcept override { return true; }
+    bool supports_left_shift_key() const noexcept override { return true; }
+    bool supports_left_button() const noexcept override { return true; }
+
+    bool poll_input(InputSnapshot& snap) noexcept override {
+        snap = {};
+        snap.status = InputMonitorStatus::READY;
+        snap.state_valid = true;
+        snap.sequence = 1;
+        return true;
+    }
+
+    MouseMoveReceipt move(const MouseMoveCommand& cmd) noexcept override {
+        total_move_dx += cmd.dx_counts;
+        total_move_dy += cmd.dy_counts;
+        // CS2 正 dx 右转，game yaw 减小。
+        sim_yaw_game -= cmd.dx_counts * deg_per_count;
+        sim_yaw_game = std::fmod(sim_yaw_game + 180.0, 360.0);
+        if (sim_yaw_game < 0) sim_yaw_game += 360.0;
+        sim_yaw_game -= 180.0;
+        MouseMoveReceipt r;
+        r.succeeded = true;
+        r.protocol_ack_received = true;
+        return r;
+    }
+
+    KeyboardReceipt set_wasd_keyboard(std::uint8_t mask) noexcept override {
+        current_wasd = mask;
+        if (!freeze_pos && mask != 0) {
+            const double rad = sim_yaw_game / radar::kDegreesPerRadian;
+            const double fx = std::cos(rad), fy = std::sin(rad);
+            const double lx = -std::sin(rad), ly = std::cos(rad);
+            double vx = 0, vy = 0;
+            if (mask & 1) { vx += fx; vy += fy; }
+            if (mask & 4) { vx -= fx; vy -= fy; }
+            if (mask & 2) { vx += lx; vy += ly; }
+            if (mask & 8) { vx -= lx; vy -= ly; }
+            const double n = std::hypot(vx, vy);
+            if (n > 1e-6) {
+                const double step = current_shift ? 3.0 : 12.0;
+                sim_x += (vx / n) * step;
+                sim_y += (vy / n) * step;
+            }
+        }
+        KeyboardReceipt r;
+        r.disposition = KeyboardDisposition::ACKNOWLEDGED;
+        r.datagram_sent = true;
+        return r;
+    }
+
+    KeyboardReceipt set_left_shift_key(bool down) noexcept override {
+        current_shift = down;
+        KeyboardReceipt r;
+        r.disposition = KeyboardDisposition::ACKNOWLEDGED;
+        r.datagram_sent = true;
+        return r;
+    }
+
+    KeyboardReceipt set_space_key(bool down) noexcept override {
+        current_space = down;
+        if (down) ++space_downs;
+        KeyboardReceipt r;
+        r.disposition = KeyboardDisposition::ACKNOWLEDGED;
+        r.datagram_sent = true;
+        return r;
+    }
+
+    KeyboardReceipt set_left_ctrl_key(bool) noexcept override {
+        KeyboardReceipt r;
+        r.disposition = KeyboardDisposition::ACKNOWLEDGED;
+        r.datagram_sent = true;
+        return r;
+    }
+
+    KeyboardReceipt set_wasd_mask(std::uint8_t, bool) noexcept override {
+        KeyboardReceipt r;
+        r.disposition = KeyboardDisposition::ACKNOWLEDGED;
+        r.datagram_sent = true;
+        return r;
+    }
+
+    KeyboardReceipt cleanup_wasd_keyboard() noexcept override {
+        current_wasd = 0;
+        current_shift = false;
+        current_space = false;
+        ++cleanup_calls;
+        KeyboardReceipt r;
+        r.disposition = KeyboardDisposition::ACKNOWLEDGED;
+        r.datagram_sent = true;
+        return r;
+    }
+};
+
+void test_anchors_loading_and_selection() {
+    const auto dir = std::filesystem::temp_directory_path() / "xen_movement_anchors_test";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    {
+        std::ofstream f(dir / "movement-anchors.json", std::ios::binary);
+        f << R"({
+            "schema_version": 1,
+            "anchors": [
+                {
+                    "id": "MH-MIRAGE-01-FAR",
+                    "group": "MH-MIRAGE-01",
+                    "name": "Mirage 01 原起点",
+                    "map": "mirage",
+                    "plan_file": "mh-mirage-01-v7.json",
+                    "x": -687.1, "y": -2344.5, "z": -112.9, "yaw": 21.98,
+                    "recommend_radius_u": 220.0, "walk_radius_u": 160.0
+                },
+                {
+                    "id": "MH-MIRAGE-01-NEAR",
+                    "group": "MH-MIRAGE-01",
+                    "name": "Mirage 01 近起点",
+                    "map": "de_mirage",
+                    "plan_file": "mh-mirage-01-near.json",
+                    "x": -524.8, "y": -2280.9, "z": -111.1, "yaw": 16.2,
+                    "recommend_radius_u": 220.0, "walk_radius_u": 160.0
+                },
+                {
+                    "id": "BAD-TRAVERSAL",
+                    "map": "de_mirage",
+                    "plan_file": "../escape.json",
+                    "x": 0, "y": 0, "yaw": 0
+                }
+            ]
+        })";
+    }
+    std::vector<radar::MovementAnchor> anchors;
+    std::string err;
+    expect(radar::load_movement_anchors(dir, anchors, err), "load_movement_anchors 应成功: " + err);
+    expect(anchors.size() == 2, "非法路径穿越锚点必须被过滤，实际数量=" + std::to_string(anchors.size()));
+
+    // 走过原起点靠近近起点时，自动选中近起点，不退回原起点。
+    const auto m_near = radar::select_movement_anchor(anchors, "de_mirage", -550.0, -2290.0);
+    expect(m_near.has_value() && m_near->anchor.id == "MH-MIRAGE-01-NEAR",
+           "超过原起点后应自动命中近起点锚点");
+    const auto m_far = radar::select_movement_anchor(anchors, "de_mirage", -695.0, -2340.0);
+    expect(m_far.has_value() && m_far->anchor.id == "MH-MIRAGE-01-FAR",
+           "在原起点附近应命中原起点锚点");
+    const auto m_wrong = radar::select_movement_anchor(anchors, "de_nuke", -525.0, -2281.0);
+    expect(!m_wrong.has_value(), "不同地图不应匹配锚点");
+    std::filesystem::remove_all(dir);
+}
+
+void test_walk_command_and_knife_check() {
+    using namespace movement::radar_assist;
+    expect(is_knife_weapon_name("weapon_knife"), "weapon_knife 应识别为刀");
+    expect(is_knife_weapon_name("weapon_knife_karambit"), "weapon_knife_karambit 应识别为刀");
+    expect(is_knife_weapon_name("weapon_bayonet"), "weapon_bayonet 应识别为刀");
+    expect(!is_knife_weapon_name("weapon_ak47"), "步枪不应识别为刀");
+    expect(!is_knife_weapon_name("weapon_smokegrenade"), "烟雾弹不应识别为刀");
+
+    // 真实 GSI 中刀的 status=NON_FIREARM 且 valid=false，必须按新鲜身份+ACTIVE 正确识别。
+    weapon::WeaponSnapshot knife_snap;
+    knife_snap.valid = false;
+    knife_snap.identity_match = true;
+    knife_snap.player_playing = true;
+    knife_snap.status = weapon::Status::NON_FIREARM;
+    knife_snap.state = weapon::WeaponState::ACTIVE;
+    knife_snap.raw_name = "weapon_knife_t";
+    const auto now = std::chrono::steady_clock::now();
+    knife_snap.valid_until = now + std::chrono::seconds(2);
+    expect(is_holding_knife_snapshot(knife_snap, now), "NON_FIREARM 且 valid=false 的新鲜持刀快照必须识别为持刀");
+    knife_snap.valid_until = now - std::chrono::milliseconds(10);
+    expect(!is_holding_knife_snapshot(knife_snap, now), "过期持刀快照必须拒绝");
+
+    // 玩家在 (0,0) 朝 +x (yaw=0)，目标在 (50,0) -> 纯 W 跑步（远场 >45u）
+    const auto fwd = compute_walk_command(0, 0, 0, 50, 0, 3.0);
+    expect(!fwd.settled && fwd.w && !fwd.a && !fwd.s && !fwd.d && !fwd.shift && fwd.pulse_ms == 150,
+           "正前方远场应跑步按 W");
+    // 目标在左前方 (12, 12)=16.97u -> 近中场 Shift 斜走 W+A
+    const auto diag = compute_walk_command(0, 0, 0, 12, 12, 3.0);
+    expect(!diag.settled && diag.w && diag.a && !diag.s && !diag.d && diag.shift && diag.pulse_ms == 100,
+           "左前方中近场应 Shift 斜走 W+A");
+    // 距离 2.5u <= 3.0u -> settled
+    const auto done = compute_walk_command(0, 0, 0, 2.5, 0, 3.0);
+    expect(done.settled && !done.w && !done.a && !done.s && !done.d, "进入容差应判 settled");
+}
+
+void test_full_cycle_walk_yaw_and_run_plan() {
+    using namespace movement::radar_assist;
+    FakeMouseDevice dev;
+    dev.sim_x = -560.0;
+    dev.sim_y = -2310.0;
+    dev.sim_yaw_game = 110.0; // 距目标 16.2° 偏 93.8°
+
+    radar::MovementAnchor anchor;
+    anchor.id = "MH-MIRAGE-01-NEAR";
+    anchor.map = "de_mirage";
+    anchor.x = -524.8;
+    anchor.y = -2280.9;
+    anchor.yaw = 16.2;
+    anchor.pos_tolerance_u = 3.5;
+    anchor.yaw_tolerance_deg = 1.0;
+    anchor.walk_radius_u = 160.0;
+
+    movement::timeline::Plan plan;
+    plan.name = "stub";
+    plan.map = "de_mirage";
+    movement::timeline::Action a1;
+    a1.kind = movement::timeline::ActionKind::KEY;
+    a1.key = movement::timeline::Key::W;
+    a1.start_ms = 0;
+    a1.duration_ms = 40;
+    movement::timeline::Action a2;
+    a2.kind = movement::timeline::ActionKind::KEY;
+    a2.key = movement::timeline::Key::SPACE;
+    a2.start_ms = 10;
+    a2.duration_ms = 20;
+    plan.actions = {a1, a2};
+
+    movement::Config mcfg;
+    mcfg.sensitivity = 1.4;
+    mcfg.yaw_degrees_per_count = 0.022;
+
+    CycleConfig ccfg;
+    ccfg.settle_wait_ms = 5;
+    ccfg.yaw_wait_after_move_ms = 2;
+    ccfg.chunk_interval_ms = 0;
+
+    CycleCallbacks cb;
+    cb.active = []() { return true; };
+    cb.latest_position = [&]() {
+        radar::Position p;
+        p.valid = true;
+        p.refined = true;
+        p.map = "de_mirage";
+        p.world_x = dev.sim_x;
+        p.world_y = dev.sim_y;
+        p.yaw_game_deg = dev.sim_yaw_game;
+        p.yaw_screen_deg = radar::wrap_degrees(90.0 - dev.sim_yaw_game);
+        p.age_ms = 10;
+        return std::optional<radar::Position>(p);
+    };
+    cb.request_yaw = [&](std::chrono::milliseconds) {
+        radar::YawReading r;
+        r.yaw_game_deg = dev.sim_yaw_game;
+        r.yaw_screen_deg = radar::wrap_degrees(90.0 - dev.sim_yaw_game);
+        r.map = "de_mirage";
+        return std::optional<radar::YawReading>(r);
+    };
+
+    const auto res = run_assist_cycle(dev, anchor, plan, mcfg, ccfg, cb);
+    expect(res.completed && res.final_state == State::COMPLETED, "完整闭环应成功: " + res.message);
+    expect(res.cleanup_known, "清理必须确认");
+    expect(res.walk_steps > 0 && res.yaw_steps > 0, "必须经历走位与水平视角对齐");
+    expect(dev.total_move_dy == 0, "水平视角对齐绝不能输出垂直 pitch dy");
+    expect(dev.space_downs >= 1, "到位对齐后必须执行 timeline::run_plan");
+    expect(std::abs(dev.sim_yaw_game - anchor.yaw) <= anchor.yaw_tolerance_deg + 0.1,
+           "对齐后水平 yaw 应落在容差内");
+    expect(dev.current_wasd == 0 && !dev.current_shift && !dev.current_space, "结束后所有按键必须释放");
+}
+
+void test_stuck_guard_and_release_cancel() {
+    using namespace movement::radar_assist;
+    // 1. 障碍物卡住检测
+    {
+        FakeMouseDevice dev;
+        dev.sim_x = -560.0;
+        dev.sim_y = -2310.0;
+        dev.sim_yaw_game = 16.0;
+        dev.freeze_pos = true; // 模拟顶墙完全不动
+
+        radar::MovementAnchor anchor;
+        anchor.id = "MH-MIRAGE-01-NEAR";
+        anchor.x = -524.8;
+        anchor.y = -2280.9;
+        anchor.yaw = 16.2;
+        anchor.pos_tolerance_u = 3.5;
+        anchor.walk_radius_u = 160.0;
+
+        movement::timeline::Plan plan;
+        plan.name = "stub";
+        plan.actions = {movement::timeline::Action{}};
+        movement::Config mcfg;
+        CycleConfig ccfg;
+        ccfg.stuck_step_limit = 3;
+        ccfg.settle_wait_ms = 5;
+
+        CycleCallbacks cb;
+        cb.active = []() { return true; };
+        cb.latest_position = [&]() {
+            radar::Position p;
+            p.valid = true; p.refined = true; p.world_x = dev.sim_x; p.world_y = dev.sim_y;
+            p.yaw_game_deg = dev.sim_yaw_game; p.age_ms = 10;
+            return std::optional<radar::Position>(p);
+        };
+        cb.request_yaw = [&](std::chrono::milliseconds) { return std::nullopt; };
+
+        const auto res = run_assist_cycle(dev, anchor, plan, mcfg, ccfg, cb);
+        expect(res.stuck && res.final_state == State::STUCK && res.cleanup_known,
+               "顶墙无进展必须触发 STUCK 保护并确认释放");
+        expect(dev.space_downs == 0, "卡住中止不得继续执行身法");
+        expect(dev.current_wasd == 0 && !dev.current_shift, "卡住中止必须释放全部按键");
+    }
+
+    // 2. 松键即停
+    {
+        FakeMouseDevice dev;
+        dev.sim_x = -560.0;
+        dev.sim_y = -2310.0;
+        dev.sim_yaw_game = 16.0;
+        std::atomic<int> polls{0};
+
+        radar::MovementAnchor anchor;
+        anchor.id = "MH-MIRAGE-01-NEAR";
+        anchor.x = -524.8;
+        anchor.y = -2280.9;
+        anchor.yaw = 16.2;
+        anchor.pos_tolerance_u = 3.5;
+        anchor.walk_radius_u = 160.0;
+
+        movement::timeline::Plan plan;
+        plan.name = "stub";
+        plan.actions = {movement::timeline::Action{}};
+        movement::Config mcfg;
+        CycleConfig ccfg;
+        CycleCallbacks cb;
+        cb.active = [&]() { return polls.fetch_add(1) < 3; };
+        cb.latest_position = [&]() {
+            radar::Position p;
+            p.valid = true; p.refined = true; p.world_x = dev.sim_x; p.world_y = dev.sim_y;
+            p.yaw_game_deg = dev.sim_yaw_game; p.age_ms = 10;
+            return std::optional<radar::Position>(p);
+        };
+        cb.request_yaw = [&](std::chrono::milliseconds) { return std::nullopt; };
+
+        const auto res = run_assist_cycle(dev, anchor, plan, mcfg, ccfg, cb);
+        expect(res.canceled && res.cleanup_known && dev.space_downs == 0,
+               "松开触发键必须立即中止并释放全部按键");
+    }
+}
+
+void test_hotkey_config_validation() {
+    AppConfig cfg;
+    cfg.keyboard.movement_assist_enabled = true;
+    cfg.keyboard.movement_assist_virtual_keys = {0x06}; // VK_XBUTTON2
+    expect(valid_keyboard_config(cfg.keyboard) && !config::detail::hotkey_config_conflicts(cfg),
+           "默认侧键2绑定不得与现有热键冲突");
+
+    cfg.keyboard.movement_assist_virtual_keys = {0x02}; // 与 aim_hold 冲突
+    expect(!valid_keyboard_config(cfg.keyboard) || config::detail::hotkey_config_conflicts(cfg),
+           "与 aim_hold 冲突的身法键必须被拒绝");
+}
+
+} // namespace
+
+int main() {
+    test_anchors_loading_and_selection();
+    test_walk_command_and_knife_check();
+    test_full_cycle_walk_yaw_and_run_plan();
+    test_stuck_guard_and_release_cancel();
+    test_hotkey_config_validation();
+    if (g_failures != 0) {
+        std::cerr << "movement_radar_assist_tests failed: " << g_failures << "\n";
+        return 1;
+    }
+    std::cout << "movement_radar_assist_tests passed (5/5)\n";
+    return 0;
+}

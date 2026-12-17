@@ -701,6 +701,7 @@ bool validate_typed_config_values(const CSimpleIniA& ini,
         {"runtime", "enable_performance_probes"},
         {"keyboard", "debug_test_enabled"},
         {"keyboard", "grenade_assist_enabled"},
+        {"keyboard", "movement_assist_enabled"},
         {"log", "enable_console"},
         {"log", "enable_file"},
         {"log", "enable_debug_file"},
@@ -815,6 +816,7 @@ bool validate_typed_config_values(const CSimpleIniA& ini,
         {"keyboard", "grenade_align_virtual_keys"},
         {"keyboard", "grenade_throw_virtual_keys"},
         {"keyboard", "grenade_cancel_virtual_keys"},
+        {"keyboard", "movement_assist_virtual_keys"},
     };
     for (const auto& key : kOptionalListKeys) {
         if (has_strict_int_list(ini, key, true)) continue;
@@ -1669,6 +1671,9 @@ bool load_app_config(const std::string& path,
             "grenade_throw_virtual_keys", "grenade_throw_virtual_keys", {0x28});
         candidate.keyboard.grenade_cancel_virtual_keys = load_virtual_keys(
             "grenade_cancel_virtual_keys", "grenade_cancel_virtual_keys", {0x25,0x64});
+        candidate.keyboard.movement_assist_enabled = ini.GetBoolValue("keyboard", "movement_assist_enabled", false);
+        candidate.keyboard.movement_assist_virtual_keys = load_virtual_keys(
+            "movement_assist_virtual_keys", "movement_assist_virtual_keys", {0x06});
         candidate.keyboard.aim_hold_virtual_keys = load_virtual_keys(
             "aim_hold_virtual_keys", "aim_hold_virtual_key",
             candidate.keyboard.aim_hold_virtual_keys);
@@ -2001,6 +2006,8 @@ ConfigWriteResult save_config_file(const std::string& path,
         ini.SetValue("keyboard", "grenade_align_virtual_keys", format_int_list(config.keyboard.grenade_align_virtual_keys).c_str());
         ini.SetValue("keyboard", "grenade_throw_virtual_keys", format_int_list(config.keyboard.grenade_throw_virtual_keys).c_str());
         ini.SetValue("keyboard", "grenade_cancel_virtual_keys", format_int_list(config.keyboard.grenade_cancel_virtual_keys).c_str());
+        ini.SetBoolValue("keyboard", "movement_assist_enabled", config.keyboard.movement_assist_enabled);
+        ini.SetValue("keyboard", "movement_assist_virtual_keys", format_int_list(config.keyboard.movement_assist_virtual_keys).c_str());
         ini.SetValue(
             "keyboard", "aim_hold_virtual_keys",
             format_int_list(config.keyboard.aim_hold_virtual_keys).c_str());

@@ -1,0 +1,50 @@
+#ifndef RADAR_MOVEMENT_ANCHORS_H
+#define RADAR_MOVEMENT_ANCHORS_H
+
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace radar {
+
+struct MovementAnchor {
+    std::string id;
+    std::string group;
+    std::string name;
+    std::string map;
+    std::string plan_file;
+    std::string required_weapon = "knife";
+    double x = 0, y = 0, z = 0;
+    double yaw = 0;
+    double radar_x = 0, radar_y = 0;
+    double pos_tolerance_u = 3.5;
+    double yaw_tolerance_deg = 1.0;
+    double recommend_radius_u = 220.0;
+    double walk_radius_u = 160.0;
+    bool allow_auto_walk = true;
+    bool verified = false;
+    bool valid = false;
+};
+
+struct MovementAnchorMatch {
+    MovementAnchor anchor;
+    double distance_units = 0;
+};
+
+// 从 cache_root/movement-anchors.json 读取身法锚点表；文件不存在时清空列表并返回 true。
+bool load_movement_anchors(const std::filesystem::path& cache_root,
+                           std::vector<MovementAnchor>& anchors,
+                           std::string& error);
+
+// 在当前地图与坐标下挑选最近的有效身法锚点（需满足 distance <= recommend_radius_u）。
+// 同组含远/近多锚点时自动优先最近者，玩家走过远起点即可直接衔接近起点。
+std::optional<MovementAnchorMatch> select_movement_anchor(
+    const std::vector<MovementAnchor>& anchors,
+    const std::string& map,
+    double x,
+    double y);
+
+} // namespace radar
+
+#endif

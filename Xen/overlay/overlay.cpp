@@ -3918,6 +3918,8 @@ struct Overlay::Impl {
                 return &app_config.keyboard.grenade_throw_virtual_keys;
             case HotkeyBindingTarget::GRENADE_CANCEL:
                 return &app_config.keyboard.grenade_cancel_virtual_keys;
+            case HotkeyBindingTarget::MOVEMENT_ASSIST:
+                return &app_config.keyboard.movement_assist_virtual_keys;
             case HotkeyBindingTarget::AUTO_STOP_RELEASE:
                 return &app_config.auto_stop.release_virtual_keys;
             case HotkeyBindingTarget::AUTO_STOP:

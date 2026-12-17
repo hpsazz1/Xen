@@ -25,6 +25,10 @@ constexpr double kSelfMarkerOffsetPerPairY = -0.02072;
 // 标定；参考偏移保持既有朝向 0° 彩色质心约定，供只读诊断对照。
 constexpr double kSelfMarkerCenterOffsetPerRadiusX = -0.060011392;
 constexpr double kSelfMarkerCenterOffsetPerRadiusY = -0.051676181;
+// CS2 雷达自身白尖三角形软质心相对拟合圆心的固有局部角偏置（屏幕顺时针为正）；
+// 由 52 帧 360° 实机旋转标定（forward=12.50px, right=+0.378px -> +1.73°，std=0.30°），
+// 与地图/朝向/颜色无关。
+constexpr double kSelfWhiteTipYawOffsetScreenDeg = 1.73;
 constexpr double kSelfMarkerReferenceOffsetPerRadiusX = -0.050106;
 constexpr double kSelfMarkerReferenceOffsetPerRadiusY = -0.032557;
 // 通用回退：白尖三角形几何预测圆盘中心、自适应采样 marker 色，再按色差与
@@ -454,7 +458,8 @@ bool fit_tip_from_white(const cv::Mat& white_labels,int label,const cv::Rect& bo
                 }
             }
             if (!edge) continue;
-            const cv::Point2d point(source_x + 0.5,source_y + 0.5);
+            // 统一使用像素索引坐标系，与 bilinear_bgr / fit.center 保持一致，避免 (+0.5,+0.5) 错位引入 1 次谐波角误差。
+            const cv::Point2d point(static_cast<double>(source_x),static_cast<double>(source_y));
             if (std::abs(cv::norm(point - center) - radius) <= 1.2) continue;
             boundary.push_back(point);
         }
@@ -508,6 +513,52 @@ bool fit_tip_from_white(const cv::Mat& white_labels,int label,const cv::Rect& bo
         -(refined.y - center.y)) * kDegreesPerRadian);
     return std::isfinite(yaw_deg);
 }
+// 连续抗锯齿白度软质心：利用 CS2 自身白尖等腰三角形的左右对称性，
+// 在拟合圆心外侧扇区内对连续白度积分，避免二值单像素边界跳变引起的 2°～4° 甩动。
+bool fit_tip_soft_centroid(const cv::Mat& frame,const cv::Point2d& center,double radius,
+                           double coarse_yaw_deg,cv::Point2d& tip,double& yaw_deg) {
+    if (frame.empty() || !std::isfinite(center.x) || !std::isfinite(center.y) ||
+        !std::isfinite(radius) || radius < 5.0 || !std::isfinite(coarse_yaw_deg)) return false;
+    const int win = static_cast<int>(std::ceil(radius + 10.0));
+    const int x0 = std::max(0,static_cast<int>(std::floor(center.x)) - win);
+    const int y0 = std::max(0,static_cast<int>(std::floor(center.y)) - win);
+    const int x1 = std::min(frame.cols - 1,static_cast<int>(std::ceil(center.x)) + win);
+    const int y1 = std::min(frame.rows - 1,static_cast<int>(std::ceil(center.y)) + win);
+    const double coarse_rad = coarse_yaw_deg / kDegreesPerRadian;
+    const double ax = std::sin(coarse_rad), ay = -std::cos(coarse_rad);
+    const double r_min = std::max(5.0,radius - 1.0);
+    const double r_max = radius + 9.0;
+    double sum_w = 0, sum_wx = 0, sum_wy = 0;
+    for (int y = y0; y <= y1; ++y) {
+        const auto* row = frame.ptr<cv::Vec3b>(y);
+        for (int x = x0; x <= x1; ++x) {
+            const double dx = static_cast<double>(x) - center.x;
+            const double dy = static_cast<double>(y) - center.y;
+            const double dist = std::hypot(dx,dy);
+            if (dist < r_min || dist > r_max) continue;
+            const double cos_ang = (dx * ax + dy * ay) / dist;
+            if (cos_ang < 0.45) continue;
+            const auto& px = row[x];
+            const double low = static_cast<double>(std::min({px[0],px[1],px[2]}));
+            const double high = static_cast<double>(std::max({px[0],px[1],px[2]}));
+            const double spread = high - low;
+            const double w = std::clamp((low - 170.0) / 80.0,0.0,1.0) *
+                std::clamp((45.0 - spread) / 35.0,0.0,1.0);
+            if (w <= 0.0) continue;
+            sum_w += w;
+            sum_wx += w * dx;
+            sum_wy += w * dy;
+        }
+    }
+    if (sum_w < 3.5) return false;
+    const double mx = sum_wx / sum_w;
+    const double my = sum_wy / sum_w;
+    if (std::hypot(mx,my) < 4.0) return false;
+    tip = {center.x + mx, center.y + my};
+    const double raw_yaw = std::atan2(mx,-my) * kDegreesPerRadian;
+    yaw_deg = wrap_degrees(raw_yaw - kSelfWhiteTipYawOffsetScreenDeg);
+    return std::isfinite(yaw_deg);
+}
 cv::Point2d farthest_point(const cv::Mat& labels, int label, const cv::Point2d& origin) {
     cv::Point2d best = origin;
     double best_distance = -1;
@@ -515,11 +566,11 @@ cv::Point2d farthest_point(const cv::Mat& labels, int label, const cv::Point2d& 
         const auto* row = labels.ptr<int>(y);
         for (int x = 0; x < labels.cols; ++x) {
             if (row[x] != label) continue;
-            const double dx = x + 0.5 - origin.x, dy = y + 0.5 - origin.y;
+            const double dx = static_cast<double>(x) - origin.x, dy = static_cast<double>(y) - origin.y;
             const double distance = dx*dx + dy*dy;
             if (distance > best_distance) {
                 best_distance = distance;
-                best = {x + 0.5, y + 0.5};
+                best = {static_cast<double>(x), static_cast<double>(y)};
             }
         }
     }
@@ -870,7 +921,9 @@ Detection detect_self(const cv::Mat& bgr) {
             result.fit_edges = fit.edges;
             cv::Point2d refined_tip;
             double refined_yaw = 0;
-            if (fit_tip_from_white(white_labels,pair.tip->label,pair.tip->box,
+            if (fit_tip_soft_centroid(frame,fit.center,fit.radius,result.yaw_screen_deg,
+                    refined_tip,refined_yaw) ||
+                fit_tip_from_white(white_labels,pair.tip->label,pair.tip->box,
                     fit.center,fit.radius,refined_tip,refined_yaw)) {
                 result.fit_tip_valid = true;
                 result.fit_tip_x = refined_tip.x;
