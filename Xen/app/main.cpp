@@ -284,6 +284,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // OBS道具菜单与PgUp/PgDn制作共用辅机接口，直接共享GSI及当前选择。
     grenade_web::Server grenade_bridge;
     std::optional<grenade_web::SelectionRequest> bridge_selection;
+    bool prev_cycle_station_key_held = false;
     std::string observed_reference_path;
     std::optional<std::filesystem::file_time_type> observed_reference_time;
     auto reference_poll_at=std::chrono::steady_clock::time_point{};
@@ -878,6 +879,34 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             if (!interface_blocked && !actions.hotkey_capture_consumed && grenade_bridge.selection_current(*selected) &&
                 debug_workspace.select_grenade(request,interface_context)) bridge_selection=std::move(selected);
             else grenade_bridge.finish_selection(*selected,nullptr,"当前操作未结束，或道具辅助尚未启用，请稍后点选");
+        }
+        // 同站位多点位快捷键循环切换（方向键右 VK_RIGHT=0x27 / 小键盘6 VK_NUMPAD6=0x66）。
+        {
+            bool cycle_held = false;
+            if (input_device && input_device->status() == MouseStatus::READY &&
+                !actions.hotkey_capture_consumed && active_keyboard_config.grenade_assist_enabled) {
+                InputSnapshot snap;
+                if (input_device->poll_input(snap) && snap.state_valid) {
+                    cycle_held = snap.virtual_keys[0x27] || snap.virtual_keys[0x66];
+                }
+            }
+            if (cycle_held && !prev_cycle_station_key_held && !interface_blocked) {
+                if (debug_workspace.busy()) debug_workspace.cancel_grenade("已切换同站位其他点位");
+                grenade_bridge.request_cycle_station();
+            }
+            prev_cycle_station_key_held = cycle_held;
+        }
+        // OBS 道具自动走位停稳后下发的自动视觉精对请求（走位 + 水平 + 预抬头 + aim.png 精对闭环）。
+        if (auto align_plan = grenade_bridge.poll_align_request()) {
+            if (!interface_blocked && !actions.hotkey_capture_consumed && !debug_workspace.busy() &&
+                !movement_radar_assist.active() && !bridge_selection) {
+                const auto snap = debug_workspace.snapshot();
+                if (!snap->grenade_selected_path.empty() &&
+                    std::filesystem::u8path(snap->grenade_selected_path).filename().u8string() ==
+                        std::filesystem::u8path(*align_plan).u8string()) {
+                    debug_workspace.align_grenade(interface_context);
+                }
+            }
         }
         // 重采原子发布后只检查小清单时间，撤销旧对齐；OBS按资源版本刷新图片。
         const auto reference_now=std::chrono::steady_clock::now();

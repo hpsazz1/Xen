@@ -38,11 +38,11 @@ const createPage = sharedStorage => {
             if(options&&options.method==='POST')requests.push({url,body:options.body});
             return new Promise(()=>{});
         },AbortController,AbortSignal,console,localStorage:storage};
-    vm.runInNewContext(script+`\nglobalThis.menu={state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage,planStationDistance,maybeAutoSelect,stopAutoForManual,toggleAutoSelection,rememberSelection,restoreSelection,applyContext,applySelection,updateAutoButton,selectDefaultStationPoint,normalizeAutoWalkRange,applyAutoWalkRange,AUTO_WALK_RANGE_KEY,SELECTION_KEY,MANUAL_MATCH_DISTANCE,MANUAL_HUD_HOLD_MS};`,context);
+    vm.runInNewContext(script+`\nglobalThis.menu={state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage,planStationDistance,maybeAutoSelect,stopAutoForManual,toggleAutoSelection,rememberSelection,restoreSelection,applyContext,applySelection,updateAutoButton,selectDefaultStationPoint,normalizeAutoWalkRange,applyAutoWalkRange,togglePreferredDefault,cycleStationPlan,loadPreferredStations,AUTO_WALK_RANGE_KEY,PREFERRED_STATION_KEY,SELECTION_KEY,MANUAL_MATCH_DISTANCE,MANUAL_HUD_HOLD_MS};`,context);
     return {context,menu:context.menu,nodes,requests,storage,clock,document};
 };
 const page=createPage();
-const {state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage,planStationDistance,maybeAutoSelect,stopAutoForManual,toggleAutoSelection,rememberSelection,restoreSelection,applyContext,applySelection,updateAutoButton,selectDefaultStationPoint,normalizeAutoWalkRange,applyAutoWalkRange,AUTO_WALK_RANGE_KEY,SELECTION_KEY,MANUAL_MATCH_DISTANCE,MANUAL_HUD_HOLD_MS} = page.menu;
+const {state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage,planStationDistance,maybeAutoSelect,stopAutoForManual,toggleAutoSelection,rememberSelection,restoreSelection,applyContext,applySelection,updateAutoButton,selectDefaultStationPoint,normalizeAutoWalkRange,applyAutoWalkRange,togglePreferredDefault,cycleStationPlan,loadPreferredStations,AUTO_WALK_RANGE_KEY,PREFERRED_STATION_KEY,SELECTION_KEY,MANUAL_MATCH_DISTANCE,MANUAL_HUD_HOLD_MS} = page.menu;
 const {requests,storage,clock}=page;
 const plan = (id,name,map='de_mirage',team='T') => ({id,name,map,team});
 const pin = (id,name,position,map='de_mirage',team='T') => ({...plan(id,name,map,team),anchor:{position,valid:true}});
@@ -51,6 +51,7 @@ const reset = (plans,_mode='station',group=null,selected=null) => {
     state.mode='station';state.group=group;state.selected=selected;state.refs.clear();state.onlyCommon=true;
     state.plan=null;state.pending=null;state.autoSelect=true;state.autoHold=false;state.autoWalkRange=200;state.radar=null;
     state.stationRadar=null;state.heldItem='';state.inventory=[];state.roundPhase='';state.autoSwitchGeneration=null;
+    state.cycleStationGeneration=null;state.preferredByStation={};state.stationCyclePick=null;
     state.lastAutoHud=null;state.lastAutoAt=0;requests.length=0;storage.clear();clock.now=100;
     updateAutoButton();
 };
@@ -510,6 +511,66 @@ check('auto_switch_generation初始0不触发自动切换',()=>{
     assert.equal(state.autoSelect,false);assert.equal(state.autoHold,true);
     applyContext(contextBody({auto_switch_generation:0}),clock.now);
     assert.equal(state.autoSelect,false);assert.equal(state.autoHold,true);
+});
+check('同站位多点位支持界面设为默认推荐并跨重载生效',()=>{
+    const a={...pin('a','T右楼梯 拱门烟',[1423,-248,-104]),sybz:1,usage_count_total:100,anchor:{position:[1423,-248,-104],angles:[-39.8,-145.3,0],valid:true}};
+    const b={...pin('b','T右楼梯 警家烟',[1423,-248,-104]),sybz:1,usage_count_total:10,anchor:{position:[1423,-248,-104],angles:[-22.5,-130.0,0],valid:true}};
+    reset([a,b]);
+    state.group=groups()[0].key;state.selected='b';state.plan=b;
+    state.heldItem='smoke';state.inventory=['smoke'];
+    state.stationRadar={maps:{de_mirage:{T:{plans:{a:{utility:'smoke',yaw:-145.3},b:{utility:'smoke',yaw:-130.0}}}}}};
+    state.radar={valid:true,x:1423,y:-248,yaw_game:-145.3};
+    // 未设默认前，朝向与使用量均偏向 a
+    assert.equal(autoPick(state.radar,'smoke',visiblePlans(),state.stationRadar,'de_mirage','T',200,['smoke'],'live')?.id,'a');
+    // 设为默认推荐 b，持久化并优先推荐 b
+    togglePreferredDefault();
+    assert.ok(storage.getItem(PREFERRED_STATION_KEY));
+    const picked=autoPick(state.radar,'smoke',visiblePlans(),state.stationRadar,'de_mirage','T',200,['smoke'],'live');
+    assert.equal(picked?.id,'b');
+    assert.equal(picked?._stationPlanCount,2);
+    assert.equal(picked?._stationPlanIndex,1);
+    // 重载页面后仍保持默认推荐 b
+    const reloaded=createPage(storage);
+    reloaded.menu.state.plans=[a,b];reloaded.menu.state.map='de_mirage';reloaded.menu.state.team='T';reloaded.menu.state.deadline=10000;
+    reloaded.menu.state.stationRadar=state.stationRadar;reloaded.menu.state.radar=state.radar;
+    assert.equal(reloaded.menu.autoPick(state.radar,'smoke',reloaded.menu.visiblePlans(),state.stationRadar,'de_mirage','T',200,['smoke'],'live')?.id,'b');
+});
+check('cycle_station_generation 递增时循环切换同站位点位并输出角度与序号',()=>{
+    const a={...pin('a','T右楼梯 拱门烟',[1423,-248,-104]),sybz:1,usage_count_total:100,anchor:{position:[1423,-248,-104],angles:[-39.8,-145.3,0],valid:true}};
+    const b={...pin('b','T右楼梯 警家烟',[1423,-248,-104]),sybz:1,usage_count_total:50,anchor:{position:[1423,-248,-104],angles:[-22.5,-130.0,0],valid:true}};
+    const c={...pin('c','T右楼梯 跳台烟',[1423,-248,-104]),sybz:1,usage_count_total:10,anchor:{position:[1423,-248,-104],angles:[-15.0,-118.0,0],valid:true}};
+    reset([a,b,c]);
+    state.heldItem='smoke';state.inventory=['smoke'];
+    state.stationRadar={maps:{de_mirage:{T:{plans:{
+        a:{utility:'smoke',yaw:-145.3},b:{utility:'smoke',yaw:-130.0},c:{utility:'smoke',yaw:-118.0}}}}}};
+    state.radar={valid:true,x:1423,y:-248,yaw_game:-145.3};
+    applyContext(contextBody({cycle_station_generation:1}),clock.now);
+    let hud=lastHud();
+    assert.equal(hud.plan_id,'a');
+    assert.equal(hud.station_plan_index,1);
+    assert.equal(hud.station_plan_count,3);
+    assert.equal(hud.has_target_angles,true);
+    assert.ok(Math.abs(hud.target_yaw-(-145.3))<1e-6);
+    assert.ok(Math.abs(hud.target_pitch-(-39.8))<1e-6);
+    // 模拟已加载完成 a，再按方向键右切到 b
+    state.pending=null;state.selected='a';
+    applyContext(contextBody({cycle_station_generation:2}),clock.now);
+    hud=lastHud();
+    assert.equal(hud.plan_id,'b');
+    assert.equal(hud.station_plan_index,2);
+    assert.equal(hud.station_plan_count,3);
+    // 再按一次切到 c
+    state.pending=null;state.selected='b';
+    applyContext(contextBody({cycle_station_generation:3}),clock.now);
+    hud=lastHud();
+    assert.equal(hud.plan_id,'c');
+    assert.equal(hud.station_plan_index,3);
+    // 再按一次回到 a
+    state.pending=null;state.selected='c';
+    applyContext(contextBody({cycle_station_generation:4}),clock.now);
+    hud=lastHud();
+    assert.equal(hud.plan_id,'a');
+    assert.equal(hud.station_plan_index,1);
 });
 if(failures){console.error(`OBS道具菜单真实JS专项失败：${failures}/${checks}`);process.exitCode=1;}
 else console.log(`OBS道具菜单真实JS专项通过：${checks}/${checks}`);

@@ -404,8 +404,10 @@ int main() {
             "HUD 按实测瞄点文本高度紧凑排列位置/道具/投掷时间");
         check(source.find("walk_controller_.step(input)") != std::string::npos &&
             source.find("grenade_walk_fast_mode_.store(out.fast_radar") != std::string::npos &&
-            source.find("VK_LBUTTON") != std::string::npos,
-            "自动走位接入连续滑行/反向急停控制器、30ms 动态抓帧与左右键即时让权");
+            source.find("VK_LBUTTON") != std::string::npos &&
+            source.find("/align-grenade.json") != std::string::npos &&
+            source.find("smooth_obs_mouse_turn") != std::string::npos,
+            "自动走位接入连续滑行/反向急停控制器、30ms 动态抓帧、左右键让权及到位自动视觉精对/OBS鼠标兜底");
         check(source.find("holdingTargetItem") != std::string::npos &&
             source.find("last_auto_plan_") == std::string::npos,
             "错手持/投掷后不保留旧自动瞄点，自动走位按目标道具标签再次校验");

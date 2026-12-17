@@ -47,6 +47,10 @@ public:
                             const std::string& reason = {}) noexcept;
     // 游戏内“切换自动推荐”按键只递增页面轮询代际；由页面重新推荐并提交选择。
     void request_auto_select() noexcept;
+    // 游戏内“切换同站位点位”按键递增代际；由页面在当前站位多点位间循环切换。
+    void request_cycle_station() noexcept;
+    // 消费来自 OBS 自动走位到位后的自动视觉精对请求（返回待对齐的 plan_id）。
+    std::optional<std::string> poll_align_request() noexcept;
     // 发布身法雷达助手只读状态快照，供主机 OBS 插件在 /movement-hud.json 展示。
     void publish_movement_hud(std::string payload) noexcept;
     // 每个paint/receipt只交付一次；JSON保留原始时钟及映射误差，由App后台归档。

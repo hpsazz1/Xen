@@ -197,6 +197,12 @@ struct SyncJob {
     bool painted = false;
     Json packet;
 };
+struct AlignJob {
+    std::string plan_id;
+    bool has_angles = false;
+    double target_yaw = 0.0;
+    double target_pitch = 0.0;
+};
 
 class Manager;
 std::unique_ptr<Manager> manager;
@@ -465,7 +471,12 @@ public:
             return wide(value);
         };
         const auto held = u8("held");
-        const auto plan = matched ? u8("plan") : std::wstring{};
+        std::wstring plan = matched ? u8("plan") : std::wstring{};
+        const int spIdx = data.value("station_plan_index", 0);
+        const int spCnt = data.value("station_plan_count", 0);
+        if (matched && spCnt >= 2 && spIdx >= 1) {
+            plan += L"  [" + std::to_wstring(spIdx) + L"/" + std::to_wstring(spCnt) + L" · →切点]";
+        }
         const auto target = u8("target_item");
         HFONT valueFont = CreateFontW(-19,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,
@@ -1327,6 +1338,82 @@ private:
         return value == "smoke" || value == "flash" || value == "molotov" ||
             value == "he" || value == "decoy";
     }
+    bool obs_mouse_permitted() const noexcept {
+        if (stopping_.load() || !foreground_is_game_) return false;
+        const SHORT blocked = GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) |
+            GetAsyncKeyState(VK_UP) | GetAsyncKeyState(VK_DOWN) | GetAsyncKeyState(VK_LEFT) |
+            GetAsyncKeyState(VK_RIGHT) | GetAsyncKeyState(VK_NUMPAD6) | GetAsyncKeyState(VK_END) |
+            GetAsyncKeyState('W') | GetAsyncKeyState('A') | GetAsyncKeyState('S') | GetAsyncKeyState('D');
+        return (blocked & 0x8000) == 0;
+    }
+    bool smooth_obs_mouse_turn(int total_counts, bool vertical, int max_chunk) noexcept {
+        if (total_counts == 0) return true;
+        const int sign = total_counts > 0 ? 1 : -1;
+        const int total = std::abs(total_counts);
+        const int cap = std::clamp(max_chunk, 8, 38);
+        const int min_c = std::min(6, cap);
+        int sent = 0;
+        while (sent < total) {
+            if (!obs_mouse_permitted()) return false;
+            const int rem = total - sent;
+            const double prog = static_cast<double>(sent) / static_cast<double>(total);
+            double scale = 1.0;
+            if (total > cap * 3) {
+                if (prog < 0.15) scale = 0.25 + 0.75 * (prog / 0.15);
+                else if (prog > 0.78) scale = 0.20 + 0.80 * ((1.0 - prog) / 0.22);
+            }
+            const int want = std::clamp(static_cast<int>(std::lround(cap * scale)), min_c, cap);
+            const int step = std::min(rem, want);
+            INPUT input{};
+            input.type = INPUT_MOUSE;
+            input.mi.dwFlags = MOUSEEVENTF_MOVE;
+            input.mi.dx = vertical ? 0 : (sign * step);
+            input.mi.dy = vertical ? (sign * step) : 0;
+            if (SendInput(1, &input, sizeof(input)) != 1) return false;
+            sent += step;
+            if (sent < total) std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        }
+        return true;
+    }
+    void process_auto_align(const Configuration& config, HINTERNET session, HINTERNET connection) noexcept {
+        std::optional<AlignJob> job;
+        {
+            std::lock_guard lock(mutex_);
+            if (!pending_align_job_) return;
+            job = std::move(pending_align_job_);
+            pending_align_job_.reset();
+        }
+        if (!config.enabled || !job || job->plan_id.empty()) return;
+        try {
+            const Json body{{"plan_id", job->plan_id}};
+            const auto reply = request_json(session, connection, "/align-grenade.json", &body);
+            if (reply.status == 200 && reply.document.value("queued", false)) {
+                blog(LOG_INFO, "[xen-obs-overlay] 道具到位已自动触发辅机视觉精对: %s", job->plan_id.c_str());
+                return;
+            }
+            if (!job->has_angles || !obs_mouse_permitted()) return;
+            // 辅机视觉精对暂不可用（如方案未采 aim.png 或未开 NDI）时，由 OBS 插件平滑粗转水平 yaw + 温柔预抬头兜底。
+            constexpr double kCountsPerDeg = 1.0 / (1.4 * 0.022);
+            for (int step = 0; step < 2; ++step) {
+                if (!obs_mouse_permitted()) return;
+                const auto pos = get_json(session, connection, "/radar/position.json");
+                if (pos.status != 200 || !pos.document.value("valid", false)) break;
+                const double cur_yaw = pos.document.value("yaw_game", 0.0);
+                const double dyaw = std::remainder(job->target_yaw - cur_yaw, 360.0);
+                if (std::abs(dyaw) <= 1.2) break;
+                const int dx_counts = static_cast<int>(std::lround(-dyaw * kCountsPerDeg));
+                if (!smooth_obs_mouse_turn(dx_counts, false, 34)) return;
+                std::this_thread::sleep_for(std::chrono::milliseconds(85));
+            }
+            if (std::abs(job->target_pitch) >= 5.0 && obs_mouse_permitted()) {
+                const double clamped_pitch = std::clamp(job->target_pitch, -75.0, 75.0);
+                const int dy_counts = static_cast<int>(std::lround(clamped_pitch * kCountsPerDeg));
+                (void)smooth_obs_mouse_turn(dy_counts, true, 28);
+            }
+            blog(LOG_INFO, "[xen-obs-overlay] 已由 OBS 粗转视角兜底: %s (yaw=%.1f pitch=%.1f)",
+                 job->plan_id.c_str(), job->target_yaw, job->target_pitch);
+        } catch (...) {}
+    }
     void send_walk_keys(bool w, bool a, bool s, bool d, bool shift) noexcept {
         const bool desired[5] = {w, a, s, d, shift};
         const WORD keys[5] = {'W', 'A', 'S', 'D', VK_SHIFT};
@@ -1367,14 +1454,18 @@ private:
         const bool spawnTarget = hud.value("spawn",false);
         const bool manualBlock =
             ((GetAsyncKeyState(VK_UP) | GetAsyncKeyState(VK_DOWN) | GetAsyncKeyState(VK_LEFT) |
+              GetAsyncKeyState(VK_RIGHT) | GetAsyncKeyState(VK_NUMPAD6) |
               GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000) != 0;
         // 固定出生点不需要修正站位：在出生点范围内不自动走位，离开后再恢复。
         const bool inSpawnMargin = radar.value("valid",false) && radar.value("spawn_slot",0) > 0 &&
             radar.value("spawn_distance_units",1e9) <= radar.value("spawn_margin_units",0);
-        const auto targetKey = hud.value("plan_id",std::string{}) + "|" +
-            hud.value("coordinate",std::string{});
+        const auto planId = hud.value("plan_id",std::string{});
+        const auto targetKey = planId + "|" + hud.value("coordinate",std::string{});
         const bool newTarget = targetKey != walk_target_;
-        if (newTarget) walk_target_ = targetKey;
+        if (newTarget) {
+            walk_target_ = targetKey;
+            auto_align_done_key_.clear();
+        }
 
         double sx = 0, sy = 0, sz = 0;
         bool hasCoord = false;
@@ -1411,6 +1502,27 @@ private:
         send_walk_keys((out.wasd_mask & 1U) != 0, (out.wasd_mask & 2U) != 0,
                        (out.wasd_mask & 4U) != 0, (out.wasd_mask & 8U) != 0,
                        out.shift);
+
+        // 全自动闭环（方案3）：走位停稳进 ≤5u 后立即自动触发水平粗转 + 预抬头 + aim.png 视觉精对；
+        // 离开点位 >8u、切走道具或切换同站位新点位时自动重置触发锁。
+        const double curDist = (hasCoord && input.radar_valid)
+            ? std::hypot(sx - input.radar_x, sy - input.radar_y) : 1e9;
+        if (!holdingTargetItem || curDist > 8.0) {
+            auto_align_done_key_.clear();
+        } else if (input.eligible && out.settled && curDist <= 5.0 &&
+                   !planId.empty() && auto_align_done_key_ != targetKey) {
+            auto_align_done_key_ = targetKey;
+            AlignJob job;
+            job.plan_id = planId;
+            job.has_angles = hud.value("has_target_angles", false);
+            job.target_yaw = hud.value("target_yaw", 0.0);
+            job.target_pitch = hud.value("target_pitch", 0.0);
+            {
+                std::lock_guard lock(mutex_);
+                pending_align_job_ = std::move(job);
+            }
+            condition_.notify_one();
+        }
     }
     Configuration loaded_configuration() {
         std::lock_guard lock(mutex_);
@@ -1672,6 +1784,7 @@ private:
                         movement_hud_ = std::move(mhud.document);
                     }
                 } catch (...) { radar_fast_mode_.store(false, std::memory_order_relaxed); }
+                process_auto_align(config, session.value, connection.value);
                 auto next = std::make_shared<Publication>();
                 next->view = model.update(selection.document, reference, catalog, target.base);
                 next->selection = selection.document;
@@ -1697,7 +1810,8 @@ private:
             std::unique_lock lock(mutex_);
             const int poll_wait_ms = grenade_walk_fast_mode_.load(std::memory_order_relaxed) ? 30 : 125;
             condition_.wait_for(lock, std::chrono::milliseconds(poll_wait_ms), [&] {
-                return stopping_ || configuration_.revision != config.revision || sync_job_.has_value();
+                return stopping_ || configuration_.revision != config.revision ||
+                    sync_job_.has_value() || pending_align_job_.has_value();
             });
         }
     }
@@ -1808,6 +1922,7 @@ private:
     HWND sync_window_ = nullptr;
     std::atomic<bool> sync_available_{false}, sync_inflight_{false};
     std::optional<SyncJob> sync_job_, sync_show_;
+    std::optional<AlignJob> pending_align_job_;
     std::optional<xen_obs::SyncShowPermit> sync_show_permit_;
     SyncJob active_sync_;
     std::string sync_source_session_, sync_failure_, sync_current_id_;
@@ -1839,6 +1954,7 @@ private:
     bool hud_show_movement_ = false;
     bool walk_settled_ = false;
     std::string walk_target_;
+    std::string auto_align_done_key_;
     std::string hud_throw_time_;
     std::string align_target_;
     Clock::time_point align_next_{};

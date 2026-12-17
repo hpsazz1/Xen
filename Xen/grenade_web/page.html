@@ -20,10 +20,10 @@
 .detail-actions{display:flex;align-items:center;gap:10px;margin:0 0 10px}.detail-actions button{padding:6px 12px;border:1px solid #3a6fb0;border-radius:6px;background:#213a5a;color:#dceaff;font-size:12px}.detail-actions button:disabled{opacity:.45;cursor:default}.detail-actions span{font-size:11px;color:var(--muted);overflow-wrap:anywhere}
 .name-fix{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 8px;font-size:12px}.name-fix button{padding:3px 9px;border:1px solid #46566d;border-radius:5px;background:#242428;color:#dceaff;font-size:11px}.name-fix input{width:min(360px,60vw);padding:4px 8px;border:1px solid #46566d;border-radius:5px;background:#10141a;color:#e8f1ff;font:inherit}.name-fix-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px}.hidden{display:none!important}
 .group .group-coord{display:block;margin-top:2px;font-size:10px;font-weight:400;line-height:1.35;color:var(--muted);white-space:nowrap}.station-coord{margin:-4px 0 8px;font-size:11px;line-height:1.4;color:var(--muted);white-space:nowrap}
-.mark-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 10px;font-size:12px}.mark-bar .mark-label{color:var(--muted)}.mark-bar button{padding:4px 10px;border:1px solid #46566d;border-radius:6px;background:#242428;color:#dceaff;font-size:12px}.mark-bar button:disabled{opacity:.45;cursor:default}.mark-bar button[data-mark=keep].active{border-color:#4f9b6b;background:#1f3a2a;color:#c6f2d3}.mark-bar button[data-mark=remove].active{border-color:#a15454;background:#3a2224;color:#ffd6d6}.mark-bar button[data-mark=inaccurate].active{border-color:#b58a3b;background:#3b3120;color:#ffe2a1}.mark-bar .hint{margin:0}
+.mark-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 10px;font-size:12px}.mark-bar .mark-label{color:var(--muted)}.mark-bar button{padding:4px 10px;border:1px solid #46566d;border-radius:6px;background:#242428;color:#dceaff;font-size:12px}.mark-bar button:disabled{opacity:.45;cursor:default}.mark-bar button[data-mark=keep].active{border-color:#4f9b6b;background:#1f3a2a;color:#c6f2d3}.mark-bar button[data-mark=remove].active{border-color:#a15454;background:#3a2224;color:#ffd6d6}.mark-bar button[data-mark=inaccurate].active{border-color:#b58a3b;background:#3b3120;color:#ffe2a1}.mark-bar button#pin-default.active{border-color:#c79736;background:#3b3120;color:#ffe2a1}.mark-bar .hint{margin:0}
 .reference{position:relative;overflow:hidden;border-radius:7px;background:#242428;min-height:48px}.reference img,.reference>svg{display:block;width:100%;height:auto}.reference img+svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}#standing{cursor:zoom-in}#standing-lightbox{position:fixed;inset:0;z-index:20;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:16px;background:rgba(12,12,15,.94);cursor:zoom-out}#standing-lightbox .zoom-stage{position:relative;max-width:100%;max-height:calc(100vh - 54px);display:flex;align-items:center;justify-content:center}#standing-lightbox img{display:block;max-width:100%;max-height:calc(100vh - 54px);width:auto;height:auto;border-radius:8px;box-shadow:0 8px 32px rgba(0,0,0,.6)}#standing-lightbox span{font-size:12px;color:#d0d4dc}.placeholder{display:flex;align-items:center;justify-content:center;min-height:100px;height:100%;padding:12px;font-size:12px;line-height:1.5;text-align:center;overflow-wrap:anywhere;color:var(--muted)}
 .cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.card{padding:0;background:#242428;border:1px solid var(--line);border-radius:8px;overflow:hidden;text-align:left;min-width:0}.card:hover{border-color:#7b7e87}.card.selected{background:#243653;border-color:var(--accent)}.card.pending{border-color:#7ca9e8}.card .reference{border-radius:0;aspect-ratio:1;min-height:80px}.card-copy{display:flex;flex-direction:column;align-items:stretch;gap:5px;padding:10px}.card-title{font-size:14px;font-weight:600;line-height:1.45;white-space:normal;overflow-wrap:anywhere}.card-meta{font-size:10px;line-height:1.35;color:#8fa3bf;overflow-wrap:anywhere}.card-meta.common{color:#ffdf90}.card-state{font-size:11px;line-height:1.4;color:var(--muted);white-space:normal;overflow-wrap:anywhere}.card.selected .card-state{color:#c9dfff}
-.card-mark{display:inline-block;align-self:flex-start;padding:2px 6px;border:1px solid #4b5d76;border-radius:4px;background:#1b2330;color:#b4c4dc;font-size:10px;line-height:1.4}.card-mark[hidden]{display:none!important}.card-mark.keep{border-color:#4f9b6b;background:#1f3a2a;color:#c6f2d3}.card-mark.remove{border-color:#a15454;background:#3a2224;color:#ffd6d6}.card-mark.inaccurate{border-color:#b58a3b;background:#3b3120;color:#ffe2a1}
+.card-mark{display:inline-block;align-self:flex-start;padding:2px 6px;border:1px solid #4b5d76;border-radius:4px;background:#1b2330;color:#b4c4dc;font-size:10px;line-height:1.4}.card-mark[hidden]{display:none!important}.card-mark.keep{border-color:#4f9b6b;background:#1f3a2a;color:#c6f2d3}.card-mark.remove{border-color:#a15454;background:#3a2224;color:#ffd6d6}.card-mark.inaccurate{border-color:#b58a3b;background:#3b3120;color:#ffe2a1}.card-default{display:inline-block;align-self:flex-start;padding:2px 6px;border:1px solid #c79736;border-radius:4px;background:#3b3120;color:#ffe2a1;font-size:10px;line-height:1.4}.card-default[hidden]{display:none!important}
 .empty{padding:24px 8px;text-align:center;font-size:12px;line-height:1.7;overflow-wrap:anywhere;color:var(--muted)}.welcome{flex:1;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:14px;padding:16px}.actions{flex:none;width:100%;min-height:42px;display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:6px 16px;padding:9px 16px;background:#181818;border-top:1px solid var(--line);border-radius:0 0 12px 12px;font-size:12px}.actions #action-note{flex:1 1 300px;line-height:1.45;overflow-wrap:anywhere;white-space:normal;min-width:0}.actions small{font-size:11px;line-height:1.6;color:var(--muted);overflow-wrap:anywhere}
 @media(max-width:900px){.workspace #catalog,.workspace #catalog.hidden{width:clamp(176px,24vw,224px)}.detail-body{grid-template-columns:minmax(0,1fr);gap:14px}}
 @media(max-width:680px){.game-state span{display:none}.workspace #catalog,.workspace #catalog.hidden{width:clamp(140px,28vw,188px)}.detail{padding:8px 10px}.section span{display:none}.card-copy{padding:8px}.actions{padding:8px 10px}.list-label #group-hint{display:none}}
@@ -43,7 +43,7 @@
     </div>
   </header>
   <div class="workspace"><section id="catalog"><div class="list-label"><span id="count">等待同步</span><span id="group-hint">先选站位</span></div><div id="list" class="list"></div></section>
-  <section id="details" class="detail hidden"><button class="back" id="back">‹ 返回</button><h1 id="title"></h1><div class="station-coord hidden" id="station-coord"></div><div class="name-fix" id="name-fix"><button id="name-fix-open" type="button">改中文名</button><span id="name-fix-row" class="name-fix-row hidden"><input id="name-fix-input" type="text" maxlength="120" placeholder="输入正确的中文名"><button id="name-fix-save" type="button">保存</button><button id="name-fix-reset" type="button">恢复</button><button id="name-fix-cancel" type="button">取消</button></span></div><div class="detail-actions"><button id="teleport-plan" type="button" disabled>一键传送并采集</button><button id="teleport-only" type="button" disabled>一键传送</button><span id="teleport-note">先在右侧点选一个瞄点方案</span></div><div class="mark-bar" id="mark-bar"><span class="mark-label">标记</span><button type="button" data-mark="keep" disabled>保留</button><button type="button" data-mark="remove" disabled>移除</button><button type="button" data-mark="inaccurate" disabled>投掷不准确</button><span class="hint" id="mark-note">选中瞄点后可标记</span></div><div class="detail-body"><div id="standing-block"><div class="section">站位图<span id="standing-label">先站到这里 · 点击放大</span></div><div id="standing" class="reference" title="点击放大查看站位图"></div><p class="hint" id="standing-note"></p></div><div><div class="section"><strong id="cards-title">选择瞄点</strong><span>点选后留在本页，可一键传送</span></div><div id="cards" class="cards"></div><p class="hint" id="reference-note">PgDn 采集后会自动更新。</p></div></div></section><div id="welcome" class="welcome">从左侧选择站位</div></div>
+  <section id="details" class="detail hidden"><button class="back" id="back">‹ 返回</button><h1 id="title"></h1><div class="station-coord hidden" id="station-coord"></div><div class="name-fix" id="name-fix"><button id="name-fix-open" type="button">改中文名</button><span id="name-fix-row" class="name-fix-row hidden"><input id="name-fix-input" type="text" maxlength="120" placeholder="输入正确的中文名"><button id="name-fix-save" type="button">保存</button><button id="name-fix-reset" type="button">恢复</button><button id="name-fix-cancel" type="button">取消</button></span></div><div class="detail-actions"><button id="teleport-plan" type="button" disabled>一键传送并采集</button><button id="teleport-only" type="button" disabled>一键传送</button><span id="teleport-note">先在右侧点选一个瞄点方案</span></div><div class="mark-bar" id="mark-bar"><span class="mark-label">标记</span><button type="button" data-mark="keep" disabled>保留</button><button type="button" data-mark="remove" disabled>移除</button><button type="button" data-mark="inaccurate" disabled>投掷不准确</button><button type="button" id="pin-default" disabled>设为默认推荐</button><span class="hint" id="mark-note">选中瞄点后可标记</span></div><div class="detail-body"><div id="standing-block"><div class="section">站位图<span id="standing-label">先站到这里 · 点击放大</span></div><div id="standing" class="reference" title="点击放大查看站位图"></div><p class="hint" id="standing-note"></p></div><div><div class="section"><strong id="cards-title">选择瞄点</strong><span>点选后留在本页，可一键传送</span></div><div id="cards" class="cards"></div><p class="hint" id="reference-note">PgDn 采集后会自动更新。</p></div></div></section><div id="welcome" class="welcome">从左侧选择站位</div></div>
   <div id="standing-lightbox" class="hidden" aria-label="站位图放大预览"><div class="zoom-stage"><img id="standing-lightbox-img" alt="站位图放大"></div><span>点击任意处或按 Esc 关闭放大</span></div>
   <div id="cal-panel" class="calibration hidden" aria-label="雷达两点标定">
     <h3>雷达两点标定 <span id="cal-context" class="cal-note"></span></h3>
@@ -53,7 +53,7 @@
     <label>第三点 <select id="cal-team3"><option value="T">T</option><option value="CT">CT</option></select><input id="cal-slot3" type="number" min="1" max="20" value="0"><button id="cal-point3" type="button">记录当前帧</button><span id="cal-p3" class="cal-point">可选</span></label>
     <div class="cal-actions"><button id="cal-save" type="button">保存标定</button><button id="cal-close" type="button">关闭</button><span id="cal-note" class="cal-note"></span></div>
   </div>
-<div class="actions"><div id="action-note">先选站位，再点选瞄点</div><small>↑ 找点 · 按住 ↓ 拉环 / 松开投掷 · ← 取消 · PgUp/PgDn 采集</small></div>
+<div class="actions"><div id="action-note">先选站位，再点选瞄点</div><small>↑ 找点 · → 切换同位点位 · 按住 ↓ 拉环 / 松开投掷 · ← 取消/自动 · PgUp/PgDn 采集</small></div>
 </main>
 <div id="debug-backdrop" class="debug-backdrop hidden">
   <section id="debug-panel" class="debug-panel" role="dialog" aria-modal="true" aria-label="调试菜单">
@@ -89,7 +89,7 @@
 </div>
 <script>
 const state={plans:[],catalogLoaded:false,catalogError:false,map:'',team:'',contextKey:'',serviceGeneration:'',deadline:0,generation:0,
-mode:'station',group:null,plan:null,selected:null,pending:null,refs:new Map(),marks:new Map(),nameFixes:new Map(),referenceLoading:false,groupSignature:'',radar:null,debugOpen:false,onlyCommon:true,stationRadar:null,heldItem:'',inventory:[],autoSelect:true,autoHold:false,autoWalkRange:200,roundPhase:'',autoSwitchGeneration:null,lastAutoHud:null,lastAutoAt:0};
+mode:'station',group:null,plan:null,selected:null,pending:null,refs:new Map(),marks:new Map(),nameFixes:new Map(),referenceLoading:false,groupSignature:'',radar:null,debugOpen:false,onlyCommon:true,stationRadar:null,heldItem:'',inventory:[],autoSelect:true,autoHold:false,autoWalkRange:200,roundPhase:'',autoSwitchGeneration:null,cycleStationGeneration:null,preferredByStation:{},stationCyclePick:null,lastAutoHud:null,lastAutoAt:0};
 const $=id=>document.getElementById(id);
 const mapNames={de_mirage:'Mirage',de_dust2:'Dust II',de_inferno:'Inferno',de_ancient:'Ancient',de_anubis:'Anubis',de_nuke:'Nuke',de_vertigo:'Vertigo',de_train:'Train',de_cache:'Cache',de_overpass:'Overpass',cs_office:'Office',cs_italy:'Italy',ar_baggage:'Baggage',ar_shoots:'Shoots',ar_pool_day:'Pool Day'};
 const markLabels={keep:'保留',remove:'移除',inaccurate:'投掷不准确'};
@@ -179,24 +179,58 @@ function inferredUtility(plan){
   if(/诱饵/.test(text))return 'decoy';
   return '';
 }
-function autoPick(radar,held,plans,mapping,map,team,threshold=200,inventory=null,roundPhase=''){
-  if(!radar||radar.valid!==true||!mapping)return null;
+const PREFERRED_STATION_KEY='xen.menu.preferredStationPlan.v1';
+function preferredStationKey(plan){
+  if(!plan)return '';
+  const map=plan.map||state.map||'',team=plan.team||state.team||'';
+  return `${map}|${team}|${stationPositionKey(plan)}`;
+}
+function loadPreferredStations(){
+  try{
+    const parsed=JSON.parse(localStorage.getItem(PREFERRED_STATION_KEY)||'{}');
+    if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed)){state.preferredByStation=parsed;return;}
+  }catch{}
+  state.preferredByStation={};
+}
+function savePreferredStations(){
+  try{localStorage.setItem(PREFERRED_STATION_KEY,JSON.stringify(state.preferredByStation||{}));}catch{}
+}
+function preferredPlanIdFor(plan){
+  const key=preferredStationKey(plan);
+  return key&&state.preferredByStation&&typeof state.preferredByStation[key]==='string'?state.preferredByStation[key]:'';
+}
+function sortStationPlans(list,preferredId){
+  return [...list].sort((a,b)=>{
+    const ap=a.id===preferredId?0:1,bp=b.id===preferredId?0:1;
+    if(ap!==bp)return ap-bp;
+    const ac=a.sybz===1?0:1,bc=b.sybz===1?0:1;
+    if(ac!==bc)return ac-bc;
+    return planUsage(b)-planUsage(a)||a.name.localeCompare(b.name);
+  });
+}
+function targetAnglesFor(plan,mapping){
+  const angles=Array.isArray(plan?.anchor?.angles)?plan.anchor.angles:null;
+  const pitch=angles&&angles.length>=2?Number(angles[0]):NaN;
+  const yaw=angles&&angles.length>=2?Number(angles[1]):Number(mapping?.maps?.[plan?.map]?.[plan?.team]?.plans?.[plan?.id]?.yaw);
+  if(Number.isFinite(yaw)){
+    return {has_target_angles:true,target_yaw:yaw,target_pitch:Number.isFinite(pitch)?pitch:0};
+  }
+  return {has_target_angles:false,target_yaw:0,target_pitch:0};
+}
+function autoPickCandidates(radar,held,plans,mapping,map,team,threshold=200,inventory=null,roundPhase=''){
+  if(!radar||radar.valid!==true||!mapping)return [];
   const entries=mapping.maps?.[map]?.[team]?.plans||{};
   const worldX=Number(radar.x),worldY=Number(radar.y);
   const worldValid=Number.isFinite(worldX)&&Number.isFinite(worldY)&&(worldX!==0||worldY!==0);
   const playerSpawn=Number(radar.spawn_slot)||0;
   const atSpawn=playerSpawn>0&&Number(radar.spawn_distance_units)<=Number(radar.spawn_margin_units);
   const visible=new Map(plans.map(plan=>[plan.id,plan]));const candidates=[];const seen=new Set();
-  // 自动推荐不局限雷达映射里的少量方案：目录中当前可见的方案都可用站位锚点参与；
-  // 映射仍用于补全道具类型、雷达坐标和 yaw。
   for(const plan of visible.values()){
     const entry=entries[plan.id];
     const utility=entry?.utility||inferredUtility(plan);
     if(!utility)continue;
     if(Array.isArray(inventory)&&!inventory.includes(utility))continue;
     const spawnNumber=spawnStationNumber(plan);
-    // 出生点方案只在玩家实际位于其对应出生点槽位时参与推荐；不依赖回合阶段，
-    // 这样 T1 等单点出生点方案在练习/live 仍可推荐，离开出生点立即排除。
     if(spawnNumber>0&&!(atSpawn&&playerSpawn===spawnNumber))continue;
     let distance=NaN;let pixelFallback=false;
     const position=Array.isArray(plan.anchor?.position)?plan.anchor.position:entry?.setpos;
@@ -218,7 +252,6 @@ function autoPick(radar,held,plans,mapping,map,team,threshold=200,inventory=null
     if(item.source!=='plan'||!item.plan_id)continue;
     const plan=visible.get(item.plan_id);if(!plan)continue;
     const spawnNumber=spawnStationNumber(plan);
-    // 附近列表与主候选使用同一出生点槽位条件。
     if(spawnNumber>0&&!(atSpawn&&playerSpawn===spawnNumber))continue;
     const utility=item.utility_type||inferredUtility(plan);
     if(!utility)continue;
@@ -231,13 +264,30 @@ function autoPick(radar,held,plans,mapping,map,team,threshold=200,inventory=null
     if(!seen.has(plan.id)){seen.add(plan.id);candidates.push({plan,distance,yawDiff});}
   }
   candidates.sort((a,b)=>a.distance-b.distance||a.yawDiff-b.yawDiff||planUsage(b.plan)-planUsage(a.plan)||a.plan.name.localeCompare(b.plan.name));
+  return candidates;
+}
+function autoPick(radar,held,plans,mapping,map,team,threshold=200,inventory=null,roundPhase=''){
+  const candidates=autoPickCandidates(radar,held,plans,mapping,map,team,threshold,inventory,roundPhase);
   if(candidates.length){
-    // 先按既有“最近+朝向”找到当前站位，再在该站位内优先 sybz=1 的常用方案。
-    // 这只在同站位/0.5u 聚类内换首选，不放宽跨站位距离/朝向门禁。
     const nearestStation=stationPositionKey(candidates[0].plan);
-    const common=candidates.find(item=>item.plan.sybz===1&&stationPositionKey(item.plan)===nearestStation);
-    const chosen=common||candidates[0];
-    chosen.plan._autoDistance=chosen.distance;return chosen.plan;
+    const fullKey=preferredStationKey(candidates[0].plan);
+    const sameStation=candidates.filter(item=>stationPositionKey(item.plan)===nearestStation);
+    const preferredId=preferredPlanIdFor(candidates[0].plan);
+    const orderedPlans=sortStationPlans(sameStation.map(item=>item.plan),preferredId);
+    let chosenItem=null;
+    if(state.stationCyclePick&&state.stationCyclePick.key===fullKey){
+      chosenItem=sameStation.find(item=>item.plan.id===state.stationCyclePick.planId)||null;
+    }
+    if(!chosenItem&&preferredId){
+      chosenItem=sameStation.find(item=>item.plan.id===preferredId)||null;
+    }
+    if(!chosenItem){
+      chosenItem=sameStation.find(item=>item.plan.sybz===1)||sameStation[0];
+    }
+    chosenItem.plan._autoDistance=chosenItem.distance;
+    chosenItem.plan._stationPlanCount=orderedPlans.length;
+    chosenItem.plan._stationPlanIndex=Math.max(1,orderedPlans.findIndex(p=>p.id===chosenItem.plan.id)+1);
+    return chosenItem.plan;
   }
   return null;
 }
@@ -263,7 +313,7 @@ function render(){
   if(signature!==state.groupSignature){state.groupSignature=signature;$('standing').replaceChildren();$('standing').dataset.revision='';
     $('cards').innerHTML=plans.map(plan=>{
       const meta=plan.sybz===1?'sybz=1 常用':plan.sybz===0?'sybz=0':'';
-      return `<button class="card" data-id="${escapeText(plan.id)}" title="${escapeText(plan.name+(plan.name_zh?' / '+plan.name_zh:''))}"><div class="reference" data-image="${escapeText(plan.id)}"><span class="placeholder">正在读取瞄点…</span></div><div class="card-copy"><span class="card-title">${escapeText(planName(plan))}</span>${meta?`<span class="card-meta${plan.sybz===1?' common':''}">${meta}</span>`:''}<span class="card-mark" hidden></span><span class="card-state">点选</span></div></button>`;
+      return `<button class="card" data-id="${escapeText(plan.id)}" title="${escapeText(plan.name+(plan.name_zh?' / '+plan.name_zh:''))}"><div class="reference" data-image="${escapeText(plan.id)}"><span class="placeholder">正在读取瞄点…</span></div><div class="card-copy"><span class="card-title">${escapeText(planName(plan))}</span>${meta?`<span class="card-meta${plan.sybz===1?' common':''}">${meta}</span>`:''}<span class="card-default" hidden>★ 默认推荐</span><span class="card-mark" hidden></span><span class="card-state">点选</span></div></button>`;
     }).join('');}
   updateChoice();renderImages();
 }
@@ -284,7 +334,61 @@ function updateMarkBar(){
     const active=button.dataset.mark===current;button.classList.toggle('active',active);
     button.setAttribute('aria-pressed',active?'true':'false');button.disabled=!planId;
   }
-  $('mark-note').textContent=planId?(current?'当前：'+markLabels[current]+'（再点一次可取消）':'可标记当前瞄点'):'选中瞄点后可标记';
+  const pinBtn=$('pin-default');
+  if(pinBtn){
+    const plan=planId?findPlan(planId):null;
+    const isDefault=Boolean(plan&&preferredPlanIdFor(plan)===planId);
+    pinBtn.classList.toggle('active',isDefault);
+    pinBtn.setAttribute('aria-pressed',isDefault?'true':'false');
+    pinBtn.textContent=isDefault?'★ 已设默认推荐':'设为默认推荐';
+    pinBtn.disabled=!planId;
+  }
+  $('mark-note').textContent=planId?(current?'当前：'+markLabels[current]+'（再点一次可取消）':'可标记或设为该站位默认推荐'):'选中瞄点后可标记';
+}
+function togglePreferredDefault(){
+  const planId=selectedPlanId();if(!planId)return;
+  const plan=findPlan(planId);if(!plan)return;
+  const key=preferredStationKey(plan);if(!key)return;
+  if(!state.preferredByStation||typeof state.preferredByStation!=='object')state.preferredByStation={};
+  const wasDefault=state.preferredByStation[key]===planId;
+  if(wasDefault)delete state.preferredByStation[key];
+  else state.preferredByStation[key]=planId;
+  if(state.stationCyclePick&&state.stationCyclePick.key===key)state.stationCyclePick=null;
+  savePreferredStations();
+  updateMarkBar();updateCardMarks();maybeAutoSelect();
+  $('action-note').textContent=wasDefault?('已取消默认推荐：'+planName(plan)):('已设为该站位默认推荐：'+planName(plan));
+}
+function cycleStationPlan(){
+  let list=[],fullKey='',currentId=state.selected||state.plan?.id||'';
+  if(state.autoSelect&&ready()&&state.stationRadar&&state.radar&&state.radar.valid===true){
+    const candidates=autoPickCandidates(state.radar,state.heldItem,visiblePlans(),state.stationRadar,state.map,state.team,200,state.inventory,state.roundPhase);
+    if(candidates.length){
+      const nearest=stationPositionKey(candidates[0].plan);
+      fullKey=preferredStationKey(candidates[0].plan);
+      const preferredId=preferredPlanIdFor(candidates[0].plan);
+      list=sortStationPlans(candidates.filter(c=>stationPositionKey(c.plan)===nearest).map(c=>c.plan),preferredId);
+    }
+  }
+  if(list.length<2&&currentId){
+    const cur=findPlan(currentId);
+    if(cur){
+      const sk=stationPositionKey(cur);
+      fullKey=preferredStationKey(cur);
+      list=sortStationPlans(visiblePlans().filter(p=>stationPositionKey(p)===sk),preferredPlanIdFor(cur));
+    }
+  }
+  if(list.length<2)return null;
+  const curIdx=list.findIndex(p=>p.id===currentId);
+  const next=list[(curIdx+1)%list.length];
+  state.stationCyclePick={key:fullKey,planId:next.id};
+  if(!state.autoSelect){
+    state.selected=next.id;state.plan=next;
+  }
+  const group=stationPositionKey(next);
+  if(state.group!==group){state.group=group;rememberSelection();state.groupSignature='';render();refreshReferences();}
+  selectPlan(next.id);
+  maybeAutoSelect();
+  return next;
 }
 function stopAutoForManual(){
   if(state.autoSelect){state.autoSelect=false;state.autoHold=true;resetManualHudCache();}
@@ -298,8 +402,13 @@ function toggleAutoSelection(){
 }
 function updateCardMarks(){
   for(const card of $('cards').querySelectorAll('[data-id]')){
-    const mark=state.marks.get(card.dataset.id)?.mark||'',badge=card.querySelector('.card-mark');if(!badge)continue;
-    badge.hidden=!mark;badge.className='card-mark'+(mark?' '+mark:'');badge.textContent=markLabels[mark]||'';
+    const mark=state.marks.get(card.dataset.id)?.mark||'',badge=card.querySelector('.card-mark');
+    if(badge){badge.hidden=!mark;badge.className='card-mark'+(mark?' '+mark:'');badge.textContent=markLabels[mark]||'';}
+    const defBadge=card.querySelector('.card-default');
+    if(defBadge){
+      const p=findPlan(card.dataset.id);
+      defBadge.hidden=!(p&&preferredPlanIdFor(p)===card.dataset.id);
+    }
   }
 }
 async function toggleMark(mark){
@@ -374,12 +483,15 @@ function manualStationDistance(plan){
 }
 function planStationDistance(plan){return manualStationDistance(plan)??0;}
 function publishManualHud(plan,positionDistance,positionMatched){
+  const sk=stationPositionKey(plan),same=sortStationPlans(visiblePlans().filter(p=>stationPositionKey(p)===sk),preferredPlanIdFor(plan));
+  const idx=Math.max(1,same.findIndex(p=>p.id===plan.id)+1);
   publishAutoHud({matched:true,auto_selected:false,position_matched:positionMatched,position_distance:positionDistance,selected:true,
     station:stationLabelFor(plan),coordinate:stationCoordinate(plan),held:heldLabel(state.heldItem),
-    target_item:targetItemFor(plan,state.stationRadar),plan:targetZh(plan),plan_id:plan.id,reason:'手动选择'});
+    target_item:targetItemFor(plan,state.stationRadar),plan:targetZh(plan),plan_id:plan.id,
+    station_plan_index:idx,station_plan_count:same.length,...targetAnglesFor(plan,state.stationRadar),reason:'手动选择'});
 }
 function resumeAutoSelection(){
-  state.autoSelect=true;state.autoHold=false;resetManualHudCache();
+  state.autoSelect=true;state.autoHold=false;state.stationCyclePick=null;resetManualHudCache();
   updateAutoButton();rememberSelection();
 }
 function publishAutoHud(summary){
@@ -426,14 +538,18 @@ function maybeAutoSelect(){
   if(!ready()||!state.stationRadar){publishAutoHud(summary('等待雷达映射'));return;}
   if(!state.radar||state.radar.valid!==true){publishAutoHud(summary('雷达不可用'));return;}
   const chosen=autoPick(state.radar,state.heldItem,visiblePlans(),state.stationRadar,state.map,state.team,200,state.inventory,state.roundPhase);
-  if(!chosen){publishAutoHud(summary('附近没有匹配瞄点'));return;}
+  if(!chosen){state.stationCyclePick=null;publishAutoHud(summary('附近没有匹配瞄点'));return;}
+  if(state.stationCyclePick&&state.stationCyclePick.key!==preferredStationKey(chosen))state.stationCyclePick=null;
   const station=stationLabelFor(chosen),coordinate=stationCoordinate(chosen),plan=targetZh(chosen),target=targetItemFor(chosen,state.stationRadar);
   const positionDistance=Number(chosen._autoDistance)||0;
+  const angles=targetAnglesFor(chosen,state.stationRadar);
+  const spIdx=Number(chosen._stationPlanIndex)||1,spCnt=Number(chosen._stationPlanCount)||1;
   state.lastAutoHud={station,coordinate,plan,plan_id:chosen.id,target_item:target,position_distance:positionDistance};
   state.lastAutoAt=performance.now();
   publishAutoHud({matched:true,auto_selected:true,position_matched:positionDistance<=5,position_distance:positionDistance,
     selected:state.selected===chosen.id,station,coordinate,held:heldLabel(state.heldItem),
-    target_item:target,plan,plan_id:chosen.id,spawn:spawnStationNumber(chosen)>0,reason:''});
+    target_item:target,plan,plan_id:chosen.id,spawn:spawnStationNumber(chosen)>0,
+    station_plan_index:spIdx,station_plan_count:spCnt,...angles,reason:''});
   if(state.pending)return;
   const row=$('name-fix-row');
   if(row&&row.classList&&typeof row.classList.contains==='function'&&!row.classList.contains('hidden'))return;
@@ -484,13 +600,21 @@ function applyContext(value,started){
     else if(switchGeneration>state.autoSwitchGeneration){state.autoSwitchGeneration=switchGeneration;switchToAuto=true;}
     else if(switchGeneration<state.autoSwitchGeneration)state.autoSwitchGeneration=switchGeneration;
   }
-  if(value.map!==state.map||value.team!==state.team){state.lastAutoHud=null;state.lastAutoAt=0;lastAutoHudSignature='';}
+  const cycleGeneration=Number.isSafeInteger(value.cycle_station_generation)&&value.cycle_station_generation>=0?value.cycle_station_generation:null;
+  let doCycleStation=false;
+  if(cycleGeneration!==null){
+    if(state.cycleStationGeneration===null)state.cycleStationGeneration=cycleGeneration;
+    else if(cycleGeneration>state.cycleStationGeneration){state.cycleStationGeneration=cycleGeneration;doCycleStation=true;}
+    else if(cycleGeneration<state.cycleStationGeneration)state.cycleStationGeneration=cycleGeneration;
+  }
+  if(value.map!==state.map||value.team!==state.team){state.lastAutoHud=null;state.lastAutoAt=0;state.stationCyclePick=null;lastAutoHudSignature='';}
  if(changed){resetSelection();state.spawnImageFailed='';state.radarPaintedFor='';}state.map=value.map;state.team=value.team;state.roundPhase=roundPhase;state.contextKey=key;state.serviceGeneration=String(value.generation);state.deadline=deadline;
-  clearTimeout(expiryTimer);expiryTimer=setTimeout(clearContext,deadline-now);if(changed&&!restoreSelection())render();state.heldItem=value.held_item?.utility||'';state.inventory=Array.isArray(value.inventory)?value.inventory:[];if(switchToAuto)resumeAutoSelection();maybeAutoSelect();
+  clearTimeout(expiryTimer);expiryTimer=setTimeout(clearContext,deadline-now);if(changed&&!restoreSelection())render();state.heldItem=value.held_item?.utility||'';state.inventory=Array.isArray(value.inventory)?value.inventory:[];if(switchToAuto)resumeAutoSelection();if(doCycleStation)cycleStationPlan();else maybeAutoSelect();
 }
 $('list').addEventListener('click',event=>{const row=event.target.closest('[data-group]');if(row){stopAutoForManual();showGroup(row.dataset.group);selectDefaultStationPoint();}});
 $('cards').addEventListener('click',event=>{const card=event.target.closest('[data-id]');if(card){stopAutoForManual();selectPlan(card.dataset.id);}});
 $('mark-bar').addEventListener('click',event=>{const button=event.target.closest('[data-mark]');if(button&&!button.disabled)toggleMark(button.dataset.mark);});
+$('pin-default').addEventListener('click',()=>{if(!$('pin-default').disabled)togglePreferredDefault();});
 $('name-fix-open').addEventListener('click',()=>{const input=$('name-fix-input');input.value=$('title').textContent||'';$('name-fix-row').classList.toggle('hidden',false);input.focus();input.select();});
 $('name-fix-cancel').addEventListener('click',()=>$('name-fix-row').classList.toggle('hidden',true));
 $('name-fix-save').addEventListener('click',()=>{const value=$('name-fix-input').value.trim();if(value)saveNameFix(value);});
@@ -505,8 +629,11 @@ $('auto-walk-range').addEventListener('change',event=>applyAutoWalkRange(event.t
 window.addEventListener('popstate',event=>{if(event.state?.group&&event.state.generation===state.generation){showGroup(event.state.group,false);}else{state.group=null;render();history.replaceState(null,'',location.pathname);}});
 function selectDefaultStationPoint(){
   if(state.pending||selectedPlanId())return;
-  const first=groupPlans()[0];
-  if(first)selectPlan(first.id);
+  const list=groupPlans();
+  if(!list.length)return;
+  const preferredId=preferredPlanIdFor(list[0]);
+  const chosen=list.find(p=>p.id===preferredId)||list[0];
+  selectPlan(chosen.id);
 }
  async function selectPlan(planId){
   const plan=findPlan(planId);if(!plan||state.pending)return;state.plan=plan;resetManualHudCache();rememberSelection();const generation=state.generation;state.pending={planId,requestId:''};updateChoice();$('action-note').textContent='正在载入 '+planName(plan)+'…';
@@ -774,7 +901,7 @@ $('cal-save').addEventListener('click',async()=>{
     try{localStorage.removeItem(CAL_DRAFT_PREFIX+state.map);}catch{}
   }catch(error){$('cal-note').textContent='保存失败：'+(error.message||'未知错误');}
 });
-history.replaceState(null,'',location.pathname);let savedAutoWalkRange=null;try{savedAutoWalkRange=localStorage.getItem(AUTO_WALK_RANGE_KEY);}catch{}applyAutoWalkRange(savedAutoWalkRange,false);render();pollContext();pollRadar();loadMarks();loadNameFixes();loadStationRadar();setInterval(refreshReferences,1500);
+history.replaceState(null,'',location.pathname);let savedAutoWalkRange=null;try{savedAutoWalkRange=localStorage.getItem(AUTO_WALK_RANGE_KEY);}catch{}applyAutoWalkRange(savedAutoWalkRange,false);loadPreferredStations();render();pollContext();pollRadar();loadMarks();loadNameFixes();loadStationRadar();setInterval(refreshReferences,1500);
 setInterval(refreshBatch,1500);
  fetch('/catalog.json',{cache:'no-store'}).then(response=>{if(!response.ok)throw Error('读取清单失败');return response.json();}).then(data=>{if(!Array.isArray(data)||data.some(plan=>!plan||typeof plan.id!=='string'||typeof plan.name!=='string'||typeof plan.map!=='string'||!['T','CT',''].includes(plan.team)))throw Error('清单字段无效');state.plans=data;state.catalogLoaded=true;render();restoreSelection();}).catch(()=>{state.catalogError=true;clearContext();});
 </script>

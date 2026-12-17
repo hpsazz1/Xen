@@ -316,6 +316,8 @@ int request_target(std::string_view request, std::string& method, std::string& t
     const bool marks = path == "/marks.json";
     const bool name_fixes = path == "/name-corrections.json";
     const bool auto_hud = path == "/auto-hud.json";
+    const bool align_grenade = path == "/align-grenade.json";
+    const bool cycle_station = path == "/cycle-station.json";
     bool length_seen = false;
     std::size_t length = 0;
     std::string content_type, host, origin;
@@ -352,7 +354,7 @@ int request_target(std::string_view request, std::string& method, std::string& t
     if (method == "POST" && target != "/select.json" && target != "/sync-marker.json" &&
         !radar_frame && !radar_calibration && !radar_verify && !teleport &&
         !teleport_ack && !capture_note && !batch_start && !batch_stop && !marks && !name_fixes &&
-        !auto_hud && !radar_frame_export) return 405;
+        !auto_hud && !align_grenade && !cycle_station && !radar_frame_export) return 405;
     if (method == "GET" && length != 0) return 400;
     const auto expected_type = radar_frame ? std::string("image/jpeg") : std::string("application/json");
     if (method == "POST" && (!length_seen || length == 0 || content_type != expected_type ||
@@ -437,14 +439,18 @@ struct Server::Impl {
     Json auto_hud = Json{{"schema_version",1},{"matched",false},{"auto_selected",false},
         {"position_matched",false},{"position_distance",0.0},{"selected",false},
         {"auto_walk_range",200.0},{"spawn",false},
+        {"has_target_angles",false},{"target_yaw",0.0},{"target_pitch",0.0},
+        {"station_plan_index",0},{"station_plan_count",0},
         {"station",""},{"coordinate",""},{"held",""},{"target_item",""},{"plan",""},{"plan_id",""},{"reason",""}};
     Snapshot state;
     Config config;
     std::shared_ptr<weapon::GsiReceiver> gsi;
     std::shared_ptr<radar::Service> radar;
     std::atomic<bool> stopping{false};
-    // 游戏内“切换自动推荐”按键的代际；页面只消费变化，不参与设备控制。
+    // 游戏内“切换自动推荐”与“同站位多点位循环切换”按键代际；页面消费变化，不直接控制设备。
     std::atomic<std::uint64_t> auto_switch_generation{0};
+    std::atomic<std::uint64_t> cycle_station_generation{0};
+    std::optional<std::string> pending_align_plan_id;
     std::thread worker;
     SOCKET listener = INVALID_SOCKET;
     bool winsock = false;
@@ -834,12 +840,27 @@ struct Server::Impl {
         double auto_walk_range = body.value("auto_walk_range", 200.0);
         if (!std::isfinite(auto_walk_range)) auto_walk_range = 200.0;
         auto_walk_range = std::clamp(auto_walk_range, 8.0, 200.0);
+        const bool has_target_angles = body.value("has_target_angles", false) &&
+            body.contains("target_yaw") && body["target_yaw"].is_number() &&
+            body.contains("target_pitch") && body["target_pitch"].is_number() &&
+            std::isfinite(body["target_yaw"].get<double>()) &&
+            std::isfinite(body["target_pitch"].get<double>());
+        const double target_yaw = has_target_angles ? body["target_yaw"].get<double>() : 0.0;
+        const double target_pitch = has_target_angles
+            ? std::clamp(body["target_pitch"].get<double>(), -89.0, 89.0) : 0.0;
+        const int station_plan_index = std::clamp(body.value("station_plan_index", 0), 0, 99);
+        const int station_plan_count = std::clamp(body.value("station_plan_count", 0), 0, 99);
         Json document{{"schema_version",1},
             {"matched",body.value("matched",false)},
             {"auto_selected",auto_recommendation},
             {"auto_recommended",auto_recommendation},
             {"auto_walk_range",auto_walk_range},
             {"spawn",body.value("spawn",false)},
+            {"has_target_angles",has_target_angles},
+            {"target_yaw",target_yaw},
+            {"target_pitch",target_pitch},
+            {"station_plan_index",station_plan_index},
+            {"station_plan_count",station_plan_count},
             {"position_matched",body.value("position_matched",false)},
             {"position_distance",body.value("position_distance",0.0)},
             {"selected",body.value("selected",false)},
@@ -1193,7 +1214,8 @@ struct Server::Impl {
             {"team",valid && current.local_team != weapon::Team::UNKNOWN ? weapon::team_name(current.local_team) : ""},
             {"epoch",std::to_string(current.context_epoch)},{"generation",prefix + "-" + std::to_string(generation)},
             {"remaining_ms",valid ? std::min<std::int64_t>(remaining,10000) : 0},
-            {"auto_switch_generation",auto_switch_generation.load(std::memory_order_relaxed)}};
+            {"auto_switch_generation",auto_switch_generation.load(std::memory_order_relaxed)},
+            {"cycle_station_generation",cycle_station_generation.load(std::memory_order_relaxed)}};
         if (radar) {
             try {
                 const auto extra = Json::parse(radar->context_json(Clock::now()),nullptr,false);
@@ -1528,6 +1550,65 @@ struct Server::Impl {
                     } catch (const std::exception& error) {
                         respond(client,409,"application/json; charset=utf-8",
                             Json{{"ok",false},{"reason",error.what()}}.dump(),deadline);
+                    }
+                    return;
+                }
+                if (target == "/cycle-station.json") {
+                    const auto gen = cycle_station_generation.fetch_add(1,std::memory_order_relaxed) + 1;
+                    respond(client,200,"application/json; charset=utf-8",
+                        Json{{"ok",true},{"cycle_station_generation",gen}}.dump(),deadline);
+                    return;
+                }
+                if (target == "/align-grenade.json") {
+                    try {
+                        const auto document = Json::parse(body,nullptr,false);
+                        const std::string plan_id = (document.is_object() && document.contains("plan_id") &&
+                            document["plan_id"].is_string()) ? document["plan_id"].get<std::string>() : std::string{};
+                        const bool valid_id = !plan_id.empty() && plan_id.size() <= 200 &&
+                            plan_id.ends_with(".json") &&
+                            plan_id.find_first_of("/\\\r\n") == std::string::npos &&
+                            plan_id.find("..") == std::string::npos;
+                        if (!valid_id) {
+                            respond(client,200,"application/json; charset=utf-8",
+                                Json{{"ok",false},{"queued",false},{"fallback_obs_mouse",true},
+                                    {"reason","方案ID无效"}}.dump(),deadline);
+                            return;
+                        }
+                        bool can_visual_align = false;
+                        std::string reason = "辅机未就绪或缺少瞄点图";
+                        {
+                            std::lock_guard lock(mutex);
+                            const bool fresh_hb = capture_received != Clock::time_point{} &&
+                                (Clock::now() - capture_received) < std::chrono::seconds(2);
+                            const bool plan_loaded = capture_selection &&
+                                !capture_selection->grenade_selected_path.empty() &&
+                                std::filesystem::u8path(capture_selection->grenade_selected_path).filename().u8string() ==
+                                    std::filesystem::u8path(plan_id).u8string();
+                            if (fresh_hb && capture_available && plan_loaded) {
+                                const auto plan_path = std::filesystem::u8path(capture_selection->grenade_selected_path);
+                                const auto aim_png = plan_path.parent_path().parent_path() / "references" /
+                                    plan_path.stem() / "aim.png";
+                                std::error_code ec;
+                                if (std::filesystem::is_regular_file(aim_png, ec)) {
+                                    pending_align_plan_id = plan_id;
+                                    can_visual_align = true;
+                                    reason.clear();
+                                } else {
+                                    reason = "该方案未采集 aim.png，转由 OBS 粗转视角";
+                                }
+                            } else if (!fresh_hb || !capture_available) {
+                                reason = capture_reason.empty() ? "辅机道具视觉对齐当前不可用" : capture_reason;
+                            } else {
+                                reason = "方案尚未加载完成";
+                            }
+                        }
+                        respond(client,200,"application/json; charset=utf-8",
+                            Json{{"ok",can_visual_align},{"queued",can_visual_align},
+                                {"fallback_obs_mouse",!can_visual_align},{"reason",reason}}.dump(),deadline);
+                    } catch (const std::exception& error) {
+                        respond(client,200,"application/json; charset=utf-8",
+                            Json{{"ok",false},{"queued",false},{"fallback_obs_mouse",true},
+                                {"reason",error.what()}}.dump(),deadline);
                     }
                     return;
                 }
@@ -1941,6 +2022,8 @@ bool Server::start(const Config& config, std::shared_ptr<weapon::GsiReceiver> gs
             std::to_string(Clock::now().time_since_epoch().count());
         impl_->identity.reset(); impl_->generation = 0; impl_->catalog.clear(); impl_->next_catalog = {};
         impl_->auto_switch_generation.store(0,std::memory_order_relaxed);
+    impl_->cycle_station_generation.store(0,std::memory_order_relaxed);
+    impl_->pending_align_plan_id.reset();
         impl_->reference_cache.clear();
         impl_->preview_cache.clear();
         impl_->capture_identity.reset(); impl_->capture_generation = 0;
@@ -2001,6 +2084,18 @@ void Server::publish_video_sync(const AppConfig& controls, bool available, const
 }
 void Server::request_auto_select() noexcept {
     try { impl_->auto_switch_generation.fetch_add(1,std::memory_order_relaxed); } catch (...) {}
+}
+void Server::request_cycle_station() noexcept {
+    try { impl_->cycle_station_generation.fetch_add(1,std::memory_order_relaxed); } catch (...) {}
+}
+std::optional<std::string> Server::poll_align_request() noexcept {
+    try {
+        std::lock_guard lock(impl_->mutex);
+        if (!impl_->pending_align_plan_id) return {};
+        auto result = std::move(*impl_->pending_align_plan_id);
+        impl_->pending_align_plan_id.reset();
+        return result;
+    } catch (...) { return {}; }
 }
 std::optional<std::string> Server::poll_video_sync() noexcept {
     try {
