@@ -1158,31 +1158,40 @@ bool Session::align_grenade(const Context& context) noexcept {
                             }
                             return true;
                         };
-                        const auto smooth_axis_move = [&](int total_counts, bool vertical, int max_chunk) -> bool {
+                        // 基于用户 240fps 实局录像提取的水平/垂直人工速度 + Flash & Hogan (1985) 最小加加速度钟形曲线：
+                        // 水平 30°≈0.28s(峰~200°/s)/90°≈0.49s(峰~345°/s)；垂直 20°≈0.47s(峰~86°/s)/40°≈0.69s(峰~116°/s)。
+                        const auto smooth_axis_move = [&](int total_counts, bool vertical) -> bool {
                             if (total_counts == 0) return true;
                             const int sign = total_counts > 0 ? 1 : -1;
                             const int total = std::abs(total_counts);
-                            const int chunk_cap = std::clamp(max_chunk, 8, 42);
-                            const int min_chunk = std::min(6, chunk_cap);
+                            const double abs_deg = static_cast<double>(total) / std::max(1.0, counts_per_degree);
+                            const double duration_s = vertical
+                                ? std::clamp(0.16 + 0.030 * std::pow(abs_deg, 0.78), 0.18, 0.95)
+                                : std::clamp(0.11 + 0.015 * std::pow(abs_deg, 0.72), 0.12, 0.78);
+                            const double gamma = vertical ? 0.82 : 0.88;
+                            const auto started = std::chrono::steady_clock::now();
                             int sent = 0;
                             CoarsePacer pacer;
                             while (sent < total) {
                                 if (!yaw_permitted()) return false;
-                                const int rem = total - sent;
-                                const double prog = static_cast<double>(sent) / static_cast<double>(total);
-                                double scale = 1.0;
-                                if (total > chunk_cap * 3) {
-                                    if (prog < 0.15) scale = 0.25 + 0.75 * (prog / 0.15);
-                                    else if (prog > 0.78) scale = 0.20 + 0.80 * ((1.0 - prog) / 0.22);
+                                const double elapsed_s = std::chrono::duration<double>(
+                                    std::chrono::steady_clock::now() - started).count();
+                                const double u = std::clamp(elapsed_s / duration_s, 0.0, 1.0);
+                                const double tau = std::pow(u, gamma);
+                                const double progress = (elapsed_s >= duration_s)
+                                    ? 1.0
+                                    : std::clamp(tau * tau * tau * (10.0 + tau * (-15.0 + 6.0 * tau)), 0.0, 1.0);
+                                const int target_sent = (elapsed_s >= duration_s)
+                                    ? total
+                                    : static_cast<int>(std::lround(static_cast<double>(total) * progress));
+                                const int step = std::clamp(target_sent - sent, 0, total - sent);
+                                if (step > 0) {
+                                    const MouseMoveCommand cmd = vertical ? MouseMoveCommand{0, sign * step}
+                                                                          : MouseMoveCommand{sign * step, 0};
+                                    if (!context.device->move(cmd).succeeded) return false;
+                                    sent += step;
                                 }
-                                const int want = std::clamp(
-                                    static_cast<int>(std::lround(chunk_cap * scale)), min_chunk, chunk_cap);
-                                const int step = std::min(rem, want);
-                                const MouseMoveCommand cmd = vertical ? MouseMoveCommand{0, sign * step}
-                                                                      : MouseMoveCommand{sign * step, 0};
-                                if (!context.device->move(cmd).succeeded) return false;
-                                sent += step;
-                                if (sent < total) pacer.wait(std::chrono::milliseconds(3));
+                                if (sent < total) pacer.wait(std::chrono::milliseconds(4));
                             }
                             return true;
                         };
@@ -1195,7 +1204,7 @@ bool Session::align_grenade(const Context& context) noexcept {
                         yaw_callbacks.permitted = yaw_permitted;
                         yaw_callbacks.move = [&](int counts) {
                             const auto started = std::chrono::steady_clock::now();
-                            const bool ok = smooth_axis_move(counts, false, 36);
+                            const bool ok = smooth_axis_move(counts, false);
                             const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                 std::chrono::steady_clock::now()-started).count();
                             LOG_INFO("grenade_alignment",
@@ -1265,7 +1274,7 @@ bool Session::align_grenade(const Context& context) noexcept {
                                     const int pre_dy = static_cast<int>(std::lround(clamped_pitch * counts_per_degree));
                                     bool pitch_found = false;
                                     int scans = 0;
-                                    if (smooth_axis_move(pre_dy, true, 32)) {
+                                    if (smooth_axis_move(pre_dy, true)) {
                                         std::this_thread::sleep_for(std::chrono::milliseconds(90));
                                         const auto p1 = grenade_alignment::probe_image(reference, context.config, stream);
                                         pitch_found = p1.valid;
@@ -1274,7 +1283,7 @@ bool Session::align_grenade(const Context& context) noexcept {
                                                 if (!yaw_permitted()) break;
                                                 ++scans;
                                                 const int scan_dy = static_cast<int>(std::lround(delta_deg * counts_per_degree));
-                                                if (!smooth_axis_move(scan_dy, true, 28)) break;
+                                                if (!smooth_axis_move(scan_dy, true)) break;
                                                 std::this_thread::sleep_for(std::chrono::milliseconds(90));
                                                 const auto ps = grenade_alignment::probe_image(reference, context.config, stream);
                                                 if (ps.valid) { pitch_found = true; break; }

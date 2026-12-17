@@ -282,6 +282,42 @@ int main() {
                   "身法主动执行期间切为身法文字并同步隐藏道具图卡");
         }
 
+        // 人工速度标定钟形转向曲线（Flash & Hogan 最小加加速度）：验证单调性、峰均比与水平/垂直速度匹配
+        {
+            const auto py40 = xen_obs::human_turn_profile(40.0, true);
+            const auto yw40 = xen_obs::human_turn_profile(40.0, false);
+            const auto yw90 = xen_obs::human_turn_profile(90.0, false);
+            check(py40.duration_s > yw40.duration_s && py40.duration_s > 0.60 && py40.duration_s < 0.80,
+                  "40° 垂直抬头应明显慢于同角度水平转头并落在人工 0.60–0.80s 区间");
+            check(yw90.duration_s > 0.42 && yw90.duration_s < 0.58,
+                  "90° 水平转头时长应落在人工 0.42–0.58s 区间");
+            check(xen_obs::human_turn_progress(0.0, py40) == 0.0 &&
+                  xen_obs::human_turn_progress(py40.duration_s, py40) == 1.0,
+                  "钟形曲线首尾端点必须精确为 0 与 1");
+            double prev = 0.0, max_v_pitch = 0.0, peak_t = 0.0;
+            const int total = 1293; // ~39.8° at 32.4675 counts/deg
+            int sent_counts = 0;
+            for (int ms = 4; ms <= 800; ms += 4) {
+                const double t = ms * 0.001;
+                const double p = xen_obs::human_turn_progress(t, py40);
+                check(p >= prev - 1e-12, "钟形曲线进度必须单调不减");
+                const double v_dps = (p - prev) * 40.0 / 0.004;
+                if (v_dps > max_v_pitch) { max_v_pitch = v_dps; peak_t = t; }
+                prev = p;
+                const int target_sent = (t >= py40.duration_s) ? total
+                    : static_cast<int>(std::lround(total * p));
+                sent_counts += std::clamp(target_sent - sent_counts, 0, total - sent_counts);
+            }
+            const double mean_v_pitch = 40.0 / py40.duration_s;
+            const double ratio = max_v_pitch / mean_v_pitch;
+            const double peak_frac = peak_t / py40.duration_s;
+            check(sent_counts == total, "4ms 离散步进必须精确守恒总 counts");
+            check(max_v_pitch >= 95.0 && max_v_pitch <= 135.0,
+                  "40° 垂直抬头峰值速度应落在实测人工抬头区间 (95–135°/s)");
+            check(ratio >= 1.72 && ratio <= 2.05 && peak_frac >= 0.34 && peak_frac <= 0.46,
+                  "垂直抬头峰均比与快起缓落峰值位置应符合实测与最小加加速度曲线");
+        }
+
         // 8 方向斜走与 ±6° 滞回 + 反向急停映射 + 连续滑行刹车闭环仿真
         check(xen_obs::auto_walk_wasd_mask(0.0, 0) == 1 &&
               xen_obs::auto_walk_wasd_mask(45.0, 0) == 3 &&

@@ -1346,32 +1346,32 @@ private:
             GetAsyncKeyState('W') | GetAsyncKeyState('A') | GetAsyncKeyState('S') | GetAsyncKeyState('D');
         return (blocked & 0x8000) == 0;
     }
-    bool smooth_obs_mouse_turn(int total_counts, bool vertical, int max_chunk) noexcept {
+    bool smooth_obs_mouse_turn(int total_counts, bool vertical, double counts_per_degree) noexcept {
         if (total_counts == 0) return true;
         const int sign = total_counts > 0 ? 1 : -1;
         const int total = std::abs(total_counts);
-        const int cap = std::clamp(max_chunk, 8, 38);
-        const int min_c = std::min(6, cap);
+        const double cpd = (std::isfinite(counts_per_degree) && counts_per_degree > 1.0)
+            ? counts_per_degree : (1.0 / (1.4 * 0.022));
+        const auto profile = xen_obs::human_turn_profile(static_cast<double>(total) / cpd, vertical);
+        const auto started = Clock::now();
         int sent = 0;
         while (sent < total) {
             if (!obs_mouse_permitted()) return false;
-            const int rem = total - sent;
-            const double prog = static_cast<double>(sent) / static_cast<double>(total);
-            double scale = 1.0;
-            if (total > cap * 3) {
-                if (prog < 0.15) scale = 0.25 + 0.75 * (prog / 0.15);
-                else if (prog > 0.78) scale = 0.20 + 0.80 * ((1.0 - prog) / 0.22);
+            const double elapsed_s = std::chrono::duration<double>(Clock::now() - started).count();
+            const double progress = xen_obs::human_turn_progress(elapsed_s, profile);
+            int target_sent = static_cast<int>(std::lround(static_cast<double>(total) * progress));
+            if (elapsed_s >= profile.duration_s) target_sent = total;
+            const int step = std::clamp(target_sent - sent, 0, total - sent);
+            if (step > 0) {
+                INPUT input{};
+                input.type = INPUT_MOUSE;
+                input.mi.dwFlags = MOUSEEVENTF_MOVE;
+                input.mi.dx = vertical ? 0 : (sign * step);
+                input.mi.dy = vertical ? (sign * step) : 0;
+                if (SendInput(1, &input, sizeof(input)) != 1) return false;
+                sent += step;
             }
-            const int want = std::clamp(static_cast<int>(std::lround(cap * scale)), min_c, cap);
-            const int step = std::min(rem, want);
-            INPUT input{};
-            input.type = INPUT_MOUSE;
-            input.mi.dwFlags = MOUSEEVENTF_MOVE;
-            input.mi.dx = vertical ? 0 : (sign * step);
-            input.mi.dy = vertical ? (sign * step) : 0;
-            if (SendInput(1, &input, sizeof(input)) != 1) return false;
-            sent += step;
-            if (sent < total) std::this_thread::sleep_for(std::chrono::milliseconds(3));
+            if (sent < total) std::this_thread::sleep_for(std::chrono::milliseconds(4));
         }
         return true;
     }
@@ -1392,7 +1392,7 @@ private:
                 return;
             }
             if (!job->has_angles || !obs_mouse_permitted()) return;
-            // 辅机视觉精对暂不可用（如方案未采 aim.png 或未开 NDI）时，由 OBS 插件平滑粗转水平 yaw + 温柔预抬头兜底。
+            // 辅机视觉精对暂不可用（如方案未采 aim.png 或未开 NDI）时，由 OBS 插件按人工速度曲线平滑粗转水平 yaw + 垂直预抬头兜底。
             constexpr double kCountsPerDeg = 1.0 / (1.4 * 0.022);
             for (int step = 0; step < 2; ++step) {
                 if (!obs_mouse_permitted()) return;
@@ -1402,13 +1402,13 @@ private:
                 const double dyaw = std::remainder(job->target_yaw - cur_yaw, 360.0);
                 if (std::abs(dyaw) <= 1.2) break;
                 const int dx_counts = static_cast<int>(std::lround(-dyaw * kCountsPerDeg));
-                if (!smooth_obs_mouse_turn(dx_counts, false, 34)) return;
+                if (!smooth_obs_mouse_turn(dx_counts, false, kCountsPerDeg)) return;
                 std::this_thread::sleep_for(std::chrono::milliseconds(85));
             }
             if (std::abs(job->target_pitch) >= 5.0 && obs_mouse_permitted()) {
                 const double clamped_pitch = std::clamp(job->target_pitch, -75.0, 75.0);
                 const int dy_counts = static_cast<int>(std::lround(clamped_pitch * kCountsPerDeg));
-                (void)smooth_obs_mouse_turn(dy_counts, true, 28);
+                (void)smooth_obs_mouse_turn(dy_counts, true, kCountsPerDeg);
             }
             blog(LOG_INFO, "[xen-obs-overlay] 已由 OBS 粗转视角兜底: %s (yaw=%.1f pitch=%.1f)",
                  job->plan_id.c_str(), job->target_yaw, job->target_pitch);

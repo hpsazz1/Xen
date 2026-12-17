@@ -415,6 +415,33 @@ HudVisibility resolve_hud_visibility(bool display_has_plan,
     return vis;
 }
 
+HumanTurnProfile human_turn_profile(double abs_deg, bool vertical) noexcept {
+    const double deg = std::isfinite(abs_deg) ? std::max(0.0, abs_deg) : 0.0;
+    HumanTurnProfile p;
+    if (vertical) {
+        // 实局 240fps 录像标定：垂直抬头中位均速 43.5°/s、峰值 109.5°/s，峰值偏前 (t_peak≈0.38)
+        p.duration_s = std::clamp(0.16 + 0.030 * std::pow(deg, 0.78), 0.18, 0.95);
+        p.gamma = 0.82;
+    } else {
+        // 实局 240fps 录像标定：水平中小幅中位均速 103.6°/s、全样本 183.7°/s，钟形比 ≈1.96
+        p.duration_s = std::clamp(0.11 + 0.015 * std::pow(deg, 0.72), 0.12, 0.78);
+        p.gamma = 0.88;
+    }
+    return p;
+}
+
+double human_turn_progress(double elapsed_s, const HumanTurnProfile& profile) noexcept {
+    if (!std::isfinite(elapsed_s) || elapsed_s <= 0.0) return 0.0;
+    const double dur = (std::isfinite(profile.duration_s) && profile.duration_s > 1e-4)
+        ? profile.duration_s : 0.20;
+    if (elapsed_s >= dur) return 1.0;
+    const double u = std::clamp(elapsed_s / dur, 0.0, 1.0);
+    const double gamma = (std::isfinite(profile.gamma) && profile.gamma > 0.2 && profile.gamma < 2.0)
+        ? profile.gamma : 0.88;
+    const double tau = std::pow(u, gamma);
+    return std::clamp(tau * tau * tau * (10.0 + tau * (-15.0 + 6.0 * tau)), 0.0, 1.0);
+}
+
 Json sync_paint_packet(const std::string& marker_id, const std::string& source_session,
                        std::int64_t paint_begin, std::int64_t paint_end, std::int64_t paint_system) {
     if (marker_id.empty() || source_session.empty() || paint_begin <= 0 || paint_end < paint_begin || paint_system <= 0)
