@@ -1587,7 +1587,7 @@ void RuntimeGrenadeControl::finish(bool cleanup_known) noexcept {
 }
 
 std::shared_ptr<RuntimeGrenadeControl> Runtime::acquire_grenade_control(
-    std::atomic_bool& canceled, std::string& reason) noexcept {
+    std::atomic_bool& canceled, std::string& reason, bool require_cpu_roi) noexcept {
     try {
         if (!impl_) { reason = "Runtime不可用"; return {}; }
         std::unique_lock lock(impl_->lifecycle_mutex, std::try_to_lock);
@@ -1598,13 +1598,13 @@ std::shared_ptr<RuntimeGrenadeControl> Runtime::acquire_grenade_control(
             impl_->safety_gate.emergency_stopped() || !impl_->safety_gate.input_healthy() ||
             !impl_->config.mouse.allow_send_input || !impl_->mouse || !impl_->mouse->output_owner_exclusive() ||
             impl_->mouse->status() != MouseStatus::READY) {
-            reason = "Runtime或输入状态不能借用道具控制"; return {};
+            reason = "Runtime或输入状态不能借用独占控制"; return {};
         }
         if (impl_->grenade_active_id.load() || impl_->safety_gate.grenade_suspended()) {
-            reason = "已有道具控制尚未归还"; return {};
+            reason = "已有独占控制尚未归还"; return {};
         }
-        if (impl_->gpu_interop_enabled() || impl_->config.capture.roi_width != 320 ||
-            impl_->config.capture.roi_height != 320) {
+        if (require_cpu_roi && (impl_->gpu_interop_enabled() || impl_->config.capture.roi_width != 320 ||
+            impl_->config.capture.roi_height != 320)) {
             reason = "道具对齐需要当前Runtime的320×320 CPU图像"; return {};
         }
         const auto id = ++impl_->grenade_next_id;

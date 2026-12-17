@@ -1182,6 +1182,7 @@ struct Service::Impl {
     AppConfig config;
     std::shared_ptr<IMouseController> device;
     bool blocked = true;
+    OutputLeaseAcquirer output_lease_acquirer;
 
     mutable std::mutex hud_mutex;
     std::string hud_payload = R"({"matched":false,"state":"idle"})";
@@ -1361,6 +1362,29 @@ struct Service::Impl {
                     if (abort_reason.empty()) abort_reason = msg;
                 };
 
+                OutputLeaseAcquirer acquirer;
+                {
+                    std::lock_guard lock(ctx_mutex);
+                    acquirer = output_lease_acquirer;
+                }
+                std::shared_ptr<void> output_lease;
+                if (acquirer) {
+                    std::atomic_bool lease_canceled{false};
+                    std::string lease_reason;
+                    output_lease = acquirer(lease_canceled, lease_reason);
+                    if (!output_lease) {
+                        const std::string msg = lease_reason.empty()
+                            ? "输出通道正忙，请稍后再按 E" : lease_reason;
+                        LOG_WARN("movement", "身法无法借用独占输出通道: {}", msg);
+                        sticky_state = State::NEARBY;
+                        sticky_msg = msg;
+                        sticky_until = Clock::now() + std::chrono::milliseconds(1200);
+                        publish_hud(make_hud(sticky_state, sticky_msg, dist, dyaw));
+                        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+                        continue;
+                    }
+                }
+
                 output_active.store(true, std::memory_order_release);
                 CycleCallbacks cb;
                 cb.active = [&]() -> bool {
@@ -1444,6 +1468,7 @@ struct Service::Impl {
                 LOG_INFO("movement", "启动身法雷达闭环 anchor={} dist={:.1f}u dyaw={:.1f}deg hp={}",
                          anchor.id, dist, dyaw, start_health ? *start_health : -1);
                 const auto res = run_assist_cycle(*dev, anchor, plan, cfg.movement, ccfg, cb);
+                output_lease.reset();
                 output_active.store(false, std::memory_order_release);
                 // 刷新触发键基线，防止刚按取消键的那次按下立即在下一轮重新触发。
                 {
@@ -1503,6 +1528,12 @@ void Service::update_context(const AppConfig& config,
     impl_->config = config;
     impl_->device = std::move(device);
     impl_->blocked = blocked;
+}
+
+void Service::set_output_lease_acquirer(OutputLeaseAcquirer acquirer) noexcept {
+    if (!impl_) return;
+    std::lock_guard lock(impl_->ctx_mutex);
+    impl_->output_lease_acquirer = std::move(acquirer);
 }
 
 bool Service::active() const noexcept {

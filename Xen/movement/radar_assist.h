@@ -146,6 +146,11 @@ public:
                         std::shared_ptr<IMouseController> device,
                         bool blocked) noexcept;
 
+    // 当 Runtime 运行时，在驱动 KMBOX 输出前借用独占输出租约（暂停 AutoStop/Aim/Trigger/Recoil），
+    // 并在身法结束后通过 RAII 自动归还，彻底消除双模块抢 KMBOX 通道。
+    using OutputLeaseAcquirer = std::function<std::shared_ptr<void>(std::atomic_bool&, std::string&)>;
+    void set_output_lease_acquirer(OutputLeaseAcquirer acquirer) noexcept;
+
     // true 表示身法助手正在驱动 KMBOX 输出（走位/水平转/执行身法），主循环应与 Runtime 互斥。
     bool active() const noexcept;
 

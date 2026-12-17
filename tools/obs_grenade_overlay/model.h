@@ -169,7 +169,7 @@ HudVisibility resolve_hud_visibility(bool display_has_plan,
                                      bool move_active) noexcept;
 
 // 基于实局录像提取的人工水平/垂直转向特征 + Flash & Hogan (1985) 最小加加速度钟形曲线：
-// 水平：30°≈0.28s(峰~200°/s)、90°≈0.49s(峰~345°/s)；垂直：20°≈0.47s(峰~86°/s)、40°≈0.69s(峰~116°/s)。
+// 水平：30°≈0.28s(峰~195°/s)、90°≈0.49s(峰~335°/s)；垂直：25°≈1.00s(峰~46°/s)、40°≈1.35s(峰~54°/s)。
 struct HumanTurnProfile {
     double duration_s = 0.20;
     double gamma = 0.88;

@@ -317,6 +317,20 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // 辅机身法雷达闭环服务：持刀+按住触发键时通过同一把 KMBOX 串行完成走位、水平对齐与身法执行。
     movement::radar_assist::Service movement_radar_assist;
     if (radar_service) {
+        movement_radar_assist.set_output_lease_acquirer(
+            [&runtime](std::atomic_bool& canceled, std::string& reason) -> std::shared_ptr<void> {
+                if (runtime.snapshot().state != RuntimeState::RUNNING) {
+                    return std::make_shared<int>(0);
+                }
+                auto control = runtime.acquire_grenade_control(canceled, reason, false);
+                if (!control) return {};
+                return std::shared_ptr<void>(new std::shared_ptr<RuntimeGrenadeControl>(std::move(control)),
+                    [](void* ptr) {
+                        auto* holder = static_cast<std::shared_ptr<RuntimeGrenadeControl>*>(ptr);
+                        if (*holder) (*holder)->finish(true);
+                        delete holder;
+                    });
+            });
         movement_radar_assist.start(radar_service, shared_gsi, "cache/movement/plans");
     }
 
@@ -880,14 +894,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 debug_workspace.select_grenade(request,interface_context)) bridge_selection=std::move(selected);
             else grenade_bridge.finish_selection(*selected,nullptr,"当前操作未结束，或道具辅助尚未启用，请稍后点选");
         }
-        // 同站位多点位快捷键循环切换（方向键右 VK_RIGHT=0x27 / 小键盘6 VK_NUMPAD6=0x66）。
+        // 同站位多点位快捷键循环切换（小键盘5 VK_NUMPAD5=0x65 / 右方括号] VK_OEM_6=0xDD，避免与 OBS 菜单 Right/Num6 冲突）。
         {
             bool cycle_held = false;
             if (input_device && input_device->status() == MouseStatus::READY &&
                 !actions.hotkey_capture_consumed && active_keyboard_config.grenade_assist_enabled) {
                 InputSnapshot snap;
                 if (input_device->poll_input(snap) && snap.state_valid) {
-                    cycle_held = snap.virtual_keys[0x27] || snap.virtual_keys[0x66];
+                    cycle_held = snap.virtual_keys[0x65] || snap.virtual_keys[0xDD];
                 }
             }
             if (cycle_held && !prev_cycle_station_key_held && !interface_blocked) {

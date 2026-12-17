@@ -398,17 +398,12 @@ HudVisibility resolve_hud_visibility(bool display_has_plan,
         vis.show_movement_hud = true;
         return vis;
     }
-    if (display_has_plan && grenade_card_allowed) {
+    if (display_has_plan) {
         vis.show_grenade_hud = true;
-        vis.show_grenade_card = true;
+        vis.show_grenade_card = grenade_card_allowed || guidance_active;
         return vis;
     }
-    if (guidance_active) {
-        vis.show_grenade_hud = display_has_plan;
-        vis.show_grenade_card = true;
-        return vis;
-    }
-    if (move_matched && !holding_grenade && !display_has_plan) {
+    if (move_matched && !holding_grenade) {
         vis.show_movement_hud = true;
         return vis;
     }
@@ -419,11 +414,11 @@ HumanTurnProfile human_turn_profile(double abs_deg, bool vertical) noexcept {
     const double deg = std::isfinite(abs_deg) ? std::max(0.0, abs_deg) : 0.0;
     HumanTurnProfile p;
     if (vertical) {
-        // 实局 240fps 录像标定：垂直抬头中位均速 43.5°/s、峰值 109.5°/s，峰值偏前 (t_peak≈0.38)
-        p.duration_s = std::clamp(0.16 + 0.030 * std::pow(deg, 0.78), 0.18, 0.95);
-        p.gamma = 0.82;
+        // 实局 240fps 录像平静垂直标定：均速 22–35°/s、峰值 45–68°/s（25°≈1.0s、40°≈1.35s），快起缓落
+        p.duration_s = std::clamp(0.24 + 0.058 * std::pow(deg, 0.80), 0.28, 1.55);
+        p.gamma = 0.84;
     } else {
-        // 实局 240fps 录像标定：水平中小幅中位均速 103.6°/s、全样本 183.7°/s，钟形比 ≈1.96
+        // 实局 240fps 录像水平标定：中小幅均速 104°/s、全样本 184°/s，钟形比 ≈1.96
         p.duration_s = std::clamp(0.11 + 0.015 * std::pow(deg, 0.72), 0.12, 0.78);
         p.gamma = 0.88;
     }

@@ -267,10 +267,13 @@ int main() {
         {
             const auto g_near = xen_obs::resolve_hud_visibility(true, true, true, true, true, false);
             check(g_near.show_grenade_hud && g_near.show_grenade_card && !g_near.show_movement_hud,
-                  "有道具方案时必须显示道具文字与站位图，不显示身法文字");
-            const auto g_manual = xen_obs::resolve_hud_visibility(false, false, true, false, true, false);
-            check(g_manual.show_grenade_card && !g_manual.show_movement_hud,
-                  "手动选中道具引导态下即使靠近身法点也不得用身法文字覆盖");
+                  "有道具方案时必须同步显示道具文字与站位图，不显示身法文字");
+            const auto g_stale = xen_obs::resolve_hud_visibility(false, false, true, false, true, false);
+            check(!g_stale.show_grenade_hud && !g_stale.show_grenade_card && g_stale.show_movement_hud,
+                  "离开旧道具站位(display_has_plan=false)即使旧引导态未清也不得残留孤立图卡，应恢复身法文字");
+            const auto g_stale_nomove = xen_obs::resolve_hud_visibility(false, false, true, false, false, false);
+            check(!g_stale_nomove.show_grenade_hud && !g_stale_nomove.show_grenade_card && !g_stale_nomove.show_movement_hud,
+                  "离开道具站位且无身法点位时文字与图卡必须一起隐藏，不得出现只有图卡无文字");
             const auto g_held = xen_obs::resolve_hud_visibility(false, false, false, true, true, false);
             check(!g_held.show_movement_hud && !g_held.show_grenade_card,
                   "手持道具时不得弹出未持刀身法文字");
@@ -287,8 +290,8 @@ int main() {
             const auto py40 = xen_obs::human_turn_profile(40.0, true);
             const auto yw40 = xen_obs::human_turn_profile(40.0, false);
             const auto yw90 = xen_obs::human_turn_profile(90.0, false);
-            check(py40.duration_s > yw40.duration_s && py40.duration_s > 0.60 && py40.duration_s < 0.80,
-                  "40° 垂直抬头应明显慢于同角度水平转头并落在人工 0.60–0.80s 区间");
+            check(py40.duration_s > yw40.duration_s && py40.duration_s > 1.20 && py40.duration_s < 1.50,
+                  "40° 垂直抬头应温和且明显慢于水平转头，落在人工平静抬头 1.20–1.50s 区间");
             check(yw90.duration_s > 0.42 && yw90.duration_s < 0.58,
                   "90° 水平转头时长应落在人工 0.42–0.58s 区间");
             check(xen_obs::human_turn_progress(0.0, py40) == 0.0 &&
@@ -297,7 +300,7 @@ int main() {
             double prev = 0.0, max_v_pitch = 0.0, peak_t = 0.0;
             const int total = 1293; // ~39.8° at 32.4675 counts/deg
             int sent_counts = 0;
-            for (int ms = 4; ms <= 800; ms += 4) {
+            for (int ms = 4; ms <= 1600; ms += 4) {
                 const double t = ms * 0.001;
                 const double p = xen_obs::human_turn_progress(t, py40);
                 check(p >= prev - 1e-12, "钟形曲线进度必须单调不减");
@@ -312,9 +315,9 @@ int main() {
             const double ratio = max_v_pitch / mean_v_pitch;
             const double peak_frac = peak_t / py40.duration_s;
             check(sent_counts == total, "4ms 离散步进必须精确守恒总 counts");
-            check(max_v_pitch >= 95.0 && max_v_pitch <= 135.0,
-                  "40° 垂直抬头峰值速度应落在实测人工抬头区间 (95–135°/s)");
-            check(ratio >= 1.72 && ratio <= 2.05 && peak_frac >= 0.34 && peak_frac <= 0.46,
+            check(max_v_pitch >= 45.0 && max_v_pitch <= 68.0,
+                  "40° 垂直抬头峰值速度应落在实测人工平静抬头区间 (45–68°/s)");
+            check(ratio >= 1.72 && ratio <= 2.05 && peak_frac >= 0.35 && peak_frac <= 0.48,
                   "垂直抬头峰均比与快起缓落峰值位置应符合实测与最小加加速度曲线");
         }
 
@@ -442,7 +445,7 @@ int main() {
             source.find("grenade_walk_fast_mode_.store(out.fast_radar") != std::string::npos &&
             source.find("VK_LBUTTON") != std::string::npos &&
             source.find("/align-grenade.json") != std::string::npos &&
-            source.find("smooth_obs_mouse_turn") != std::string::npos,
+            source.find("smooth_obs_mouse_move_2d") != std::string::npos,
             "自动走位接入连续滑行/反向急停控制器、30ms 动态抓帧、左右键让权及到位自动视觉精对/OBS鼠标兜底");
         check(source.find("holdingTargetItem") != std::string::npos &&
             source.find("last_auto_plan_") == std::string::npos,

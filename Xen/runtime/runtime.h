@@ -489,7 +489,7 @@ public:
     bool reload_detector(const DetectorConfig& config) noexcept;
     bool post_intent(const RuntimeIntent& intent) noexcept;
     std::shared_ptr<RuntimeGrenadeControl> acquire_grenade_control(
-        std::atomic_bool& canceled, std::string& reason) noexcept;
+        std::atomic_bool& canceled, std::string& reason, bool require_cpu_roi = true) noexcept;
     // 自动扳机的窄接口；允许键只授予许可，本接口才创建制动请求。
     // 请求编号在一次会话中严格递增。预计完成不等于已停稳或允许开火。
     bool request_auto_stop(std::uint64_t request_id) noexcept;

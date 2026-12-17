@@ -475,7 +475,7 @@ public:
         const int spIdx = data.value("station_plan_index", 0);
         const int spCnt = data.value("station_plan_count", 0);
         if (matched && spCnt >= 2 && spIdx >= 1) {
-            plan += L"  [" + std::to_wstring(spIdx) + L"/" + std::to_wstring(spCnt) + L" · →切点]";
+            plan += L"  [" + std::to_wstring(spIdx) + L"/" + std::to_wstring(spCnt) + L" · ]/Num5切点]";
         }
         const auto target = u8("target_item");
         HFONT valueFont = CreateFontW(-19,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
@@ -1342,36 +1342,58 @@ private:
         if (stopping_.load() || !foreground_is_game_) return false;
         const SHORT blocked = GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) |
             GetAsyncKeyState(VK_UP) | GetAsyncKeyState(VK_DOWN) | GetAsyncKeyState(VK_LEFT) |
-            GetAsyncKeyState(VK_RIGHT) | GetAsyncKeyState(VK_NUMPAD6) | GetAsyncKeyState(VK_END) |
+            GetAsyncKeyState(VK_RIGHT) | GetAsyncKeyState(VK_NUMPAD6) |
+            GetAsyncKeyState(VK_NUMPAD5) | GetAsyncKeyState(VK_OEM_6) | GetAsyncKeyState(VK_END) |
             GetAsyncKeyState('W') | GetAsyncKeyState('A') | GetAsyncKeyState('S') | GetAsyncKeyState('D');
         return (blocked & 0x8000) == 0;
     }
-    bool smooth_obs_mouse_turn(int total_counts, bool vertical, double counts_per_degree) noexcept {
-        if (total_counts == 0) return true;
-        const int sign = total_counts > 0 ? 1 : -1;
-        const int total = std::abs(total_counts);
+    bool smooth_obs_mouse_move_2d(int dx_counts, int dy_counts, double counts_per_degree) noexcept {
+        if (dx_counts == 0 && dy_counts == 0) return true;
+        const int sx = dx_counts >= 0 ? 1 : -1;
+        const int sy = dy_counts >= 0 ? 1 : -1;
+        const int ax = std::abs(dx_counts);
+        const int ay = std::abs(dy_counts);
         const double cpd = (std::isfinite(counts_per_degree) && counts_per_degree > 1.0)
             ? counts_per_degree : (1.0 / (1.4 * 0.022));
-        const auto profile = xen_obs::human_turn_profile(static_cast<double>(total) / cpd, vertical);
+        auto px = xen_obs::human_turn_profile(static_cast<double>(ax) / cpd, false);
+        auto py = xen_obs::human_turn_profile(static_cast<double>(ay) / cpd, true);
+        const double dur_x = ax > 0 ? px.duration_s : 0.0;
+        const double dur_y = ay > 0 ? py.duration_s : 0.0;
+        const double total_dur = std::max(dur_x, dur_y);
+        if (ax > 0 && ay > 0) {
+            // 双轴同步斜向平滑：同时起步，水平略早收口、垂直温和落位，避免 L 形机械折线。
+            px.duration_s = std::max(dur_x, total_dur * 0.72);
+            py.duration_s = total_dur;
+        }
         const auto started = Clock::now();
-        int sent = 0;
-        while (sent < total) {
+        int sent_x = 0, sent_y = 0;
+        while (sent_x < ax || sent_y < ay) {
             if (!obs_mouse_permitted()) return false;
             const double elapsed_s = std::chrono::duration<double>(Clock::now() - started).count();
-            const double progress = xen_obs::human_turn_progress(elapsed_s, profile);
-            int target_sent = static_cast<int>(std::lround(static_cast<double>(total) * progress));
-            if (elapsed_s >= profile.duration_s) target_sent = total;
-            const int step = std::clamp(target_sent - sent, 0, total - sent);
-            if (step > 0) {
+            int step_x = 0, step_y = 0;
+            if (sent_x < ax) {
+                const double prog_x = xen_obs::human_turn_progress(elapsed_s, px);
+                const int target_x = (elapsed_s >= px.duration_s) ? ax
+                    : static_cast<int>(std::lround(static_cast<double>(ax) * prog_x));
+                step_x = std::clamp(target_x - sent_x, 0, ax - sent_x);
+            }
+            if (sent_y < ay) {
+                const double prog_y = xen_obs::human_turn_progress(elapsed_s, py);
+                const int target_y = (elapsed_s >= py.duration_s) ? ay
+                    : static_cast<int>(std::lround(static_cast<double>(ay) * prog_y));
+                step_y = std::clamp(target_y - sent_y, 0, ay - sent_y);
+            }
+            if (step_x > 0 || step_y > 0) {
                 INPUT input{};
                 input.type = INPUT_MOUSE;
                 input.mi.dwFlags = MOUSEEVENTF_MOVE;
-                input.mi.dx = vertical ? 0 : (sign * step);
-                input.mi.dy = vertical ? (sign * step) : 0;
+                input.mi.dx = sx * step_x;
+                input.mi.dy = sy * step_y;
                 if (SendInput(1, &input, sizeof(input)) != 1) return false;
-                sent += step;
+                sent_x += step_x;
+                sent_y += step_y;
             }
-            if (sent < total) std::this_thread::sleep_for(std::chrono::milliseconds(4));
+            if (sent_x < ax || sent_y < ay) std::this_thread::sleep_for(std::chrono::milliseconds(4));
         }
         return true;
     }
@@ -1392,25 +1414,34 @@ private:
                 return;
             }
             if (!job->has_angles || !obs_mouse_permitted()) return;
-            // 辅机视觉精对暂不可用（如方案未采 aim.png 或未开 NDI）时，由 OBS 插件按人工速度曲线平滑粗转水平 yaw + 垂直预抬头兜底。
+            // 辅机视觉精对暂不可用时，由 OBS 插件单次同步斜向平滑转向水平 yaw + 垂直预抬头。
             constexpr double kCountsPerDeg = 1.0 / (1.4 * 0.022);
-            for (int step = 0; step < 2; ++step) {
-                if (!obs_mouse_permitted()) return;
+            int dx_counts = 0, dy_counts = 0;
+            {
                 const auto pos = get_json(session, connection, "/radar/position.json");
-                if (pos.status != 200 || !pos.document.value("valid", false)) break;
-                const double cur_yaw = pos.document.value("yaw_game", 0.0);
-                const double dyaw = std::remainder(job->target_yaw - cur_yaw, 360.0);
-                if (std::abs(dyaw) <= 1.2) break;
-                const int dx_counts = static_cast<int>(std::lround(-dyaw * kCountsPerDeg));
-                if (!smooth_obs_mouse_turn(dx_counts, false, kCountsPerDeg)) return;
-                std::this_thread::sleep_for(std::chrono::milliseconds(85));
+                if (pos.status == 200 && pos.document.value("valid", false)) {
+                    const double dyaw = std::remainder(job->target_yaw - pos.document.value("yaw_game", 0.0), 360.0);
+                    if (std::abs(dyaw) > 1.2) dx_counts = static_cast<int>(std::lround(-dyaw * kCountsPerDeg));
+                }
             }
-            if (std::abs(job->target_pitch) >= 5.0 && obs_mouse_permitted()) {
+            if (std::abs(job->target_pitch) >= 5.0) {
                 const double clamped_pitch = std::clamp(job->target_pitch, -75.0, 75.0);
-                const int dy_counts = static_cast<int>(std::lround(clamped_pitch * kCountsPerDeg));
-                (void)smooth_obs_mouse_turn(dy_counts, true, kCountsPerDeg);
+                dy_counts = static_cast<int>(std::lround(clamped_pitch * kCountsPerDeg));
             }
-            blog(LOG_INFO, "[xen-obs-overlay] 已由 OBS 粗转视角兜底: %s (yaw=%.1f pitch=%.1f)",
+            if (!smooth_obs_mouse_move_2d(dx_counts, dy_counts, kCountsPerDeg)) return;
+            // 仅当水平仍有 >1.5° 残差时做一次极轻水平微修，绝不重复触发垂直移动。
+            std::this_thread::sleep_for(std::chrono::milliseconds(85));
+            if (obs_mouse_permitted()) {
+                const auto pos2 = get_json(session, connection, "/radar/position.json");
+                if (pos2.status == 200 && pos2.document.value("valid", false)) {
+                    const double dyaw2 = std::remainder(job->target_yaw - pos2.document.value("yaw_game", 0.0), 360.0);
+                    if (std::abs(dyaw2) > 1.5) {
+                        const int trim_x = static_cast<int>(std::lround(-dyaw2 * kCountsPerDeg));
+                        (void)smooth_obs_mouse_move_2d(trim_x, 0, kCountsPerDeg);
+                    }
+                }
+            }
+            blog(LOG_INFO, "[xen-obs-overlay] 已由 OBS 同步斜向转向兜底: %s (yaw=%.1f pitch=%.1f)",
                  job->plan_id.c_str(), job->target_yaw, job->target_pitch);
         } catch (...) {}
     }
@@ -1455,6 +1486,7 @@ private:
         const bool manualBlock =
             ((GetAsyncKeyState(VK_UP) | GetAsyncKeyState(VK_DOWN) | GetAsyncKeyState(VK_LEFT) |
               GetAsyncKeyState(VK_RIGHT) | GetAsyncKeyState(VK_NUMPAD6) |
+              GetAsyncKeyState(VK_NUMPAD5) | GetAsyncKeyState(VK_OEM_6) |
               GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000) != 0;
         // 固定出生点不需要修正站位：在出生点范围内不自动走位，离开后再恢复。
         const bool inSpawnMargin = radar.value("valid",false) && radar.value("spawn_slot",0) > 0 &&
@@ -1579,17 +1611,26 @@ private:
             if (current && current->selection.contains("guidance") &&
                 current->selection["guidance"].is_object())
                 guidance_state = current->selection["guidance"].value("state",std::string{});
-            const bool guidance_active = !guidance_state.empty() && guidance_state != "hidden";
-            assist_hold_ = guidance_state == "aligning" || guidance_state == "aligned" ||
-                (guidance_state == "failed" && auto_hud.value("position_matched",false));
+            const auto hud_plan_id = auto_hud.value("plan_id", std::string{});
+            const auto sel_plan_id = current ? current->selection.value("actual_plan_id", std::string{}) : std::string{};
+            const bool same_plan = !hud_plan_id.empty() && hud_plan_id == sel_plan_id;
+            const bool aligning_now = guidance_state == "aligning";
+            const bool guidance_active = aligning_now ||
+                (same_plan && !guidance_state.empty() && guidance_state != "hidden");
+            // 仅在正在对齐或“同一方案且人仍在 ≤5u 站位内”的已对齐/失败态暂停自动走位，
+            // 绝不让离开旧站位后的残留 aligned 状态锁死下一个点位的自动走位。
+            assist_hold_ = aligning_now ||
+                (same_plan && auto_hud.value("position_matched", false) &&
+                 (guidance_state == "aligned" || guidance_state == "failed"));
             const auto mstate = move_hud.value("state",std::string{});
             const bool move_active = mstate == "walking" || mstate == "aligning_yaw" ||
                 mstate == "running" || mstate == "stuck" || mstate == "completed" || mstate == "failed";
             const bool grenade_card_allowed = config.menu_capture_visible || guidance_active ||
-                display.value("position_matched",false);
+                display.value("position_matched",false) || display.value("selected",false);
             const auto hud_vis = xen_obs::resolve_hud_visibility(
                 display_has_plan, grenade_card_allowed, guidance_active,
                 is_grenade_utility(held_now), move_hud.value("matched",false), move_active);
+            if (!hud_vis.show_grenade_card) last_images_payload_ = Json::object();
             {
                 std::lock_guard lock(hud_mutex_);
                 hud_display_ = display;
