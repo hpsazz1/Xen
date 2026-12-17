@@ -77,10 +77,78 @@ bool sync_status_available(const Json& reply) noexcept;
 // 自动走位滞回：新目标先视为已稳定（必须 >8u 才启动），<=5u 稳定；>8u 重新武装。
 // has_distance 仅在已获得目标坐标且其余走位条件满足时由调用方传入。
 bool auto_walk_settled(bool settled, bool new_target, bool has_distance, double distance) noexcept;
-// 自动走位：范围与页面自动推荐一致到 200u；近场（<=20u）缩短脉冲，降低越过 5u 停止带的概率。
+// 自动走位：范围与页面自动推荐一致到 200u；保留旧脉冲查询兼容既有契约。
 double auto_walk_max_distance() noexcept;
 int auto_walk_pulse_ms(double distance) noexcept;
 int auto_walk_interval_ms() noexcept;
+// 8 方向 WASD 位掩码（bit0=W, bit1=A, bit2=S, bit3=D），扇区边界 ±6° 滞回；反方向急停刹车键；近距比例脉宽。
+std::uint8_t auto_walk_wasd_mask(double relative_angle_deg, std::uint8_t prev_mask) noexcept;
+std::uint8_t auto_walk_opposite_mask(std::uint8_t mask) noexcept;
+int auto_walk_micro_pulse_ms(double distance_u) noexcept;
+
+enum class AutoWalkPhase {
+    IDLE,
+    GLIDING,
+    BRAKING,
+    SETTLING,
+    MICRO_TRIM,
+    STUCK_COOLDOWN,
+};
+
+struct AutoWalkInput {
+    std::int64_t now_ms = 0;
+    bool eligible = false;
+    bool new_target = false;
+    bool radar_valid = false;
+    std::uint64_t radar_seq = 0;
+    double radar_x = 0.0;
+    double radar_y = 0.0;
+    double yaw_game_deg = 0.0;
+    double radar_age_ms = 0.0;
+    double target_x = 0.0;
+    double target_y = 0.0;
+    double max_range_u = 200.0;
+};
+
+struct AutoWalkOutput {
+    std::uint8_t wasd_mask = 0;
+    bool shift = false;
+    bool fast_radar = false;
+    bool settled = true;
+    AutoWalkPhase phase = AutoWalkPhase::IDLE;
+};
+
+// 丝滑连续走位控制器：8 方向连续滑行 + 近场静步减速 + 反向键急停刹车 + 停稳后比例微调 + 防卡死，不输出鼠标。
+class AutoWalkController {
+public:
+    void reset() noexcept;
+    AutoWalkOutput step(const AutoWalkInput& input) noexcept;
+    bool settled() const noexcept { return settled_; }
+    AutoWalkPhase phase() const noexcept { return phase_; }
+
+private:
+    void reset_motion() noexcept;
+
+    AutoWalkPhase phase_ = AutoWalkPhase::IDLE;
+    bool settled_ = true;
+    std::uint8_t active_mask_ = 0;
+    bool active_shift_ = false;
+    bool glide_shift_engaged_ = false;
+    std::int64_t phase_until_ms_ = 0;
+    std::int64_t prev_now_ms_ = 0;
+    std::int64_t last_valid_ms_ = 0;
+    std::int64_t last_progress_ms_ = 0;
+    double best_dist_ = 0.0;
+    int micro_attempts_ = 0;
+
+    bool have_est_ = false;
+    std::uint64_t last_radar_seq_ = 0;
+    double est_x_ = 0.0;
+    double est_y_ = 0.0;
+    double est_cap_ms_ = 0.0;
+    double vx_ = 0.0;
+    double vy_ = 0.0;
+};
 // 自动走位只在当前手持道具与 HUD 点位道具标签匹配时触发，避免空手/错道具仍被拉回。
 std::string grenade_utility_label(std::string_view utility);
 // HUD 的剩余移动量：当前位置到目标距离超出 5u 匹配门禁的部分，已进入时返回 0。

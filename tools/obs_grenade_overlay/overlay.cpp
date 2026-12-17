@@ -1337,7 +1337,19 @@ private:
     void update_auto_walk(const Configuration& config) noexcept {
         Json hud = Json::object(), radar = Json::object();
         std::string held;
-        { std::lock_guard lock(hud_mutex_); hud = auto_hud_; radar = radar_position_; held = held_utility_; }
+        std::uint64_t radar_seq = 0;
+        Clock::time_point radar_rx_at{};
+        {
+            std::lock_guard lock(hud_mutex_);
+            hud = auto_hud_;
+            radar = radar_position_;
+            held = held_utility_;
+            radar_seq = radar_position_seq_;
+            radar_rx_at = radar_position_received_at_;
+        }
+        const auto now = Clock::now();
+        const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            now.time_since_epoch()).count();
         const auto targetItem = hud.value("target_item",std::string{});
         const bool holdingTargetItem = !targetItem.empty() &&
             targetItem == xen_obs::grenade_utility_label(held);
@@ -1347,56 +1359,52 @@ private:
                 xen_obs::auto_walk_max_distance());
         }
         const bool spawnTarget = hud.value("spawn",false);
-        bool w = false, a = false, s = false, d = false;
-        int pulse_ms = 80;
-        bool walk_shift = false;
-        if ((GetAsyncKeyState(VK_UP) | GetAsyncKeyState(VK_DOWN) | GetAsyncKeyState(VK_LEFT)) & 0x8000) {
-            send_walk_keys(false, false, false, false, false);
-            return;
-        }
+        const bool manualBlock =
+            ((GetAsyncKeyState(VK_UP) | GetAsyncKeyState(VK_DOWN) | GetAsyncKeyState(VK_LEFT) |
+              GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000) != 0;
         // 固定出生点不需要修正站位：在出生点范围内不自动走位，离开后再恢复。
-        if (radar.value("valid",false) && radar.value("spawn_slot",0) > 0 &&
-            radar.value("spawn_distance_units",1e9) <= radar.value("spawn_margin_units",0)) {
-            send_walk_keys(false, false, false, false, false);
-            return;
-        }
+        const bool inSpawnMargin = radar.value("valid",false) && radar.value("spawn_slot",0) > 0 &&
+            radar.value("spawn_distance_units",1e9) <= radar.value("spawn_margin_units",0);
         const auto targetKey = hud.value("plan_id",std::string{}) + "|" +
             hud.value("coordinate",std::string{});
-        if (targetKey != walk_target_) { walk_target_ = targetKey; walk_settled_ = true; }
-        if (config.enabled && foreground_is_game_ && hud_content_visible_ && !assist_hold_ &&
-            is_grenade_utility(held) && holdingTargetItem && !spawnTarget &&
-            radar.value("valid",false) && hud.value("auto_selected",false)) {
+        const bool newTarget = targetKey != walk_target_;
+        if (newTarget) walk_target_ = targetKey;
+
+        double sx = 0, sy = 0, sz = 0;
+        bool hasCoord = false;
+        {
             const auto coordinate = hud.value("coordinate",std::string{});
             std::istringstream stream(coordinate);
-            double sx = 0, sy = 0, sz = 0; char comma{};
-            if ((stream >> sx >> comma >> sy >> comma >> sz)) {
-                const double rx = radar.value("x",0.0), ry = radar.value("y",0.0);
-                const double yaw = radar.value("yaw_game",0.0);
-                const double dx = sx - rx, dy = sy - ry;
-                const double distance = std::hypot(dx, dy);
-                walk_settled_ = xen_obs::auto_walk_settled(walk_settled_, false, true, distance);
-                if (!walk_settled_ && distance > 5.0 && distance <= autoWalkRange) {
-                    pulse_ms = xen_obs::auto_walk_pulse_ms(distance);
-                    // 远场跑步快速接近；进入 20u 内改按 Shift 走路做最后修正，避免高速越过目标。
-                    walk_shift = distance <= 20.0;
-                    const double relative = std::remainder(
-                        std::atan2(dy, dx) * 180.0 / 3.141592653589793 - yaw, 360.0);
-                    if (relative > -45.0 && relative < 45.0) w = true;
-                    else if (relative > 135.0 || relative < -135.0) s = true;
-                    else if (relative >= 45.0) a = true;
-                    else d = true;
-                }
-            }
+            char comma{};
+            hasCoord = static_cast<bool>(stream >> sx >> comma >> sy >> comma >> sz);
         }
-        const bool desired = w || a || s || d;
-        const auto now = Clock::now();
-        if (desired && now >= walk_next_) {
-            send_walk_keys(w, a, s, d, walk_shift);
-            walk_until_ = now + std::chrono::milliseconds(pulse_ms);
-            walk_next_ = now + std::chrono::milliseconds(xen_obs::auto_walk_interval_ms());
-        } else if (now >= walk_until_) {
-            send_walk_keys(false, false, false, false, false);
-        }
+
+        xen_obs::AutoWalkInput input;
+        input.now_ms = now_ms;
+        input.new_target = newTarget;
+        input.eligible = config.enabled && foreground_is_game_ && hud_content_visible_ &&
+            !assist_hold_ && !manualBlock && !inSpawnMargin &&
+            is_grenade_utility(held) && holdingTargetItem && !spawnTarget &&
+            hud.value("auto_selected",false) && hasCoord;
+        input.radar_valid = radar.value("valid",false) && radar.value("refined",true);
+        input.radar_seq = radar_seq;
+        input.radar_x = radar.value("x",0.0);
+        input.radar_y = radar.value("y",0.0);
+        input.yaw_game_deg = radar.value("yaw_game",0.0);
+        const double extra_age = (radar_rx_at != Clock::time_point{})
+            ? std::chrono::duration<double, std::milli>(now - radar_rx_at).count()
+            : 0.0;
+        input.radar_age_ms = radar.value("age_ms",0.0) + std::max(0.0, extra_age);
+        input.target_x = sx;
+        input.target_y = sy;
+        input.max_range_u = autoWalkRange;
+
+        const auto out = walk_controller_.step(input);
+        walk_settled_ = out.settled;
+        grenade_walk_fast_mode_.store(out.fast_radar, std::memory_order_relaxed);
+        send_walk_keys((out.wasd_mask & 1U) != 0, (out.wasd_mask & 2U) != 0,
+                       (out.wasd_mask & 4U) != 0, (out.wasd_mask & 8U) != 0,
+                       out.shift);
     }
     Configuration loaded_configuration() {
         std::lock_guard lock(mutex_);
@@ -1626,6 +1634,8 @@ private:
                     if (position.status == 200 && position.document.is_object()) {
                         std::lock_guard lock(hud_mutex_);
                         radar_position_ = std::move(position.document);
+                        radar_position_received_at_ = Clock::now();
+                        ++radar_position_seq_;
                     }
                 } catch (...) {}
                 try {
@@ -1669,7 +1679,8 @@ private:
                 std::lock_guard lock(mutex_); publication_.reset();
             }
             std::unique_lock lock(mutex_);
-            condition_.wait_for(lock, std::chrono::milliseconds(125), [&] {
+            const int poll_wait_ms = grenade_walk_fast_mode_.load(std::memory_order_relaxed) ? 30 : 125;
+            condition_.wait_for(lock, std::chrono::milliseconds(poll_wait_ms), [&] {
                 return stopping_ || configuration_.revision != config.revision || sync_job_.has_value();
             });
         }
@@ -1718,14 +1729,15 @@ private:
             const auto action = xen_obs::radar::radar_loop_action(
                 radar_stopping_.load(), true, scheduled || requested, recovery.ready(now_ms()));
             if (action == RadarLoopAction::exit) break;
+            const bool fast_radar = radar_fast_mode_.load(std::memory_order_relaxed) ||
+                grenade_walk_fast_mode_.load(std::memory_order_relaxed);
             if (action != RadarLoopAction::capture) {
-                // 无触发或仍在退避期：不抓帧、不上传；身法高速抓帧态下缩短轮询步长保证 30ms 节拍精度。
-                std::this_thread::sleep_for(std::chrono::milliseconds(
-                    (game && radar_fast_mode_.load(std::memory_order_relaxed)) ? 5 : 50));
+                // 无触发或仍在退避期：不抓帧、不上传；身法/道具走位高速抓帧态下缩短轮询步长保证 30ms 节拍精度。
+                std::this_thread::sleep_for(std::chrono::milliseconds((game && fast_radar) ? 5 : 50));
                 continue;
             }
             if (scheduled) {
-                const int game_interval_ms = radar_fast_mode_.load(std::memory_order_relaxed) ? 30 : 80;
+                const int game_interval_ms = fast_radar ? 30 : 80;
                 next_capture = now + std::chrono::milliseconds(
                     game ? game_interval_ms : std::clamp(config.radar_menu_interval_ms,100,2000));
             }
@@ -1773,7 +1785,7 @@ private:
     std::thread worker_;
     std::thread radar_worker_;
     std::atomic<bool> radar_stopping_{false}, radar_menu_active_{false};
-    std::atomic<bool> radar_game_active_{false}, radar_fast_mode_{false};
+    std::atomic<bool> radar_game_active_{false}, radar_fast_mode_{false}, grenade_walk_fast_mode_{false};
     std::atomic<std::uint64_t> radar_request_id_{0};
     std::string radar_map_, radar_team_;
     HWND menu_window_ = nullptr, return_window_ = nullptr, checked_foreground_ = nullptr, pending_capture_ = nullptr;
@@ -1802,9 +1814,11 @@ private:
     std::mutex hud_mutex_;
     Json last_images_payload_ = Json::object();
     Json radar_position_ = Json::object();
+    std::uint64_t radar_position_seq_ = 0;
+    Clock::time_point radar_position_received_at_{};
     std::string held_utility_;
     std::array<bool,5> walk_keys_{};
-    Clock::time_point walk_until_{}, walk_next_{};
+    xen_obs::AutoWalkController walk_controller_;
     bool hud_content_visible_ = false;
     bool walk_settled_ = false;
     std::string walk_target_;
