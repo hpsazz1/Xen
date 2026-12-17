@@ -153,5 +153,19 @@ private:
 std::string grenade_utility_label(std::string_view utility);
 // HUD 的剩余移动量：当前位置到目标距离超出 5u 匹配门禁的部分，已进入时返回 0。
 double hud_position_excess(double distance, double match_distance = 5.0) noexcept;
+
+// 道具 HUD/站位图 与 身法文字 HUD 严格互斥仲裁：
+// 绝不允许在显示道具站位/瞄点图或手持道具时把文字切为身法，也不允许身法文字下残留旧道具图卡。
+struct HudVisibility {
+    bool show_grenade_hud = false;
+    bool show_grenade_card = false;
+    bool show_movement_hud = false;
+};
+HudVisibility resolve_hud_visibility(bool display_has_plan,
+                                     bool grenade_card_allowed,
+                                     bool guidance_active,
+                                     bool holding_grenade,
+                                     bool move_matched,
+                                     bool move_active) noexcept;
 }
 #endif

@@ -387,6 +387,34 @@ double hud_position_excess(double distance, double match_distance) noexcept {
     return distance > match_distance ? distance - match_distance : 0.0;
 }
 
+HudVisibility resolve_hud_visibility(bool display_has_plan,
+                                     bool grenade_card_allowed,
+                                     bool guidance_active,
+                                     bool holding_grenade,
+                                     bool move_matched,
+                                     bool move_active) noexcept {
+    HudVisibility vis;
+    if (move_matched && move_active) {
+        vis.show_movement_hud = true;
+        return vis;
+    }
+    if (display_has_plan && grenade_card_allowed) {
+        vis.show_grenade_hud = true;
+        vis.show_grenade_card = true;
+        return vis;
+    }
+    if (guidance_active) {
+        vis.show_grenade_hud = display_has_plan;
+        vis.show_grenade_card = true;
+        return vis;
+    }
+    if (move_matched && !holding_grenade && !display_has_plan) {
+        vis.show_movement_hud = true;
+        return vis;
+    }
+    return vis;
+}
+
 Json sync_paint_packet(const std::string& marker_id, const std::string& source_session,
                        std::int64_t paint_begin, std::int64_t paint_end, std::int64_t paint_system) {
     if (marker_id.empty() || source_session.empty() || paint_begin <= 0 || paint_end < paint_begin || paint_system <= 0)

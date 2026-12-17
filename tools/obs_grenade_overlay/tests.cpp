@@ -263,6 +263,25 @@ int main() {
             std::abs(xen_obs::hud_position_excess(12.3)-7.3)<1e-9,
             "HUD 显示超出 5u 匹配门禁的剩余距离");
 
+        // 道具 HUD/站位图与身法文字严格互斥，绝不能出现“身法文字盖在道具站位图上”
+        {
+            const auto g_near = xen_obs::resolve_hud_visibility(true, true, true, true, true, false);
+            check(g_near.show_grenade_hud && g_near.show_grenade_card && !g_near.show_movement_hud,
+                  "有道具方案时必须显示道具文字与站位图，不显示身法文字");
+            const auto g_manual = xen_obs::resolve_hud_visibility(false, false, true, false, true, false);
+            check(g_manual.show_grenade_card && !g_manual.show_movement_hud,
+                  "手动选中道具引导态下即使靠近身法点也不得用身法文字覆盖");
+            const auto g_held = xen_obs::resolve_hud_visibility(false, false, false, true, true, false);
+            check(!g_held.show_movement_hud && !g_held.show_grenade_card,
+                  "手持道具时不得弹出未持刀身法文字");
+            const auto m_idle = xen_obs::resolve_hud_visibility(false, false, false, false, true, false);
+            check(m_idle.show_movement_hud && !m_idle.show_grenade_hud && !m_idle.show_grenade_card,
+                  "仅身法匹配时只显示身法文字，必须隐藏下方道具站位/瞄点图卡");
+            const auto m_run = xen_obs::resolve_hud_visibility(true, true, false, false, true, true);
+            check(m_run.show_movement_hud && !m_run.show_grenade_hud && !m_run.show_grenade_card,
+                  "身法主动执行期间切为身法文字并同步隐藏道具图卡");
+        }
+
         // 8 方向斜走与 ±6° 滞回 + 反向急停映射 + 连续滑行刹车闭环仿真
         check(xen_obs::auto_walk_wasd_mask(0.0, 0) == 1 &&
               xen_obs::auto_walk_wasd_mask(45.0, 0) == 3 &&

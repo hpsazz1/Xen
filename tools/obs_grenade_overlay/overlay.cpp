@@ -448,10 +448,16 @@ public:
         HBRUSH brush = CreateSolidBrush(RGB(0,0,0));
         FillRect(dc,&client,brush); DeleteObject(brush);
         SetBkMode(dc,TRANSPARENT);
-        Json data; std::string throwTime; Json moveHud;
-        { std::lock_guard lock(hud_mutex_); data = hud_display_; throwTime = hud_throw_time_; moveHud = movement_hud_; }
+        Json data; std::string throwTime; Json moveHud; bool showMoveHud = false;
+        {
+            std::lock_guard lock(hud_mutex_);
+            data = hud_display_;
+            throwTime = hud_throw_time_;
+            moveHud = movement_hud_;
+            showMoveHud = hud_show_movement_;
+        }
         const bool matched = data.value("matched",false);
-        const bool moveMatched = !matched && moveHud.value("matched",false);
+        const bool moveMatched = showMoveHud && moveHud.value("matched",false);
         const bool positionMatched = data.value("position_matched",false);
         const auto u8 = [&](const char* key) {
             std::string value;
@@ -1443,7 +1449,8 @@ private:
             if (hud_right_window_) SetWindowDisplayAffinity(hud_right_window_, hud_affinity);
             if (const auto reference = handle_.load()) SetWindowDisplayAffinity(reference, hud_affinity);
             Json auto_hud, move_hud;
-            { std::lock_guard lock(hud_mutex_); auto_hud = auto_hud_; move_hud = movement_hud_; }
+            std::string held_now;
+            { std::lock_guard lock(hud_mutex_); auto_hud = auto_hud_; move_hud = movement_hud_; held_now = held_utility_; }
             std::string throw_time;
             if (current && current->view.payload.contains("recommended_throw_time") &&
                 current->view.payload["recommended_throw_time"].is_string())
@@ -1454,10 +1461,8 @@ private:
                 throw_time = last_images_payload_["recommended_throw_time"].get<std::string>();
             { std::lock_guard lock(hud_mutex_); hud_throw_time_ = throw_time; }
             Json display = auto_hud;
-            { std::lock_guard lock(hud_mutex_); hud_display_ = display; }
             const bool display_has_plan = display.value("matched",false) &&
                 !display.value("plan",std::string{}).empty();
-            const bool movement_has_anchor = !display_has_plan && move_hud.value("matched",false);
             std::string guidance_state;
             if (current && current->selection.contains("guidance") &&
                 current->selection["guidance"].is_object())
@@ -1465,10 +1470,21 @@ private:
             const bool guidance_active = !guidance_state.empty() && guidance_state != "hidden";
             assist_hold_ = guidance_state == "aligning" || guidance_state == "aligned" ||
                 (guidance_state == "failed" && auto_hud.value("position_matched",false));
-            const bool content_visible = movement_has_anchor || (display_has_plan &&
-                (config.menu_capture_visible || guidance_active ||
-                 display.value("position_matched",false)));
-            hud_content_visible_ = content_visible;
+            const auto mstate = move_hud.value("state",std::string{});
+            const bool move_active = mstate == "walking" || mstate == "aligning_yaw" ||
+                mstate == "running" || mstate == "stuck" || mstate == "completed" || mstate == "failed";
+            const bool grenade_card_allowed = config.menu_capture_visible || guidance_active ||
+                display.value("position_matched",false);
+            const auto hud_vis = xen_obs::resolve_hud_visibility(
+                display_has_plan, grenade_card_allowed, guidance_active,
+                is_grenade_utility(held_now), move_hud.value("matched",false), move_active);
+            {
+                std::lock_guard lock(hud_mutex_);
+                hud_display_ = display;
+                hud_show_movement_ = hud_vis.show_movement_hud;
+            }
+            const bool content_visible = hud_vis.show_grenade_hud || hud_vis.show_movement_hud;
+            hud_content_visible_ = hud_vis.show_grenade_hud;
             show_hud_windows(config.enabled && foreground_is_game_ && content_visible);
             if (hud_visible_) {
                 if (hud_left_window_) InvalidateRect(hud_left_window_,nullptr,FALSE);
@@ -1491,7 +1507,7 @@ private:
             if (!config.enabled || !current || current->configuration != config.revision ||
                 Clock::now() - current->received > std::chrono::milliseconds(1200) ||
                 !foreground_is_game_ ||
-                (!hud_content_visible_ && !menu_visible_)) {
+                (!hud_vis.show_grenade_card && !menu_visible_)) {
                 set_visible(false); return;
             }
             Json payload = current->view.payload;
@@ -1820,6 +1836,7 @@ private:
     std::array<bool,5> walk_keys_{};
     xen_obs::AutoWalkController walk_controller_;
     bool hud_content_visible_ = false;
+    bool hud_show_movement_ = false;
     bool walk_settled_ = false;
     std::string walk_target_;
     std::string hud_throw_time_;
