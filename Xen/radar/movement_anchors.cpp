@@ -67,10 +67,18 @@ bool load_movement_anchors(const std::filesystem::path& cache_root,
             a.yaw_tolerance_deg = std::clamp(num_or(item, "yaw_tolerance_deg", 1.0), 0.2, 10.0);
             a.recommend_radius_u = std::clamp(num_or(item, "recommend_radius_u", 220.0), 20.0, 600.0);
             a.walk_radius_u = std::clamp(num_or(item, "walk_radius_u", 160.0), 10.0, 400.0);
+            a.entry_mode = str_or(item, "entry_mode", "stationary");
+            if (a.entry_mode != "flying") a.entry_mode = "stationary";
+            a.gate_x = num_or(item, "gate_x", a.x);
+            a.gate_y = num_or(item, "gate_y", a.y);
+            a.lead_ms = std::clamp(num_or(item, "lead_ms", 24.0), 0.0, 120.0);
+            a.min_runway_u = std::clamp(num_or(item, "min_runway_u", 72.0), 30.0, 200.0);
             a.allow_auto_walk = item.value("allow_auto_walk", true);
+            a.enabled = item.value("enabled", true);
             a.verified = item.value("verified", false);
-            a.valid = !a.id.empty() && !a.map.empty() && safe_plan_filename(a.plan_file) &&
-                std::isfinite(a.x) && std::isfinite(a.y) && std::isfinite(a.yaw);
+            a.valid = a.enabled && !a.id.empty() && !a.map.empty() && safe_plan_filename(a.plan_file) &&
+                std::isfinite(a.x) && std::isfinite(a.y) && std::isfinite(a.yaw) &&
+                std::isfinite(a.gate_x) && std::isfinite(a.gate_y);
             if (a.name.empty()) a.name = a.id;
             if (a.valid) anchors.push_back(std::move(a));
         }

@@ -1638,10 +1638,14 @@ private:
                 try {
                     const auto mhud = get_json(session.value,connection.value,"/movement-hud.json");
                     if (mhud.status == 200 && mhud.document.is_object()) {
+                        const auto mstate = mhud.document.value("state",std::string{});
+                        radar_fast_mode_.store(
+                            mstate == "nearby" || mstate == "walking" || mstate == "aligning_yaw",
+                            std::memory_order_relaxed);
                         std::lock_guard lock(hud_mutex_);
                         movement_hud_ = std::move(mhud.document);
                     }
-                } catch (...) {}
+                } catch (...) { radar_fast_mode_.store(false, std::memory_order_relaxed); }
                 auto next = std::make_shared<Publication>();
                 next->view = model.update(selection.document, reference, catalog, target.base);
                 next->selection = selection.document;
@@ -1715,12 +1719,15 @@ private:
                 radar_stopping_.load(), true, scheduled || requested, recovery.ready(now_ms()));
             if (action == RadarLoopAction::exit) break;
             if (action != RadarLoopAction::capture) {
-                // 无触发或仍在退避期：不抓帧、不上传；到期且触发仍成立时自动再次尝试。
-                std::this_thread::sleep_for(std::chrono::milliseconds(50)); continue;
+                // 无触发或仍在退避期：不抓帧、不上传；身法高速抓帧态下缩短轮询步长保证 30ms 节拍精度。
+                std::this_thread::sleep_for(std::chrono::milliseconds(
+                    (game && radar_fast_mode_.load(std::memory_order_relaxed)) ? 5 : 50));
+                continue;
             }
             if (scheduled) {
+                const int game_interval_ms = radar_fast_mode_.load(std::memory_order_relaxed) ? 30 : 80;
                 next_capture = now + std::chrono::milliseconds(
-                    game ? 80 : std::clamp(config.radar_menu_interval_ms,100,2000));
+                    game ? game_interval_ms : std::clamp(config.radar_menu_interval_ms,100,2000));
             }
             std::string map, team;
             { std::lock_guard lock(mutex_); map = radar_map_; team = radar_team_; }
@@ -1766,7 +1773,7 @@ private:
     std::thread worker_;
     std::thread radar_worker_;
     std::atomic<bool> radar_stopping_{false}, radar_menu_active_{false};
-    std::atomic<bool> radar_game_active_{false};
+    std::atomic<bool> radar_game_active_{false}, radar_fast_mode_{false};
     std::atomic<std::uint64_t> radar_request_id_{0};
     std::string radar_map_, radar_team_;
     HWND menu_window_ = nullptr, return_window_ = nullptr, checked_foreground_ = nullptr, pending_capture_ = nullptr;

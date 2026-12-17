@@ -22,7 +22,13 @@ struct MovementAnchor {
     double yaw_tolerance_deg = 1.0;
     double recommend_radius_u = 220.0;
     double walk_radius_u = 160.0;
+    // "stationary"=停稳起跑，"flying"=不停顿 Pure-Pursuit 行进间满速切入起跳门控点。
+    std::string entry_mode = "stationary";
+    double gate_x = 0.0, gate_y = 0.0;
+    double lead_ms = 24.0;
+    double min_runway_u = 72.0;
     bool allow_auto_walk = true;
+    bool enabled = true;
     bool verified = false;
     bool valid = false;
 };

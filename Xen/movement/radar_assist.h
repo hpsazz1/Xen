@@ -61,6 +61,18 @@ WalkCommand compute_walk_command(double rx, double ry, double yaw_game_deg,
 // 计算 WASD 掩码的反方向急停键（W↔S, A↔D），用于连续滑行到位前的干脆刹车。
 std::uint8_t opposite_wasd_mask(std::uint8_t mask) noexcept;
 
+// Pure-Pursuit 行进间瞄准角：给出当前坐标 (rx, ry)、起跳门控点 (gate_x, gate_y) 与起跳朝向 gate_yaw，
+// 返回引导玩家以纯 W 满速丝滑切入起跳线并自然对齐 gate_yaw 的水平目标朝向（度）。
+struct PurePursuitOutput {
+    double s_remaining_u = 0.0; // 距门控点的纵向剩余距离（>0 表示在门控点后方）
+    double lateral_err_u = 0.0; // 相对起跳线的横向偏差（>0 在线左侧，<0 在线右侧）
+    double target_yaw_deg = 0.0;
+};
+PurePursuitOutput compute_pure_pursuit(double rx, double ry,
+                                       double gate_x, double gate_y,
+                                       double gate_yaw_deg,
+                                       double lookahead_u = 42.0) noexcept;
+
 struct CycleConfig {
     bool continuous_glide = true;
     double glide_shift_dist_u = 44.0;

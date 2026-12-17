@@ -165,6 +165,51 @@ std::uint8_t opposite_wasd_mask(std::uint8_t mask) noexcept {
     return opp;
 }
 
+PurePursuitOutput compute_pure_pursuit(double rx, double ry,
+                                       double gate_x, double gate_y,
+                                       double gate_yaw_deg,
+                                       double lookahead_u) noexcept {
+    PurePursuitOutput out;
+    out.target_yaw_deg = gate_yaw_deg;
+    if (!std::isfinite(rx) || !std::isfinite(ry) ||
+        !std::isfinite(gate_x) || !std::isfinite(gate_y) || !std::isfinite(gate_yaw_deg)) {
+        return out;
+    }
+    const double rad = gate_yaw_deg / radar::kDegreesPerRadian;
+    const double fx = std::cos(rad), fy = std::sin(rad);
+    const double lx = -fy, ly = fx;
+    const double dx = gate_x - rx;
+    const double dy = gate_y - ry;
+    out.s_remaining_u = dx * fx + dy * fy;
+    out.lateral_err_u = (rx - gate_x) * lx + (ry - gate_y) * ly;
+
+    // 末段 22u 且横向已收敛时直接锁死标准起跳朝向，确保过门瞬间零偏角。
+    if (out.s_remaining_u <= 22.0 && std::abs(out.lateral_err_u) <= 2.5) {
+        out.target_yaw_deg = gate_yaw_deg;
+        return out;
+    }
+    const double L = std::clamp(lookahead_u, 22.0, 65.0);
+    // 两段式合流：远段 (s > 72u 且横偏 > 4u) 先切入 P_gate 后方 68u 的合流点，确保留足 68u 直线段消掉惯性横速；
+    // 进入 72u 直线收口段后沿起跳射线前瞻，同时把残余横偏和朝向收敛到零。
+    double s_aim = out.s_remaining_u - L;
+    if (out.s_remaining_u > 72.0 && std::abs(out.lateral_err_u) > 4.0) {
+        s_aim = std::clamp(out.s_remaining_u - 38.0, 68.0, out.s_remaining_u - 12.0);
+    } else if (out.s_remaining_u > 48.0) {
+        s_aim = std::max(0.0, out.s_remaining_u - L);
+    }
+    const double aim_x = gate_x - s_aim * fx;
+    const double aim_y = gate_y - s_aim * fy;
+    double desired = std::atan2(aim_y - ry, aim_x - rx) * radar::kDegreesPerRadian;
+    // 进入直线收口段（s<=55u）后限制相对起跳线的最大偏角，保持观战视角丝滑无急甩。
+    if (out.s_remaining_u <= 55.0) {
+        const double max_off = std::clamp(12.0 + out.s_remaining_u * 0.50, 12.0, 42.0);
+        const double off = std::clamp(wrap_signed_deg(desired - gate_yaw_deg), -max_off, max_off);
+        desired = wrap_signed_deg(gate_yaw_deg + off);
+    }
+    out.target_yaw_deg = desired;
+    return out;
+}
+
 namespace {
 std::uint8_t wasd_mask_from_rel_deg(double rel_deg, std::uint8_t prev_mask) noexcept {
     // 8 方向中心角（度）：W=0, W+A=45, A=90, S+A=135, S=180, S+D=-135, D=-90, W+D=-45
@@ -323,6 +368,429 @@ CycleResult run_assist_cycle(IMouseController& device,
             return true;
         };
 
+        // --- 分支 A：不停顿 Pure-Pursuit 行进间满速起跳（零停顿、纯 W + 平滑水平转向，模拟真人直接助跑上箱） ---
+        if (anchor.entry_mode == "flying") {
+            bool canceled = false;
+            auto init_pos = wait_valid_position(0, cfg.radar_glitch_grace_ms, canceled);
+            if (canceled) {
+                result.canceled = true;
+                result.final_state = State::IDLE;
+                result.message = resolve_cancel_message("已中止并停止");
+                return result;
+            }
+            if (!init_pos) {
+                result.final_state = State::FAILED;
+                result.message = "雷达位置无效或已过期，停止走位";
+                return result;
+            }
+
+            const double rad = anchor.yaw / radar::kDegreesPerRadian;
+            const double fx = std::cos(rad), fy = std::sin(rad);
+            const double lx = -fy, ly = fx;
+            auto init_pp = compute_pure_pursuit(init_pos->world_x, init_pos->world_y,
+                                                anchor.gate_x, anchor.gate_y, anchor.yaw);
+            const double dist_anchor = std::hypot(anchor.x - init_pos->world_x, anchor.y - init_pos->world_y);
+            result.final_distance_u = dist_anchor;
+            result.final_yaw_delta_deg = wrap_signed_deg(anchor.yaw - init_pos->yaw_game_deg);
+            if (dist_anchor > anchor.walk_radius_u + 25.0) {
+                result.final_state = State::FAILED;
+                result.message = "超出自动走位范围，已停止";
+                return result;
+            }
+
+            // 若玩家离火箱太近（助跑段不足 min_runway_u）或横向偏移过大来不及在 P_merge(68u) 前合流，先快速连贯退一步回助跑道。
+            const bool need_reposition = (init_pp.s_remaining_u < anchor.min_runway_u) ||
+                (std::abs(init_pp.lateral_err_u) > std::max(14.0, (init_pp.s_remaining_u - 55.0) * 0.72));
+            if (need_reposition) {
+                notify(State::WALKING, "快速拉出助跑距离", init_pp.s_remaining_u, result.final_yaw_delta_deg);
+                const double target_s = anchor.min_runway_u + 32.0;
+                const double repo_x = anchor.gate_x - target_s * fx;
+                const double repo_y = anchor.gate_y - target_s * fy;
+                const auto repo_start = Clock::now();
+                auto repo_last_valid = repo_start;
+                std::uint8_t repo_mask = 0;
+                double repo_best = std::hypot(repo_x - init_pos->world_x, repo_y - init_pos->world_y);
+                auto repo_last_prog = repo_start;
+                while (true) {
+                    if (!cb.active()) {
+                        result.canceled = true;
+                        result.final_state = State::IDLE;
+                        result.message = resolve_cancel_message("拉距途中已中止并释放");
+                        result.cleanup_known = cleanup_keys();
+                        return result;
+                    }
+                    const auto now = Clock::now();
+                    if (std::chrono::duration_cast<std::chrono::milliseconds>(now - repo_start).count() > 2200) {
+                        result.stuck = true;
+                        result.final_state = State::STUCK;
+                        result.message = "拉出助跑距离受阻，请退后一步重试";
+                        result.cleanup_known = cleanup_keys();
+                        return result;
+                    }
+                    const auto p = cb.latest_position();
+                    if (!p || !p->valid || !p->refined || p->age_ms > cfg.position_max_age_ms) {
+                        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - repo_last_valid).count() >
+                            cfg.radar_glitch_grace_ms) {
+                            result.final_state = State::FAILED;
+                            result.message = "雷达位置持续无效，停止走位";
+                            result.cleanup_known = cleanup_keys();
+                            return result;
+                        }
+                        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                        continue;
+                    }
+                    repo_last_valid = now;
+                    init_pos = p;
+                    init_pp = compute_pure_pursuit(p->world_x, p->world_y, anchor.gate_x, anchor.gate_y, anchor.yaw);
+                    if (init_pp.s_remaining_u >= anchor.min_runway_u + 18.0 &&
+                        std::abs(init_pp.lateral_err_u) <= std::max(24.0, init_pp.s_remaining_u * 0.50)) {
+                        break;
+                    }
+                    const double rdist = std::hypot(repo_x - p->world_x, repo_y - p->world_y);
+                    if (rdist <= repo_best - 3.5) { repo_best = rdist; repo_last_prog = now; }
+                    else if (std::chrono::duration_cast<std::chrono::milliseconds>(now - repo_last_prog).count() >= 800) {
+                        result.stuck = true;
+                        result.final_state = State::STUCK;
+                        result.message = "拉出助跑距离受阻，请避开障碍后重试";
+                        result.cleanup_known = cleanup_keys();
+                        return result;
+                    }
+                    const double rel = wrap_signed_deg(
+                        std::atan2(repo_y - p->world_y, repo_x - p->world_x) * radar::kDegreesPerRadian - p->yaw_game_deg);
+                    const std::uint8_t want_mask = wasd_mask_from_rel_deg(rel, repo_mask);
+                    keyboard_debt = true;
+                    if (want_mask != repo_mask) {
+                        if (!ack(device.set_wasd_keyboard(want_mask))) {
+                            result.message = "方向键输出未确认";
+                            result.cleanup_known = cleanup_keys();
+                            return result;
+                        }
+                        repo_mask = want_mask;
+                        ++result.walk_steps;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(12));
+                }
+                if (!ack(device.set_wasd_keyboard(0))) {
+                    result.message = "方向键释放未确认";
+                    result.cleanup_known = cleanup_keys();
+                    return result;
+                }
+                if (!sleep_while_active(110, cb.active)) {
+                    result.canceled = true;
+                    result.final_state = State::IDLE;
+                    result.message = resolve_cancel_message("已中止并停止");
+                    result.cleanup_known = cleanup_keys();
+                    return result;
+                }
+                const auto after_repo = wait_valid_position(init_pos->frame_seq, 220, canceled);
+                if (canceled) {
+                    result.canceled = true;
+                    result.final_state = State::IDLE;
+                    result.message = resolve_cancel_message("已中止并停止");
+                    result.cleanup_known = cleanup_keys();
+                    return result;
+                }
+                if (after_repo) init_pos = after_repo;
+            }
+
+            // 1. 一次干脆的水平预转向锁准起跳朝向 anchor.yaw（最多 2 步，误差 ≤ 0.50°，dy=0）。
+            //    CS2 跑动本身不改变视角，预锁准后行进间不再高频发鼠标修正，彻底消除雷达延迟振荡并让观战视角自然稳健。
+            {
+                CycleConfig fast_turn_cfg = cfg;
+                fast_turn_cfg.max_counts_per_chunk = 46;
+                fast_turn_cfg.chunk_interval_ms = 2;
+                for (int turn_attempt = 0; turn_attempt < 2; ++turn_attempt) {
+                    const double yaw_err = wrap_signed_deg(anchor.yaw - init_pos->yaw_game_deg);
+                    result.final_yaw_delta_deg = yaw_err;
+                    if (std::abs(yaw_err) <= 0.50) break;
+                    notify(State::ALIGNING_YAW, "顺滑转向起跳朝向", init_pp.s_remaining_u, yaw_err);
+                    const int pre_counts = static_cast<int>(std::lround(-yaw_err / deg_per_count));
+                    if (pre_counts == 0) break;
+                    if (!smooth_horizontal_move(device, pre_counts, fast_turn_cfg, cb.active)) {
+                        result.canceled = true;
+                        result.final_state = State::IDLE;
+                        result.message = resolve_cancel_message("转向期间已中止并停止");
+                        result.cleanup_known = cleanup_keys();
+                        return result;
+                    }
+                    ++result.yaw_steps;
+                    const int settle_ms = (turn_attempt == 0) ? 90 : 75;
+                    if (!sleep_while_active(settle_ms, cb.active)) {
+                        result.canceled = true;
+                        result.final_state = State::IDLE;
+                        result.message = resolve_cancel_message("已中止并停止");
+                        result.cleanup_known = cleanup_keys();
+                        return result;
+                    }
+                    const auto after_turn = wait_valid_position(init_pos->frame_seq, 240, canceled);
+                    if (canceled) {
+                        result.canceled = true;
+                        result.final_state = State::IDLE;
+                        result.message = resolve_cancel_message("已中止并停止");
+                        result.cleanup_known = cleanup_keys();
+                        return result;
+                    }
+                    if (after_turn) init_pos = after_turn;
+                }
+            }
+
+            // 2. 全速持续按住 W + 确定性单切 W+A/W+D 惯性合流（无 30ms 雷达微分噪声、无左右抽搐、末段纯 W 250u/s 无缝过门起跳）！
+            init_pp = compute_pure_pursuit(init_pos->world_x, init_pos->world_y,
+                                           anchor.gate_x, anchor.gate_y, anchor.yaw);
+            notify(State::WALKING, "满速合流切入起跳", init_pp.s_remaining_u,
+                   wrap_signed_deg(anchor.yaw - init_pos->yaw_game_deg));
+            keyboard_debt = true;
+            std::uint8_t active_mask = 1; // W 始终保持按下，仅按几何偏差 + 确定性滑行距离单次切入 A(2)/D(8)
+            if (init_pp.s_remaining_u > 30.0) {
+                if (init_pp.lateral_err_u > 2.5) active_mask = 9;       // W + D 向右合流
+                else if (init_pp.lateral_err_u < -2.5) active_mask = 3; // W + A 向左合流
+            }
+            if (!ack(device.set_wasd_keyboard(active_mask))) {
+                result.message = "助跑按键按下未确认";
+                result.cleanup_known = cleanup_keys();
+                return result;
+            }
+            ++result.walk_steps;
+
+            const auto sprint_start = Clock::now();
+            auto prev_tick = sprint_start;
+            auto pure_w_since = sprint_start;
+            auto last_yaw_trim_time = sprint_start;
+            std::uint64_t last_yaw_trim_seq = init_pos->frame_seq;
+            int sprint_yaw_trims = 0;
+
+            double est_x = init_pos->world_x;
+            double est_y = init_pos->world_y;
+            double est_yaw = init_pos->yaw_game_deg;
+            auto est_time = sprint_start;
+            std::int64_t est_age_ms = init_pos->age_ms;
+            std::uint64_t last_seq = init_pos->frame_seq;
+            auto last_valid_time = sprint_start;
+            double v_fwd_model = 0.0;
+            double v_lat_model = 0.0;
+            double best_s = init_pp.s_remaining_u;
+            auto last_progress_time = sprint_start;
+            bool gate_triggered = false;
+
+            while (true) {
+                if (!cb.active()) {
+                    result.canceled = true;
+                    result.final_state = State::IDLE;
+                    result.message = resolve_cancel_message("助跑途中已中止并释放");
+                    result.cleanup_known = cleanup_keys();
+                    return result;
+                }
+                const auto now = Clock::now();
+                const double dt_tick = std::clamp(std::chrono::duration<double>(now - prev_tick).count(), 0.0, 0.05);
+                prev_tick = now;
+                const double t_sprint_s = std::chrono::duration<double>(now - sprint_start).count();
+                if (t_sprint_s > 3.0) {
+                    result.stuck = true;
+                    result.final_state = State::STUCK;
+                    result.message = "助跑超时未到起跳点，已停止";
+                    result.cleanup_known = cleanup_keys();
+                    notify(State::STUCK, result.message, result.final_distance_u, result.final_yaw_delta_deg);
+                    return result;
+                }
+
+                // CS2 确定性加速/摩擦观测器（sv_accelerate=5.5, sv_friction=5.2，零雷达差分噪声）。
+                const double target_vf = (active_mask == 1) ? 250.0 : 176.8;
+                const double target_vl = (active_mask == 9) ? -176.8 : ((active_mask == 3) ? 176.8 : 0.0);
+                const double tau_fwd = (active_mask == 1) ? 0.125 : 0.105;
+                const double tau_lat = (active_mask == 1) ? 0.185 : 0.135;
+                if (dt_tick > 0.0) {
+                    v_fwd_model += (target_vf - v_fwd_model) * (1.0 - std::exp(-dt_tick / tau_fwd));
+                    v_lat_model += (target_vl - v_lat_model) * (1.0 - std::exp(-dt_tick / tau_lat));
+                }
+
+                bool fresh_radar_frame = false;
+                const auto p = cb.latest_position();
+                if (p && p->valid && p->refined && p->age_ms <= cfg.position_max_age_ms) {
+                    last_valid_time = now;
+                    if (p->frame_seq == 0 || p->frame_seq != last_seq) {
+                        fresh_radar_frame = true;
+                        // 零滞后 α 融合（带 6u 新息门限）：抑制单帧像素量化跳变，同时保留撞墙瞬时检出。
+                        const double dt_cap = std::clamp(
+                            std::chrono::duration<double>(now - est_time).count() +
+                            static_cast<double>(est_age_ms - p->age_ms) / 1000.0,
+                            0.0, 0.20);
+                        const double pred_cap_x = est_x + (v_fwd_model * fx + v_lat_model * lx) * dt_cap;
+                        const double pred_cap_y = est_y + (v_fwd_model * fy + v_lat_model * ly) * dt_cap;
+                        const double innov = std::hypot(p->world_x - pred_cap_x, p->world_y - pred_cap_y);
+                        if (innov <= 6.0) {
+                            est_x = 0.65 * p->world_x + 0.35 * pred_cap_x;
+                            est_y = 0.65 * p->world_y + 0.35 * pred_cap_y;
+                        } else {
+                            est_x = p->world_x;
+                            est_y = p->world_y;
+                        }
+                        est_time = now;
+                        est_age_ms = p->age_ms;
+                        last_seq = p->frame_seq;
+                        // 仅接收明显晚于上次鼠标微调之后的新雷达朝向，杜绝陈旧帧回写触发振荡。
+                        const auto since_yaw_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            now - last_yaw_trim_time).count();
+                        if (since_yaw_ms >= 110 &&
+                            (last_yaw_trim_seq == 0 || p->frame_seq == 0 || p->frame_seq > last_yaw_trim_seq)) {
+                            est_yaw = p->yaw_game_deg;
+                        }
+                    }
+                } else if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_valid_time).count() >
+                           cfg.radar_glitch_grace_ms) {
+                    result.final_state = State::FAILED;
+                    result.message = "雷达位置持续无效，停止助跑";
+                    result.cleanup_known = cleanup_keys();
+                    return result;
+                }
+
+                const double dt_pred = std::clamp(
+                    std::chrono::duration<double>(now - est_time).count() +
+                    (static_cast<double>(est_age_ms) + anchor.lead_ms) / 1000.0,
+                    0.0, 0.14);
+                const double pred_x = est_x + (v_fwd_model * fx + v_lat_model * lx) * dt_pred;
+                const double pred_y = est_y + (v_fwd_model * fy + v_lat_model * ly) * dt_pred;
+
+                const double s_pred = (anchor.gate_x - pred_x) * fx + (anchor.gate_y - pred_y) * fy;
+                const double lat_pred = (pred_x - anchor.gate_x) * lx + (pred_y - anchor.gate_y) * ly;
+                const double cur_dyaw = wrap_signed_deg(anchor.yaw - est_yaw);
+                result.final_distance_u = std::hypot(s_pred, lat_pred);
+                result.final_yaw_delta_deg = cur_dyaw;
+
+                // 卡死保护：750ms 内纵向未拉近 5u 即判受阻停止。
+                if (s_pred <= best_s - 5.0) {
+                    best_s = s_pred;
+                    last_progress_time = now;
+                } else if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_progress_time).count() >= 750) {
+                    result.stuck = true;
+                    result.final_state = State::STUCK;
+                    result.message = "助跑路径受阻，请避开障碍后重试";
+                    result.cleanup_known = cleanup_keys();
+                    notify(State::STUCK, result.message, s_pred, cur_dyaw);
+                    return result;
+                }
+
+                // 过门控点检测：确保末段已是纯 W 满速状态，过门瞬间不断 W 无缝切入起跳！
+                if (s_pred <= v_fwd_model * 0.004) {
+                    if (active_mask != 1) {
+                        (void)ack(device.set_wasd_keyboard(1));
+                        active_mask = 1;
+                    }
+                    if (std::abs(lat_pred) <= 5.5 && std::abs(cur_dyaw) <= 1.8 && t_sprint_s >= 0.25) {
+                        const auto since_yaw_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            now - last_yaw_trim_time).count();
+                        if (std::abs(cur_dyaw) > 0.55 && since_yaw_ms >= 120) {
+                            const int final_trim = std::clamp(
+                                static_cast<int>(std::lround(-cur_dyaw / deg_per_count)), -20, 20);
+                            if (std::abs(final_trim) >= 2) {
+                                (void)device.move({final_trim, 0});
+                                est_yaw = wrap_signed_deg(est_yaw - final_trim * deg_per_count);
+                                result.final_yaw_delta_deg = wrap_signed_deg(anchor.yaw - est_yaw);
+                                ++result.yaw_steps;
+                            }
+                        }
+                        gate_triggered = true;
+                        break;
+                    }
+                    if (s_pred < -6.0) {
+                        result.final_state = State::FAILED;
+                        result.message = "行进未对正起跳线，已取消起跳";
+                        result.cleanup_known = cleanup_keys();
+                        notify(State::FAILED, result.message, std::abs(lat_pred), cur_dyaw);
+                        return result;
+                    }
+                }
+
+                // 确定性单切合流：按 CS2 真实 sv_friction=5.2 横向滑行距离 coast_u 提前松开 A/D 回纯 W，
+                // 末段 30u 强制纯 W 满速 250u/s 消零横速，回纯 W 后保留 180ms 阻尼静置冷却杜绝来回抽搐！
+                std::uint8_t want_mask = active_mask;
+                if (s_pred <= 30.0) {
+                    want_mask = 1;
+                } else if (active_mask == 1) {
+                    const auto pure_w_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        now - pure_w_since).count();
+                    if (pure_w_ms >= 180) {
+                        if (lat_pred > 2.5) want_mask = 9;       // W + D 向右合流
+                        else if (lat_pred < -2.5) want_mask = 3; // W + A 向左合流
+                    }
+                } else if (active_mask == 9) { // W + D（向右，lat 减小）
+                    const double coast_u = std::max(1.8, std::abs(v_lat_model) * 0.175);
+                    if (lat_pred <= coast_u) want_mask = 1;
+                } else if (active_mask == 3) { // W + A（向左，lat 增大）
+                    const double coast_u = std::max(1.8, std::abs(v_lat_model) * 0.175);
+                    if (lat_pred >= -coast_u) want_mask = 1;
+                }
+
+                if (want_mask != active_mask) {
+                    if (!ack(device.set_wasd_keyboard(want_mask))) {
+                        result.message = "助跑合流按键未确认";
+                        result.cleanup_known = cleanup_keys();
+                        return result;
+                    }
+                    active_mask = want_mask;
+                    if (active_mask == 1) pure_w_since = now;
+                    ++result.walk_steps;
+                }
+
+                // 行进间最多允许 1 次轻量水平微补（仅在收到全新稳定帧且误差 > 0.65° 时触发，绝不追逐陈旧帧）。
+                const auto since_yaw_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    now - last_yaw_trim_time).count();
+                if (fresh_radar_frame && sprint_yaw_trims < 1 && s_pred > 25.0 &&
+                    since_yaw_ms >= 140 && std::abs(cur_dyaw) > 0.65) {
+                    const int counts = std::clamp(
+                        static_cast<int>(std::lround(-cur_dyaw / deg_per_count)), -35, 35);
+                    if (std::abs(counts) >= 2) {
+                        if (!device.move({counts, 0}).succeeded) {
+                            result.final_state = State::FAILED;
+                            result.message = "助跑水平微补输出失败";
+                            result.cleanup_known = cleanup_keys();
+                            return result;
+                        }
+                        est_yaw = wrap_signed_deg(est_yaw - counts * deg_per_count);
+                        last_yaw_trim_time = now;
+                        last_yaw_trim_seq = last_seq;
+                        ++sprint_yaw_trims;
+                        ++result.yaw_steps;
+                    }
+                }
+                notify(State::WALKING, "满速合流切入起跳", s_pred, cur_dyaw);
+                std::this_thread::sleep_for(std::chrono::milliseconds(s_pred < 25.0 ? 2 : 8));
+            }
+
+            if (!gate_triggered) {
+                result.cleanup_known = cleanup_keys();
+                return result;
+            }
+            // 注意：此处故意不释放 W，让 timeline::run_plan 在满速 W 状态下零间隙切入第 1 跳！
+            notify(State::RUNNING, "行进间起跳执行中", result.final_distance_u, result.final_yaw_delta_deg);
+            movement::timeline::Callbacks tcb;
+            tcb.permitted = cb.active;
+            tcb.canceled = [&]() { return !cb.active(); };
+            const auto tres = movement::timeline::run_plan(device, plan, move_config, tcb);
+            keyboard_debt = false; // run_plan 内部在退出前统一执行 cleanup_wasd_keyboard
+            result.cleanup_known = tres.cleanup_known;
+            if (!tres.cleanup_known) {
+                result.final_state = State::FAILED;
+                result.message = "身法执行后按键释放未确认";
+                return result;
+            }
+            if (tres.outcome == movement::timeline::Outcome::COMPLETED) {
+                result.completed = true;
+                result.final_state = State::COMPLETED;
+                result.message = "身法执行完成";
+                notify(State::COMPLETED, result.message, 0.0, 0.0);
+            } else if (tres.outcome == movement::timeline::Outcome::CANCELED) {
+                result.canceled = true;
+                result.final_state = State::IDLE;
+                result.message = resolve_cancel_message("身法已中途取消并释放输入");
+            } else {
+                result.final_state = State::FAILED;
+                result.message = tres.error.empty() ? "身法执行失败" : tres.error;
+                notify(State::FAILED, result.message, result.final_distance_u, result.final_yaw_delta_deg);
+            }
+            return result;
+        }
+
+        // --- 分支 B（stationary）：平滑水平预转向 + 连续滑行刹车 + 精对起跳 ---
         // --- 阶段 0：平滑水平预转向（先面向起跳方向再走位，彻底消除走完转头引起的雷达圆心偏移） ---
         {
             bool canceled = false;

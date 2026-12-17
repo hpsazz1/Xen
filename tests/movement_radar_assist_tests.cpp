@@ -244,6 +244,26 @@ void test_walk_command_and_knife_check() {
     phys.state_valid = false;
     expect(!has_manual_override_input(phys), "监听快照无效时不能误判物理让权");
 
+    // Pure-Pursuit 行进间瞄准几何校验
+    {
+        // 在起跳线上后方 100u、零横向偏 -> 目标角应等于门控角 16.2°
+        const double rad = 16.2 / radar::kDegreesPerRadian;
+        const auto on_rail = compute_pure_pursuit(
+            -423.0 - 100.0 * std::cos(rad), -2251.3 - 100.0 * std::sin(rad),
+            -423.0, -2251.3, 16.2);
+        expect(std::abs(on_rail.s_remaining_u - 100.0) < 0.1 &&
+               std::abs(on_rail.lateral_err_u) < 0.1 &&
+               std::abs(on_rail.target_yaw_deg - 16.2) < 0.1,
+               "在起跳线上时 Pure-Pursuit 目标角必须精确等于起跳朝向");
+        // 在起跳线左侧 +20u、后方 80u -> 目标角应向右偏（小于 16.2°）以丝滑切回线内
+        const auto left_off = compute_pure_pursuit(
+            -423.0 - 80.0 * std::cos(rad) - 20.0 * std::sin(rad),
+            -2251.3 - 80.0 * std::sin(rad) + 20.0 * std::cos(rad),
+            -423.0, -2251.3, 16.2);
+        expect(left_off.lateral_err_u > 19.0 && left_off.target_yaw_deg < 16.2,
+               "在起跳线左侧时 Pure-Pursuit 应向右柔和转向切入起跳线");
+    }
+
     // 反向键急停映射验证
     expect(opposite_wasd_mask(1) == 4 && opposite_wasd_mask(4) == 1, "W↔S 反方向刹车键必须正确");
     expect(opposite_wasd_mask(3) == 12 && opposite_wasd_mask(12) == 3, "W+A↔S+D 斜向反推必须正确");
@@ -469,6 +489,200 @@ void test_hotkey_config_validation() {
            "与 aim_hold 冲突的身法键必须被拒绝");
 }
 
+void test_flying_start_cycle_and_anchor_fields() {
+    using namespace movement::radar_assist;
+
+    // 1. 验证 flying 锚点新字段解析与 enabled=false 过滤
+    {
+        const auto dir = std::filesystem::temp_directory_path() / "xen_movement_flying_anchor_test";
+        std::filesystem::remove_all(dir);
+        std::filesystem::create_directories(dir);
+        {
+            std::ofstream f(dir / "movement-anchors.json", std::ios::binary);
+            f << R"({
+                "schema_version": 1,
+                "anchors": [
+                    {
+                        "id": "DISABLED-ANCHOR",
+                        "map": "de_mirage",
+                        "enabled": false,
+                        "plan_file": "mh-mirage-01-v7.json",
+                        "x": -687.1, "y": -2344.5, "yaw": 21.98
+                    },
+                    {
+                        "id": "MH-MIRAGE-01-FLY",
+                        "map": "de_mirage",
+                        "entry_mode": "flying",
+                        "plan_file": "mh-mirage-01-fly.json",
+                        "x": -524.8, "y": -2280.9, "yaw": 16.2,
+                        "gate_x": -425.0, "gate_y": -2251.9,
+                        "lead_ms": 26.0, "min_runway_u": 85.0,
+                        "recommend_radius_u": 280.0, "walk_radius_u": 230.0
+                    }
+                ]
+            })";
+        }
+        std::vector<radar::MovementAnchor> anchors;
+        std::string err;
+        expect(radar::load_movement_anchors(dir, anchors, err), "加载 flying 锚点应成功: " + err);
+        expect(anchors.size() == 1 && anchors[0].id == "MH-MIRAGE-01-FLY",
+               "enabled=false 的锚点必须被跳过");
+        if (!anchors.empty()) {
+            expect(anchors[0].entry_mode == "flying" &&
+                   std::abs(anchors[0].gate_x - (-425.0)) < 0.01 &&
+                   std::abs(anchors[0].gate_y - (-2251.9)) < 0.01 &&
+                   std::abs(anchors[0].lead_ms - 26.0) < 0.01 &&
+                   std::abs(anchors[0].min_runway_u - 85.0) < 0.01,
+                   "flying 锚点门控参数必须准确解析");
+        }
+        std::filesystem::remove_all(dir);
+    }
+
+    // 2. 端到端行进间起跳闭环仿真（水平预转 + 连续 W/W+D 合流 + 不停顿过门触发 plan）
+    {
+        FakeMouseDevice dev;
+        dev.sim_x = -565.0;
+        dev.sim_y = -2260.0;
+        dev.sim_yaw_game = -110.0;
+
+        radar::MovementAnchor anchor;
+        anchor.id = "MH-MIRAGE-01-NEAR";
+        anchor.map = "de_mirage";
+        anchor.entry_mode = "flying";
+        anchor.x = -524.8;
+        anchor.y = -2280.9;
+        anchor.yaw = 16.2;
+        anchor.gate_x = -425.0;
+        anchor.gate_y = -2251.9;
+        anchor.lead_ms = 26.0;
+        anchor.min_runway_u = 85.0;
+        anchor.walk_radius_u = 230.0;
+
+        movement::timeline::Plan plan;
+        plan.name = "fly-stub";
+        plan.map = "de_mirage";
+        movement::timeline::Action a1;
+        a1.kind = movement::timeline::ActionKind::KEY;
+        a1.key = movement::timeline::Key::W;
+        a1.start_ms = 0;
+        a1.duration_ms = 40;
+        movement::timeline::Action a2;
+        a2.kind = movement::timeline::ActionKind::KEY;
+        a2.key = movement::timeline::Key::SPACE;
+        a2.start_ms = 10;
+        a2.duration_ms = 20;
+        plan.actions = {a1, a2};
+
+        movement::Config mcfg;
+        mcfg.sensitivity = 1.4;
+        mcfg.yaw_degrees_per_count = 0.022;
+
+        CycleConfig ccfg;
+        ccfg.chunk_interval_ms = 0;
+
+        std::atomic<std::uint64_t> seq{0};
+        auto last_sim = std::chrono::steady_clock::now();
+        double vx_sim = 0.0, vy_sim = 0.0;
+        CycleCallbacks cb;
+        cb.active = []() { return true; };
+        cb.latest_position = [&]() {
+            const auto now = std::chrono::steady_clock::now();
+            const double dt = std::clamp(std::chrono::duration<double>(now - last_sim).count(), 0.0, 0.05);
+            last_sim = now;
+            if (!dev.freeze_pos && dt > 0.0) {
+                const double rad = dev.sim_yaw_game / radar::kDegreesPerRadian;
+                const double fx = std::cos(rad), fy = std::sin(rad);
+                const double lx = -std::sin(rad), ly = std::cos(rad);
+                double wx = 0.0, wy = 0.0;
+                if (dev.current_wasd & 1) { wx += fx; wy += fy; }
+                if (dev.current_wasd & 4) { wx -= fx; wy -= fy; }
+                if (dev.current_wasd & 2) { wx += lx; wy += ly; }
+                if (dev.current_wasd & 8) { wx -= lx; wy -= ly; }
+                const double n = std::hypot(wx, wy);
+                const double tx = (n > 1e-6) ? (wx / n) * 250.0 : 0.0;
+                const double ty = (n > 1e-6) ? (wy / n) * 250.0 : 0.0;
+                vx_sim += (tx - vx_sim) * (1.0 - std::exp(-dt / 0.14));
+                vy_sim += (ty - vy_sim) * (1.0 - std::exp(-dt / 0.14));
+                dev.sim_x += vx_sim * dt;
+                dev.sim_y += vy_sim * dt;
+            }
+            radar::Position p;
+            p.valid = true;
+            p.refined = true;
+            p.map = "de_mirage";
+            p.world_x = dev.sim_x;
+            p.world_y = dev.sim_y;
+            p.yaw_game_deg = dev.sim_yaw_game;
+            p.yaw_screen_deg = radar::wrap_degrees(90.0 - dev.sim_yaw_game);
+            p.age_ms = 10;
+            p.frame_seq = seq.fetch_add(1) + 1;
+            return std::optional<radar::Position>(p);
+        };
+        cb.request_yaw = [&](std::chrono::milliseconds) {
+            radar::YawReading r;
+            r.yaw_game_deg = dev.sim_yaw_game;
+            r.yaw_screen_deg = radar::wrap_degrees(90.0 - dev.sim_yaw_game);
+            r.map = "de_mirage";
+            return std::optional<radar::YawReading>(r);
+        };
+
+        const auto res = run_assist_cycle(dev, anchor, plan, mcfg, ccfg, cb);
+        expect(res.completed && res.final_state == State::COMPLETED,
+               "行进间起跳完整闭环应成功: " + res.message);
+        expect(res.cleanup_known, "行进间起跳后清理必须确认");
+        expect(dev.total_move_dy == 0, "行进间起跳绝不能输出垂直 pitch dy");
+        expect(dev.space_downs >= 1, "过门控点后必须无缝触发 timeline::run_plan");
+        expect(std::abs(dev.sim_yaw_game - anchor.yaw) <= 1.2,
+               "过门瞬间水平朝向应稳定对齐起跳角");
+        expect(dev.current_wasd == 0 && !dev.current_space, "结束后所有按键必须释放");
+    }
+
+    // 3. 行进间起跳顶墙卡死保护
+    {
+        FakeMouseDevice dev;
+        dev.sim_x = -565.0;
+        dev.sim_y = -2260.0;
+        dev.sim_yaw_game = 16.2;
+        dev.freeze_pos = true;
+
+        radar::MovementAnchor anchor;
+        anchor.id = "MH-MIRAGE-01-NEAR";
+        anchor.entry_mode = "flying";
+        anchor.x = -524.8;
+        anchor.y = -2280.9;
+        anchor.yaw = 16.2;
+        anchor.gate_x = -425.0;
+        anchor.gate_y = -2251.9;
+        anchor.min_runway_u = 85.0;
+        anchor.walk_radius_u = 230.0;
+
+        movement::timeline::Plan plan;
+        plan.name = "fly-stub";
+        plan.actions = {movement::timeline::Action{}};
+        movement::Config mcfg;
+        CycleConfig ccfg;
+        ccfg.chunk_interval_ms = 0;
+
+        std::atomic<std::uint64_t> seq{0};
+        CycleCallbacks cb;
+        cb.active = []() { return true; };
+        cb.latest_position = [&]() {
+            radar::Position p;
+            p.valid = true; p.refined = true; p.world_x = dev.sim_x; p.world_y = dev.sim_y;
+            p.yaw_game_deg = dev.sim_yaw_game; p.age_ms = 10;
+            p.frame_seq = seq.fetch_add(1) + 1;
+            return std::optional<radar::Position>(p);
+        };
+        cb.request_yaw = [&](std::chrono::milliseconds) { return std::nullopt; };
+
+        const auto res = run_assist_cycle(dev, anchor, plan, mcfg, ccfg, cb);
+        expect(res.stuck && res.final_state == State::STUCK && res.cleanup_known,
+               "行进间助跑顶墙必须触发 STUCK 保护并释放按键");
+        expect(dev.space_downs == 0, "卡死中止不得触发起跳");
+        expect(dev.current_wasd == 0, "卡死中止后必须释放全部 WASD");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -477,10 +691,11 @@ int main() {
     test_full_cycle_walk_yaw_and_run_plan();
     test_stuck_guard_and_release_cancel();
     test_hotkey_config_validation();
+    test_flying_start_cycle_and_anchor_fields();
     if (g_failures != 0) {
         std::cerr << "movement_radar_assist_tests failed: " << g_failures << "\n";
         return 1;
     }
-    std::cout << "movement_radar_assist_tests passed (5/5)\n";
+    std::cout << "movement_radar_assist_tests passed (6/6)\n";
     return 0;
 }
