@@ -54,21 +54,30 @@ struct WalkCommand {
     double relative_angle_deg = 0;
 };
 
-// 8 方向分级雷达走位决策（纯函数，便于离线回归测试）。
+// 8 方向分级雷达走位决策（纯函数，用于连续滑行与近距精调）。
 WalkCommand compute_walk_command(double rx, double ry, double yaw_game_deg,
                                  double target_x, double target_y,
                                  double pos_tolerance_u) noexcept;
+// 计算 WASD 掩码的反方向急停键（W↔S, A↔D），用于连续滑行到位前的干脆刹车。
+std::uint8_t opposite_wasd_mask(std::uint8_t mask) noexcept;
 
 struct CycleConfig {
-    int max_walk_steps = 45;
+    bool continuous_glide = true;
+    double glide_shift_dist_u = 44.0;
+    double glide_stop_dist_u = 12.5;
+    int brake_pulse_ms = 55;
+    int glide_max_ms = 4500;
+    int glide_stuck_ms = 900;
+    int radar_glitch_grace_ms = 480;
+    int max_walk_steps = 20;
     int stuck_step_limit = 5;
     double stuck_progress_u = 1.5;
-    int settle_wait_ms = 160;
+    int settle_wait_ms = 110;
     int yaw_max_steps = 6;
-    int yaw_wait_after_move_ms = 110;
-    int yaw_frame_timeout_ms = 250;
-    int max_counts_per_chunk = 14;
-    int chunk_interval_ms = 5;
+    int yaw_wait_after_move_ms = 105;
+    int yaw_frame_timeout_ms = 450;
+    int max_counts_per_chunk = 38;
+    int chunk_interval_ms = 3;
     int position_max_age_ms = 800;
 };
 

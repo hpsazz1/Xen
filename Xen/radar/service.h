@@ -135,6 +135,7 @@ private:
     Position latest_;
     std::chrono::steady_clock::time_point latest_received_{};
     std::uint64_t latest_request_id_ = 0;
+    std::uint64_t frame_sequence_ = 0;
     std::vector<std::uint8_t> last_frame_;
     bool has_latest_ = false;
 };

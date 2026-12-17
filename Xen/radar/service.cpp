@@ -215,6 +215,7 @@ UploadReply Service::submit_frame(const std::vector<std::uint8_t>& jpeg, const F
     if (frame.empty()) {
         position.reason = "雷达帧解码失败或为空";
         std::lock_guard lock(mutex_);
+        position.frame_seq = ++frame_sequence_;
         if (!jpeg.empty()) last_frame_ = jpeg;
         if (metadata.request_id && pending_ && pending_->id == metadata.request_id) clear_pending_locked();
         latest_ = std::move(position);
@@ -227,6 +228,7 @@ UploadReply Service::submit_frame(const std::vector<std::uint8_t>& jpeg, const F
     }
     auto detection = detect_self(frame);
     std::lock_guard lock(mutex_);
+    position.frame_seq = ++frame_sequence_;
     if (!jpeg.empty()) last_frame_ = jpeg;
     if (position.map.empty()) position.map = map_;
     if (position.team.empty()) position.team = team_;
@@ -735,17 +737,16 @@ std::optional<YawReading> Service::request_yaw(std::chrono::milliseconds timeout
     pending_ = Request{id,"coarse",created};
     const auto deadline = created + std::max(std::chrono::milliseconds(1),timeout);
     while (Clock::now() < deadline) {
-        // 菜单打开时 OBS 以 300ms 周期主动出帧，这些帧的 request_id 为 0；
-        // 粗转只需要“请求之后的新鲜雷达帧”，不能再要求帧必须回显本次 id，
-        // 否则画面明明在刷新也会被误判为抓帧超时。
+        // 菜单或对局期间 OBS 主动出帧（request_id 为 0）；跳过偶发单帧检测失败，
+        // 直到收到请求之后且通过亚像素门禁的有效帧，避免单个噪声帧直接打断水平对齐。
         if (condition_.wait_until(lock,deadline,[&] {
-                return has_latest_ && latest_received_ > created;
+                return has_latest_ && latest_received_ > created &&
+                    latest_.valid && latest_.refined;
             })) break;
     }
-    if (!has_latest_ || latest_received_ <= created) {
-        // 粗转是低频请求，雷达 worker 可能刚好在请求窗口内没有新帧；只要
-        // 最近一帧仍然很新，就允许用它做一次粗转，避免 300/600ms 的轮询
-        // 相位差把整次找点判成“雷达不可用”。超过 750ms 仍按过期拒绝。
+    if (!has_latest_ || latest_received_ <= created || !latest_.valid || !latest_.refined) {
+        // 粗转是低频请求，雷达 worker 可能刚好在请求窗口内没有新有效帧；只要
+        // 最近一帧仍然很新且有效，就允许用它做一次粗转，超过 750ms 仍按过期拒绝。
         if (pending_ && pending_->id == id) clear_pending_locked();
         const auto now = Clock::now();
         if (has_latest_ && now - latest_received_ <= std::chrono::milliseconds(750)) {

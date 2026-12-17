@@ -1673,7 +1673,7 @@ bool load_app_config(const std::string& path,
             "grenade_cancel_virtual_keys", "grenade_cancel_virtual_keys", {0x25,0x64});
         candidate.keyboard.movement_assist_enabled = ini.GetBoolValue("keyboard", "movement_assist_enabled", false);
         candidate.keyboard.movement_assist_virtual_keys = load_virtual_keys(
-            "movement_assist_virtual_keys", "movement_assist_virtual_keys", {0x12});
+            "movement_assist_virtual_keys", "movement_assist_virtual_keys", {0x45});
         candidate.keyboard.aim_hold_virtual_keys = load_virtual_keys(
             "aim_hold_virtual_keys", "aim_hold_virtual_key",
             candidate.keyboard.aim_hold_virtual_keys);

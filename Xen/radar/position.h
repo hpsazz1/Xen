@@ -45,6 +45,8 @@ struct Position {
     bool has_candidate = false;
     double candidate_x = 0, candidate_y = 0, candidate_z = 0;
     std::int64_t age_ms = 0;
+    // 每次 submit_frame 单调递增，用于身法闭环确认已收到松键后的全新雷达帧。
+    std::uint64_t frame_seq = 0;
     std::vector<Nearby> nearby;
 };
 }

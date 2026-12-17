@@ -156,6 +156,71 @@ WalkCommand compute_walk_command(double rx, double ry, double yaw_game_deg,
     return cmd;
 }
 
+std::uint8_t opposite_wasd_mask(std::uint8_t mask) noexcept {
+    std::uint8_t opp = 0;
+    if (mask & 1U) opp |= 4U;
+    if (mask & 4U) opp |= 1U;
+    if (mask & 2U) opp |= 8U;
+    if (mask & 8U) opp |= 2U;
+    return opp;
+}
+
+namespace {
+std::uint8_t wasd_mask_from_rel_deg(double rel_deg, std::uint8_t prev_mask) noexcept {
+    // 8 方向中心角（度）：W=0, W+A=45, A=90, S+A=135, S=180, S+D=-135, D=-90, W+D=-45
+    static constexpr std::uint8_t kMasks[8] = {1, 3, 2, 6, 4, 12, 8, 9};
+    static constexpr double kCenters[8] = {0.0, 45.0, 90.0, 135.0, 180.0, -135.0, -90.0, -45.0};
+    // 在扇区边界加入 ±6° 滞回，避免连续滑行时在相邻方向键之间来回抖动。
+    if (prev_mask != 0) {
+        for (int i = 0; i < 8; ++i) {
+            if (kMasks[i] == prev_mask) {
+                if (std::abs(wrap_signed_deg(rel_deg - kCenters[i])) <= 28.5) return prev_mask;
+                break;
+            }
+        }
+    }
+    int best_idx = 0;
+    double best_err = 360.0;
+    for (int i = 0; i < 8; ++i) {
+        const double err = std::abs(wrap_signed_deg(rel_deg - kCenters[i]));
+        if (err < best_err) { best_err = err; best_idx = i; }
+    }
+    return kMasks[best_idx];
+}
+
+// 平滑梯形加减速水平转向（dy 恒为 0）：避免自瞄低限幅导致的慢速拖沓，模拟人手顺滑转视角。
+bool smooth_horizontal_move(IMouseController& device,
+                            int total_counts,
+                            const CycleConfig& cfg,
+                            const std::function<bool()>& active) {
+    if (total_counts == 0) return true;
+    const int sign = total_counts > 0 ? 1 : -1;
+    const int total = std::abs(total_counts);
+    const int max_chunk = std::clamp(cfg.max_counts_per_chunk, 10, 52);
+    const int min_chunk = std::min(6, max_chunk);
+    int sent = 0;
+    while (sent < total) {
+        if (!active()) return false;
+        const int remaining = total - sent;
+        const double progress = static_cast<double>(sent) / static_cast<double>(total);
+        double scale = 1.0;
+        if (total > max_chunk * 3) {
+            if (progress < 0.15) scale = 0.25 + 0.75 * (progress / 0.15);
+            else if (progress > 0.78) scale = 0.20 + 0.80 * ((1.0 - progress) / 0.22);
+        }
+        const int target_chunk = std::clamp(
+            static_cast<int>(std::lround(max_chunk * scale)), min_chunk, max_chunk);
+        const int chunk = std::min(remaining, target_chunk);
+        if (!device.move({sign * chunk, 0}).succeeded) return false;
+        sent += chunk;
+        if (sent < total && cfg.chunk_interval_ms > 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(cfg.chunk_interval_ms));
+        }
+    }
+    return true;
+}
+} // namespace
+
 CycleResult run_assist_cycle(IMouseController& device,
                              const radar::MovementAnchor& anchor,
                              const movement::timeline::Plan& plan,
@@ -180,6 +245,22 @@ CycleResult run_assist_cycle(IMouseController& device,
         if (ok) keyboard_debt = false;
         return ok;
     };
+    // 等待有效且新鲜（可选要求 frame_seq > min_seq）的雷达帧；自动容忍单帧检测瞬断。
+    const auto wait_valid_position = [&](std::uint64_t min_seq, int timeout_ms,
+                                         bool& canceled_out) -> std::optional<radar::Position> {
+        canceled_out = false;
+        const auto deadline = Clock::now() + std::chrono::milliseconds(std::max(30, timeout_ms));
+        while (true) {
+            if (!cb.active()) { canceled_out = true; return std::nullopt; }
+            const auto p = cb.latest_position();
+            if (p && p->valid && p->refined && p->age_ms <= cfg.position_max_age_ms &&
+                (min_seq == 0 || p->frame_seq == 0 || p->frame_seq > min_seq)) {
+                return p;
+            }
+            if (Clock::now() >= deadline) return std::nullopt;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    };
 
     try {
         if (!cb.active || !cb.latest_position || !cb.request_yaw) {
@@ -196,32 +277,289 @@ CycleResult run_assist_cycle(IMouseController& device,
             return result;
         }
 
-        // 阶段 1 & 2 最多允许一次位置微补闭环（对齐完 yaw 后若位置轻微漂出，回补一次再确认）。
+        const auto run_yaw_align = [&](double target_tol_deg, int max_steps, bool& ok_out) -> bool {
+            ok_out = false;
+            radar::YawAssistConfig ycfg;
+            ycfg.counts_per_degree = 1.0 / deg_per_count;
+            ycfg.maximum_counts_per_step = std::clamp(ycfg.counts_per_degree * 135.0, 20.0, 4500.0);
+            ycfg.maximum_steps = max_steps;
+            ycfg.tolerance_deg = target_tol_deg;
+            ycfg.handoff_deadband_deg = 0.0;
+            ycfg.output_gain = 0.90;
+            ycfg.large_delta_deg = 25.0;
+            ycfg.large_delta_gain = 0.95;
+            ycfg.small_delta_deg = 2.5;
+            ycfg.small_delta_gain = 0.75;
+            ycfg.maximum_consecutive_sign_flips = 2;
+            ycfg.maximum_no_progress_steps = 3;
+
+            radar::YawAssistCallbacks ycb;
+            ycb.measure = [&]() {
+                return cb.request_yaw(std::chrono::milliseconds(cfg.yaw_frame_timeout_ms));
+            };
+            ycb.permitted = cb.active;
+            ycb.move = [&](int counts) {
+                return smooth_horizontal_move(device, counts, cfg, cb.active);
+            };
+            ycb.wait_after_move = [&]() {
+                sleep_while_active(cfg.yaw_wait_after_move_ms, cb.active);
+            };
+
+            const auto yres = radar::assist_yaw(anchor.yaw, ycfg, ycb);
+            result.yaw_steps += yres.steps;
+            result.final_yaw_delta_deg = yres.final_delta_deg;
+            if (yres.canceled) {
+                result.canceled = true;
+                result.final_state = State::IDLE;
+                result.message = resolve_cancel_message("视角对齐期间已中止并停止");
+                return false;
+            }
+            ok_out = yres.aligned || std::abs(yres.final_delta_deg) <= target_tol_deg + 0.35;
+            if (!ok_out) {
+                result.final_state = State::FAILED;
+                result.message = yres.reason.empty() ? "水平视角未收敛到容差内" : yres.reason;
+                notify(State::FAILED, result.message, result.final_distance_u, result.final_yaw_delta_deg);
+            }
+            return true;
+        };
+
+        // --- 阶段 0：平滑水平预转向（先面向起跳方向再走位，彻底消除走完转头引起的雷达圆心偏移） ---
+        {
+            bool canceled = false;
+            const auto init_pos = wait_valid_position(0, cfg.radar_glitch_grace_ms, canceled);
+            if (canceled) {
+                result.canceled = true;
+                result.final_state = State::IDLE;
+                result.message = resolve_cancel_message("已中止并停止");
+                return result;
+            }
+            if (!init_pos) {
+                result.final_state = State::FAILED;
+                result.message = "雷达位置无效或已过期，停止走位";
+                return result;
+            }
+            const double init_dist = std::hypot(anchor.x - init_pos->world_x, anchor.y - init_pos->world_y);
+            const double init_dyaw = wrap_signed_deg(anchor.yaw - init_pos->yaw_game_deg);
+            result.final_distance_u = init_dist;
+            result.final_yaw_delta_deg = init_dyaw;
+            if (init_dist > anchor.walk_radius_u + 15.0) {
+                result.final_state = State::FAILED;
+                result.message = "超出自动走位范围，已停止";
+                return result;
+            }
+            if (std::abs(init_dyaw) > 2.5) {
+                notify(State::ALIGNING_YAW, "平滑转向起跳朝向", init_dist, init_dyaw);
+                bool pre_ok = false;
+                if (!run_yaw_align(1.5, 3, pre_ok)) return result;
+                // 预转未完全进 1.5° 不直接失败，后续到位后仍有最终精对。
+            }
+        }
+
+        // 阶段 1 & 2 最多允许一次位置微补闭环。
         for (int outer_attempt = 0; outer_attempt < 2; ++outer_attempt) {
-            // --- 阶段 1：雷达自动走位到锚点 ---
+            // --- 阶段 1A：远中场丝滑连续滑行 + 反向键急停刹车（无一顿一顿脉冲） ---
+            bool canceled = false;
+            auto cur_pos = wait_valid_position(0, cfg.radar_glitch_grace_ms, canceled);
+            if (canceled) {
+                result.canceled = true;
+                result.final_state = State::IDLE;
+                result.message = resolve_cancel_message("已中止并停止走位");
+                result.cleanup_known = cleanup_keys();
+                return result;
+            }
+            if (!cur_pos) {
+                result.final_state = State::FAILED;
+                result.message = "雷达位置无效或已过期，停止走位";
+                result.cleanup_known = cleanup_keys();
+                return result;
+            }
+            double cur_dist = std::hypot(anchor.x - cur_pos->world_x, anchor.y - cur_pos->world_y);
+            double cur_dyaw = wrap_signed_deg(anchor.yaw - cur_pos->yaw_game_deg);
+            result.final_distance_u = cur_dist;
+            result.final_yaw_delta_deg = cur_dyaw;
+
+            if (cfg.continuous_glide && cur_dist > cfg.glide_stop_dist_u) {
+                notify(State::WALKING, "丝滑走位中", cur_dist, cur_dyaw);
+                std::uint8_t active_mask = 0;
+                bool active_shift = false;
+                bool shift_engaged = false;
+                double glide_best_dist = cur_dist;
+                double prev_frame_dist = cur_dist;
+                std::uint64_t prev_frame_seq = cur_pos->frame_seq;
+                auto prev_frame_time = Clock::now();
+                double closing_speed = 0.0;
+                const auto glide_start = Clock::now();
+                auto last_progress_time = glide_start;
+                auto last_valid_time = glide_start;
+                bool hit_stuck = false;
+
+                while (true) {
+                    if (!cb.active()) {
+                        result.canceled = true;
+                        result.final_state = State::IDLE;
+                        result.message = resolve_cancel_message("走位途中已中止并释放");
+                        result.cleanup_known = cleanup_keys();
+                        return result;
+                    }
+                    const auto now = Clock::now();
+                    if (std::chrono::duration_cast<std::chrono::milliseconds>(now - glide_start).count() >= cfg.glide_max_ms) {
+                        hit_stuck = true;
+                        break;
+                    }
+                    const auto p = cb.latest_position();
+                    if (!p || !p->valid || !p->refined || p->age_ms > cfg.position_max_age_ms) {
+                        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_valid_time).count() >
+                            cfg.radar_glitch_grace_ms) {
+                            result.final_state = State::FAILED;
+                            result.message = "雷达位置持续无效，停止走位";
+                            result.cleanup_known = cleanup_keys();
+                            return result;
+                        }
+                        std::this_thread::sleep_for(std::chrono::milliseconds(12));
+                        continue;
+                    }
+                    last_valid_time = now;
+                    cur_pos = p;
+                    const double dx = anchor.x - p->world_x;
+                    const double dy = anchor.y - p->world_y;
+                    cur_dist = std::hypot(dx, dy);
+                    cur_dyaw = wrap_signed_deg(anchor.yaw - p->yaw_game_deg);
+                    result.final_distance_u = cur_dist;
+                    result.final_yaw_delta_deg = cur_dyaw;
+
+                    if (cur_dist > anchor.walk_radius_u + 20.0) {
+                        result.final_state = State::FAILED;
+                        result.message = "超出自动走位范围，已停止";
+                        result.cleanup_known = cleanup_keys();
+                        return result;
+                    }
+                    if (p->frame_seq == 0 || p->frame_seq != prev_frame_seq) {
+                        const double dt_s = std::chrono::duration<double>(now - prev_frame_time).count();
+                        if (dt_s > 0.015) {
+                            closing_speed = std::clamp((prev_frame_dist - cur_dist) / dt_s, 0.0, 280.0);
+                        }
+                        prev_frame_dist = cur_dist;
+                        prev_frame_seq = p->frame_seq;
+                        prev_frame_time = now;
+                    }
+                    if (cur_dist <= glide_best_dist - 3.5) {
+                        glide_best_dist = cur_dist;
+                        last_progress_time = now;
+                    } else if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_progress_time).count() >=
+                               cfg.glide_stuck_ms) {
+                        hit_stuck = true;
+                        break;
+                    }
+
+                    // 预测刹车点：进入停止半径或下一帧即将越过锚点时，立刻切入 55ms 反向键急停。
+                    const bool near_stop = cur_dist <= cfg.glide_stop_dist_u;
+                    const bool predictive_stop = cur_dist <= 22.0 && closing_speed > 40.0 &&
+                        (cur_dist - closing_speed * 0.085) <= 3.0;
+                    const bool passed_closest = cur_dist <= 20.0 && cur_dist > glide_best_dist + 2.0;
+                    if (near_stop || predictive_stop || passed_closest) break;
+
+                    if (cur_dist <= cfg.glide_shift_dist_u) shift_engaged = true;
+                    const double desired_yaw = std::atan2(dy, dx) * radar::kDegreesPerRadian;
+                    const double rel = wrap_signed_deg(desired_yaw - p->yaw_game_deg);
+                    const std::uint8_t want_mask = wasd_mask_from_rel_deg(rel, active_mask);
+
+                    keyboard_debt = true;
+                    if (shift_engaged != active_shift) {
+                        if (!ack(device.set_left_shift_key(shift_engaged))) {
+                            result.message = "Shift 状态切换未确认";
+                            result.cleanup_known = cleanup_keys();
+                            return result;
+                        }
+                        active_shift = shift_engaged;
+                    }
+                    if (want_mask != active_mask) {
+                        if (!ack(device.set_wasd_keyboard(want_mask))) {
+                            result.message = "方向键输出未确认";
+                            result.cleanup_known = cleanup_keys();
+                            return result;
+                        }
+                        active_mask = want_mask;
+                        ++result.walk_steps;
+                    }
+                    notify(State::WALKING, shift_engaged ? "平滑减速靠近中" : "丝滑走位中", cur_dist, cur_dyaw);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(12));
+                }
+
+                if (hit_stuck) {
+                    result.stuck = true;
+                    result.final_state = State::STUCK;
+                    result.message = "路径受阻（连续移动未靠近），请避开障碍后重试";
+                    result.cleanup_known = cleanup_keys();
+                    notify(State::STUCK, result.message, cur_dist, cur_dyaw);
+                    return result;
+                }
+
+                // 反向键急停刹车：55ms 反推消掉残余滑行速度，实现干脆停稳。
+                if (active_shift) {
+                    (void)ack(device.set_left_shift_key(false));
+                    active_shift = false;
+                }
+                const std::uint8_t brake_mask = opposite_wasd_mask(active_mask);
+                if (brake_mask != 0 && cfg.brake_pulse_ms > 0) {
+                    if (ack(device.set_wasd_keyboard(brake_mask))) {
+                        if (!sleep_while_active(cfg.brake_pulse_ms, cb.active)) {
+                            result.canceled = true;
+                            result.final_state = State::IDLE;
+                            result.message = resolve_cancel_message("刹车期间已中止并释放");
+                            result.cleanup_known = cleanup_keys();
+                            return result;
+                        }
+                    }
+                }
+                if (!ack(device.set_wasd_keyboard(0))) {
+                    result.message = "方向键释放未确认";
+                    result.cleanup_known = cleanup_keys();
+                    return result;
+                }
+                // 先等待刹停残速归零，再抓取松键停稳之后的全新有效雷达帧。
+                if (!sleep_while_active(110, cb.active)) {
+                    result.canceled = true;
+                    result.final_state = State::IDLE;
+                    result.message = resolve_cancel_message("停稳期间已中止并停止");
+                    result.cleanup_known = cleanup_keys();
+                    return result;
+                }
+                const auto post_brake_pos = cb.latest_position();
+                const std::uint64_t release_seq = post_brake_pos ? post_brake_pos->frame_seq : 0;
+                (void)wait_valid_position(release_seq, cfg.radar_glitch_grace_ms, canceled);
+                if (canceled) {
+                    result.canceled = true;
+                    result.final_state = State::IDLE;
+                    result.message = resolve_cancel_message("停稳期间已中止并停止");
+                    result.cleanup_known = cleanup_keys();
+                    return result;
+                }
+            }
+
+            // --- 阶段 1B：近距精密收口（通常仅需 0–2 下轻点 Shift，每步严格等松键后的新有效帧） ---
             double best_dist = 1e9;
             int no_progress_steps = 0;
             bool pos_ready = false;
 
             for (int step = 0; step < cfg.max_walk_steps; ++step) {
-                if (!cb.active()) {
+                const auto pos = wait_valid_position(0, cfg.radar_glitch_grace_ms, canceled);
+                if (canceled) {
                     result.canceled = true;
                     result.final_state = State::IDLE;
                     result.message = resolve_cancel_message("已中止并停止走位");
                     result.cleanup_known = cleanup_keys();
                     return result;
                 }
-                const auto pos = cb.latest_position();
-                if (!pos || !pos->valid || !pos->refined || pos->age_ms > cfg.position_max_age_ms) {
+                if (!pos) {
                     result.final_state = State::FAILED;
-                    result.message = "雷达位置无效或已过期，停止走位";
+                    result.message = "雷达位置持续无效，停止走位";
                     result.cleanup_known = cleanup_keys();
                     return result;
                 }
                 const auto walk = compute_walk_command(
                     pos->world_x, pos->world_y, pos->yaw_game_deg,
                     anchor.x, anchor.y, anchor.pos_tolerance_u);
-                const double cur_dyaw = wrap_signed_deg(anchor.yaw - pos->yaw_game_deg);
+                cur_dyaw = wrap_signed_deg(anchor.yaw - pos->yaw_game_deg);
                 result.final_distance_u = walk.distance_u;
                 result.final_yaw_delta_deg = cur_dyaw;
 
@@ -236,10 +574,9 @@ CycleResult run_assist_cycle(IMouseController& device,
                     break;
                 }
 
-                // 障碍物卡住保护：记录历史最优距离，连续多步未实质拉近即中止（近距微调采用更细进展阈值）。
                 const double need_progress = (walk.distance_u > 12.0)
                     ? cfg.stuck_progress_u
-                    : std::min(cfg.stuck_progress_u, 0.45);
+                    : std::min(cfg.stuck_progress_u, 0.40);
                 if (walk.distance_u <= best_dist - need_progress) {
                     best_dist = walk.distance_u;
                     no_progress_steps = 0;
@@ -248,7 +585,7 @@ CycleResult run_assist_cycle(IMouseController& device,
                     if (no_progress_steps >= cfg.stuck_step_limit) {
                         result.stuck = true;
                         result.final_state = State::STUCK;
-                        result.message = "路径受阻（连续脉冲未靠近），请避开障碍后重试";
+                        result.message = "路径受阻（连续微调未靠近），请避开障碍后重试";
                         result.cleanup_known = cleanup_keys();
                         notify(State::STUCK, result.message, walk.distance_u, cur_dyaw);
                         return result;
@@ -257,12 +594,18 @@ CycleResult run_assist_cycle(IMouseController& device,
                     best_dist = walk.distance_u;
                 }
 
-                notify(State::WALKING, "自动走位中", walk.distance_u, cur_dyaw);
+                notify(State::WALKING, "微调站位中", walk.distance_u, cur_dyaw);
 
                 const std::uint8_t wasd_mask =
                     (walk.w ? 1 : 0) | (walk.a ? 2 : 0) | (walk.s ? 4 : 0) | (walk.d ? 8 : 0);
+                // 比例脉宽：近距按剩余距离平滑缩放，避免固定过长过冲或过短龟速。
+                const int pulse_ms = (walk.distance_u <= 16.0)
+                    ? std::clamp(static_cast<int>(std::lround(walk.distance_u * 10.5 + 20.0)), 28, 95)
+                    : walk.pulse_ms;
+                const bool use_shift = walk.distance_u <= 22.0 ? true : walk.shift;
+
                 keyboard_debt = true;
-                if (walk.shift) {
+                if (use_shift) {
                     if (!ack(device.set_left_shift_key(true))) {
                         result.message = "Shift 按下未确认";
                         result.cleanup_known = cleanup_keys();
@@ -276,9 +619,9 @@ CycleResult run_assist_cycle(IMouseController& device,
                 }
                 ++result.walk_steps;
 
-                const bool pulse_ok = sleep_while_active(walk.pulse_ms, cb.active);
+                const bool pulse_ok = sleep_while_active(pulse_ms, cb.active);
                 const bool rel_ok = ack(device.set_wasd_keyboard(0)) &&
-                    (!walk.shift || ack(device.set_left_shift_key(false)));
+                    (!use_shift || ack(device.set_left_shift_key(false)));
                 if (!rel_ok) {
                     result.message = "方向键释放未确认";
                     result.cleanup_known = cleanup_keys();
@@ -291,8 +634,18 @@ CycleResult run_assist_cycle(IMouseController& device,
                     result.cleanup_known = cleanup_keys();
                     return result;
                 }
-                const int wait_rest = std::max(20, walk.interval_ms - walk.pulse_ms);
-                if (!sleep_while_active(wait_rest, cb.active)) {
+                // 先等 Shift 残余滑行归零，再记录帧序号并等待停稳后的全新有效雷达帧。
+                if (!sleep_while_active(95, cb.active)) {
+                    result.canceled = true;
+                    result.final_state = State::IDLE;
+                    result.message = resolve_cancel_message("走位间隔中已中止并停止");
+                    result.cleanup_known = cleanup_keys();
+                    return result;
+                }
+                const auto seq_after_rel = cb.latest_position();
+                const std::uint64_t rel_seq = seq_after_rel ? seq_after_rel->frame_seq : 0;
+                (void)wait_valid_position(rel_seq, cfg.radar_glitch_grace_ms, canceled);
+                if (canceled) {
                     result.canceled = true;
                     result.final_state = State::IDLE;
                     result.message = resolve_cancel_message("走位间隔中已中止并停止");
@@ -315,74 +668,29 @@ CycleResult run_assist_cycle(IMouseController& device,
                 return result;
             }
 
-            // 停稳等待，确保残余水平速度归零后再转视角和起跑。
-            if (result.walk_steps > 0 && !sleep_while_active(cfg.settle_wait_ms, cb.active)) {
+            // 强制停稳等待（即使 walk_steps==0，也消掉玩家刚松键按 E 时的残余滑行速度）。
+            if (!sleep_while_active(cfg.settle_wait_ms, cb.active)) {
                 result.canceled = true;
                 result.final_state = State::IDLE;
                 result.message = resolve_cancel_message("停稳期间已中止并停止");
                 return result;
             }
 
-            // --- 阶段 2：水平 yaw 闭环对齐（不动垂直 pitch，dy 恒为 0） ---
-            notify(State::ALIGNING_YAW, "水平视角对齐中", result.final_distance_u, result.final_yaw_delta_deg);
-            radar::YawAssistConfig ycfg;
-            ycfg.counts_per_degree = 1.0 / deg_per_count;
-            ycfg.maximum_counts_per_step = std::clamp(ycfg.counts_per_degree * 90.0, 20.0, 3000.0);
-            ycfg.maximum_steps = cfg.yaw_max_steps;
-            ycfg.tolerance_deg = anchor.yaw_tolerance_deg;
-            ycfg.handoff_deadband_deg = 0.0; // 使用亚像素白尖软质心，闭环直达 tolerance_deg
-            ycfg.output_gain = 0.85;
-            ycfg.large_delta_deg = 25.0;
-            ycfg.large_delta_gain = 0.92;
-            ycfg.small_delta_deg = 2.5;
-            ycfg.small_delta_gain = 0.70;
-            ycfg.maximum_consecutive_sign_flips = 2;
-            ycfg.maximum_no_progress_steps = 3;
+            // --- 阶段 2：最终水平 yaw 精对（不动 pitch，dy 恒为 0；已预转通常仅需 0–1 步） ---
+            notify(State::ALIGNING_YAW, "水平视角精对中", result.final_distance_u, result.final_yaw_delta_deg);
+            bool yaw_ok = false;
+            if (!run_yaw_align(anchor.yaw_tolerance_deg, cfg.yaw_max_steps, yaw_ok)) return result;
+            if (!yaw_ok) return result;
 
-            radar::YawAssistCallbacks ycb;
-            ycb.measure = [&]() {
-                return cb.request_yaw(std::chrono::milliseconds(cfg.yaw_frame_timeout_ms));
-            };
-            ycb.permitted = cb.active;
-            ycb.move = [&](int counts) {
-                const int per_chunk = std::max(1, cfg.max_counts_per_chunk);
-                int remaining = counts;
-                while (remaining != 0) {
-                    if (!cb.active()) return false;
-                    const int chunk = remaining > 0 ? std::min(remaining, per_chunk)
-                                                    : std::max(remaining, -per_chunk);
-                    if (!device.move({chunk, 0}).succeeded) return false;
-                    remaining -= chunk;
-                    if (remaining != 0 && cfg.chunk_interval_ms > 0) {
-                        std::this_thread::sleep_for(std::chrono::milliseconds(cfg.chunk_interval_ms));
-                    }
-                }
-                return true;
-            };
-            ycb.wait_after_move = [&]() {
-                sleep_while_active(cfg.yaw_wait_after_move_ms, cb.active);
-            };
-
-            const auto yres = radar::assist_yaw(anchor.yaw, ycfg, ycb);
-            result.yaw_steps += yres.steps;
-            result.final_yaw_delta_deg = yres.final_delta_deg;
-            if (yres.canceled) {
+            // 起跑前在最终朝向下严格复核位置（容忍单帧瞬断）。
+            const auto check_pos = wait_valid_position(0, cfg.radar_glitch_grace_ms, canceled);
+            if (canceled) {
                 result.canceled = true;
                 result.final_state = State::IDLE;
-                result.message = resolve_cancel_message("视角对齐期间已中止并停止");
+                result.message = resolve_cancel_message("起跑复核期间已中止");
                 return result;
             }
-            if (!yres.aligned && std::abs(yres.final_delta_deg) > anchor.yaw_tolerance_deg + 0.35) {
-                result.final_state = State::FAILED;
-                result.message = yres.reason.empty() ? "水平视角未收敛到容差内" : yres.reason;
-                notify(State::FAILED, result.message, result.final_distance_u, result.final_yaw_delta_deg);
-                return result;
-            }
-
-            // 起跑前在最终朝向下严格复核位置；若旋转导致雷达圆心轻微偏移出容差，自动回补 1 轮位置。
-            const auto check_pos = cb.latest_position();
-            if (!check_pos || !check_pos->valid || !check_pos->refined ||
-                check_pos->age_ms > cfg.position_max_age_ms) {
+            if (!check_pos) {
                 result.final_state = State::FAILED;
                 result.message = "起跑前雷达复核无效";
                 return result;
@@ -391,7 +699,7 @@ CycleResult run_assist_cycle(IMouseController& device,
             result.final_distance_u = final_dist;
             if (final_dist <= anchor.pos_tolerance_u) break;
             if (outer_attempt == 1) {
-                if (final_dist <= anchor.pos_tolerance_u + 0.5) break;
+                if (final_dist <= anchor.pos_tolerance_u + 0.25) break;
                 result.final_state = State::FAILED;
                 result.message = "起跑前位置复核超差，取消起跳";
                 return result;
@@ -565,8 +873,8 @@ struct Service::Impl {
             const auto now = Clock::now();
             State view_state = need_knife ? State::NEED_KNIFE : State::NEARBY;
             std::string view_msg = need_knife
-                ? "请切刀后再按身法键"
-                : (in_walk_range ? "轻按身法键自动走位并起跳（再按/操作/掉血即停）" : "靠近点位后轻按身法键");
+                ? "请切刀后再按 E 触发"
+                : (in_walk_range ? "持刀轻按 E 丝滑走位并起跳（再按/操作/掉血即停）" : "靠近点位后持刀轻按 E");
             if (now < sticky_until) {
                 view_state = sticky_state;
                 view_msg = sticky_msg;
@@ -701,10 +1009,10 @@ struct Service::Impl {
                 };
 
                 CycleConfig ccfg;
-                ccfg.max_counts_per_chunk = std::max(1, static_cast<int>(std::floor(cfg.aim.max_counts_per_frame)));
+                // 水平转向使用独立平滑速度曲线（38 counts / 3ms），不复用自瞄慢速限幅。
                 ccfg.yaw_wait_after_move_ms = std::clamp(
-                    static_cast<int>(std::lround(cfg.aim.control_delay_ms)) + 85, 60, 220);
-                ccfg.yaw_frame_timeout_ms = std::clamp(cfg.radar.coarse_frame_timeout_ms, 150, 500);
+                    static_cast<int>(std::lround(cfg.aim.control_delay_ms)) + 85, 70, 200);
+                ccfg.yaw_frame_timeout_ms = std::clamp(cfg.radar.coarse_frame_timeout_ms, 250, 650);
 
                 LOG_INFO("movement", "启动身法雷达闭环 anchor={} dist={:.1f}u dyaw={:.1f}deg hp={}",
                          anchor.id, dist, dyaw, start_health ? *start_health : -1);

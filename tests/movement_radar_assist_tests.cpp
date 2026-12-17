@@ -244,6 +244,10 @@ void test_walk_command_and_knife_check() {
     phys.state_valid = false;
     expect(!has_manual_override_input(phys), "监听快照无效时不能误判物理让权");
 
+    // 反向键急停映射验证
+    expect(opposite_wasd_mask(1) == 4 && opposite_wasd_mask(4) == 1, "W↔S 反方向刹车键必须正确");
+    expect(opposite_wasd_mask(3) == 12 && opposite_wasd_mask(12) == 3, "W+A↔S+D 斜向反推必须正确");
+
     // 玩家在 (0,0) 朝 +x (yaw=0)，目标在 (50,0) -> 纯 W 跑步（远场 >45u）
     const auto fwd = compute_walk_command(0, 0, 0, 50, 0, 3.0);
     expect(!fwd.settled && fwd.w && !fwd.a && !fwd.s && !fwd.d && !fwd.shift && fwd.pulse_ms == 150,
@@ -294,14 +298,40 @@ void test_full_cycle_walk_yaw_and_run_plan() {
     mcfg.yaw_degrees_per_count = 0.022;
 
     CycleConfig ccfg;
+    ccfg.continuous_glide = true;
+    ccfg.brake_pulse_ms = 10;
     ccfg.settle_wait_ms = 5;
     ccfg.yaw_wait_after_move_ms = 2;
     ccfg.chunk_interval_ms = 0;
 
+    std::atomic<int> radar_reads{0};
     CycleCallbacks cb;
     cb.active = []() { return true; };
     cb.latest_position = [&]() {
+        // 连续滑行中按持续按住的 WASD 积分位移，并在第 3 帧注入单帧无效雷达帧测试瞬断容错。
+        const int n = radar_reads.fetch_add(1);
+        if (dev.current_wasd != 0 && !dev.freeze_pos) {
+            const double rad = dev.sim_yaw_game / radar::kDegreesPerRadian;
+            const double fx = std::cos(rad), fy = std::sin(rad);
+            const double lx = -std::sin(rad), ly = std::cos(rad);
+            double vx = 0, vy = 0;
+            if (dev.current_wasd & 1) { vx += fx; vy += fy; }
+            if (dev.current_wasd & 4) { vx -= fx; vy -= fy; }
+            if (dev.current_wasd & 2) { vx += lx; vy += ly; }
+            if (dev.current_wasd & 8) { vx -= lx; vy -= ly; }
+            const double norm = std::hypot(vx, vy);
+            if (norm > 1e-6) {
+                const double step = dev.current_shift ? 4.0 : 8.0;
+                dev.sim_x += (vx / norm) * step;
+                dev.sim_y += (vy / norm) * step;
+            }
+        }
         radar::Position p;
+        if (n == 3) {
+            p.valid = false;
+            p.refined = false;
+            return std::optional<radar::Position>(p);
+        }
         p.valid = true;
         p.refined = true;
         p.map = "de_mirage";
@@ -310,6 +340,7 @@ void test_full_cycle_walk_yaw_and_run_plan() {
         p.yaw_game_deg = dev.sim_yaw_game;
         p.yaw_screen_deg = radar::wrap_degrees(90.0 - dev.sim_yaw_game);
         p.age_ms = 10;
+        p.frame_seq = static_cast<std::uint64_t>(n + 1);
         return std::optional<radar::Position>(p);
     };
     cb.request_yaw = [&](std::chrono::milliseconds) {
@@ -354,6 +385,9 @@ void test_stuck_guard_and_release_cancel() {
         plan.actions = {movement::timeline::Action{}};
         movement::Config mcfg;
         CycleConfig ccfg;
+        ccfg.continuous_glide = true;
+        ccfg.glide_stuck_ms = 120;
+        ccfg.glide_max_ms = 400;
         ccfg.stuck_step_limit = 3;
         ccfg.settle_wait_ms = 5;
 
@@ -422,9 +456,9 @@ void test_hotkey_config_validation() {
     cfg.auto_stop.enabled = true;
     cfg.auto_stop.activation_virtual_key = 0x05;
     cfg.keyboard.movement_assist_enabled = true;
-    cfg.keyboard.movement_assist_virtual_keys = {0x12}; // VK_MENU (Alt)
+    cfg.keyboard.movement_assist_virtual_keys = {0x45}; // 'E'
     expect(valid_keyboard_config(cfg.keyboard) && !config::detail::hotkey_config_conflicts(cfg),
-           "默认键盘 Alt 绑定不得与自瞄/扳机/急停/道具热键冲突");
+           "默认键盘 E 绑定不得与自瞄/扳机/急停/道具热键冲突");
 
     cfg.keyboard.movement_assist_virtual_keys = {0x05}; // 与侧键 1 自瞄/扳机冲突
     expect(!valid_keyboard_config(cfg.keyboard) || config::detail::hotkey_config_conflicts(cfg),

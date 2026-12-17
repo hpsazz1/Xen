@@ -4091,7 +4091,7 @@ struct Overlay::Impl {
             toggle_switch("##movement_assist_enabled", &app_config.keyboard.movement_assist_enabled);
             render_hotkey_row(
                 "身法辅助（单击启停）", "##movement_assist_virtual_keys",
-                "推荐绑定键盘键（默认 Alt），脱离鼠标避免按侧键时手抖带偏水平视角；不能与自瞄/扳机/WASD/左键共用，Esc清空，保存后生效。",
+                "推荐绑定键盘键（默认 E，仅持刀时生效，非持刀按 E 拆包/捡枪不受影响），脱离鼠标避免按侧键手抖带偏水平视角；不能与自瞄/扳机/WASD/左键共用，Esc清空，保存后生效。",
                 HotkeyBindingTarget::MOVEMENT_ASSIST,
                 app_config.keyboard.movement_assist_virtual_keys, key_active);
             ImGui::EndTable();
