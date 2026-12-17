@@ -28,6 +28,8 @@ inline int hid_usage_to_virtual_key(std::uint8_t usage) noexcept {
         case 0x2a: return 0x08;
         case 0x2b: return 0x09;
         case 0x2c: return 0x20;
+        case 0x2f: return 0xdb; // VK_OEM_4 '['
+        case 0x30: return 0xdd; // VK_OEM_6 ']'
         case 0x39: return 0x14;
         case 0x4a: return 0x24;
         case 0x49: return 0x2d;

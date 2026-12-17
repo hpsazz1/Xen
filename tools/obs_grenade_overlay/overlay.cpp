@@ -187,6 +187,7 @@ struct Configuration {
 struct Publication {
     xen_obs::View view;
     Json selection;
+    Json hud_card_payload;
     Clock::time_point received{};
     uint64_t configuration = 0;
 };
@@ -1596,7 +1597,11 @@ private:
             std::string held_now;
             { std::lock_guard lock(hud_mutex_); auto_hud = auto_hud_; move_hud = movement_hud_; held_now = held_utility_; }
             std::string throw_time;
-            if (current && current->view.payload.contains("recommended_throw_time") &&
+            if (current && current->hud_card_payload.is_object() &&
+                current->hud_card_payload.contains("recommended_throw_time") &&
+                current->hud_card_payload["recommended_throw_time"].is_string())
+                throw_time = current->hud_card_payload["recommended_throw_time"].get<std::string>();
+            if (throw_time.empty() && current && current->view.payload.contains("recommended_throw_time") &&
                 current->view.payload["recommended_throw_time"].is_string())
                 throw_time = current->view.payload["recommended_throw_time"].get<std::string>();
             if (throw_time.empty() && last_images_payload_.is_object() &&
@@ -1626,7 +1631,8 @@ private:
             const bool move_active = mstate == "walking" || mstate == "aligning_yaw" ||
                 mstate == "running" || mstate == "stuck" || mstate == "completed" || mstate == "failed";
             const bool grenade_card_allowed = config.menu_capture_visible || guidance_active ||
-                display.value("position_matched",false) || display.value("selected",false);
+                display.value("position_matched",false) || display.value("selected",false) ||
+                display_has_plan;
             const auto hud_vis = xen_obs::resolve_hud_visibility(
                 display_has_plan, grenade_card_allowed, guidance_active,
                 is_grenade_utility(held_now), move_hud.value("matched",false), move_active);
@@ -1663,7 +1669,10 @@ private:
                 (!hud_vis.show_grenade_card && !menu_visible_)) {
                 set_visible(false); return;
             }
-            Json payload = current->view.payload;
+            Json payload = (display_has_plan && current->hud_card_payload.is_object() &&
+                            !current->hud_card_payload.empty())
+                ? current->hud_card_payload
+                : current->view.payload;
             const bool imagesReady = payload.value("aim_ready",false) ||
                 payload.value("standing_ready",false) ||
                 payload.contains("aim_url") || payload.contains("standing_url");
@@ -1680,7 +1689,8 @@ private:
                 payload.value("standing_ready",false) ||
                 payload.contains("aim_url") || payload.contains("standing_url");
             if (!images) { set_visible(false); return; }
-            const auto currentPlan = current->selection.value("actual_plan_id",std::string{});
+            const auto currentPlan = !hud_plan_id.empty() ? hud_plan_id
+                : current->selection.value("actual_plan_id",std::string{});
             const auto payloadPlan = payload.value("plan_id",std::string{});
             if (!currentPlan.empty() && !payloadPlan.empty() && currentPlan != payloadPlan) {
                 set_visible(false); return;
@@ -1753,18 +1763,29 @@ private:
                 const auto selection = get_json(session.value, connection.value, "/selection.json");
                 if (selection.status != 200 || !selection.document.is_object())
                     throw std::runtime_error("辅机方案状态不可用");
+                Json hud_doc = Json::object();
+                try {
+                    const auto hud = get_json(session.value,connection.value,"/auto-hud.json");
+                    if (hud.status == 200 && hud.document.is_object()) {
+                        hud_doc = hud.document;
+                        std::lock_guard lock(hud_mutex_);
+                        auto_hud_ = std::move(hud.document);
+                    }
+                } catch (...) {}
                 const auto id = string_field(selection.document, "actual_plan_id");
-                const auto identity = string_field(selection.document, "generation") + "\n" + id;
+                const auto hud_plan = hud_doc.value("matched", false) ? string_field(hud_doc, "plan_id") : std::string{};
+                const auto active_ref_id = xen_obs::valid_plan_id(hud_plan) ? hud_plan : id;
+                const auto identity = string_field(selection.document, "generation") + "\n" + active_ref_id;
                 if (identity != cache_identity) {
-                    reference = Json::object(); catalog = Json::array(); next_reference = {};
-                    if (xen_obs::valid_plan_id(id)) {
+                    reference = Json::object(); next_reference = {};
+                    if (xen_obs::valid_plan_id(active_ref_id) && catalog.empty()) {
                         auto list = get_json(session.value, connection.value, "/catalog.json");
                         if (list.status == 200 && list.document.is_array()) catalog = std::move(list.document);
                     }
                     cache_identity = identity;
                 }
-                if (xen_obs::valid_plan_id(id) && Clock::now() >= next_reference) {
-                    auto resources = get_json(session.value, connection.value, "/reference.json?plan_id=" + xen_obs::percent_encode(id));
+                if (xen_obs::valid_plan_id(active_ref_id) && Clock::now() >= next_reference) {
+                    auto resources = get_json(session.value, connection.value, "/reference.json?plan_id=" + xen_obs::percent_encode(active_ref_id));
                     reference = resources.status == 200 && resources.document.is_object()
                         ? std::move(resources.document) : Json::object();
                     next_reference = Clock::now() + std::chrono::seconds(1);
@@ -1808,13 +1829,6 @@ private:
                     }
                 } catch (...) {}
                 try {
-                    const auto hud = get_json(session.value,connection.value,"/auto-hud.json");
-                    if (hud.status == 200 && hud.document.is_object()) {
-                        std::lock_guard lock(hud_mutex_);
-                        auto_hud_ = std::move(hud.document);
-                    }
-                } catch (...) {}
-                try {
                     const auto mhud = get_json(session.value,connection.value,"/movement-hud.json");
                     if (mhud.status == 200 && mhud.document.is_object()) {
                         const auto mstate = mhud.document.value("state",std::string{});
@@ -1829,6 +1843,34 @@ private:
                 auto next = std::make_shared<Publication>();
                 next->view = model.update(selection.document, reference, catalog, target.base);
                 next->selection = selection.document;
+                // 直接按当前 HUD 匹配的 active_ref_id 构建同步图卡负载，避免离位/对齐清理 guidance 后重回同站位出现“有文字无图、投掷时间为空”。
+                if (xen_obs::valid_plan_id(active_ref_id) && reference.is_object() &&
+                    string_field(reference, "plan_id") == active_ref_id) {
+                    const auto rev = string_field(reference, "revision");
+                    const bool aim_ok = !rev.empty() && reference.value("aim_ready", reference.value("ready", false));
+                    const bool stand_ok = !rev.empty() && reference.value("standing_ready", reference.value("ready", false));
+                    if (aim_ok || stand_ok) {
+                        Json card = reference;
+                        card["plan_id"] = active_ref_id;
+                        card["ready"] = aim_ok;
+                        card["aim_ready"] = aim_ok;
+                        card["standing_ready"] = stand_ok;
+                        const auto suffix = "?plan_id=" + xen_obs::percent_encode(active_ref_id) +
+                            "&revision=" + xen_obs::percent_encode(rev);
+                        if (stand_ok) card["standing_url"] = target.base + "/reference/standing.png" + suffix;
+                        if (aim_ok) card["aim_url"] = target.base + "/reference/aim.png" + suffix;
+                        if (string_field(card, "recommended_throw_time").empty() && catalog.is_array()) {
+                            for (const auto& entry : catalog) {
+                                if (entry.is_object() && string_field(entry, "id") == active_ref_id) {
+                                    const auto rec = string_field(entry, "recommended_throw_time");
+                                    if (!rec.empty()) card["recommended_throw_time"] = rec;
+                                    break;
+                                }
+                            }
+                        }
+                        next->hud_card_payload = std::move(card);
+                    }
+                }
                 next->received = Clock::now(); next->configuration = config.revision;
                 { std::lock_guard lock(mutex_); if (configuration_.revision == config.revision) publication_ = std::move(next); }
                 if (!online) {
