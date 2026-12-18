@@ -1044,6 +1044,167 @@ void real_cache_evidence(const std::filesystem::path& root) {
             {"confidence",ct_reply.confidence}}}};
     write_json(temp / "mirage-verification.json",evidence);
 }
+void multi_player_fov_self_lock_unit(const std::filesystem::path& root) {
+    // 合成 5v5 固定雷达底图（含明暗墙体与黑边）+ 4 名不同颜色玩家（含浅青蓝自身 + 橙/紫/绿队友），
+    // 验证：1. 单帧静态底图差分 FOV 光锥精准锁定自身；2. Service 多帧自动锁色后隔离贴身队友与背 C4；
+    //       3. 死亡/观战期（local_alive=false）不把观战队友颜色误锁成自己；4. 仅剩队友时不误锁队友。
+    cv::Mat bg_bgr(479, 479, CV_8UC3, cv::Scalar(15, 15, 15));
+    cv::rectangle(bg_bgr, {60, 40, 360, 390}, cv::Scalar(68, 72, 66), cv::FILLED);
+    cv::rectangle(bg_bgr, {180, 140, 120, 120}, cv::Scalar(22, 24, 24), cv::FILLED);
+    cv::Mat bg_gray;
+    cv::cvtColor(bg_bgr, bg_gray, cv::COLOR_BGR2GRAY);
+
+    const auto draw_player = [](cv::Mat& img, cv::Point2d center, double yaw_deg,
+                                cv::Scalar bgr, bool with_fov_cone, bool with_c4) {
+        const double rad = yaw_deg / radar::kDegreesPerRadian;
+        const double ux = std::sin(rad), uy = -std::cos(rad);
+        if (with_fov_cone) {
+            for (int y = std::max(0, int(center.y) - 82); y <= std::min(img.rows - 1, int(center.y) + 82); ++y) {
+                auto* row = img.ptr<cv::Vec3b>(y);
+                for (int x = std::max(0, int(center.x) - 82); x <= std::min(img.cols - 1, int(center.x) + 82); ++x) {
+                    const double dx = x - center.x, dy = y - center.y;
+                    const double r = std::hypot(dx, dy);
+                    if (r < 12.0 || r > 78.0) continue;
+                    const double cos_a = (dx * ux + dy * uy) / r;
+                    if (cos_a >= 0.72) {
+                        const int add = static_cast<int>(std::lround(26.0 * (1.0 - (r - 12.0) / 85.0)));
+                        for (int c = 0; c < 3; ++c)
+                            row[x][c] = static_cast<unsigned char>(std::min(255, int(row[x][c]) + add));
+                    }
+                }
+            }
+        }
+        // 白色三角尖（指向 yaw）
+        const cv::Point2d base_mid = center + cv::Point2d(ux * 9.5, uy * 9.5);
+        const cv::Point2d perp(-uy, ux);
+        std::vector<cv::Point> tri{
+            cv::Point(int(std::lround(center.x + ux * 17.5)), int(std::lround(center.y + uy * 17.5))),
+            cv::Point(int(std::lround(base_mid.x + perp.x * 6.5)), int(std::lround(base_mid.y + perp.y * 6.5))),
+            cv::Point(int(std::lround(base_mid.x - perp.x * 6.5)), int(std::lround(base_mid.y - perp.y * 6.5))),
+        };
+        cv::fillConvexPoly(img, tri, cv::Scalar(250, 250, 250), cv::LINE_AA);
+        cv::circle(img, cv::Point(int(std::lround(center.x)), int(std::lround(center.y))),
+                   10, bgr, cv::FILLED, cv::LINE_AA);
+        if (with_c4) {
+            cv::rectangle(img, cv::Rect(int(center.x) - 5, int(center.y) - 5, 10, 8),
+                          cv::Scalar(160, 165, 170), cv::FILLED);
+        }
+    };
+
+    const cv::Scalar kBlue(220, 190, 130);   // CS2 真实浅青蓝色（高饱和度擦边）
+    const cv::Scalar kOrange(50, 120, 205);
+    const cv::Scalar kPurple(140, 30, 170);
+    const cv::Scalar kGreen(120, 166, 25);
+
+    // 1. 单帧 4 人图：旧无选项 detect_self 必须拒绝多配对；带底图 allow_multi_candidate 必须锁定蓝色自身
+    cv::Mat frame = bg_bgr.clone();
+    draw_player(frame, {240, 310}, 30.0, kBlue, true, false);
+    draw_player(frame, {130, 220}, 90.0, kOrange, false, false);
+    draw_player(frame, {330, 280}, 210.0, kPurple, false, false);
+    draw_player(frame, {220, 110}, 150.0, kGreen, false, false);
+
+    const auto legacy = radar::detect_self(frame);
+    expect(!legacy.valid, "旧无选项 detect_self 在 4 人同屏下仍应保持严格拒绝多配对");
+
+    radar::DetectOptions opts;
+    opts.allow_multi_candidate = true;
+    opts.background_gray = &bg_gray;
+    const auto fov_det = radar::detect_self(frame, opts);
+    expect(fov_det.valid && fov_det.refined && fov_det.fov_cone_confident &&
+           fov_det.candidate_players == 4 &&
+           std::hypot(fov_det.circle_x - 240.0, fov_det.circle_y - 310.0) < 3.0,
+           "底图差分 FOV 视野光锥必须在 4 名玩家中精准锁定蓝色自身: " + fov_det.reason);
+
+    // 2. 锁定自身色后，即使背 C4 且紧贴绿色队友，仍应精准锁定蓝色自身且通过亚像素拟合
+    cv::Mat c4_frame = bg_bgr.clone();
+    draw_player(c4_frame, {240, 310}, 45.0, kBlue, true, true);
+    draw_player(c4_frame, {222, 326}, 45.0, kGreen, false, false); // 紧贴身后同向蹭光锥
+    opts.has_self_color = true;
+    opts.self_color_b = fov_det.marker_b;
+    opts.self_color_g = fov_det.marker_g;
+    opts.self_color_r = fov_det.marker_r;
+    const auto c4_det = radar::detect_self(c4_frame, opts);
+    expect(c4_det.valid && c4_det.refined && c4_det.self_color_matched &&
+           std::hypot(c4_det.circle_x - 240.0, c4_det.circle_y - 310.0) < 3.0,
+           "锁色后背 C4 且绿色队友贴身蹭光锥时必须仍精准锁定蓝色自身: " + c4_det.reason);
+
+    // 3. 自己阵亡不在场、画面仅剩 1 名橙色队友时，已锁色必须拒绝输出，绝不误锁队友
+    cv::Mat dead_frame = bg_bgr.clone();
+    draw_player(dead_frame, {130, 220}, 90.0, kOrange, false, false);
+    const auto dead_det = radar::detect_self(dead_frame, opts);
+    expect(!dead_det.valid, "已锁色后仅剩异色队友必须拒绝输出，防止误锁队友");
+
+    // 4. Service 端到端自动底图学习 + 3 票锁色 + 死亡观战不污染颜色锁回归
+    const auto cache = root / "temp/XEN-RADAR-MULTI-PLAYER-SELF-LOCK-20261218-001/radar-test-cache";
+    std::filesystem::remove_all(cache);
+    std::filesystem::create_directories(cache);
+    write_json(cache / "anchors.json", {{"schema_version", 1}, {"anchors", Json::array()}});
+    write_json(cache / "spawns.json", {{"schema_version", 1}, {"maps", Json::object()}});
+    radar::Config cfg;
+    cfg.enabled = true;
+    cfg.cache_root = cache.string();
+    radar::Service svc(cfg);
+    std::string err;
+    expect(svc.load(err), "多图标 Service 加载失败: " + err);
+    radar::Calibration cal;
+    expect(svc.calibrate_points("de_ancient", {100, 100, -1000, 1000}, {300, 300, 1000, -1000},
+                                std::nullopt, cal, err), "多图标 Service 标定失败: " + err);
+
+    const auto encode_jpg = [](const cv::Mat& m) {
+        std::vector<std::uint8_t> bytes;
+        cv::imencode(".jpg", m, bytes, {cv::IMWRITE_JPEG_QUALITY, 92});
+        return bytes;
+    };
+    const auto t0 = Clock::now();
+    svc.update_game("de_ancient", "T", radar::RoundPhase::LIVE, t0, true);
+    radar::FrameMetadata meta;
+    meta.map = "de_ancient"; meta.team = "T";
+
+    // 送入 6 帧移动/转头 4 人帧（间隔 500ms）：前 3 帧自动学出 P25 静态底图，后 3 帧投票锁定蓝色自身
+    const double positions[6][3] = {
+        {120, 340, 15}, {165, 320, 55}, {210, 300, 95},
+        {255, 290, 135}, {295, 310, 180}, {330, 330, 225},
+    };
+    int locked_valid = 0;
+    for (int i = 0; i < 6; ++i) {
+        cv::Mat f = bg_bgr.clone();
+        draw_player(f, {positions[i][0], positions[i][1]}, positions[i][2], kBlue, true, false);
+        draw_player(f, {100 + i * 25.0, 120}, 90.0 + i * 20.0, kOrange, false, false);
+        draw_player(f, {360 - i * 15.0, 150 + i * 10.0}, 200.0, kPurple, false, false);
+        draw_player(f, {150, 200 + i * 18.0}, 300.0, kGreen, false, false);
+        const auto rep = svc.submit_frame(encode_jpg(f), meta, t0 + std::chrono::milliseconds(i * 500));
+        if (rep.valid) ++locked_valid;
+    }
+    const auto p_after = svc.latest(t0 + 3s);
+    expect(locked_valid >= 3 && p_after && p_after->valid && p_after->self_color_locked &&
+           p_after->self_color_b > p_after->self_color_r + 40,
+           "Service 应在冷启动 6 帧内自动学会静态底图并锁定蓝色自身颜色");
+
+    // 模拟死亡观战橙色队友（local_alive=false，橙色带 FOV 光锥连续 6 帧）：绝不能污染已锁定的蓝色！
+    svc.update_game("de_ancient", "T", radar::RoundPhase::LIVE, t0 + 4s, false);
+    for (int i = 0; i < 6; ++i) {
+        cv::Mat f = bg_bgr.clone();
+        draw_player(f, {180 + i * 12.0, 220}, 60.0 + i * 15.0, kOrange, true, false);
+        (void)svc.submit_frame(encode_jpg(f), meta, t0 + std::chrono::milliseconds(4000 + i * 200));
+    }
+    const auto p_dead = svc.latest(t0 + 6s);
+    expect(p_dead && !p_dead->valid && p_dead->self_color_locked &&
+           p_dead->self_color_b > p_dead->self_color_r + 40,
+           "死亡观战橙色队友期间绝不能解锁或覆盖已锁定的蓝色自身");
+
+    // 5. 热身切入正式冻结期（WARMUP -> FREEZETIME）必须自动重置颜色锁，避免热身颜色带入正式局
+    svc.update_game("de_ancient", "T", radar::RoundPhase::WARMUP, t0 + 7s, true);
+    svc.update_game("de_ancient", "T", radar::RoundPhase::FREEZETIME, t0 + 8s, true);
+    cv::Mat f_live = bg_bgr.clone();
+    draw_player(f_live, {240, 310}, 30.0, kOrange, true, false);
+    draw_player(f_live, {130, 220}, 90.0, kBlue, false, false);
+    const auto rep_live = svc.submit_frame(encode_jpg(f_live), meta, t0 + 8500ms);
+    const auto p_live = svc.latest(t0 + 8600ms);
+    expect(rep_live.valid && p_live && !p_live->self_color_locked &&
+           p_live->marker_r > p_live->marker_b + 80,
+           "WARMUP 切入 FREEZETIME 后必须清空旧锁并按新光锥即时识别新分配的自身颜色");
+    std::filesystem::remove_all(cache);
+}
 }
 int main(int argc,char** argv) {
     try {
@@ -1053,6 +1214,7 @@ int main(int argc,char** argv) {
         marker_yaw_reference_unit(root);
         nuke_edge_regression(root);
         color_fallback_unit();
+        multi_player_fov_self_lock_unit(root);
         color_recolor_regression(root);
         calibration_unit();
         anchors_unit();

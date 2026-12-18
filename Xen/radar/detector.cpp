@@ -412,11 +412,13 @@ bool fit_subpixel_circle(const cv::Mat& frame,const cv::Mat& color_labels,int la
                 crossing = (0.5 - intercept) / slope;
                 if (crossing <= 7.0 || crossing >= 12.5) continue;
             }
-            // 过渡前后也必须是干净的实心/背景，避免把相邻色块边缘算进圆拟合。
+            // 过渡前后也必须是干净的实心/背景；内侧检查紧邻边缘 1.8px 环带，避免背 C4 图标遮挡圆心时误弃干净外弧。
             const int crossing_index = std::clamp(
                 static_cast<int>((crossing - 5.0) / 0.1),0,100);
             double before_min = 1.0, after_max = 0.0;
-            for (int sample = 0; sample <= std::max(0,crossing_index - 4); ++sample)
+            const int before_begin = std::max(0, crossing_index - 18);
+            const int before_end = std::max(before_begin, crossing_index - 4);
+            for (int sample = before_begin; sample <= before_end; ++sample)
                 before_min = std::min(before_min,alphas[sample]);
             for (int sample = std::min(100,crossing_index + 4); sample <= 100; ++sample)
                 after_max = std::max(after_max,alphas[sample]);
@@ -663,9 +665,155 @@ TipGeometry tip_geometry(const cv::Mat& frame, const cv::Mat& white_labels,
     result.valid = true;
     return result;
 }
+double bgr_distance(const cv::Vec3d& a, const cv::Vec3d& b) noexcept {
+    const double db = a[0] - b[0], dg = a[1] - b[1], dr = a[2] - b[2];
+    return std::sqrt(db * db + dg * dg + dr * dr);
+}
+
+// 静态底图差分下的 90° FOV 视野光锥净增亮得分（全地图仅自身图标前方恒定射出该半透明白锥）。
+double compute_diff_fov_cone_score(const cv::Mat& frame, const cv::Mat& bg_gray,
+                                   const cv::Point2d& circle_center,
+                                   const cv::Point2d& tip_point) {
+    if (frame.empty() || bg_gray.empty() || bg_gray.type() != CV_8U ||
+        bg_gray.size() != frame.size()) return 0.0;
+    const double vx = tip_point.x - circle_center.x;
+    const double vy = tip_point.y - circle_center.y;
+    const double vn = std::hypot(vx, vy);
+    if (vn < 1e-6) return 0.0;
+    const double ux = vx / vn, uy = vy / vn;
+    constexpr int kRadius = 78;
+    const int cx = static_cast<int>(std::lround(circle_center.x));
+    const int cy = static_cast<int>(std::lround(circle_center.y));
+    const int x0 = std::max(0, cx - kRadius);
+    const int x1 = std::min(frame.cols - 1, cx + kRadius);
+    const int y0 = std::max(0, cy - kRadius);
+    const int y1 = std::min(frame.rows - 1, cy + kRadius);
+    std::vector<double> cone_diffs;
+    std::vector<double> wing_diffs;
+    cone_diffs.reserve(1024);
+    wing_diffs.reserve(2048);
+    // 2px 步长下采样保持中位数几乎无损且单候选耗时 <0.1ms。
+    for (int y = y0; y <= y1; y += 2) {
+        const auto* src_row = frame.ptr<cv::Vec3b>(y);
+        const auto* bg_row = bg_gray.ptr<unsigned char>(y);
+        const double dy = static_cast<double>(y) - circle_center.y;
+        for (int x = x0; x <= x1; x += 2) {
+            const double dx = static_cast<double>(x) - circle_center.x;
+            const double rr2 = dx * dx + dy * dy;
+            if (rr2 < 22.0 * 22.0 || rr2 > 75.0 * 75.0) continue;
+            const auto& px = src_row[x];
+            const int low = std::min({px[0], px[1], px[2]});
+            const int high = std::max({px[0], px[1], px[2]});
+            if (high - low > 45) continue; // 排除彩色玩家圆盘与黄色脚步圈
+            const double rr = std::sqrt(rr2);
+            const double cos_a = (dx * ux + dy * uy) / rr;
+            const double luma = (static_cast<double>(px[0]) + px[1] + px[2]) / 3.0;
+            const double diff = luma - static_cast<double>(bg_row[x]);
+            if (cos_a >= 0.78) cone_diffs.push_back(diff);
+            else if (cos_a <= 0.45) wing_diffs.push_back(diff);
+        }
+    }
+    if (cone_diffs.size() < 20 || wing_diffs.size() < 20) return 0.0;
+    return median(std::move(cone_diffs)) - median(std::move(wing_diffs));
+}
+
+struct LocalColorMatch {
+    bool valid = false;
+    Blob circle;
+    cv::Mat labels;
+    cv::Vec3d color{};
+};
+
+// 在单个白尖附近的 64x64 局部窗口内按指定颜色种子分割独立圆盘；
+// 同时解决：淡青蓝擦边、背 C4 残月圆盘、以及两名不同颜色玩家贴身粘连成大色块的问题。
+LocalColorMatch extract_local_color_circle(const cv::Mat& frame, const Blob& tip,
+                                           const cv::Vec3d& seed, double color_tol,
+                                           bool allow_partial_c4, const cv::Mat& denoise) {
+    LocalColorMatch out;
+    constexpr int kHalf = 34;
+    const int tx = static_cast<int>(std::lround(tip.center.x));
+    const int ty = static_cast<int>(std::lround(tip.center.y));
+    const int x0 = std::max(0, tx - kHalf);
+    const int y0 = std::max(0, ty - kHalf);
+    const int x1 = std::min(frame.cols, tx + kHalf + 1);
+    const int y1 = std::min(frame.rows, ty + kHalf + 1);
+    const int rw = x1 - x0, rh = y1 - y0;
+    if (rw < 12 || rh < 12) return out;
+    cv::Mat raw_roi(rh, rw, CV_8U, cv::Scalar(0));
+    for (int y = 0; y < rh; ++y) {
+        const auto* src = frame.ptr<cv::Vec3b>(y0 + y);
+        auto* dst = raw_roi.ptr<unsigned char>(y);
+        for (int x = 0; x < rw; ++x) {
+            const auto& px = src[x0 + x];
+            const int low = std::min({px[0], px[1], px[2]});
+            const int high = std::max({px[0], px[1], px[2]});
+            if (low >= 225 && high - low <= 18) continue;
+            if (high - low <= 40 || high <= 95) continue;
+            const double db = double(px[0]) - seed[0];
+            const double dg = double(px[1]) - seed[1];
+            const double dr = double(px[2]) - seed[2];
+            if (std::sqrt(db * db + dg * dg + dr * dr) <= color_tol) dst[x] = 255;
+        }
+    }
+    const auto try_mask = [&](const cv::Mat& mask) -> bool {
+        cv::Mat roi_labels;
+        const auto blobs = components(mask, roi_labels);
+        const int min_area = allow_partial_c4 ? 42 : 70;
+        const double min_fill = allow_partial_c4 ? 0.25 : 0.48;
+        const double min_aspect = allow_partial_c4 ? 0.50 : 0.62;
+        const double max_aspect = allow_partial_c4 ? 2.00 : 1.60;
+        double best_dist = 1e9;
+        const Blob* best = nullptr;
+        for (const auto& b : blobs) {
+            if (b.area < min_area || b.area > 520) continue;
+            if (b.box.width < 7 || b.box.width > 32 || b.box.height < 7 || b.box.height > 32) continue;
+            const double fill = static_cast<double>(b.area) /
+                static_cast<double>(std::max(1, b.box.width * b.box.height));
+            if (fill < min_fill) continue;
+            const double aspect = static_cast<double>(b.box.width) / static_cast<double>(b.box.height);
+            if (aspect < min_aspect || aspect > max_aspect) continue;
+            const cv::Point2d global_center(b.center.x + x0, b.center.y + y0);
+            const double dist = cv::norm(global_center - tip.center);
+            if (dist < 6.5 || dist > 19.0) continue;
+            if (dist < best_dist) { best_dist = dist; best = &b; }
+        }
+        if (!best) return false;
+        cv::Mat full_labels(frame.size(), CV_32S, cv::Scalar(0));
+        for (int y = 0; y < rh; ++y) {
+            const auto* src = roi_labels.ptr<int>(y);
+            auto* dst = full_labels.ptr<int>(y0 + y);
+            for (int x = 0; x < rw; ++x)
+                if (src[x] == best->label) dst[x0 + x] = 1;
+        }
+        Blob global = *best;
+        global.label = 1;
+        global.box.x += x0;
+        global.box.y += y0;
+        global.center.x += x0;
+        global.center.y += y0;
+        global.enclosing_center.x += x0;
+        global.enclosing_center.y += y0;
+        cv::Vec3d core;
+        if (!marker_core_color(frame, full_labels, 1, global.box, core)) core = seed;
+        out.valid = true;
+        out.circle = global;
+        out.labels = std::move(full_labels);
+        out.color = core;
+        return true;
+    };
+    cv::Mat opened;
+    cv::morphologyEx(raw_roi, opened, cv::MORPH_OPEN, denoise);
+    if (try_mask(opened)) return out;
+    if (allow_partial_c4) (void)try_mask(raw_roi);
+    return out;
+}
 }
 
 Detection detect_self(const cv::Mat& bgr) {
+    return detect_self(bgr, DetectOptions{});
+}
+
+Detection detect_self(const cv::Mat& bgr, const DetectOptions& options) {
     Detection result;
     if (bgr.empty() || (bgr.type() != CV_8UC3 && bgr.type() != CV_8UC4)) {
         result.reason = "雷达帧格式不受支持"; return result;
@@ -736,10 +884,242 @@ Detection detect_self(const cv::Mat& bgr) {
     // 记录当前配对所用的彩色掩码标签；自适应回退也要在同一掩码上做亚像素
     // 圆拟合，否则这些地图只能停留在旧彩色质心参考。
     cv::Mat chosen_labels = color_labels;
+    Blob owned_circle;
+    Blob owned_tip;
+    bool use_owned_pair = false;
     result.circle_count = static_cast<int>(circles.size());
     result.white_count = static_cast<int>(tips.size());
     result.pair_count = static_cast<int>(pairs.size());
-    if (pairs.size() != 1) {
+
+    // --- 5v5 多玩家图标路径（仅在 Service 显式开启 allow_multi_candidate 时启用） ---
+    // 不破坏单人唯一配对旧语义；当出现多个队友图标、淡青蓝擦边、背 C4 或贴身粘连时，
+    // 优先用已锁定的本局自身颜色隔离追踪，未锁色或需纠偏时通过底图差分 FOV 视野光锥锁定唯一自身。
+    if (options.allow_multi_candidate) {
+        struct PlayerCandidate {
+            Blob circle;
+            Blob tip;
+            cv::Mat labels;
+            cv::Vec3d color{};
+            double pair_dist = 0;
+            double fov_score = 0;
+            bool primary = false;
+        };
+        const bool has_bg = options.background_gray != nullptr &&
+            !options.background_gray->empty() &&
+            options.background_gray->type() == CV_8U &&
+            options.background_gray->size() == frame.size();
+        const cv::Vec3d locked_bgr(options.self_color_b, options.self_color_g, options.self_color_r);
+
+        // 1. 构建 1-to-1 全部玩家候选（每个白尖至多匹配一个独立彩色圆盘）。
+        std::vector<PlayerCandidate> candidates;
+        candidates.reserve(tips.size());
+        for (const auto& tip : tips) {
+            // 先在通用圆盘里找最近配对（7.5..18.5px）
+            const Blob* best_c = nullptr;
+            double best_d = 1e9;
+            for (const auto& c : circles) {
+                const double d = cv::norm(c.center - tip.center);
+                if (d >= 7.5 && d <= 18.5 && d < best_d) { best_d = d; best_c = &c; }
+            }
+            PlayerCandidate cand;
+            bool found_cand = false;
+            if (best_c) {
+                cv::Vec3d core;
+                if (marker_core_color(frame, color_labels, best_c->label, best_c->box, core)) {
+                    cand.circle = *best_c;
+                    cand.tip = tip;
+                    cand.labels = color_labels;
+                    cand.color = core;
+                    cand.pair_dist = best_d;
+                    cand.primary = true;
+                    found_cand = true;
+                }
+            }
+            // 若通用色块未命中（例如淡青蓝饱和度擦边、背 C4 残缺或与队友贴身粘连成大片），
+            // 则先尝试已锁自身色局部切分，再走白尖反向几何采样通用局部切分。
+            if (!found_cand && options.has_self_color) {
+                auto loc = extract_local_color_circle(frame, tip, locked_bgr, 62.0, true, denoise);
+                if (loc.valid) {
+                    cand.circle = loc.circle;
+                    cand.tip = tip;
+                    cand.labels = std::move(loc.labels);
+                    cand.color = loc.color;
+                    cand.pair_dist = cv::norm(cand.circle.center - tip.center);
+                    cand.primary = false;
+                    found_cand = true;
+                }
+            }
+            if (!found_cand) {
+                const TipGeometry geo = tip_geometry(frame, white_labels, tip, kAdaptiveMarkerBaseDistance);
+                if (geo.valid) {
+                    auto loc = extract_local_color_circle(frame, tip, geo.marker_seed, 62.0, true, denoise);
+                    if (loc.valid) {
+                        cand.circle = loc.circle;
+                        cand.tip = tip;
+                        cand.labels = std::move(loc.labels);
+                        cand.color = loc.color;
+                        cand.pair_dist = cv::norm(cand.circle.center - tip.center);
+                        cand.primary = false;
+                        found_cand = true;
+                    }
+                }
+            }
+            if (!found_cand) continue;
+            // 按圆心去重（同一玩家若附近出现噪声小白点，只保留配对距离最接近标称 13px 的那一对）
+            bool merged = false;
+            for (auto& existing : candidates) {
+                if (cv::norm(existing.circle.center - cand.circle.center) <= 7.0) {
+                    if (std::abs(cand.pair_dist - 13.0) < std::abs(existing.pair_dist - 13.0))
+                        existing = std::move(cand);
+                    merged = true;
+                    break;
+                }
+            }
+            if (!merged) candidates.push_back(std::move(cand));
+        }
+
+        // 若已锁定自身色但通用路径把自身圆和队友粘在了一起导致上面没单独切出，再按自身色扫描全部白尖兜底一次。
+        if (options.has_self_color) {
+            bool has_self_in_cands = false;
+            for (const auto& c : candidates) {
+                if (bgr_distance(c.color, locked_bgr) <= 65.0) { has_self_in_cands = true; break; }
+            }
+            if (!has_self_in_cands) {
+                for (const auto& tip : tips) {
+                    auto loc = extract_local_color_circle(frame, tip, locked_bgr, 62.0, true, denoise);
+                    if (!loc.valid) continue;
+                    PlayerCandidate cand;
+                    cand.circle = loc.circle;
+                    cand.tip = tip;
+                    cand.labels = std::move(loc.labels);
+                    cand.color = loc.color;
+                    cand.pair_dist = cv::norm(cand.circle.center - tip.center);
+                    cand.primary = false;
+                    candidates.push_back(std::move(cand));
+                    break;
+                }
+            }
+        }
+
+        result.candidate_players = static_cast<int>(candidates.size());
+
+        // 2. 若有静态底图，对全部候选计算 FOV 视野光锥得分。
+        int best_fov_idx = -1, second_fov_idx = -1;
+        if (has_bg && !candidates.empty()) {
+            for (std::size_t i = 0; i < candidates.size(); ++i) {
+                const auto far_tip = farthest_point(
+                    white_labels, candidates[i].tip.label, candidates[i].circle.enclosing_center);
+                candidates[i].fov_score = compute_diff_fov_cone_score(
+                    frame, *options.background_gray, candidates[i].circle.enclosing_center, far_tip);
+            }
+            for (int i = 0; i < static_cast<int>(candidates.size()); ++i) {
+                if (best_fov_idx < 0 || candidates[i].fov_score > candidates[best_fov_idx].fov_score) {
+                    second_fov_idx = best_fov_idx;
+                    best_fov_idx = i;
+                } else if (second_fov_idx < 0 || candidates[i].fov_score > candidates[second_fov_idx].fov_score) {
+                    second_fov_idx = i;
+                }
+            }
+        }
+
+        // 3. 决策锁定唯一自身：
+        int chosen_idx = -1;
+        if (options.has_self_color) {
+            // 优先匹配已锁定的本局自身颜色（CS2 5v5 队友颜色互不相同）
+            int color_matches = 0;
+            int best_color_idx = -1;
+            double best_color_dist = 1e9;
+            for (int i = 0; i < static_cast<int>(candidates.size()); ++i) {
+                const double cd = bgr_distance(candidates[i].color, locked_bgr);
+                if (cd <= 68.0) {
+                    ++color_matches;
+                    if (cd < best_color_dist) { best_color_dist = cd; best_color_idx = i; }
+                }
+            }
+            if (color_matches == 1) {
+                chosen_idx = best_color_idx;
+                result.self_color_matched = true;
+                if (has_bg) {
+                    result.fov_cone_score = candidates[chosen_idx].fov_score;
+                    double best_other = 0.0;
+                    int best_other_idx = -1;
+                    for (int i = 0; i < static_cast<int>(candidates.size()); ++i) {
+                        if (i == chosen_idx) continue;
+                        if (best_other_idx < 0 || candidates[i].fov_score > best_other) {
+                            best_other = candidates[i].fov_score;
+                            best_other_idx = i;
+                        }
+                    }
+                    result.fov_cone_margin = candidates[chosen_idx].fov_score - best_other;
+                    if (candidates[chosen_idx].fov_score >= 8.0 &&
+                        (candidates.size() == 1 || result.fov_cone_margin >= 5.0)) {
+                        result.fov_cone_confident = true;
+                    } else if (best_other_idx >= 0 && best_other >= 12.0 &&
+                               (best_other - candidates[chosen_idx].fov_score) >= 8.0 &&
+                               bgr_distance(candidates[best_other_idx].color, locked_bgr) > 80.0) {
+                        result.alt_cone_detected = true;
+                        result.alt_cone_b = static_cast<int>(std::lround(candidates[best_other_idx].color[0]));
+                        result.alt_cone_g = static_cast<int>(std::lround(candidates[best_other_idx].color[1]));
+                        result.alt_cone_r = static_cast<int>(std::lround(candidates[best_other_idx].color[2]));
+                    }
+                }
+            } else {
+                // 未见到已锁自身色：绝不误锁队友，仅检查是否存在持续强异色光锥（同图换局换色解锁信号）
+                if (has_bg && best_fov_idx >= 0) {
+                    const double top1 = candidates[best_fov_idx].fov_score;
+                    const double top2 = second_fov_idx >= 0 ? candidates[second_fov_idx].fov_score : 0.0;
+                    if (top1 >= 10.0 && (candidates.size() == 1 || top1 - top2 >= 6.0) &&
+                        bgr_distance(candidates[best_fov_idx].color, locked_bgr) > 80.0) {
+                        result.alt_cone_detected = true;
+                        result.alt_cone_b = static_cast<int>(std::lround(candidates[best_fov_idx].color[0]));
+                        result.alt_cone_g = static_cast<int>(std::lround(candidates[best_fov_idx].color[1]));
+                        result.alt_cone_r = static_cast<int>(std::lround(candidates[best_fov_idx].color[2]));
+                    }
+                }
+                result.reason = color_matches == 0
+                    ? "未检测到已锁定颜色的自身图标（防止误锁队友）"
+                    : "存在多个与已锁自身色相近的图标，安全跳过";
+                return result;
+            }
+        } else if (candidates.size() == 1) {
+            // 未锁色且画面只有 1 名玩家（如单人跑图或残局）：放行，并只在有底图且光锥确认时标 confident 供锁色。
+            chosen_idx = 0;
+            if (has_bg) {
+                result.fov_cone_score = candidates[0].fov_score;
+                result.fov_cone_margin = candidates[0].fov_score;
+                if (candidates[0].fov_score >= 8.0) result.fov_cone_confident = true;
+            }
+        } else if (candidates.size() >= 2) {
+            if (!has_bg) {
+                result.reason = "存在多个玩家图标，等待静态底图就绪以通过视野光锥锁定自身";
+                return result;
+            }
+            const double top1 = candidates[best_fov_idx].fov_score;
+            const double top2 = second_fov_idx >= 0 ? candidates[second_fov_idx].fov_score : 0.0;
+            result.fov_cone_score = top1;
+            result.fov_cone_margin = top1 - top2;
+            if (top1 >= 8.0 && (top1 - top2) >= 5.0) {
+                chosen_idx = best_fov_idx;
+                result.fov_cone_confident = true;
+            } else {
+                result.reason = "存在多个玩家图标且视野光锥未明确区分自身";
+                return result;
+            }
+        }
+
+        if (chosen_idx >= 0) {
+            owned_circle = candidates[chosen_idx].circle;
+            owned_tip = candidates[chosen_idx].tip;
+            chosen_labels = std::move(candidates[chosen_idx].labels);
+            primary_path = candidates[chosen_idx].primary;
+            pairs.clear();
+            pairs.push_back({&owned_circle, &owned_tip, candidates[chosen_idx].pair_dist});
+            use_owned_pair = true;
+            result.pair_count = 1;
+        }
+    }
+
+    if (!use_owned_pair && pairs.size() != 1) {
         // 有些地图的雷达底图本身就是高饱和彩色（如 Anubis 的黄褐/青绿），
         // 通用高饱和掩码会和自身圆连成大片区域，导致唯一配对消失。回退时从
         // 白尖三角形几何预测圆盘中心，并在预测中心附近自适应采样 marker 色，
@@ -966,30 +1346,37 @@ Detection detect_self(const cv::Mat& bgr) {
     result.circle_area = pair.circle->area;
     result.white_area = pair.tip->area;
     {
-        double sum_b = 0, sum_g = 0, sum_r = 0;
-        int count = 0;
-        const int cx = std::clamp(static_cast<int>(std::lround(center.x)),0,frame.cols - 1);
-        const int cy = std::clamp(static_cast<int>(std::lround(center.y)),0,frame.rows - 1);
-        for (int dy = -2; dy <= 2; ++dy) {
-            const int y = std::clamp(cy + dy,0,frame.rows - 1);
-            const auto* row = frame.ptr<cv::Vec3b>(y);
-            for (int dx = -2; dx <= 2; ++dx) {
-                const int x = std::clamp(cx + dx,0,frame.cols - 1);
-                const auto pixel = row[x];
-                const int low = std::min({pixel[0],pixel[1],pixel[2]});
-                const int high = std::max({pixel[0],pixel[1],pixel[2]});
-                if (high - low <= 70 || high <= 120) continue;
-                sum_b += pixel[0]; sum_g += pixel[1]; sum_r += pixel[2];
-                ++count;
+        cv::Vec3d core{};
+        if (marker_core_color(frame, chosen_labels, pair.circle->label, pair.circle->box, core)) {
+            result.marker_b = static_cast<int>(std::lround(core[0]));
+            result.marker_g = static_cast<int>(std::lround(core[1]));
+            result.marker_r = static_cast<int>(std::lround(core[2]));
+        } else {
+            double sum_b = 0, sum_g = 0, sum_r = 0;
+            int count = 0;
+            const int cx = std::clamp(static_cast<int>(std::lround(center.x)),0,frame.cols - 1);
+            const int cy = std::clamp(static_cast<int>(std::lround(center.y)),0,frame.rows - 1);
+            for (int dy = -2; dy <= 2; ++dy) {
+                const int y = std::clamp(cy + dy,0,frame.rows - 1);
+                const auto* row = frame.ptr<cv::Vec3b>(y);
+                for (int dx = -2; dx <= 2; ++dx) {
+                    const int x = std::clamp(cx + dx,0,frame.cols - 1);
+                    const auto pixel = row[x];
+                    const int low = std::min({pixel[0],pixel[1],pixel[2]});
+                    const int high = std::max({pixel[0],pixel[1],pixel[2]});
+                    if (high - low <= 70 || high <= 120) continue;
+                    sum_b += pixel[0]; sum_g += pixel[1]; sum_r += pixel[2];
+                    ++count;
+                }
             }
+            if (count == 0) {
+                const auto pixel = frame.at<cv::Vec3b>(cy,cx);
+                sum_b = pixel[0]; sum_g = pixel[1]; sum_r = pixel[2]; count = 1;
+            }
+            result.marker_b = static_cast<int>(std::lround(sum_b / count));
+            result.marker_g = static_cast<int>(std::lround(sum_g / count));
+            result.marker_r = static_cast<int>(std::lround(sum_r / count));
         }
-        if (count == 0) {
-            const auto pixel = frame.at<cv::Vec3b>(cy,cx);
-            sum_b = pixel[0]; sum_g = pixel[1]; sum_r = pixel[2]; count = 1;
-        }
-        result.marker_b = static_cast<int>(std::lround(sum_b / count));
-        result.marker_g = static_cast<int>(std::lround(sum_g / count));
-        result.marker_r = static_cast<int>(std::lround(sum_r / count));
     }
     return result;
 }

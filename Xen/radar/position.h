@@ -26,6 +26,10 @@ struct Position {
     int circle_area = 0, white_area = 0;
     int circle_count = 0, white_count = 0, pair_count = 0;
     int marker_b = 0, marker_g = 0, marker_r = 0;
+    int candidate_players = 0;
+    double fov_cone_score = 0;
+    bool self_color_locked = false;
+    int self_color_b = 0, self_color_g = 0, self_color_r = 0;
     // 只读诊断：亚像素拟合圆中心、半径、残差、边缘点数、去几何偏移后的
     // 玩家锚点，以及由白尖两侧直线交点得到的只读亚像素白尖/yaw。
     bool refined = false;

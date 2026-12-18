@@ -14,6 +14,7 @@
 
 #include <nlohmann/json.hpp>
 #include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
 
 namespace radar {
 namespace {
@@ -54,6 +55,12 @@ Json position_fields_json(const Position& position) {
         {"marker_b",position.marker_b},
         {"marker_g",position.marker_g},
         {"marker_r",position.marker_r},
+        {"candidate_players",position.candidate_players},
+        {"fov_cone_score",position.fov_cone_score},
+        {"self_color_locked",position.self_color_locked},
+        {"self_color_bgr",position.self_color_locked
+            ? Json{position.self_color_b,position.self_color_g,position.self_color_r}
+            : Json(nullptr)},
         {"refined",position.refined},
         {"fit_circle_x",position.fit_circle_x},
         {"fit_circle_y",position.fit_circle_y},
@@ -170,19 +177,185 @@ bool Service::load(std::string& error) {
     return error.empty();
 }
 void Service::update_game(const std::string& map, const std::string& team, RoundPhase phase,
-                          Clock::time_point now) {
+                          Clock::time_point now, bool local_alive) {
     const auto normalized_map = normalize_map_name(map);
     const auto normalized_team = normalize_team(team);
     std::lock_guard lock(mutex_);
+    local_alive_ = local_alive;
     if (phase == RoundPhase::FREEZETIME && phase_ != RoundPhase::FREEZETIME) {
         freezetime_since_ = now;
         spawn_request_issued_ = false;
     }
     if (phase != RoundPhase::FREEZETIME) spawn_request_issued_ = false;
+    const bool map_switched = !normalized_map.empty() && !map_.empty() && normalized_map != map_;
+    const bool warmup_transition = (phase == RoundPhase::WARMUP && phase_ != RoundPhase::WARMUP &&
+        phase_ != RoundPhase::UNKNOWN) ||
+        (phase_ == RoundPhase::WARMUP && (phase == RoundPhase::FREEZETIME || phase == RoundPhase::LIVE));
+    if (map_switched) {
+        reset_self_color_locked();
+        bg_map_.clear();
+        bg_samples_.clear();
+        bg_gray_.release();
+        bg_saved_to_disk_ = false;
+        last_bg_sample_time_ = {};
+        load_cached_background_locked(normalized_map);
+    } else if (warmup_transition) {
+        reset_self_color_locked();
+    }
     if (phase_ != phase || map_ != normalized_map || team_ != normalized_team) {
         map_ = normalized_map;
         team_ = normalized_team;
         phase_ = phase;
+    }
+}
+void Service::reset_self_color_lock() {
+    std::lock_guard lock(mutex_);
+    reset_self_color_locked();
+}
+void Service::reset_self_color_locked() {
+    self_color_locked_ = false;
+    self_color_b_ = self_color_g_ = self_color_r_ = 0;
+    color_votes_.clear();
+    total_color_votes_ = 0;
+    alt_color_streak_ = 0;
+    alt_color_b_ = alt_color_g_ = alt_color_r_ = 0;
+}
+void Service::load_cached_background_locked(const std::string& map_key) {
+    if (map_key.empty() || config_.cache_root.empty()) return;
+    try {
+        const auto path = std::filesystem::u8path(config_.cache_root) / "backgrounds" / (map_key + ".png");
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(path, ec) || ec) return;
+        cv::Mat loaded = cv::imread(path.string(), cv::IMREAD_GRAYSCALE);
+        if (!loaded.empty() && loaded.type() == CV_8U) {
+            bg_map_ = map_key;
+            bg_gray_ = std::move(loaded);
+            bg_saved_to_disk_ = true;
+        }
+    } catch (...) {}
+}
+void Service::save_cached_background_locked(const std::string& map_key, const cv::Mat& bg) const {
+    if (map_key.empty() || config_.cache_root.empty() || bg.empty() || bg.type() != CV_8U) return;
+    try {
+        const auto dir = std::filesystem::u8path(config_.cache_root) / "backgrounds";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        if (ec) return;
+        const auto tmp = dir / (map_key + ".tmp.png");
+        const auto target = dir / (map_key + ".png");
+        if (cv::imwrite(tmp.string(), bg)) {
+            if (!replace_file(tmp, target)) std::filesystem::remove(tmp, ec);
+        }
+    } catch (...) {}
+}
+void Service::update_background_sample_locked(const std::string& map_key, const cv::Mat& gray,
+                                              Clock::time_point now) {
+    if (map_key.empty() || gray.empty() || gray.type() != CV_8U) return;
+    if (bg_map_ != map_key) {
+        bg_samples_.clear();
+        bg_gray_.release();
+        bg_saved_to_disk_ = false;
+        last_bg_sample_time_ = {};
+        bg_map_ = map_key;
+        load_cached_background_locked(map_key);
+    }
+    if (!bg_gray_.empty() && bg_gray_.size() != gray.size()) {
+        bg_samples_.clear();
+        bg_gray_.release();
+        bg_saved_to_disk_ = false;
+    }
+    // 跳过黑屏、购买菜单或计分板遮挡帧（正常小地图非黑像素占比约 0.20..0.82）。
+    const double nonblack = static_cast<double>(cv::countNonZero(gray > 20)) /
+        static_cast<double>(std::max(1, gray.rows * gray.cols));
+    if (nonblack < 0.15 || nonblack > 0.85) return;
+
+    const auto elapsed_ms = last_bg_sample_time_ == Clock::time_point{}
+        ? std::int64_t{100000}
+        : std::chrono::duration_cast<std::chrono::milliseconds>(now - last_bg_sample_time_).count();
+    const std::int64_t min_interval_ms = bg_samples_.size() < 5 ? 350 :
+        (bg_samples_.size() < 15 ? 1200 : 4000);
+    if (elapsed_ms < min_interval_ms) return;
+
+    if (!bg_samples_.empty()) {
+        if (bg_samples_.back().size() != gray.size()) {
+            bg_samples_.clear();
+        } else {
+            cv::Mat diff;
+            cv::absdiff(gray, bg_samples_.back(), diff);
+            const double changed = static_cast<double>(cv::countNonZero(diff > 10)) /
+                static_cast<double>(std::max(1, gray.rows * gray.cols));
+            // 画面几乎完全静止时避免把同一静止光锥重复塞入缓冲洗掉底图；仅在初始不足 3 帧超时才放行。
+            if (changed < 0.004 && !(bg_samples_.size() < 3 && elapsed_ms >= 2500)) return;
+        }
+    }
+    bg_samples_.push_back(gray.clone());
+    if (bg_samples_.size() > 15) bg_samples_.pop_front();
+    last_bg_sample_time_ = now;
+    if (bg_samples_.size() < 3) return;
+
+    // 计算逐像素 P25 低分位底图：CS2 FOV 视野光锥永远正向增亮，P25 比中位数更快抹平光锥，同时抗单帧暗点噪声。
+    const std::size_t n = bg_samples_.size();
+    const std::size_t rank = n / 4;
+    cv::Mat next_bg(gray.size(), CV_8U);
+    std::vector<unsigned char> buf(n);
+    for (int y = 0; y < gray.rows; ++y) {
+        auto* dst = next_bg.ptr<unsigned char>(y);
+        for (int x = 0; x < gray.cols; ++x) {
+            for (std::size_t k = 0; k < n; ++k) buf[k] = bg_samples_[k].ptr<unsigned char>(y)[x];
+            std::nth_element(buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>(rank), buf.end());
+            dst[x] = buf[rank];
+        }
+    }
+    bg_gray_ = std::move(next_bg);
+    if (!bg_saved_to_disk_ && n >= 9) {
+        save_cached_background_locked(map_key, bg_gray_);
+        bg_saved_to_disk_ = true;
+    }
+}
+void Service::record_self_color_vote_locked(int b, int g, int r) {
+    if (!local_alive_) return;
+    if (b == 0 && g == 0 && r == 0) return;
+    const auto dist = [](double b1, double g1, double r1, double b2, double g2, double r2) {
+        const double db = b1 - b2, dg = g1 - g2, dr = r1 - r2;
+        return std::sqrt(db * db + dg * dg + dr * dr);
+    };
+    if (self_color_locked_) {
+        if (dist(self_color_b_, self_color_g_, self_color_r_, b, g, r) <= 65.0) {
+            // 温和跟踪自身核心色，清零异色连续计数
+            self_color_b_ = 0.85 * self_color_b_ + 0.15 * b;
+            self_color_g_ = 0.85 * self_color_g_ + 0.15 * g;
+            self_color_r_ = 0.85 * self_color_r_ + 0.15 * r;
+            alt_color_streak_ = 0;
+        }
+        return;
+    }
+    bool merged = false;
+    for (auto& cluster : color_votes_) {
+        if (dist(cluster.b, cluster.g, cluster.r, b, g, r) <= 55.0) {
+            const double w = static_cast<double>(cluster.votes);
+            cluster.b = (cluster.b * w + b) / (w + 1.0);
+            cluster.g = (cluster.g * w + g) / (w + 1.0);
+            cluster.r = (cluster.r * w + r) / (w + 1.0);
+            ++cluster.votes;
+            merged = true;
+            break;
+        }
+    }
+    if (!merged && color_votes_.size() < 8) {
+        color_votes_.push_back({static_cast<double>(b), static_cast<double>(g), static_cast<double>(r), 1});
+    }
+    ++total_color_votes_;
+    for (const auto& cluster : color_votes_) {
+        if (cluster.votes >= 3 && cluster.votes * 5 >= total_color_votes_ * 3) {
+            self_color_locked_ = true;
+            self_color_b_ = cluster.b;
+            self_color_g_ = cluster.g;
+            self_color_r_ = cluster.r;
+            alt_color_streak_ = 0;
+            LOG_INFO("radar", "已通过视野光锥锁定本局自身图标颜色 BGR=({:.0f},{:.0f},{:.0f}) votes={}/{}",
+                self_color_b_, self_color_g_, self_color_r_, cluster.votes, total_color_votes_);
+            break;
+        }
     }
 }
 bool Service::expired_locked(Clock::time_point now) const {
@@ -226,13 +399,66 @@ UploadReply Service::submit_frame(const std::vector<std::uint8_t>& jpeg, const F
         reply.reason = latest_.reason;
         return reply;
     }
-    auto detection = detect_self(frame);
+    cv::Mat frame_gray;
+    cv::cvtColor(frame, frame_gray, cv::COLOR_BGR2GRAY);
+    cv::Mat bg_snapshot;
+    DetectOptions detect_options;
+    detect_options.allow_multi_candidate = true;
+    {
+        std::lock_guard lock(mutex_);
+        const std::string eff_map = position.map.empty() ? map_ : position.map;
+        if (!eff_map.empty()) update_background_sample_locked(eff_map, frame_gray, now);
+        if (!bg_gray_.empty() && bg_gray_.size() == frame.size()) bg_snapshot = bg_gray_;
+        if (self_color_locked_) {
+            detect_options.has_self_color = true;
+            detect_options.self_color_b = self_color_b_;
+            detect_options.self_color_g = self_color_g_;
+            detect_options.self_color_r = self_color_r_;
+        }
+    }
+    if (!bg_snapshot.empty()) detect_options.background_gray = &bg_snapshot;
+    auto detection = detect_self(frame, detect_options);
     std::lock_guard lock(mutex_);
     position.frame_seq = ++frame_sequence_;
     if (!jpeg.empty()) last_frame_ = jpeg;
     if (position.map.empty()) position.map = map_;
     if (position.team.empty()) position.team = team_;
     if (metadata.request_id && pending_ && pending_->id == metadata.request_id) clear_pending_locked();
+
+    // 仅在本地玩家存活时更新颜色锁与换局自动纠偏，避免死亡观战期把观战队友颜色误锁成自己。
+    if (local_alive_) {
+        if (detection.valid && detection.fov_cone_confident) {
+            record_self_color_vote_locked(detection.marker_b, detection.marker_g, detection.marker_r);
+        } else if (self_color_locked_ && detection.alt_cone_detected) {
+            const double db = alt_color_b_ - detection.alt_cone_b;
+            const double dg = alt_color_g_ - detection.alt_cone_g;
+            const double dr = alt_color_r_ - detection.alt_cone_r;
+            if (alt_color_streak_ == 0 || std::sqrt(db * db + dg * dg + dr * dr) <= 60.0) {
+                ++alt_color_streak_;
+                alt_color_b_ = detection.alt_cone_b;
+                alt_color_g_ = detection.alt_cone_g;
+                alt_color_r_ = detection.alt_cone_r;
+            } else {
+                alt_color_streak_ = 1;
+                alt_color_b_ = detection.alt_cone_b;
+                alt_color_g_ = detection.alt_cone_g;
+                alt_color_r_ = detection.alt_cone_r;
+            }
+            if (alt_color_streak_ >= 5) {
+                LOG_INFO("radar", "检测到连续异色强视野光锥，自动解除旧自身颜色锁重新学习");
+                const int nb = detection.alt_cone_b, ng = detection.alt_cone_g, nr = detection.alt_cone_r;
+                reset_self_color_locked();
+                record_self_color_vote_locked(nb, ng, nr);
+            }
+        }
+    }
+
+    position.candidate_players = detection.candidate_players;
+    position.fov_cone_score = detection.fov_cone_score;
+    position.self_color_locked = self_color_locked_;
+    position.self_color_b = static_cast<int>(std::lround(self_color_b_));
+    position.self_color_g = static_cast<int>(std::lround(self_color_g_));
+    position.self_color_r = static_cast<int>(std::lround(self_color_r_));
     if (!detection.valid) {
         position.reason = detection.reason;
         latest_ = std::move(position);

@@ -10,6 +10,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <map>
 #include <mutex>
@@ -17,6 +18,8 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#include <opencv2/core.hpp>
 
 namespace radar {
 enum class RoundPhase { UNKNOWN, WARMUP, FREEZETIME, LIVE, OVER };
@@ -70,7 +73,10 @@ public:
     bool load(std::string& error);
     // 每次 /context.json 或 /radar/position.json 先同步游戏上下文。
     void update_game(const std::string& map, const std::string& team, RoundPhase phase,
-                     std::chrono::steady_clock::time_point now);
+                     std::chrono::steady_clock::time_point now,
+                     bool local_alive = true);
+    // 手动重置当前局内自身颜色锁（换图时也会自动重置）。
+    void reset_self_color_lock();
     // 插件轮询 `/context.json` 时取当前请求；过期请求自动作废。
     std::optional<Request> active_request(std::chrono::steady_clock::time_point now);
     // 主机上传的原始 JPEG。检测/标定/出生点/附近匹配都在此处完成。
@@ -117,6 +123,12 @@ private:
     void clear_pending_locked();
     bool expired_locked(std::chrono::steady_clock::time_point now) const;
     void save_calibrations_locked() const;
+    void reset_self_color_locked();
+    void load_cached_background_locked(const std::string& map_key);
+    void save_cached_background_locked(const std::string& map_key, const cv::Mat& bg) const;
+    void update_background_sample_locked(const std::string& map_key, const cv::Mat& gray,
+                                         std::chrono::steady_clock::time_point now);
+    void record_self_color_vote_locked(int b, int g, int r);
     std::optional<Position> latest_locked(std::chrono::steady_clock::time_point now) const;
 
     Config config_;
@@ -128,6 +140,7 @@ private:
     std::string library_error_;
     std::string map_, team_;
     RoundPhase phase_ = RoundPhase::UNKNOWN;
+    bool local_alive_ = true;
     std::chrono::steady_clock::time_point freezetime_since_{};
     bool spawn_request_issued_ = false;
     std::uint64_t request_sequence_ = 0;
@@ -138,6 +151,23 @@ private:
     std::uint64_t frame_sequence_ = 0;
     std::vector<std::uint8_t> last_frame_;
     bool has_latest_ = false;
+
+    // 多玩家局内静态底图（按地图独立维护）与自身颜色自动锁定状态。
+    struct ColorVoteCluster {
+        double b = 0, g = 0, r = 0;
+        int votes = 0;
+    };
+    std::string bg_map_;
+    std::deque<cv::Mat> bg_samples_;
+    cv::Mat bg_gray_;
+    bool bg_saved_to_disk_ = false;
+    std::chrono::steady_clock::time_point last_bg_sample_time_{};
+    bool self_color_locked_ = false;
+    double self_color_b_ = 0, self_color_g_ = 0, self_color_r_ = 0;
+    std::vector<ColorVoteCluster> color_votes_;
+    int total_color_votes_ = 0;
+    int alt_color_streak_ = 0;
+    double alt_color_b_ = 0, alt_color_g_ = 0, alt_color_r_ = 0;
 };
 }
 

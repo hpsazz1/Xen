@@ -673,7 +673,9 @@ struct Server::Impl {
             }
             const auto team = current.local_team == weapon::Team::T ? "T" :
                 current.local_team == weapon::Team::CT ? "CT" : "";
-            radar->update_game(current.valid ? current.map_name : "", team, phase, now);
+            const bool local_alive = weapon_snapshot.identity_match && weapon_snapshot.player_playing &&
+                weapon_snapshot.player_health && *weapon_snapshot.player_health > 0;
+            radar->update_game(current.valid ? current.map_name : "", team, phase, now, local_alive);
         }
         const auto next = std::make_tuple(current.valid, current.map_name, current.local_team, current.context_epoch);
         if (!identity || next != *identity) {
