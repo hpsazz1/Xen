@@ -705,6 +705,99 @@ void test_flying_start_cycle_and_anchor_fields() {
         expect(dev.space_downs == 0, "卡死中止不得触发起跳");
         expect(dev.current_wasd == 0, "卡死中止后必须释放全部 WASD");
     }
+
+    // 4. 严格精度锚点（pos_tol=1.2, yaw_tol=0.30, min_runway=65）应按锚点容差主动消除 1.8u 横偏与 0.40° 朝向差
+    {
+        FakeMouseDevice dev;
+        dev.step_on_set_wasd = false;
+        // 沿 yaw=90° (+y 方向) 助跑，gate=(0, 0)，起点在 (1.8, -80.0)：lat_err = -1.8u（右侧 1.8u）
+        dev.sim_x = 1.8;
+        dev.sim_y = -80.0;
+        dev.sim_yaw_game = 90.40; // 偏差 -0.40°，大于 0.30° 容差
+
+        radar::MovementAnchor anchor;
+        anchor.id = "MH-STRICT-FLY";
+        anchor.map = "de_mirage";
+        anchor.entry_mode = "flying";
+        anchor.x = 0.0;
+        anchor.y = -80.0;
+        anchor.yaw = 90.0;
+        anchor.gate_x = 0.0;
+        anchor.gate_y = 0.0;
+        anchor.lead_ms = 0.0;
+        anchor.min_runway_u = 65.0;
+        anchor.pos_tolerance_u = 1.2;
+        anchor.yaw_tolerance_deg = 0.30;
+        anchor.walk_radius_u = 200.0;
+
+        movement::timeline::Plan plan;
+        plan.name = "strict-fly-stub";
+        plan.map = "de_mirage";
+        movement::timeline::Action a1;
+        a1.kind = movement::timeline::ActionKind::KEY;
+        a1.key = movement::timeline::Key::W;
+        a1.start_ms = 0; a1.duration_ms = 40;
+        movement::timeline::Action a2;
+        a2.kind = movement::timeline::ActionKind::KEY;
+        a2.key = movement::timeline::Key::SPACE;
+        a2.start_ms = 10; a2.duration_ms = 20;
+        plan.actions = {a1, a2};
+
+        movement::Config mcfg;
+        mcfg.sensitivity = 1.4;
+        mcfg.yaw_degrees_per_count = 0.022;
+        CycleConfig ccfg;
+        ccfg.chunk_interval_ms = 0;
+
+        std::atomic<std::uint64_t> seq{0};
+        auto last_sim = std::chrono::steady_clock::now();
+        double vx_sim = 0.0, vy_sim = 0.0;
+        CycleCallbacks cb;
+        cb.active = []() { return true; };
+        cb.latest_position = [&]() {
+            const auto now = std::chrono::steady_clock::now();
+            const double dt = std::clamp(std::chrono::duration<double>(now - last_sim).count(), 0.0, 0.05);
+            last_sim = now;
+            if (dt > 0.0) {
+                const double rad = dev.sim_yaw_game / radar::kDegreesPerRadian;
+                const double fx = std::cos(rad), fy = std::sin(rad);
+                const double lx = -std::sin(rad), ly = std::cos(rad);
+                double wx = 0.0, wy = 0.0;
+                if (dev.current_wasd & 1) { wx += fx; wy += fy; }
+                if (dev.current_wasd & 4) { wx -= fx; wy -= fy; }
+                if (dev.current_wasd & 2) { wx += lx; wy += ly; }
+                if (dev.current_wasd & 8) { wx -= lx; wy -= ly; }
+                const double n = std::hypot(wx, wy);
+                const double tx = (n > 1e-6) ? (wx / n) * 250.0 : 0.0;
+                const double ty = (n > 1e-6) ? (wy / n) * 250.0 : 0.0;
+                vx_sim += (tx - vx_sim) * (1.0 - std::exp(-dt / 0.14));
+                vy_sim += (ty - vy_sim) * (1.0 - std::exp(-dt / 0.14));
+                dev.sim_x += vx_sim * dt;
+                dev.sim_y += vy_sim * dt;
+            }
+            radar::Position p;
+            p.valid = true; p.refined = true; p.map = "de_mirage";
+            p.world_x = dev.sim_x; p.world_y = dev.sim_y;
+            p.yaw_game_deg = dev.sim_yaw_game;
+            p.yaw_screen_deg = radar::wrap_degrees(90.0 - dev.sim_yaw_game);
+            p.age_ms = 10;
+            p.frame_seq = seq.fetch_add(1) + 1;
+            return std::optional<radar::Position>(p);
+        };
+        cb.request_yaw = [&](std::chrono::milliseconds) {
+            radar::YawReading r;
+            r.yaw_game_deg = dev.sim_yaw_game;
+            r.yaw_screen_deg = radar::wrap_degrees(90.0 - dev.sim_yaw_game);
+            r.map = "de_mirage";
+            return std::optional<radar::YawReading>(r);
+        };
+
+        const auto res = run_assist_cycle(dev, anchor, plan, mcfg, ccfg, cb);
+        expect(res.completed && res.cleanup_known, "严格精度 flying 锚点应顺利完成: " + res.message);
+        expect(res.yaw_steps >= 1 && std::abs(dev.sim_yaw_game - 90.0) <= 0.30,
+               "0.40° 初始偏角应触发严格预转并收敛至 ≤0.30°");
+        expect(std::abs(dev.sim_x) < 1.2, "1.8u 横向偏移应被自适应合流死区收敛至 <1.2u");
+    }
 }
 
 void test_multi_anchor_selection_and_group_dedup() {
