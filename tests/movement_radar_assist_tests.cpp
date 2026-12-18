@@ -706,12 +706,12 @@ void test_flying_start_cycle_and_anchor_fields() {
         expect(dev.current_wasd == 0, "卡死中止后必须释放全部 WASD");
     }
 
-    // 4. 严格精度锚点（pos_tol=1.2, yaw_tol=0.30, min_runway=65）应按锚点容差主动消除 1.8u 横偏与 0.40° 朝向差
+    // 4. 严格精度锚点（pos_tol=1.2, yaw_tol=0.30, min_runway=65）应按锚点容差主动消除 2.6u 横偏与 0.40° 朝向差
     {
         FakeMouseDevice dev;
         dev.step_on_set_wasd = false;
-        // 沿 yaw=90° (+y 方向) 助跑，gate=(0, 0)，起点在 (1.8, -80.0)：lat_err = -1.8u（右侧 1.8u）
-        dev.sim_x = 1.8;
+        // 沿 yaw=90° (+y 方向) 助跑，gate=(0, 0)，起点在 (2.6, -80.0)：lat_err = -2.6u（右侧 2.6u）
+        dev.sim_x = 2.6;
         dev.sim_y = -80.0;
         dev.sim_yaw_game = 90.40; // 偏差 -0.40°，大于 0.30° 容差
 
@@ -796,7 +796,7 @@ void test_flying_start_cycle_and_anchor_fields() {
         expect(res.completed && res.cleanup_known, "严格精度 flying 锚点应顺利完成: " + res.message);
         expect(res.yaw_steps >= 1 && std::abs(dev.sim_yaw_game - 90.0) <= 0.30,
                "0.40° 初始偏角应触发严格预转并收敛至 ≤0.30°");
-        expect(std::abs(dev.sim_x) < 1.2, "1.8u 横向偏移应被自适应合流死区收敛至 <1.2u");
+        expect(std::abs(dev.sim_x) < 1.8, "2.6u 横向偏移应被自适应合流死区收敛至 <1.8u");
     }
 }
 

@@ -399,8 +399,8 @@ CycleResult run_assist_cycle(IMouseController& device,
             }
 
             const double pure_w_zone_u = std::clamp(anchor.min_runway_u * 0.40, 24.0, 35.0);
-            const double lat_deadband_u = std::clamp(anchor.pos_tolerance_u * 0.90, 1.0, 2.5);
-            const double coast_min_u = std::clamp(lat_deadband_u * 0.72, 0.8, 1.8);
+            const double lat_deadband_u = std::clamp(anchor.pos_tolerance_u * 1.25, 2.0, 2.5);
+            const double coast_min_u = std::clamp(lat_deadband_u * 0.72, 1.4, 1.8);
             const double lat_gate_limit_u = std::clamp(anchor.pos_tolerance_u * 3.0, 3.2, 5.5);
 
             // 若玩家助跑段不足 min_runway_u 或横向偏移过大来不及在纯 W 收口前合流，先快速连贯拉出助跑距离。
