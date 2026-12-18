@@ -310,7 +310,7 @@ public:
         instance_ = instance;
         sync_source_session_="obs-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64());
         const auto window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST |
-            WS_EX_LAYERED | WS_EX_TRANSPARENT, kWindowClass, L"Xen OBS 道具提示", WS_POPUP,
+            WS_EX_TRANSPARENT, kWindowClass, L"Xen OBS 道具提示", WS_POPUP,
             0, 0, kDefaultCardWidth, kDefaultCardHeight, nullptr, nullptr, instance_, this);
         if (!window) throw std::runtime_error("OBS提示窗口创建失败");
         handle_.store(window);
@@ -329,17 +329,12 @@ public:
         if (!browser_) throw std::runtime_error("OBS浏览器源不可用");
         obs_source_set_muted(browser_, true);
 
-        gs_init_data graphics{};
-        graphics.window.hwnd = window; graphics.cx = kDefaultCardWidth; graphics.cy = kDefaultCardHeight;
-        graphics.format = GS_BGRA; graphics.zsformat = GS_ZS_NONE; graphics.num_backbuffers = 2;
-        display_ = obs_display_create(&graphics, 0xFF181818);
-        if (!display_) throw std::runtime_error("OBS提示GPU显示创建失败");
-        obs_display_add_draw_callback(display_, draw, this);
-        obs_display_set_enabled(display_, false);
-        verify_capture_exclusion(window);
+        if (!recreate_reference_display(window, kDefaultCardWidth, kDefaultCardHeight))
+            throw std::runtime_error("OBS提示GPU显示创建失败");
+        verify_capture_exclusion(window, configuration_.menu_capture_visible);
         Configuration menu_capture_config;
         { std::lock_guard lock(mutex_); menu_capture_config = configuration_; }
-        menu_window_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED,
+        menu_window_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
             kWindowClass, L"Xen OBS 道具菜单", WS_POPUP, 0, 0, kMenuWidth, kMenuHeight,
             nullptr, nullptr, instance_, this);
         if (!menu_window_) throw std::runtime_error("OBS道具菜单创建失败");
@@ -363,13 +358,11 @@ public:
             menu_page_loaded_ = true; menu_page_url_ = url;
             obs_source_inc_showing(menu_browser_);
         }
-        graphics.window.hwnd = menu_window_; graphics.cx = kMenuWidth; graphics.cy = kMenuHeight;
-        menu_display_ = obs_display_create(&graphics, 0xFF181818);
-        if (!menu_display_) throw std::runtime_error("OBS菜单GPU显示创建失败");
-        obs_display_add_draw_callback(menu_display_, draw_menu, this);
-        obs_display_set_enabled(menu_display_, false);
+        if (!recreate_menu_display(menu_window_, kMenuWidth, kMenuHeight))
+            throw std::runtime_error("OBS菜单GPU显示创建失败");
         verify_menu_capture_exclusion(menu_window_, menu_capture_config.menu_capture_visible);
         create_hud_windows();
+        applied_capture_visible_ = menu_capture_config.menu_capture_visible;
         sync_window_=CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST |
             WS_EX_LAYERED | WS_EX_TRANSPARENT,kWindowClass,L"Xen 录像同步标记",WS_POPUP,
             0,0,560,64,nullptr,nullptr,instance_,this);
@@ -442,8 +435,7 @@ public:
                 WS_EX_LAYERED | WS_EX_TRANSPARENT, kWindowClass, title, WS_POPUP,
                 x, y, w, h, nullptr, nullptr, instance_, this);
             if (!window) throw std::runtime_error("OBS 自动点位 HUD 窗口创建失败");
-            prepare_window(window, 255, !configuration_.menu_capture_visible);
-            SetLayeredWindowAttributes(window, RGB(0,0,0), 0, LWA_COLORKEY);
+            prepare_colorkey_window(window, RGB(0,0,0), !configuration_.menu_capture_visible);
             xen_obs::round_desktop_window(window, w, h);
             SetWindowPos(window, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
             ShowWindow(window, SW_HIDE);
@@ -660,11 +652,103 @@ private:
             blog(LOG_WARNING, "[xen-obs-overlay] 窗口截图属性设置失败 error=%lu", error);
     }
 
-    static void verify_capture_exclusion(HWND window) noexcept {
+    static void prepare_colorkey_window(HWND window, COLORREF key, bool exclude_from_capture = true) noexcept {
+        const auto error = xen_obs::prepare_colorkey_window(window, key, exclude_from_capture);
+        if (error != ERROR_SUCCESS)
+            blog(LOG_WARNING, "[xen-obs-overlay] HUD窗口截图属性设置失败 error=%lu", error);
+    }
+
+    bool recreate_reference_display(HWND window, uint32_t width, uint32_t height) noexcept {
+        if (display_) {
+            obs_display_remove_draw_callback(display_, draw, this);
+            obs_display_destroy(display_);
+            display_ = nullptr;
+        }
+        if (!window) return false;
+        gs_init_data graphics{};
+        graphics.window.hwnd = window;
+        graphics.cx = std::max<uint32_t>(1, width);
+        graphics.cy = std::max<uint32_t>(1, height);
+        graphics.format = GS_BGRA;
+        graphics.zsformat = GS_ZS_NONE;
+        graphics.num_backbuffers = 2;
+        display_ = obs_display_create(&graphics, 0xFF181818);
+        if (!display_) return false;
+        obs_display_add_draw_callback(display_, draw, this);
+        obs_display_set_enabled(display_, false);
+        return true;
+    }
+
+    bool recreate_menu_display(HWND window, uint32_t width, uint32_t height) noexcept {
+        if (menu_display_) {
+            obs_display_remove_draw_callback(menu_display_, draw_menu, this);
+            obs_display_destroy(menu_display_);
+            menu_display_ = nullptr;
+        }
+        if (!window) return false;
+        gs_init_data graphics{};
+        graphics.window.hwnd = window;
+        graphics.cx = std::max<uint32_t>(1, width);
+        graphics.cy = std::max<uint32_t>(1, height);
+        graphics.format = GS_BGRA;
+        graphics.zsformat = GS_ZS_NONE;
+        graphics.num_backbuffers = 2;
+        menu_display_ = obs_display_create(&graphics, 0xFF181818);
+        if (!menu_display_) return false;
+        obs_display_add_draw_callback(menu_display_, draw_menu, this);
+        obs_display_set_enabled(menu_display_, false);
+        return true;
+    }
+
+    void apply_capture_visibility(bool capture_visible) noexcept {
+        if (applied_capture_visible_.has_value() && *applied_capture_visible_ == capture_visible) return;
+        if (menu_visible_) close_menu(false);
+        if (visible_) set_visible(false);
+        // 切换 WDA_EXCLUDEFROMCAPTURE / WDA_NONE 前先释放活跃 DXGI SwapChain，避免 DWM 合成状态错乱。
+        if (display_) {
+            obs_display_remove_draw_callback(display_, draw, this);
+            obs_display_destroy(display_);
+            display_ = nullptr;
+        }
+        if (menu_display_) {
+            obs_display_remove_draw_callback(menu_display_, draw_menu, this);
+            obs_display_destroy(menu_display_);
+            menu_display_ = nullptr;
+        }
+        const bool exclude = !capture_visible;
+        if (const auto reference = handle_.load()) {
+            prepare_window(reference, 230, exclude);
+            if (!recreate_reference_display(reference, card_width_, card_height_))
+                blog(LOG_WARNING, "[xen-obs-overlay] 切换捕获属性后参考卡GPU显示重建失败");
+            verify_capture_exclusion(reference, capture_visible);
+        }
+        if (menu_window_) {
+            prepare_window(menu_window_, 235, exclude);
+            if (!recreate_menu_display(menu_window_, kMenuWidth, kMenuHeight))
+                blog(LOG_WARNING, "[xen-obs-overlay] 切换捕获属性后菜单GPU显示重建失败");
+            verify_menu_capture_exclusion(menu_window_, capture_visible);
+        }
+        if (hud_left_window_) prepare_colorkey_window(hud_left_window_, RGB(0, 0, 0), exclude);
+        if (hud_right_window_) prepare_colorkey_window(hud_right_window_, RGB(0, 0, 0), exclude);
+        applied_capture_visible_ = capture_visible;
+    }
+
+    static void verify_capture_exclusion(HWND window, bool capture_visible = false) noexcept {
         DWORD affinity = WDA_NONE;
-        if (GetWindowDisplayAffinity(window, &affinity) && affinity == WDA_EXCLUDEFROMCAPTURE)
+        if (!GetWindowDisplayAffinity(window, &affinity)) {
+            blog(LOG_WARNING, "[xen-obs-overlay] 实际显示窗口截图属性回读失败");
+            return;
+        }
+        if (capture_visible) {
+            if (affinity == WDA_NONE)
+                blog(LOG_INFO, "[xen-obs-overlay] 实际显示窗口允许截图（调试）已回读：0x0");
+            else
+                blog(LOG_WARNING, "[xen-obs-overlay] 实际显示窗口允许截图未生效 value=0x%lx", affinity);
+        } else if (affinity == WDA_EXCLUDEFROMCAPTURE) {
             blog(LOG_INFO, "[xen-obs-overlay] 实际显示窗口截图排除已回读：0x11");
-        else blog(LOG_WARNING, "[xen-obs-overlay] 实际显示窗口截图排除未生效 value=0x%lx", affinity);
+        } else {
+            blog(LOG_WARNING, "[xen-obs-overlay] 实际显示窗口截图排除未生效 value=0x%lx", affinity);
+        }
     }
 
     static void verify_menu_capture_exclusion(HWND window, bool capture_visible) noexcept {
@@ -787,12 +871,14 @@ private:
             obs_data_set_int(settings, "width", width);
             obs_data_set_int(settings, "height", height);
             obs_source_update(menu_browser_, settings); obs_data_release(settings);
+            apply_capture_visibility(config.menu_capture_visible);
             set_visible(false);
+            if (!menu_display_ && !recreate_menu_display(menu_window_, static_cast<uint32_t>(width), static_cast<uint32_t>(height)))
+                throw std::runtime_error("OBS菜单GPU显示不可用");
             obs_display_resize(menu_display_, width, height);
             obs_source_inc_showing(menu_browser_); obs_display_set_enabled(menu_display_, true);
             menu_visible_ = true;
             radar_menu_active_.store(true);
-            prepare_window(menu_window_, 235, !config.menu_capture_visible);
             SetWindowPos(menu_window_, HWND_TOPMOST, left, top, width, height, 0);
             xen_obs::round_desktop_window(menu_window_, width, height);
             ShowWindow(menu_window_, SW_SHOW);
@@ -1331,7 +1417,7 @@ private:
                          card_width_, card_height_, SWP_NOACTIVATE);
             xen_obs::round_desktop_window(window, card_width_, card_height_);
             ShowWindow(window, SW_SHOWNOACTIVATE);
-            verify_capture_exclusion(window);
+            verify_capture_exclusion(window, applied_capture_visible_.value_or(false));
         } else {
             ShowWindow(window, SW_HIDE);
             if (display_) obs_display_set_enabled(display_, false);
@@ -1594,10 +1680,7 @@ private:
             update_hotkeys(config.enabled);
             radar_game_active_.store(config.enabled && foreground_is_game_);
             update_hud_urls(config.url);
-            const auto hud_affinity = config.menu_capture_visible ? WDA_NONE : WDA_EXCLUDEFROMCAPTURE;
-            if (hud_left_window_) SetWindowDisplayAffinity(hud_left_window_, hud_affinity);
-            if (hud_right_window_) SetWindowDisplayAffinity(hud_right_window_, hud_affinity);
-            if (const auto reference = handle_.load()) SetWindowDisplayAffinity(reference, hud_affinity);
+            apply_capture_visibility(config.menu_capture_visible);
             Json auto_hud, move_hud;
             std::string held_now;
             { std::lock_guard lock(hud_mutex_); auto_hud = auto_hud_; move_hud = movement_hud_; held_now = held_utility_; }
@@ -2061,6 +2144,7 @@ private:
     std::string menu_page_url_;
     uint32_t card_width_ = kDefaultCardWidth;
     uint32_t card_height_ = kDefaultCardHeight;
+    std::optional<bool> applied_capture_visible_;
     xen_obs::MenuSelectionState menu_selection_;
     xen_obs::CaptureJobState capture_job_;
     HANDLE capture_process_ = nullptr;

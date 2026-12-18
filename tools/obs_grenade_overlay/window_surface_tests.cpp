@@ -73,13 +73,18 @@ int main() {
                 std::wstring_view(crouched->atom_name).ends_with(key==VK_NEXT?L".CtrlPageDown":L".CtrlPageUp"),
                 "PgUp/PgDn及Ctrl组合应使用各自新atom名称");
     }
-    for (const DWORD extra : {DWORD(0), DWORD(WS_EX_NOACTIVATE | WS_EX_TRANSPARENT)}) {
-        const auto window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED | extra,
+    for (const DWORD ex_style : {
+             DWORD(WS_EX_TOOLWINDOW | WS_EX_TOPMOST),
+             DWORD(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT),
+             DWORD(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED),
+             DWORD(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT),
+         }) {
+        const auto window = CreateWindowExW(ex_style,
             L"STATIC", L"Xen截图排除离线检查", WS_POPUP, -10000, -10000, 800, 430,
             nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         if (!window) { check(false, "创建测试窗口失败"); continue; }
-        // 走菜单和参考卡共用的生产初始化函数；不创建OBS场景、不显示窗口或输出输入。
-        check(xen_obs::prepare_desktop_window(window, 235) == ERROR_SUCCESS, "透明属性初始化后截图排除应成功");
+        // 覆盖非分层 DXGI 窗（菜单/参考卡）与分层窗两种路径；不创建OBS场景、不显示窗口或输出输入。
+        check(xen_obs::prepare_desktop_window(window, 235) == ERROR_SUCCESS, "窗口初始化后截图排除应成功");
         DWORD affinity = WDA_NONE;
         check(GetWindowDisplayAffinity(window, &affinity) && affinity == WDA_EXCLUDEFROMCAPTURE,
             "真实窗口应回读0x11，不能只记录调用过API");
@@ -103,6 +108,26 @@ int main() {
             GetWindowDisplayAffinity(window, &affinity) && affinity == WDA_EXCLUDEFROMCAPTURE,
             "关闭调试允许捕获后应恢复截图排除0x11");
         DestroyWindow(window);
+    }
+    {
+        const auto hud = CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+            L"STATIC", L"Xen HUD抠色截图排除离线检查", WS_POPUP, -10000, -10000, 480, 132,
+            nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        check(hud != nullptr, "创建HUD抠色测试窗口");
+        if (hud) {
+            DWORD affinity = WDA_NONE;
+            check(xen_obs::prepare_colorkey_window(hud, RGB(0, 0, 0), true) == ERROR_SUCCESS &&
+                GetWindowDisplayAffinity(hud, &affinity) && affinity == WDA_EXCLUDEFROMCAPTURE,
+                "HUD抠色窗口初始化后应回读0x11");
+            check(xen_obs::prepare_colorkey_window(hud, RGB(0, 0, 0), false) == ERROR_SUCCESS &&
+                GetWindowDisplayAffinity(hud, &affinity) && affinity == WDA_NONE,
+                "HUD抠色窗口切换允许捕获后应回读WDA_NONE");
+            check(xen_obs::prepare_colorkey_window(hud, RGB(0, 0, 0), true) == ERROR_SUCCESS &&
+                GetWindowDisplayAffinity(hud, &affinity) && affinity == WDA_EXCLUDEFROMCAPTURE,
+                "HUD抠色窗口恢复排除后应回读0x11");
+            DestroyWindow(hud);
+        }
     }
     return failures ? 1 : 0;
 }

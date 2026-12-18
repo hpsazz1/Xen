@@ -3,9 +3,23 @@
 #include <windows.h>
 
 namespace xen_obs {
-// 先初始化分层窗口透明属性，再设置截图排除或允许捕获；本机Win10在相反顺序下返回error=8。
+// 若窗口带 WS_EX_LAYERED，先初始化分层窗口透明属性再设置截图排除或允许捕获（本机 Win10 在相反顺序下返回 error=8）；
+// 非分层 DXGI SwapChain 窗口直接设置 DisplayAffinity，避免 WS_EX_LAYERED + WDA_EXCLUDEFROMCAPTURE 在 Desktop Duplication 录制时触发 DWM 本机不可见。
 inline DWORD prepare_desktop_window(HWND window, BYTE opacity, bool exclude_from_capture = true) {
-    if (!SetLayeredWindowAttributes(window, 0, opacity, LWA_ALPHA)) return GetLastError();
+    const LONG_PTR ex_style = GetWindowLongPtrW(window, GWL_EXSTYLE);
+    if ((ex_style & WS_EX_LAYERED) != 0) {
+        if (!SetLayeredWindowAttributes(window, 0, opacity, LWA_ALPHA)) return GetLastError();
+    }
+    const DWORD expected = exclude_from_capture ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE;
+    if (!SetWindowDisplayAffinity(window, expected)) return GetLastError();
+    DWORD affinity = exclude_from_capture ? WDA_NONE : WDA_EXCLUDEFROMCAPTURE;
+    if (!GetWindowDisplayAffinity(window, &affinity)) return GetLastError();
+    return affinity == expected ? ERROR_SUCCESS : ERROR_INVALID_STATE;
+}
+
+// 纯 GDI 抠色窗口先按 LWA_COLORKEY 初始化分层表面，再设置截图排除或允许捕获。
+inline DWORD prepare_colorkey_window(HWND window, COLORREF key, bool exclude_from_capture = true) {
+    if (!SetLayeredWindowAttributes(window, key, 0, LWA_COLORKEY)) return GetLastError();
     const DWORD expected = exclude_from_capture ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE;
     if (!SetWindowDisplayAffinity(window, expected)) return GetLastError();
     DWORD affinity = exclude_from_capture ? WDA_NONE : WDA_EXCLUDEFROMCAPTURE;
