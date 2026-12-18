@@ -189,6 +189,27 @@ void test_anchors_loading_and_selection() {
            "在原起点附近应命中原起点锚点");
     const auto m_wrong = radar::select_movement_anchor(anchors, "de_nuke", -525.0, -2281.0);
     expect(!m_wrong.has_value(), "不同地图不应匹配锚点");
+
+    // 验证 de_ancient_night 与 workshop 前缀命中 de_ancient 身法锚点（MH-ANCIENT-06）
+    radar::MovementAnchor ancient06;
+    ancient06.id = "MH-ANCIENT-06";
+    ancient06.group = "MH-ANCIENT-06";
+    ancient06.name = "VIP上跳台";
+    ancient06.map = "de_ancient";
+    ancient06.plan_file = "mh-ancient-06.json";
+    ancient06.x = -471.3;
+    ancient06.y = -445.1;
+    ancient06.yaw = 0.0;
+    ancient06.recommend_radius_u = 220.0;
+    ancient06.valid = true;
+    anchors.push_back(ancient06);
+    const auto m_night = radar::select_movement_anchor(anchors, "de_ancient_night", -470.0, -445.0);
+    expect(m_night.has_value() && m_night->anchor.id == "MH-ANCIENT-06",
+           "de_ancient_night 必须命中 MH-ANCIENT-06 (de_ancient) 锚点");
+    const auto m_workshop_night = radar::select_movement_anchors(
+        anchors, "workshop/3070244462/de_ancient_night", -470.0, -445.0);
+    expect(m_workshop_night.size() == 1 && m_workshop_night.front().anchor.id == "MH-ANCIENT-06",
+           "workshop 前缀的 de_ancient_night 必须命中 MH-ANCIENT-06 候选");
     std::filesystem::remove_all(dir);
 }
 

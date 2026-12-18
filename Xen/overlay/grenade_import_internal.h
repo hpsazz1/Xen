@@ -121,12 +121,19 @@ inline bool has_standalone_w_token(std::string_view lower) {
 }
 
 inline std::string normalize_map(std::string_view raw) {
-    const auto trimmed = trim_copy(raw);
-    const auto lower = ascii_lower(trimmed);
+    auto trimmed = trim_copy(raw);
+    if (const auto slash = trimmed.find_last_of("/\\"); slash != std::string::npos) {
+        trimmed = trimmed.substr(slash + 1);
+    }
+    auto lower = ascii_lower(trimmed);
+    if (lower.ends_with(".bsp")) lower.resize(lower.size() - 4);
     if (lower == "mirage" || lower == "荒漠迷城") return "de_mirage";
     if (lower == "dust2" || lower == "dust 2" || lower == "dust ii" || lower == "炙热沙城" || lower == "沙二") return "de_dust2";
     if (lower == "inferno" || lower == "炼狱小镇" || lower == "小镇") return "de_inferno";
-    if (lower == "ancient" || lower == "远古遗迹" || lower == "遗迹") return "de_ancient";
+    if (lower == "ancient" || lower == "ancient_night" || lower == "de_ancient_night" ||
+        lower == "远古遗迹" || lower == "遗迹" || lower == "远古遗迹夜晚" ||
+        lower == "远古遗迹(夜晚)" || lower == "远古遗迹（夜晚）") return "de_ancient";
+    if (lower == "ar_shoots_night") return "ar_shoots";
     if (lower == "anubis" || lower == "阿努比斯") return "de_anubis";
     if (lower == "nuke" || lower == "核子危机") return "de_nuke";
     if (lower == "overpass" || lower == "死亡游乐园") return "de_overpass";

@@ -110,6 +110,20 @@ std::string canonical_weapon_id(const std::string& name) {
     const auto* profile = find_gsi_name(name);
     return profile ? std::string(profile->canonical_id) : std::string{};
 }
+std::string normalize_map_name(std::string_view raw_name) {
+    std::string_view text = raw_name;
+    while (!text.empty() && (text.front() == ' ' || text.front() == '\t' || text.front() == '\r' || text.front() == '\n'))
+        text.remove_prefix(1);
+    while (!text.empty() && (text.back() == ' ' || text.back() == '\t' || text.back() == '\r' || text.back() == '\n'))
+        text.remove_suffix(1);
+    if (const auto slash = text.find_last_of("/\\"); slash != std::string_view::npos)
+        text.remove_prefix(slash + 1);
+    std::string value = lower(text);
+    if (value.ends_with(".bsp")) value.resize(value.size() - 4);
+    if (value == "de_ancient_night" || value == "ancient_night") return "de_ancient";
+    if (value == "ar_shoots_night") return "ar_shoots";
+    return value;
+}
 
 namespace detail {
 bool http_body_length(std::string_view header, std::size_t limit, std::size_t& length) noexcept {
@@ -193,13 +207,16 @@ WeaponSnapshot parse_payload(std::string_view body, const GsiConfig& config, std
                 const auto& name = json["map"]["name"].get_ref<const std::string&>();
                 if (!name.empty() && name.size() <= 256 && std::none_of(name.begin(), name.end(),
                         [](unsigned char c) { return c < 32 || c == 127; })) {
-                    map->map_name = name;
-                    map->valid = true;
-                    map->status = Status::READY;
-                    // 展示用阵营只认本地身份，不继承旁观目标或已失效的旧值。
-                    if (player.contains("team") && player["team"].is_string()) {
-                        if (player["team"] == "CT") map->local_team = Team::CT;
-                        else if (player["team"] == "T") map->local_team = Team::T;
+                    const auto normalized = normalize_map_name(name);
+                    if (!normalized.empty()) {
+                        map->map_name = normalized;
+                        map->valid = true;
+                        map->status = Status::READY;
+                        // 展示用阵营只认本地身份，不继承旁观目标或已失效的旧值。
+                        if (player.contains("team") && player["team"].is_string()) {
+                            if (player["team"] == "CT") map->local_team = Team::CT;
+                            else if (player["team"] == "T") map->local_team = Team::T;
+                        }
                     }
                 }
             }

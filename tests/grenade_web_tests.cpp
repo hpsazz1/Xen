@@ -970,6 +970,10 @@ void radar_endpoints(const std::filesystem::path& root,
         {"samples",1},{"verified",false},{"confidence","low"}};
     spawns["maps"]["mirage"]["ct"]["4"] = {{"x",-1656.0},{"y",-1800.0},{"z",-240.0},
         {"samples",1},{"verified",false},{"confidence","low"}};
+    spawns["maps"]["de_ancient"]["t"]["1"] = {{"x",-350.0},{"y",-2100.0},{"z",0.0},
+        {"samples",1},{"verified",false},{"confidence","low"}};
+    spawns["maps"]["de_ancient"]["ct"]["1"] = {{"x",-1350.0},{"y",1700.0},{"z",0.0},
+        {"samples",1},{"verified",false},{"confidence","low"}};
     {
         std::ofstream file(cache / "spawns.json",std::ios::binary);
         file << spawns.dump();
@@ -1022,6 +1026,12 @@ void radar_endpoints(const std::filesystem::path& root,
         Json{{"map","de_mirage"},{"team","T"},{"point1",{{"slot",4},{"rx",10.0},{"ry",10.0}}},
             {"point2",{{"slot",4},{"rx",11.0},{"ry",11.0}}}});
     expect(bad_calibration.status == 409,"退化两点必须返回409");
+    const auto ancient_night_cal = post_json(port,"/radar/calibrate.json",
+        Json{{"map","de_ancient_night"},{"team","T"},
+            {"point1",{{"slot",1},{"rx",220.0},{"ry",400.0}}},
+            {"point2",{{"slot",1},{"rx",120.0},{"ry",20.0},{"team","CT"}}}});
+    expect(ancient_night_cal.status == 200 && ancient_night_cal.json().value("valid",false),
+        "de_ancient_night 通过 /radar/calibrate.json 必须归一化命中 de_ancient 出生点并完成标定");
 
     std::vector<std::uint8_t> jpeg;
     cv::imencode(".jpg",t_panel,jpeg,{cv::IMWRITE_JPEG_QUALITY,90});
@@ -1116,6 +1126,13 @@ void radar_endpoints(const std::filesystem::path& root,
     }
     expect(http_exchange(port,"POST /radar/frame HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}").status == 400,
         "雷达帧必须使用image/jpeg");
+    expect(post_context(gsi_port,utc_seconds() + 10,"de_ancient_night","CT"),
+        "向共享 GSI 发送 de_ancient_night 应成功");
+    const auto ancient_night_ctx = get(port,"/context.json").json();
+    expect(ancient_night_ctx.value("valid",false) &&
+        ancient_night_ctx.value("map",std::string{}) == "de_ancient" &&
+        ancient_night_ctx.value("team",std::string{}) == "CT",
+        "GSI 上报 de_ancient_night 后 /context.json 必须返回归一化后的 de_ancient");
     server.stop();
 }
 }

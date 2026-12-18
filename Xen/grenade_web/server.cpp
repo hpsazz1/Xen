@@ -13,6 +13,7 @@
 #include "debug_session/debug_session.h"
 #include "grenade_alignment/grenade_alignment.h"
 #include "weapon/weapon.h"
+#include "radar/radar.h"
 #include "radar/service.h"
 #include "log/log.h"
 #include <nlohmann/json.hpp>
@@ -753,7 +754,9 @@ struct Server::Impl {
             return value;
         };
         const auto name = text("name",200), name_zh = text("name_zh",200);
-        const auto map = text("map",32), team = text("team",8);
+        const auto raw_map = text("map",64);
+        const auto map = raw_map.empty() ? std::string{} : radar::normalize_map_name(raw_map);
+        const auto team = text("team",8);
         std::lock_guard lock(marks_mutex);
         auto document = read_marks();
         const auto now = utc_timestamp();
@@ -801,7 +804,7 @@ struct Server::Impl {
                 throw std::runtime_error("中文名纠错字段无效");
             return value;
         };
-        const auto map = text("map",64,true), team = text("team",8,true);
+        const auto map = radar::normalize_map_name(text("map",64,true)), team = text("team",8,true);
         const auto mode = text("mode",16,true), group_key = text("group_key",200,true);
         const auto label = text("label",120,false);
         if (team != "T" && team != "CT") throw std::runtime_error("中文名纠错阵营无效");
@@ -1405,7 +1408,8 @@ struct Server::Impl {
                     const auto plan = read_catalog_plan(entry.path(),total,check);
                     const auto filename = entry.path().filename().u8string();
                     const std::string id(filename.begin(),filename.end());
-                    Json entry_json{{"id",id},{"name",plan.name},{"map",plan.map},{"team",movement::timeline::plan_team(plan)}};
+                    const auto plan_map = plan.map.empty() ? std::string{} : radar::normalize_map_name(plan.map);
+                    Json entry_json{{"id",id},{"name",plan.name},{"map",plan_map},{"team",movement::timeline::plan_team(plan)}};
                     if (!plan.tactics.empty()) entry_json["tactics"] = plan.tactics;
                     for (const auto* field : {"name_zh", "sybz", "standing_image_file",
                             "standing_image_url", "usage_count_3m", "usage_rate_3m",
@@ -1785,7 +1789,7 @@ struct Server::Impl {
                             valid = point(document["third"],third_point_data);
                             has_third = valid;
                         }
-                        const auto map_name = valid ? document["map"].get<std::string>() : std::string{};
+                        const auto map_name = valid ? radar::normalize_map_name(document["map"].get<std::string>()) : std::string{};
                         const auto default_team = valid ? document["team"].get<std::string>() : std::string{};
                         const auto resolve = [&](ParsedPoint& parsed) {
                             if (!parsed.has_world) {
@@ -1854,7 +1858,7 @@ struct Server::Impl {
                 }
             }
             else if (target == "/spawn-image.jpg" || target.starts_with("/spawn-image.jpg?")) {
-                const auto map = std::string(query_value(target,"map"));
+                const auto map = radar::normalize_map_name(query_value(target,"map"));
                 const auto team = std::string(query_value(target,"team"));
                 bool valid_map = !map.empty() && map.size() <= 32;
                 for (const char c : map) {

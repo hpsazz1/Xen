@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "weapon/weapon_catalog.h"
@@ -90,6 +91,7 @@ struct WeaponSnapshot {
 
 bool valid_config(const GsiConfig& config) noexcept;
 std::string canonical_weapon_id(const std::string& raw_name);
+std::string normalize_map_name(std::string_view raw_name);
 
 class GsiReceiver final {
 public:

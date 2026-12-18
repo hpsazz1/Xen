@@ -1,3 +1,4 @@
+#include "overlay/grenade_import_internal.h"
 #include "overlay/movement_panel.h"
 #include "overlay/overlay.h"
 #include "movement/timeline.h"
@@ -1070,6 +1071,10 @@ int main() {
     grenade_map_team_interactions();
     grenade_crouch_delete_interactions();
     grenade_import_and_tactics_interactions();
+    expect(overlay::grenade_import::detail::normalize_map("de_ancient_night") == "de_ancient" &&
+        overlay::grenade_import::detail::normalize_map("workshop/3070244462/de_ancient_night") == "de_ancient" &&
+        overlay::grenade_import::detail::normalize_map("ancient_night") == "de_ancient",
+        "道具导入层必须将 de_ancient_night 归一化为 de_ancient");
     for (const auto mode : {debug_session::Mode::MOVEMENT_TEST, debug_session::Mode::GRENADE_TEST})
     for (const ImVec2 size : {ImVec2{620, 480}, ImVec2{820, 600}}) {
         io.DisplaySize = size; MovementPanel panel(mode);

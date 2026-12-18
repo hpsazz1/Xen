@@ -510,8 +510,23 @@ void anchors_unit() {
         radar::normalize_map_name("de_dust2") == "de_dust2" &&
         radar::normalize_map_name("train") == "de_train" &&
         radar::normalize_map_name("vertigo") == "de_vertigo" &&
+        radar::normalize_map_name("de_ancient_night") == "de_ancient" &&
+        radar::normalize_map_name("ancient_night") == "de_ancient" &&
+        radar::normalize_map_name("workshop/3070244462/de_ancient_night") == "de_ancient" &&
+        radar::normalize_map_name("DE_ANCIENT_NIGHT") == "de_ancient" &&
         radar::normalize_team("t") == "T" && radar::normalize_team("CT") == "CT",
         "地图/阵营归一化");
+    {
+        radar::Library ancient_lib;
+        radar::Anchor a;
+        a.id = "ancient-mid-smoke"; a.source = "plan"; a.plan_id = "ancient-mid.json";
+        a.map = "de_ancient"; a.team = "T"; a.x = -380.0; a.y = -420.0; a.z = 0.0;
+        a.destination_name = "中路烟"; a.valid = true; a.verified = true;
+        ancient_lib.anchors.push_back(a);
+        const auto night_hits = radar::find_nearby(ancient_lib, "de_ancient_night", "T", -380.0, -420.0, 0.0, 0, 150, 5);
+        expect(night_hits.size() == 1 && night_hits.front().id == "ancient-mid-smoke",
+            "de_ancient_night 查询附近道具必须命中 de_ancient 锚点");
+    }
 }
 std::unique_ptr<radar::Service> make_service(const std::filesystem::path& root) {
     const auto cache = root / "temp/XEN-RADAR-ALIGN-20261214-001/radar-tests/cache";

@@ -577,6 +577,29 @@ int main() {
         expect(!invalidated.valid && invalidated.local_team == Team::UNKNOWN,
                "身份不符、时钟拒绝、地图缺失、坏JSON和停止均清除展示阵营");
     }
+    expect(normalize_map_name("de_ancient_night") == "de_ancient" &&
+           normalize_map_name("DE_ANCIENT_NIGHT") == "de_ancient" &&
+           normalize_map_name("workshop/3070244462/de_ancient_night") == "de_ancient" &&
+           normalize_map_name("maps\\de_ancient_night.bsp") == "de_ancient" &&
+           normalize_map_name("ar_shoots_night") == "ar_shoots" &&
+           normalize_map_name("workshop/123/").empty(),
+           "GSI地图归一化应折叠de_ancient_night与workshop前缀并拒绝空名");
+    {
+        GsiState ancient_night;
+        auto night_payload = full;
+        night_payload["map"]["name"] = "workshop/3070244462/de_ancient_night";
+        night_payload["player"]["team"] = "CT";
+        ancient_night.ingest(night_payload.dump(), config, start, utc);
+        const auto m1 = ancient_night.map_snapshot(start);
+        expect(m1.valid && m1.map_name == "de_ancient" && m1.local_team == Team::CT,
+               "GSI上报de_ancient_night或workshop前缀必须归一化为de_ancient");
+        night_payload["provider"]["timestamp"] = 1700000001;
+        night_payload["map"]["name"] = "de_ancient";
+        ancient_night.ingest(night_payload.dump(), config, start + 1s, utc + 1000);
+        const auto m2 = ancient_night.map_snapshot(start + 1s);
+        expect(m2.valid && m2.map_name == "de_ancient" && m2.context_epoch == m1.context_epoch,
+               "de_ancient_night与de_ancient归一化一致，不触发虚假切图代际");
+    }
     // 只测试纯解码/时间状态，不start接收器、不监听、不访问游戏或设备。
     return failures == 0 ? 0 : 1;
 }
