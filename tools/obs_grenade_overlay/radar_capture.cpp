@@ -361,23 +361,44 @@ bool encode_jpeg(const std::vector<std::uint8_t>& bgra, int width, int height, i
             return false;
         }
         const int clamped_quality = std::clamp(quality, 1, 100);
-        ComInitialization com;
-        const HRESULT com_result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-        if (SUCCEEDED(com_result)) com.uninitialize = true;
-        else if (com_result != RPC_E_CHANGED_MODE) {
-            error = hresult_error("初始化 WIC COM 环境失败", com_result);
-            return false;
-        }
-
-        ComPtr<IWICImagingFactory> factory;
-        HRESULT result = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                                          IID_PPV_ARGS(factory.put()));
-        if (FAILED(result)) {
-            error = hresult_error("创建 WIC 图像工厂失败", result);
-            return false;
-        }
+        struct ThreadWic {
+            bool com_init = false;
+            bool com_uninit = false;
+            IWICImagingFactory* factory = nullptr;
+            ~ThreadWic() {
+                if (factory) { factory->Release(); factory = nullptr; }
+                if (com_uninit) CoUninitialize();
+            }
+            IWICImagingFactory* get(std::string& err) {
+                if (!com_init) {
+                    const HRESULT com_result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+                    if (SUCCEEDED(com_result)) {
+                        com_init = true;
+                        com_uninit = true;
+                    } else if (com_result == RPC_E_CHANGED_MODE) {
+                        com_init = true;
+                    } else {
+                        err = hresult_error("初始化 WIC COM 环境失败", com_result);
+                        return nullptr;
+                    }
+                }
+                if (!factory) {
+                    const HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr,
+                                                        CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+                    if (FAILED(hr)) {
+                        err = hresult_error("创建 WIC 图像工厂失败", hr);
+                        factory = nullptr;
+                        return nullptr;
+                    }
+                }
+                return factory;
+            }
+        };
+        thread_local ThreadWic wic;
+        IWICImagingFactory* factory = wic.get(error);
+        if (!factory) return false;
         ComPtr<IStream> memory_stream;
-        result = CreateStreamOnHGlobal(nullptr, TRUE, memory_stream.put());
+        HRESULT result = CreateStreamOnHGlobal(nullptr, TRUE, memory_stream.put());
         if (FAILED(result)) {
             error = hresult_error("创建 JPEG 内存流失败", result);
             return false;
@@ -435,29 +456,38 @@ bool encode_jpeg(const std::vector<std::uint8_t>& bgra, int width, int height, i
             error = hresult_error("设置 JPEG 尺寸失败", result);
             return false;
         }
-        WICPixelFormatGUID format = GUID_WICPixelFormat24bppBGR;
+        WICPixelFormatGUID format = GUID_WICPixelFormat32bppBGR;
         result = frame->SetPixelFormat(&format);
-        if (FAILED(result) || !IsEqualGUID(format, GUID_WICPixelFormat24bppBGR)) {
-            error = "JPEG 编码器不接受 24 位 BGR 像素格式";
-            return false;
-        }
-        const std::size_t stride = static_cast<std::size_t>(width) * 3;
-        std::vector<std::uint8_t> bgr(stride * static_cast<std::size_t>(height));
-        for (int y = 0; y < height; ++y) {
-            const std::uint8_t* source = bgra.data() + static_cast<std::size_t>(y) *
-                                                         static_cast<std::size_t>(width) * 4;
-            std::uint8_t* target = bgr.data() + static_cast<std::size_t>(y) * stride;
-            for (int x = 0; x < width; ++x) {
-                target[0] = source[0];
-                target[1] = source[1];
-                target[2] = source[2];
-                source += 4;
-                target += 3;
+        if (SUCCEEDED(result) && IsEqualGUID(format, GUID_WICPixelFormat32bppBGR)) {
+            const UINT stride = static_cast<UINT>(width) * 4;
+            const UINT buffer_size = stride * static_cast<UINT>(height);
+            result = frame->WritePixels(static_cast<UINT>(height), stride, buffer_size,
+                                        const_cast<std::uint8_t*>(bgra.data()));
+        } else {
+            format = GUID_WICPixelFormat24bppBGR;
+            result = frame->SetPixelFormat(&format);
+            if (FAILED(result) || !IsEqualGUID(format, GUID_WICPixelFormat24bppBGR)) {
+                error = "JPEG 编码器不接受 32/24 位 BGR 像素格式";
+                return false;
             }
+            const std::size_t stride = static_cast<std::size_t>(width) * 3;
+            std::vector<std::uint8_t> bgr(stride * static_cast<std::size_t>(height));
+            for (int y = 0; y < height; ++y) {
+                const std::uint8_t* source = bgra.data() + static_cast<std::size_t>(y) *
+                                                             static_cast<std::size_t>(width) * 4;
+                std::uint8_t* target = bgr.data() + static_cast<std::size_t>(y) * stride;
+                for (int x = 0; x < width; ++x) {
+                    target[0] = source[0];
+                    target[1] = source[1];
+                    target[2] = source[2];
+                    source += 4;
+                    target += 3;
+                }
+            }
+            const UINT buffer_size = static_cast<UINT>(bgr.size());
+            result = frame->WritePixels(static_cast<UINT>(height), static_cast<UINT>(stride),
+                                        buffer_size, bgr.data());
         }
-        const UINT buffer_size = static_cast<UINT>(bgr.size());
-        result = frame->WritePixels(static_cast<UINT>(height), static_cast<UINT>(stride),
-                                    buffer_size, bgr.data());
         if (FAILED(result)) {
             error = hresult_error("写入 JPEG 像素失败", result);
             return false;
@@ -505,9 +535,26 @@ bool encode_jpeg(const std::vector<std::uint8_t>& bgra, int width, int height, i
     }
 }
 
-bool post_jpeg(const std::string& base_url, const std::string& query,
-               const std::vector<std::uint8_t>& jpeg, int timeout_ms, std::string& reply,
-               std::string& error) noexcept {
+RadarUploader::~RadarUploader() noexcept {
+    reset();
+}
+
+void RadarUploader::reset() noexcept {
+    if (connection_) {
+        WinHttpCloseHandle(static_cast<HINTERNET>(connection_));
+        connection_ = nullptr;
+    }
+    if (session_) {
+        WinHttpCloseHandle(static_cast<HINTERNET>(session_));
+        session_ = nullptr;
+    }
+    connected_base_.clear();
+    connected_timeout_ms_ = 0;
+}
+
+bool RadarUploader::post_jpeg(const std::string& base_url, const std::string& query,
+                              const std::vector<std::uint8_t>& jpeg, int timeout_ms,
+                              std::string& reply, std::string& error) noexcept {
     reply.clear();
     error.clear();
     try {
@@ -572,90 +619,134 @@ bool post_jpeg(const std::string& base_url, const std::string& query,
         std::wstring path;
         if (!to_wide("/radar/frame" + query, path, error)) return false;
 
-        InternetHandle session(WinHttpOpen(L"XenObsRadar/1", WINHTTP_ACCESS_TYPE_NO_PROXY,
-                                           WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
-        if (!session.value) {
-            error = win32_error("雷达上传 HTTP 会话初始化失败");
-            return false;
-        }
-        if (!WinHttpSetTimeouts(session.value, timeout_ms, timeout_ms, timeout_ms, timeout_ms)) {
-            error = win32_error("雷达上传超时设置失败");
-            return false;
-        }
-        InternetHandle connection(WinHttpConnect(session.value, host.c_str(), parts.nPort, 0));
-        if (!connection.value) {
-            error = win32_error("雷达上传连接初始化失败");
-            return false;
-        }
-        InternetHandle request(WinHttpOpenRequest(connection.value, L"POST", path.c_str(), nullptr,
-                                                  WINHTTP_NO_REFERER,
-                                                  WINHTTP_DEFAULT_ACCEPT_TYPES, 0));
-        if (!request.value) {
-            error = win32_error("雷达上传请求创建失败");
-            return false;
-        }
-        DWORD redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-        if (!WinHttpSetOption(request.value, WINHTTP_OPTION_REDIRECT_POLICY, &redirect_policy,
-                              sizeof(redirect_policy))) {
-            error = win32_error("雷达上传禁止重定向设置失败");
-            return false;
-        }
-        if (!WinHttpSendRequest(request.value, L"Content-Type: image/jpeg\r\n", DWORD(-1),
-                                const_cast<std::uint8_t*>(jpeg.data()),
-                                static_cast<DWORD>(jpeg.size()),
-                                static_cast<DWORD>(jpeg.size()), 0)) {
-            error = win32_error("雷达帧上传发送失败");
-            return false;
-        }
-        if (!WinHttpReceiveResponse(request.value, nullptr)) {
-            error = win32_error("雷达帧上传未收到响应");
-            return false;
-        }
-        DWORD status = 0;
-        DWORD status_length = sizeof(status);
-        if (!WinHttpQueryHeaders(request.value,
-                                 WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                                 WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_length,
-                                 WINHTTP_NO_HEADER_INDEX)) {
-            error = win32_error("雷达帧上传状态码不可用");
-            return false;
-        }
-        if (status != 200) {
-            error = "雷达帧上传返回 HTTP 状态 " + std::to_string(status);
-            return false;
-        }
-        for (;;) {
-            if (reply.size() >= 4096) break;
-            DWORD available = 0;
-            if (!WinHttpQueryDataAvailable(request.value, &available)) {
-                error = win32_error("读取雷达上传响应失败");
+        const auto ensure_connection = [&]() -> bool {
+            if (session_ && connection_ && connected_base_ == stripped &&
+                connected_timeout_ms_ == timeout_ms) {
+                return true;
+            }
+            reset();
+            HINTERNET ses = WinHttpOpen(L"XenObsRadar/1", WINHTTP_ACCESS_TYPE_NO_PROXY,
+                                        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+            if (!ses) {
+                error = win32_error("雷达上传 HTTP 会话初始化失败");
                 return false;
             }
-            if (available == 0) break;
-            const DWORD wanted = static_cast<DWORD>(
-                std::min<std::size_t>(available, 4096 - reply.size()));
-            if (wanted == 0) break;
-            const std::size_t offset = reply.size();
-            reply.resize(offset + wanted);
-            DWORD received = 0;
-            if (!WinHttpReadData(request.value, reply.data() + offset, wanted, &received)) {
-                reply.resize(offset);
-                error = win32_error("读取雷达上传响应失败");
+            if (!WinHttpSetTimeouts(ses, timeout_ms, timeout_ms, timeout_ms, timeout_ms)) {
+                WinHttpCloseHandle(ses);
+                error = win32_error("雷达上传超时设置失败");
                 return false;
             }
-            reply.resize(offset + received);
-            if (received == 0) break;
+            HINTERNET conn = WinHttpConnect(ses, host.c_str(), parts.nPort, 0);
+            if (!conn) {
+                WinHttpCloseHandle(ses);
+                error = win32_error("雷达上传连接初始化失败");
+                return false;
+            }
+            session_ = ses;
+            connection_ = conn;
+            connected_base_ = stripped;
+            connected_timeout_ms_ = timeout_ms;
+            return true;
+        };
+
+        const auto send_once = [&]() -> bool {
+            if (!ensure_connection()) return false;
+            InternetHandle request(WinHttpOpenRequest(
+                static_cast<HINTERNET>(connection_), L"POST", path.c_str(), nullptr,
+                WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0));
+            if (!request.value) {
+                error = win32_error("雷达上传请求创建失败");
+                return false;
+            }
+            DWORD redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+            if (!WinHttpSetOption(request.value, WINHTTP_OPTION_REDIRECT_POLICY, &redirect_policy,
+                                  sizeof(redirect_policy))) {
+                error = win32_error("雷达上传禁止重定向设置失败");
+                return false;
+            }
+            DWORD disable_cookies = WINHTTP_DISABLE_COOKIES;
+            WinHttpSetOption(request.value, WINHTTP_OPTION_DISABLE_FEATURE, &disable_cookies,
+                             sizeof(disable_cookies));
+            if (!WinHttpSendRequest(request.value,
+                                    L"Content-Type: image/jpeg\r\nConnection: keep-alive\r\n",
+                                    DWORD(-1),
+                                    const_cast<std::uint8_t*>(jpeg.data()),
+                                    static_cast<DWORD>(jpeg.size()),
+                                    static_cast<DWORD>(jpeg.size()), 0)) {
+                error = win32_error("雷达帧上传发送失败");
+                return false;
+            }
+            if (!WinHttpReceiveResponse(request.value, nullptr)) {
+                error = win32_error("雷达帧上传未收到响应");
+                return false;
+            }
+            DWORD status = 0;
+            DWORD status_length = sizeof(status);
+            if (!WinHttpQueryHeaders(request.value,
+                                     WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                     WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_length,
+                                     WINHTTP_NO_HEADER_INDEX)) {
+                error = win32_error("雷达帧上传状态码不可用");
+                return false;
+            }
+            if (status != 200) {
+                error = "雷达帧上传返回 HTTP 状态 " + std::to_string(status);
+                return false;
+            }
+            for (;;) {
+                if (reply.size() >= 4096) break;
+                DWORD available = 0;
+                if (!WinHttpQueryDataAvailable(request.value, &available)) {
+                    error = win32_error("读取雷达上传响应失败");
+                    return false;
+                }
+                if (available == 0) break;
+                const DWORD wanted = static_cast<DWORD>(
+                    std::min<std::size_t>(available, 4096 - reply.size()));
+                if (wanted == 0) break;
+                const std::size_t offset = reply.size();
+                reply.resize(offset + wanted);
+                DWORD received = 0;
+                if (!WinHttpReadData(request.value, reply.data() + offset, wanted, &received)) {
+                    reply.resize(offset);
+                    error = win32_error("读取雷达上传响应失败");
+                    return false;
+                }
+                reply.resize(offset + received);
+                if (received == 0) break;
+            }
+            return true;
+        };
+
+        // 复用长连接遇到对端关闭时自动重建连接重试一次。
+        const bool had_connection = (connection_ != nullptr && connected_base_ == stripped);
+        if (send_once()) return true;
+        if (had_connection) {
+            reply.clear();
+            error.clear();
+            reset();
+            return send_once();
         }
-        return true;
+        reset();
+        return false;
     } catch (...) {
         reply.clear();
         error = "雷达上传发生未预期异常";
+        reset();
         return false;
     }
 }
 
-UploadResult capture_and_upload(const Roi& roi, const std::string& base_url,
-                                const std::string& query, int jpeg_quality, int timeout_ms,
+bool post_jpeg(const std::string& base_url, const std::string& query,
+               const std::vector<std::uint8_t>& jpeg, int timeout_ms, std::string& reply,
+               std::string& error) noexcept {
+    RadarUploader uploader;
+    return uploader.post_jpeg(base_url, query, jpeg, timeout_ms, reply, error);
+}
+
+UploadResult capture_and_upload(RadarUploader& uploader, const Roi& roi,
+                                const std::string& base_url, const std::string& query,
+                                int jpeg_quality, int timeout_ms,
                                 std::int64_t captured_at_ns) noexcept {
     UploadResult result;
     try {
@@ -680,7 +771,7 @@ UploadResult capture_and_upload(const Roi& roi, const std::string& base_url,
         }
         result.jpeg_bytes = static_cast<int>(jpeg.size());
         const std::string final_query = with_captured_at(query, captured_at_ns);
-        if (!post_jpeg(base_url, final_query, jpeg, timeout_ms, result.reply, result.error))
+        if (!uploader.post_jpeg(base_url, final_query, jpeg, timeout_ms, result.reply, result.error))
             return result;
         result.ok = true;
         return result;
@@ -689,5 +780,13 @@ UploadResult capture_and_upload(const Roi& roi, const std::string& base_url,
         result.error = "雷达抓帧上传发生未预期异常";
         return result;
     }
+}
+
+UploadResult capture_and_upload(const Roi& roi, const std::string& base_url,
+                                const std::string& query, int jpeg_quality, int timeout_ms,
+                                std::int64_t captured_at_ns) noexcept {
+    RadarUploader uploader;
+    return capture_and_upload(uploader, roi, base_url, query, jpeg_quality, timeout_ms,
+                              captured_at_ns);
 }
 } // namespace xen_obs::radar

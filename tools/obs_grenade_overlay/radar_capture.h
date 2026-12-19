@@ -60,6 +60,25 @@ bool capture_bgra(const Roi& roi,std::vector<std::uint8_t>& bgra,int& width,int&
 // WIC 将 BGRA 编码为 JPEG（质量1..100）。失败填 error。
 bool encode_jpeg(const std::vector<std::uint8_t>& bgra,int width,int height,int quality,
                  std::vector<std::uint8_t>& jpeg,std::string& error) noexcept;
+// 持久 WinHTTP 长连接复用器（HTTP/1.1 Keep-Alive）：仅单线程使用，避免每帧新建/销毁会话与 TCP 握手。
+class RadarUploader {
+public:
+    RadarUploader() noexcept = default;
+    ~RadarUploader() noexcept;
+    RadarUploader(const RadarUploader&) = delete;
+    RadarUploader& operator=(const RadarUploader&) = delete;
+
+    void reset() noexcept;
+    bool post_jpeg(const std::string& base_url, const std::string& query,
+                   const std::vector<std::uint8_t>& jpeg, int timeout_ms,
+                   std::string& reply, std::string& error) noexcept;
+
+private:
+    void* session_ = nullptr;
+    void* connection_ = nullptr;
+    std::string connected_base_;
+    int connected_timeout_ms_ = 0;
+};
 // WinHTTP 二进制 POST 到 {base_url}/radar/frame{query}；query 以 '?' 开头或为空。
 // Content-Type: image/jpeg；超时 timeout_ms；只允许 http、不允许重定向、不代理。
 // 返回 HTTP 200 且响应体可读为成功；reply 限 4096 字节。失败填 error。
@@ -71,5 +90,8 @@ bool post_jpeg(const std::string& base_url,const std::string& query,
 struct UploadResult { bool ok=false; bool black=false; CaptureStats stats; int jpeg_bytes=0; std::string reply,error; };
 UploadResult capture_and_upload(const Roi& roi,const std::string& base_url,const std::string& query,
                                 int jpeg_quality,int timeout_ms,std::int64_t captured_at_ns) noexcept;
+UploadResult capture_and_upload(RadarUploader& uploader,const Roi& roi,const std::string& base_url,
+                                const std::string& query,int jpeg_quality,int timeout_ms,
+                                std::int64_t captured_at_ns) noexcept;
 }
 #endif

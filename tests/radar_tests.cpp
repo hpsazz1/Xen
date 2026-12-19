@@ -1205,6 +1205,26 @@ void multi_player_fov_self_lock_unit(const std::filesystem::path& root) {
            "WARMUP 切入 FREEZETIME 后必须清空旧锁并按新光锥即时识别新分配的自身颜色");
     std::filesystem::remove_all(cache);
 }
+void async_latest_frame_pipeline_unit() {
+    radar::Config cfg;
+    cfg.enabled = true;
+    radar::Service svc(cfg);
+    svc.start_async_worker();
+    radar::FrameMetadata meta;
+    meta.map = "de_mirage";
+    meta.team = "T";
+    const auto t0 = Clock::now();
+    // 连续投递多帧空/无效 JPEG 应立即返回 queued 且不阻塞网络线程；析构/停止安全。
+    for (int i = 0; i < 16; ++i) {
+        const auto rep = svc.submit_frame_async({}, meta, t0 + std::chrono::milliseconds(i));
+        expect(rep.valid && rep.reason == "queued", "异步单槽 submit_frame_async 应立即返回 queued");
+    }
+    std::this_thread::sleep_for(30ms);
+    const auto latest = svc.latest(Clock::now());
+    expect(latest.has_value() && latest->frame_seq >= 1,
+        "异步工作线程必须消费至少一帧并更新 frame_seq");
+    svc.stop_async_worker();
+}
 }
 int main(int argc,char** argv) {
     try {
@@ -1225,6 +1245,7 @@ int main(int argc,char** argv) {
         yaw_assist_output_gain_unit();
         yaw_assist_large_delta_unit();
         request_id_monotonic_unit();
+        async_latest_frame_pipeline_unit();
         real_cache_evidence(root);
     } catch (const std::exception& exception) { ++failures; std::cerr << "[异常] " << exception.what() << '\n'; }
     if (!failures) std::cout << "radar tests passed\n";

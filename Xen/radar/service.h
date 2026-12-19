@@ -16,6 +16,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -65,7 +66,7 @@ struct UploadReply {
 class Service final : public Assist {
 public:
     explicit Service(Config config);
-    ~Service() override = default;
+    ~Service() override;
     Service(const Service&) = delete;
     Service& operator=(const Service&) = delete;
 
@@ -82,6 +83,12 @@ public:
     // 主机上传的原始 JPEG。检测/标定/出生点/附近匹配都在此处完成。
     UploadReply submit_frame(const std::vector<std::uint8_t>& jpeg, const FrameMetadata& metadata,
                              std::chrono::steady_clock::time_point now);
+    // 非阻塞单槽流水线：网络线程写入最新帧立即返回（丢弃积压旧帧），后台工作线程执行检测与发布。
+    void start_async_worker();
+    void stop_async_worker() noexcept;
+    UploadReply submit_frame_async(std::vector<std::uint8_t> jpeg, FrameMetadata metadata,
+                                   std::chrono::steady_clock::time_point now);
+    std::uint64_t async_dropped_frames() const noexcept;
     std::optional<Position> latest(std::chrono::steady_clock::time_point now) const;
     std::string position_json(std::chrono::steady_clock::time_point now) const;
     // 采集站位时记录的雷达坐标到方案映射（只读缓存文件）。
@@ -168,6 +175,20 @@ private:
     int total_color_votes_ = 0;
     int alt_color_streak_ = 0;
     double alt_color_b_ = 0, alt_color_g_ = 0, alt_color_r_ = 0;
+
+    // 非阻塞最新帧单槽后台检测队列（覆盖旧帧、丢弃积压）。
+    struct PendingFrame {
+        std::vector<std::uint8_t> jpeg;
+        FrameMetadata metadata;
+        std::chrono::steady_clock::time_point received_at{};
+    };
+    void async_worker_loop() noexcept;
+    mutable std::mutex async_mutex_;
+    std::condition_variable async_cv_;
+    std::optional<PendingFrame> async_pending_;
+    std::thread async_worker_;
+    bool async_stopping_ = false;
+    std::uint64_t async_dropped_frames_ = 0;
 };
 }
 

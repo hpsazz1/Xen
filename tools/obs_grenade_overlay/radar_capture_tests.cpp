@@ -175,6 +175,12 @@ int main() {
         check(!xen_obs::radar::post_jpeg("http://127.0.0.1:5015", "map=mirage", jpeg, 250,
                                          reply, error) && !error.empty(),
               "不以 ? 开头的查询参数应被拒绝");
+        xen_obs::radar::RadarUploader uploader;
+        error.clear();
+        check(!uploader.post_jpeg("https://127.0.0.1:5015", "", jpeg, 250, reply, error) &&
+                  !error.empty(),
+              "长连接复用器应拒绝 https 地址");
+        uploader.reset();
     }
 
     // 5. GDI 抓屏：受限会话可能拿不到桌面，失败只打印跳过；成功才校验尺寸。

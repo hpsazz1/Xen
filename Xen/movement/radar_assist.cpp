@@ -303,7 +303,7 @@ CycleResult run_assist_cycle(IMouseController& device,
                 return p;
             }
             if (Clock::now() >= deadline) return std::nullopt;
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            std::this_thread::sleep_for(std::chrono::milliseconds(4));
         }
     };
 

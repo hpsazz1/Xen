@@ -1469,14 +1469,18 @@ struct Server::Impl {
         }
     }
     void respond(SOCKET client, int status, std::string_view content_type, std::string_view body,
-                 Clock::time_point deadline, std::string_view cache_control = "no-store") {
+                 Clock::time_point deadline, std::string_view cache_control = "no-store",
+                 bool keep_alive = false) {
         const auto reason = status == 200 ? "OK" : status == 202 ? "Accepted" : status == 409 ? "Conflict" :
             status == 404 ? "Not Found" : status == 405 ? "Method Not Allowed" :
             status == 431 ? "Request Header Fields Too Large" : status == 503 ? "Service Unavailable" : "Bad Request";
+        const auto conn_header = keep_alive
+            ? std::string("Connection: keep-alive\r\nKeep-Alive: timeout=5\r\n")
+            : std::string("Connection: close\r\n");
         const auto response = "HTTP/1.1 " + std::to_string(status) + " " + reason + "\r\nContent-Type: " +
             std::string(content_type) + "\r\nContent-Length: " + std::to_string(body.size()) +
             "\r\nCache-Control: " + std::string(cache_control) +
-            "\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n" +
+            "\r\nX-Content-Type-Options: nosniff\r\n" + conn_header +
             (status == 405 ? "Allow: GET, POST\r\n" : "") + "\r\n" + std::string(body);
         std::size_t sent = 0;
         while (sent < response.size() && wait_socket(client, true, deadline)) {
@@ -1486,19 +1490,46 @@ struct Server::Impl {
             sent += static_cast<std::size_t>(count);
         }
     }
-    void handle(SOCKET client) {
+    static bool request_wants_keep_alive(std::string_view request) noexcept {
+        const auto header_end = request.find("\r\n\r\n");
+        if (header_end == std::string_view::npos) return false;
+        const auto line_end = request.find("\r\n");
+        if (line_end == std::string_view::npos) return false;
+        bool explicit_keep_alive = false;
+        bool explicit_close = false;
+        for (std::size_t begin = line_end + 2; begin < header_end; ) {
+            const auto next = request.find("\r\n", begin);
+            if (next == std::string_view::npos || next > header_end) break;
+            const auto entry = request.substr(begin, next - begin);
+            const auto colon = entry.find(':');
+            if (colon != std::string_view::npos) {
+                std::string name(entry.substr(0, colon));
+                for (auto& c : name) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+                if (name == "connection") {
+                    std::string val(trim(entry.substr(colon + 1)));
+                    for (auto& c : val) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+                    if (val.find("close") != std::string::npos) explicit_close = true;
+                    if (val.find("keep-alive") != std::string::npos) explicit_keep_alive = true;
+                }
+            }
+            begin = next + 2;
+        }
+        return explicit_keep_alive && !explicit_close;
+    }
+    // 返回 true 表示此客户端连接完成了 /radar/frame 且可继续作为 keep-alive 复用；否则调用方关闭 socket。
+    bool handle(SOCKET client) {
         const auto deadline = Clock::now() + kRequestTimeout;
         std::string request;
         while (wait_socket(client, false, deadline)) {
             char buffer[2048];
             const auto count = recv(client, buffer, sizeof(buffer), 0);
             if (count < 0 && WSAGetLastError() == WSAEWOULDBLOCK) continue;
-            if (count <= 0) return;
+            if (count <= 0) return false;
             request.append(buffer, static_cast<std::size_t>(count));
             std::string method, target, body;
             const auto status = request_target(request,method,target,body);
             if (status == 0) continue;
-            if (status != 200) respond(client,status,"text/plain; charset=utf-8","请求格式或入口不支持",deadline);
+            if (status != 200) { respond(client,status,"text/plain; charset=utf-8","请求格式或入口不支持",deadline); return false; }
             else if (method == "POST") {
                 const bool radar_frame = target == "/radar/frame" || target.starts_with("/radar/frame?");
                 const bool radar_frame_export = target == "/radar/frame-export.json";
@@ -1527,7 +1558,7 @@ struct Server::Impl {
                         respond(client,409,"application/json; charset=utf-8",
                             Json{{"ok",false},{"reason",error.what()}}.dump(),deadline);
                     }
-                    return;
+                    return false;
                 }
                 if (target == "/marks.json") {
                     try {
@@ -1537,7 +1568,7 @@ struct Server::Impl {
                         respond(client,409,"application/json; charset=utf-8",
                             Json{{"ok",false},{"reason",error.what()}}.dump(),deadline);
                     }
-                    return;
+                    return false;
                 }
                 if (target == "/name-corrections.json") {
                     try {
@@ -1547,7 +1578,7 @@ struct Server::Impl {
                         respond(client,409,"application/json; charset=utf-8",
                             Json{{"ok",false},{"reason",error.what()}}.dump(),deadline);
                     }
-                    return;
+                    return false;
                 }
                 if (target == "/auto-hud.json") {
                     try {
@@ -1557,13 +1588,13 @@ struct Server::Impl {
                         respond(client,409,"application/json; charset=utf-8",
                             Json{{"ok",false},{"reason",error.what()}}.dump(),deadline);
                     }
-                    return;
+                    return false;
                 }
                 if (target == "/cycle-station.json") {
                     const auto gen = cycle_station_generation.fetch_add(1,std::memory_order_relaxed) + 1;
                     respond(client,200,"application/json; charset=utf-8",
                         Json{{"ok",true},{"cycle_station_generation",gen}}.dump(),deadline);
-                    return;
+                    return false;
                 }
                 if (target == "/align-grenade.json") {
                     try {
@@ -1578,7 +1609,7 @@ struct Server::Impl {
                             respond(client,200,"application/json; charset=utf-8",
                                 Json{{"ok",false},{"queued",false},{"fallback_obs_mouse",true},
                                     {"reason","方案ID无效"}}.dump(),deadline);
-                            return;
+                            return false;
                         }
                         bool can_visual_align = false;
                         std::string reason = "辅机未就绪或缺少瞄点图";
@@ -1616,7 +1647,7 @@ struct Server::Impl {
                             Json{{"ok",false},{"queued",false},{"fallback_obs_mouse",true},
                                 {"reason",error.what()}}.dump(),deadline);
                     }
-                    return;
+                    return false;
                 }
                 if (teleport || teleport_ack || capture_note) {
                     try {
@@ -1681,7 +1712,7 @@ struct Server::Impl {
                         respond(client,409,"application/json; charset=utf-8",
                             Json{{"ok",false},{"reason",error.what()}}.dump(),deadline);
                     }
-                    return;
+                    return false;
                 }
                 if (radar_frame_export) {
                     const auto document = Json::parse(body,nullptr,false);
@@ -1704,7 +1735,7 @@ struct Server::Impl {
                                     {"directory","frame-samples"}}.dump(),deadline);
                         }
                     }
-                    return;
+                    return false;
                 }
                 if (radar_frame || radar_calibration || radar_verify) {
                     if (!radar) {
@@ -1720,11 +1751,17 @@ struct Server::Impl {
                             std::from_chars(request_id.data(),request_id.data() + request_id.size(),metadata.request_id);
                         if (!captured.empty())
                             std::from_chars(captured.data(),captured.data() + captured.size(),metadata.captured_at_ns);
-                        const std::vector<std::uint8_t> jpeg(body.begin(),body.end());
-                        const auto reply = radar->submit_frame(jpeg,metadata,Clock::now());
+                        const bool keep_alive = request_wants_keep_alive(request);
+                        const bool async_mode = (metadata.request_id == 0 && query_value(target,"async") == "1");
+                        std::vector<std::uint8_t> jpeg(body.begin(),body.end());
+                        const auto reply = async_mode
+                            ? radar->submit_frame_async(std::move(jpeg),std::move(metadata),Clock::now())
+                            : radar->submit_frame(jpeg,metadata,Clock::now());
                         respond(client,200,"application/json; charset=utf-8",
                             Json{{"valid",reply.valid},{"reason",reply.reason},
-                                {"spawn_slot",reply.spawn_slot},{"confidence",reply.confidence}}.dump(),deadline);
+                                {"spawn_slot",reply.spawn_slot},{"confidence",reply.confidence}}.dump(),
+                            deadline,"no-store",keep_alive);
+                        return keep_alive;
                     } else if (radar_verify) {
                         const auto document = Json::parse(body,nullptr,false);
                         std::string reason;
@@ -1820,7 +1857,7 @@ struct Server::Impl {
                                 {"c",calibration.c},{"d",calibration.d},
                                 {"residual_px",calibration.residual_px}}.dump(),deadline);
                     }
-                    return;
+                    return false;
                 }
                 try {
                     const auto received = sync_steady_ns();
@@ -1869,7 +1906,7 @@ struct Server::Impl {
                 }
                 if (!valid_map || (team != "T" && team != "CT")) {
                     respond(client,400,"text/plain; charset=utf-8","出生点图参数无效",deadline);
-                    return;
+                    return false;
                 }
                 std::filesystem::path path;
                 try {
@@ -1973,22 +2010,84 @@ struct Server::Impl {
                 if (refresh_catalog(deadline)) respond(client,200,"application/json; charset=utf-8",catalog,deadline);
                 else respond(client,503,"text/plain; charset=utf-8","道具清单读取失败",deadline);
             } else respond(client,404,"text/plain; charset=utf-8","页面不存在",deadline);
-            return;
+            return false;
         }
+        return false;
     }
     void run() noexcept {
+        struct KeepAliveSlot {
+            SOCKET socket = INVALID_SOCKET;
+            Clock::time_point last_active{};
+        };
+        std::vector<KeepAliveSlot> keep_alive;
+        auto close_all_keep_alive = [&]() {
+            for (auto& slot : keep_alive) {
+                if (slot.socket != INVALID_SOCKET) closesocket(slot.socket);
+            }
+            keep_alive.clear();
+        };
         try {
             while (!stopping) {
-                if (!wait_socket(listener, false, Clock::now() + std::chrono::milliseconds(20))) continue;
-                sockaddr_in peer{}; int size = sizeof(peer);
-                ScopedSocket client{accept(listener,reinterpret_cast<sockaddr*>(&peer),&size)};
-                if (client.value == INVALID_SOCKET) {
-                    const auto error = WSAGetLastError();
-                    if (error == WSAEWOULDBLOCK || error == WSAECONNRESET) continue;
-                    throw std::runtime_error("网页监听失败");
+                const auto now = Clock::now();
+                for (auto it = keep_alive.begin(); it != keep_alive.end(); ) {
+                    if (it->socket == INVALID_SOCKET || now - it->last_active > std::chrono::seconds(5)) {
+                        if (it->socket != INVALID_SOCKET) closesocket(it->socket);
+                        it = keep_alive.erase(it);
+                    } else {
+                        ++it;
+                    }
                 }
-                if (!private_address(peer.sin_addr.s_addr) || !nonblocking(client.value)) continue;
-                handle(client.value);
+                fd_set reads;
+                FD_ZERO(&reads);
+                FD_SET(listener, &reads);
+                for (const auto& slot : keep_alive) FD_SET(slot.socket, &reads);
+                timeval tv{0, 20000};
+                const int ready = select(0, &reads, nullptr, nullptr, &tv);
+                if (ready <= 0) {
+                    update_context();
+                    continue;
+                }
+
+                // 先处理已建立的 Keep-Alive 连接（如主机 OBS 14ms 雷达推流）。
+                for (auto it = keep_alive.begin(); it != keep_alive.end(); ) {
+                    if (!FD_ISSET(it->socket, &reads)) {
+                        ++it;
+                        continue;
+                    }
+                    const SOCKET s = it->socket;
+                    if (handle(s)) {
+                        it->last_active = Clock::now();
+                        ++it;
+                    } else {
+                        closesocket(s);
+                        it = keep_alive.erase(it);
+                    }
+                }
+
+                if (FD_ISSET(listener, &reads)) {
+                    sockaddr_in peer{}; int size = sizeof(peer);
+                    SOCKET raw = accept(listener,reinterpret_cast<sockaddr*>(&peer),&size);
+                    if (raw == INVALID_SOCKET) {
+                        const auto error = WSAGetLastError();
+                        if (error == WSAEWOULDBLOCK || error == WSAECONNRESET) continue;
+                        throw std::runtime_error("网页监听失败");
+                    }
+                    if (!private_address(peer.sin_addr.s_addr) || !nonblocking(raw)) {
+                        closesocket(raw);
+                        continue;
+                    }
+                    BOOL nodelay = TRUE;
+                    setsockopt(raw, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
+                    if (handle(raw)) {
+                        if (keep_alive.size() >= 4) {
+                            closesocket(keep_alive.front().socket);
+                            keep_alive.erase(keep_alive.begin());
+                        }
+                        keep_alive.push_back({raw, Clock::now()});
+                    } else {
+                        closesocket(raw);
+                    }
+                }
             }
         } catch (const std::exception& error) {
             std::lock_guard lock(mutex); state.error = error.what();
@@ -1996,6 +2095,7 @@ struct Server::Impl {
         } catch (...) {
             std::lock_guard lock(mutex); state.error = "网页服务发生未知异常";
         }
+        close_all_keep_alive();
         std::lock_guard lock(mutex); state.running = false;
     }
 };
@@ -2020,10 +2120,11 @@ bool Server::start(const Config& config, std::shared_ptr<weapon::GsiReceiver> gs
         if (impl_->listener == INVALID_SOCKET ||
             setsockopt(impl_->listener,SOL_SOCKET,SO_EXCLUSIVEADDRUSE,reinterpret_cast<const char*>(&exclusive),sizeof(exclusive)) != 0 ||
             bind(impl_->listener,reinterpret_cast<sockaddr*>(&address),sizeof(address)) != 0 ||
-            listen(impl_->listener,4) != 0 || !nonblocking(impl_->listener)) throw std::runtime_error("网页端口绑定失败");
+            listen(impl_->listener,16) != 0 || !nonblocking(impl_->listener)) throw std::runtime_error("网页端口绑定失败");
         int size = sizeof(address);
         if (getsockname(impl_->listener,reinterpret_cast<sockaddr*>(&address),&size) != 0) throw std::runtime_error("网页端口读取失败");
         impl_->config = config; impl_->gsi = std::move(gsi); impl_->radar = std::move(radar);
+        if (impl_->radar) impl_->radar->start_async_worker();
         impl_->prefix = std::to_string(GetCurrentProcessId()) + "-" + std::to_string(++service_sequence) + "-" +
             std::to_string(Clock::now().time_since_epoch().count());
         impl_->identity.reset(); impl_->generation = 0; impl_->catalog.clear(); impl_->next_catalog = {};
@@ -2155,6 +2256,7 @@ void Server::stop() noexcept {
     impl_->batch_stopping = true;
     if (impl_->batch_worker.joinable()) impl_->batch_worker.join();
     if (impl_->worker.joinable()) impl_->worker.join();
+    if (impl_->radar) impl_->radar->stop_async_worker();
     // 工作线程已退出，关闭监听不会与 accept/select 竞争或复用句柄。
     if (impl_->listener != INVALID_SOCKET) closesocket(impl_->listener);
     impl_->listener = INVALID_SOCKET;

@@ -1996,6 +1996,7 @@ private:
         uint64_t last_request = 0, configuration = 0;
         auto next_capture = Clock::time_point{};
         RecoveryState recovery;
+        xen_obs::radar::RadarUploader uploader;
         const auto now_ms = [] {
             return std::chrono::duration_cast<std::chrono::milliseconds>(
                 Clock::now().time_since_epoch()).count();
@@ -2008,6 +2009,7 @@ private:
                 if (config.revision != configuration) {
                     configuration = config.revision;
                     recovery.reset();
+                    uploader.reset();
                     last_request = 0;
                     next_capture = Clock::time_point{};
                 }
@@ -2017,6 +2019,7 @@ private:
                     RadarLoopAction::exit) break;
                 // 用户关闭雷达设置：立即清空退避并停止抓帧；线程保持可退出。
                 recovery.reset();
+                uploader.reset();
                 last_request = 0;
                 next_capture = Clock::time_point{};
                 std::this_thread::sleep_for(std::chrono::milliseconds(100)); continue;
@@ -2033,12 +2036,13 @@ private:
             const bool fast_radar = radar_fast_mode_.load(std::memory_order_relaxed) ||
                 grenade_walk_fast_mode_.load(std::memory_order_relaxed);
             if (action != RadarLoopAction::capture) {
-                // 无触发或仍在退避期：不抓帧、不上传；身法/道具走位高速抓帧态下缩短轮询步长保证 30ms 节拍精度。
-                std::this_thread::sleep_for(std::chrono::milliseconds((game && fast_radar) ? 5 : 50));
+                // 无触发或仍在退避期：不抓帧、不上传；高速抓帧态下缩短轮询步长保证 14ms 节拍精度。
+                std::this_thread::sleep_for(std::chrono::milliseconds((game && fast_radar) ? 2 : 50));
                 continue;
             }
             if (scheduled) {
-                const int game_interval_ms = fast_radar ? 30 : 80;
+                // 实测 CS2 小地图内容刷新周期约 15.4ms（~64Hz）；fast_radar 匹配上限，空闲/对枪保持 80ms。
+                const int game_interval_ms = fast_radar ? 14 : 80;
                 next_capture = now + std::chrono::milliseconds(
                     game ? game_interval_ms : std::clamp(config.radar_menu_interval_ms,100,2000));
             }
@@ -2046,12 +2050,13 @@ private:
             { std::lock_guard lock(mutex_); map = radar_map_; team = radar_team_; }
             const xen_obs::radar::Roi roi{config.radar_roi_x,config.radar_roi_y,
                 config.radar_roi_width,config.radar_roi_height};
+            const std::int64_t captured_at = system_ns();
+            const std::uint64_t req_id = request > last_request ? request : 0;
             const auto query = "?map=" + xen_obs::percent_encode(map) + "&team=" +
                 xen_obs::percent_encode(team) + "&request_id=" +
-                std::to_string(request > last_request ? request : 0) + "&captured_at_ns=" +
-                std::to_string(system_ns());
-            const auto result = xen_obs::radar::capture_and_upload(roi,config.url,query,
-                std::clamp(config.radar_jpeg_quality,40,100),250,system_ns());
+                std::to_string(req_id) + (req_id == 0 ? "&async=1" : "");
+            const auto result = xen_obs::radar::capture_and_upload(uploader,roi,config.url,query,
+                std::clamp(config.radar_jpeg_quality,40,100),250,captured_at);
             if (request > last_request) last_request = request;
             const auto update = recovery.on_attempt(
                 xen_obs::radar::attempt_outcome(result.ok, result.black), now_ms());

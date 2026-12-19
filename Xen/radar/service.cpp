@@ -121,6 +121,67 @@ Service::Service(Config config) : config_(std::move(config)) {
         std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count());
 }
+Service::~Service() {
+    stop_async_worker();
+}
+void Service::start_async_worker() {
+    std::lock_guard lock(async_mutex_);
+    if (async_worker_.joinable()) return;
+    async_stopping_ = false;
+    async_worker_ = std::thread([this] { async_worker_loop(); });
+}
+void Service::stop_async_worker() noexcept {
+    std::thread worker;
+    {
+        std::lock_guard lock(async_mutex_);
+        async_stopping_ = true;
+        async_pending_.reset();
+        worker = std::move(async_worker_);
+    }
+    async_cv_.notify_all();
+    if (worker.joinable()) worker.join();
+}
+void Service::async_worker_loop() noexcept {
+    for (;;) {
+        PendingFrame item;
+        {
+            std::unique_lock lock(async_mutex_);
+            async_cv_.wait(lock, [this] { return async_stopping_ || async_pending_.has_value(); });
+            if (async_stopping_ && !async_pending_) return;
+            item = std::move(*async_pending_);
+            async_pending_.reset();
+        }
+        try {
+            (void)submit_frame(item.jpeg, item.metadata, item.received_at);
+        } catch (...) {
+            LOG_WARN("radar", "异步雷达检测线程捕获未预期异常，已跳过当前帧");
+        }
+    }
+}
+UploadReply Service::submit_frame_async(std::vector<std::uint8_t> jpeg, FrameMetadata metadata,
+                                        Clock::time_point now) {
+    bool has_worker = false;
+    {
+        std::lock_guard lock(async_mutex_);
+        has_worker = async_worker_.joinable() && !async_stopping_;
+        if (has_worker) {
+            if (async_pending_.has_value()) ++async_dropped_frames_;
+            async_pending_ = PendingFrame{std::move(jpeg), std::move(metadata), now};
+        }
+    }
+    if (!has_worker) {
+        return submit_frame(jpeg, metadata, now);
+    }
+    async_cv_.notify_one();
+    UploadReply reply;
+    reply.valid = true;
+    reply.reason = "queued";
+    return reply;
+}
+std::uint64_t Service::async_dropped_frames() const noexcept {
+    std::lock_guard lock(async_mutex_);
+    return async_dropped_frames_;
+}
 bool Service::load(std::string& error) {
     error.clear();
     const std::filesystem::path root = std::filesystem::u8path(config_.cache_root);

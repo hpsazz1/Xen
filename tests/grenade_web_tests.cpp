@@ -1040,6 +1040,10 @@ void radar_endpoints(const std::filesystem::path& root,
     expect(frame_reply.status == 200 && frame_reply.json().value("valid",false) &&
         frame_reply.json().value("spawn_slot",0) == 4,
         "原始JPEG上传必须解出Mirage T4出生点");
+    const auto async_reply = post_radar_frame(port,"?map=de_mirage&team=T&request_id=0&async=1",jpeg_bytes);
+    expect(async_reply.status == 200 && async_reply.json().value("valid",false) &&
+        async_reply.json().value("reason",std::string{}) == "queued",
+        "async=1 实时雷达帧必须走非阻塞单槽并立即返回 queued");
     const auto position = get(port,"/radar/position.json").json();
     expect(position.value("valid",false) && position.value("spawn_slot",0) == 4 &&
         std::abs(position.value("x",0.0) - 1216) < 2 &&
