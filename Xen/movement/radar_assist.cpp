@@ -796,6 +796,156 @@ CycleResult run_assist_cycle(IMouseController& device,
             return result;
         }
 
+        // --- 分支 A2（corner_snap）：预锁朝向 → 粗走到墙角附近 → 按 snap_mask 顶死实体墙角 → 零误差直行起跳 ---
+        if (anchor.entry_mode == "corner_snap") {
+            bool canceled = false;
+            auto cur_pos = wait_valid_position(0, cfg.radar_glitch_grace_ms, canceled);
+            if (canceled) {
+                result.canceled = true;
+                result.final_state = State::IDLE;
+                result.message = resolve_cancel_message("已中止并停止");
+                return result;
+            }
+            if (!cur_pos) {
+                result.final_state = State::FAILED;
+                result.message = "雷达位置无效或已过期，停止顶墙";
+                return result;
+            }
+            const double init_dist = std::hypot(anchor.x - cur_pos->world_x, anchor.y - cur_pos->world_y);
+            const double init_dyaw = wrap_signed_deg(anchor.yaw - cur_pos->yaw_game_deg);
+            result.final_distance_u = init_dist;
+            result.final_yaw_delta_deg = init_dyaw;
+            if (init_dist > anchor.walk_radius_u + 25.0) {
+                result.final_state = State::FAILED;
+                result.message = "超出自动顶墙范围，已停止";
+                return result;
+            }
+            if (anchor.snap_mask <= 0 || anchor.snap_mask > 15) {
+                result.final_state = State::FAILED;
+                result.message = "corner_snap 缺少有效 snap_mask";
+                return result;
+            }
+            // 1. 先平滑水平预转向锁准 anchor.yaw（dy=0），确保后续 snap_mask 方向与墙角轴向一致。
+            {
+                bool yaw_ok = false;
+                notify(State::ALIGNING_YAW, "对齐墙角朝向", init_dist, init_dyaw);
+                if (!run_yaw_align(std::clamp(anchor.yaw_tolerance_deg, 0.25, 0.50), 4, yaw_ok))
+                    return result;
+                if (!yaw_ok) return result;
+            }
+            // 2. 若距墙角 >18u，先按 8 方向连续粗走近到 18u 内，避免盲顶过久。
+            cur_pos = wait_valid_position(0, cfg.radar_glitch_grace_ms, canceled);
+            if (canceled) {
+                result.canceled = true;
+                result.final_state = State::IDLE;
+                result.message = resolve_cancel_message("已中止并停止");
+                return result;
+            }
+            if (cur_pos && std::hypot(anchor.x - cur_pos->world_x, anchor.y - cur_pos->world_y) > 18.0) {
+                notify(State::WALKING, "走近固定墙角", init_dist, result.final_yaw_delta_deg);
+                const auto walk_start = Clock::now();
+                std::uint8_t cur_mask = 0;
+                double best_d = std::hypot(anchor.x - cur_pos->world_x, anchor.y - cur_pos->world_y);
+                auto last_prog = walk_start;
+                while (true) {
+                    if (!cb.active()) {
+                        result.canceled = true;
+                        result.final_state = State::IDLE;
+                        result.message = resolve_cancel_message("走近墙角时已中止并释放");
+                        result.cleanup_known = cleanup_keys();
+                        return result;
+                    }
+                    const auto now = Clock::now();
+                    if (std::chrono::duration_cast<std::chrono::milliseconds>(now - walk_start).count() > 2200)
+                        break;
+                    const auto p = cb.latest_position();
+                    if (!p || !p->valid || !p->refined || p->age_ms > cfg.position_max_age_ms) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                        continue;
+                    }
+                    const double d = std::hypot(anchor.x - p->world_x, anchor.y - p->world_y);
+                    result.final_distance_u = d;
+                    if (d <= 18.0) break;
+                    if (d <= best_d - 3.0) { best_d = d; last_prog = now; }
+                    else if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_prog).count() >= 550)
+                        break; // 已提前贴墙，直接进入顶墙锁死阶段
+                    const double rel = wrap_signed_deg(
+                        std::atan2(anchor.y - p->world_y, anchor.x - p->world_x) * radar::kDegreesPerRadian - p->yaw_game_deg);
+                    const std::uint8_t want_mask = wasd_mask_from_rel_deg(rel, cur_mask);
+                    keyboard_debt = true;
+                    if (want_mask != cur_mask) {
+                        if (!ack(device.set_wasd_keyboard(want_mask))) {
+                            result.message = "方向键输出未确认";
+                            result.cleanup_known = cleanup_keys();
+                            return result;
+                        }
+                        cur_mask = want_mask;
+                        ++result.walk_steps;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(12));
+                }
+                if (cur_mask != 0) {
+                    (void)ack(device.set_wasd_keyboard(0));
+                }
+            }
+            // 3. 按 snap_mask 顶死实体墙角 snap_ms ms，将玩家锁死在 0.04u 级绝对零误差起点。
+            notify(State::WALKING, "顶死墙角校准起点", result.final_distance_u, result.final_yaw_delta_deg);
+            keyboard_debt = true;
+            if (!ack(device.set_wasd_keyboard(static_cast<std::uint8_t>(anchor.snap_mask)))) {
+                result.message = "顶墙按键按下未确认";
+                result.cleanup_known = cleanup_keys();
+                return result;
+            }
+            ++result.walk_steps;
+            if (!sleep_while_active(std::clamp(anchor.snap_ms, 80, 1200), cb.active)) {
+                result.canceled = true;
+                result.final_state = State::IDLE;
+                result.message = resolve_cancel_message("顶墙期间已中止并释放");
+                result.cleanup_known = cleanup_keys();
+                return result;
+            }
+            if (!ack(device.set_wasd_keyboard(0))) {
+                result.message = "顶墙按键释放未确认";
+                result.cleanup_known = cleanup_keys();
+                return result;
+            }
+            if (!sleep_while_active(35, cb.active)) {
+                result.canceled = true;
+                result.final_state = State::IDLE;
+                result.message = resolve_cancel_message("已中止并停止");
+                result.cleanup_known = cleanup_keys();
+                return result;
+            }
+            // 4. 零误差直行起跳执行方案。
+            notify(State::RUNNING, "墙角顶死起跑执行中", 0.0, result.final_yaw_delta_deg);
+            movement::timeline::Callbacks tcb;
+            tcb.permitted = cb.active;
+            tcb.canceled = [&]() { return !cb.active(); };
+            const auto tres = movement::timeline::run_plan(device, plan, move_config, tcb);
+            keyboard_debt = false;
+            result.cleanup_known = tres.cleanup_known;
+            if (!tres.cleanup_known) {
+                result.final_state = State::FAILED;
+                result.message = "身法执行后按键释放未确认";
+                return result;
+            }
+            if (tres.outcome == movement::timeline::Outcome::COMPLETED) {
+                result.completed = true;
+                result.final_state = State::COMPLETED;
+                result.message = "身法执行完成";
+                notify(State::COMPLETED, result.message, 0.0, 0.0);
+            } else if (tres.outcome == movement::timeline::Outcome::CANCELED) {
+                result.canceled = true;
+                result.final_state = State::IDLE;
+                result.message = resolve_cancel_message("身法已中途取消并释放输入");
+            } else {
+                result.final_state = State::FAILED;
+                result.message = tres.error.empty() ? "身法执行失败" : tres.error;
+                notify(State::FAILED, result.message, result.final_distance_u, result.final_yaw_delta_deg);
+            }
+            return result;
+        }
+
         // --- 分支 B（stationary）：平滑水平预转向 + 连续滑行刹车 + 精对起跳 ---
         // --- 阶段 0：平滑水平预转向（先面向起跳方向再走位，彻底消除走完转头引起的雷达圆心偏移） ---
         {

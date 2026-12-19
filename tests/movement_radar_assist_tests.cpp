@@ -884,6 +884,94 @@ void test_flying_age_ms_extrapolation() {
     }
 }
 
+void test_corner_snap_cycle_and_anchor_fields() {
+    using namespace movement::radar_assist;
+
+    const auto dir = std::filesystem::temp_directory_path() / "xen_corner_snap_anchor_test";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    {
+        std::ofstream f(dir / "movement-anchors.json", std::ios::binary);
+        f << R"({
+            "schema_version": 1,
+            "anchors": [{
+                "id": "MH-ANCIENT-06",
+                "map": "de_ancient",
+                "entry_mode": "corner_snap",
+                "plan_file": "mh-ancient-06-corner.json",
+                "x": -390.031, "y": 197.965, "z": 238.0, "yaw": -89.202,
+                "snap_mask": 6, "snap_ms": 220,
+                "recommend_radius_u": 220.0, "walk_radius_u": 170.0
+            }]
+        })";
+    }
+    std::vector<radar::MovementAnchor> anchors;
+    std::string err;
+    expect(radar::load_movement_anchors(dir, anchors, err) && anchors.size() == 1,
+           "corner_snap 锚点加载应成功: " + err);
+    if (!anchors.empty()) {
+        expect(anchors[0].entry_mode == "corner_snap" &&
+               anchors[0].snap_mask == 6 && anchors[0].snap_ms == 220,
+               "corner_snap 字段 snap_mask/snap_ms 必须准确解析");
+    }
+    std::filesystem::remove_all(dir);
+
+    FakeMouseDevice dev;
+    dev.step_on_set_wasd = false;
+    dev.sim_x = -395.0;
+    dev.sim_y = 190.0;
+    dev.sim_yaw_game = -89.202;
+
+    radar::MovementAnchor anchor;
+    anchor.id = "MH-ANCIENT-06";
+    anchor.entry_mode = "corner_snap";
+    anchor.x = -390.031; anchor.y = 197.965; anchor.yaw = -89.202;
+    anchor.snap_mask = 6; anchor.snap_ms = 120;
+    anchor.walk_radius_u = 170.0;
+
+    movement::timeline::Plan plan;
+    plan.name = "corner-stub";
+    movement::timeline::Action a1;
+    a1.kind = movement::timeline::ActionKind::KEY;
+    a1.key = movement::timeline::Key::W;
+    a1.start_ms = 0; a1.duration_ms = 40;
+    movement::timeline::Action a2;
+    a2.kind = movement::timeline::ActionKind::KEY;
+    a2.key = movement::timeline::Key::SPACE;
+    a2.start_ms = 10; a2.duration_ms = 20;
+    plan.actions = {a1, a2};
+
+    movement::Config mcfg;
+    mcfg.sensitivity = 1.4;
+    mcfg.yaw_degrees_per_count = 0.022;
+    CycleConfig ccfg;
+    ccfg.chunk_interval_ms = 0;
+
+    std::atomic<std::uint64_t> seq{0};
+    CycleCallbacks cb;
+    cb.active = []() { return true; };
+    cb.latest_position = [&]() {
+        radar::Position p;
+        p.valid = true; p.refined = true; p.map = "de_ancient";
+        p.world_x = dev.sim_x; p.world_y = dev.sim_y;
+        p.yaw_game_deg = dev.sim_yaw_game; p.age_ms = 8;
+        p.frame_seq = seq.fetch_add(1) + 1;
+        return std::optional<radar::Position>(p);
+    };
+    cb.request_yaw = [&](std::chrono::milliseconds) {
+        radar::YawReading r;
+        r.yaw_game_deg = dev.sim_yaw_game;
+        r.yaw_screen_deg = radar::wrap_degrees(90.0 - dev.sim_yaw_game);
+        r.map = "de_ancient";
+        return std::optional<radar::YawReading>(r);
+    };
+
+    const auto res = run_assist_cycle(dev, anchor, plan, mcfg, ccfg, cb);
+    expect(res.completed && res.cleanup_known && dev.space_downs >= 1 && dev.total_move_dy == 0 &&
+           dev.current_wasd == 0,
+           "corner_snap 完整闭环应完成并清理按键: " + res.message);
+}
+
 void test_multi_anchor_selection_and_group_dedup() {
     radar::MovementAnchor a1;
     a1.id = "MH-MIRAGE-11"; a1.group = "MH-MIRAGE-11"; a1.name = "VIP上B小";
@@ -921,11 +1009,12 @@ int main() {
     test_hotkey_config_validation();
     test_flying_start_cycle_and_anchor_fields();
     test_flying_age_ms_extrapolation();
+    test_corner_snap_cycle_and_anchor_fields();
     test_multi_anchor_selection_and_group_dedup();
     if (g_failures != 0) {
         std::cerr << "movement_radar_assist_tests failed: " << g_failures << "\n";
         return 1;
     }
-    std::cout << "movement_radar_assist_tests passed (8/8)\n";
+    std::cout << "movement_radar_assist_tests passed (9/9)\n";
     return 0;
 }
