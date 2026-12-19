@@ -133,6 +133,8 @@ private:
     void reset_self_color_locked();
     void load_cached_background_locked(const std::string& map_key);
     void save_cached_background_locked(const std::string& map_key, const cv::Mat& bg) const;
+    bool needs_background_sample_locked(const std::string& map_key, const cv::Size& size,
+                                        std::chrono::steady_clock::time_point now) const;
     void update_background_sample_locked(const std::string& map_key, const cv::Mat& gray,
                                          std::chrono::steady_clock::time_point now);
     void record_self_color_vote_locked(int b, int g, int r);
@@ -175,6 +177,14 @@ private:
     int total_color_votes_ = 0;
     int alt_color_streak_ = 0;
     double alt_color_b_ = 0, alt_color_g_ = 0, alt_color_r_ = 0;
+
+    // 局部 ROI 追踪状态（稳定追踪且非定期全图校验帧时启用，丢检/切图/换局自动复位回全图）。
+    bool roi_track_valid_ = false;
+    double roi_track_x_ = 0, roi_track_y_ = 0;
+    int roi_last_candidates_ = 0;
+    std::string roi_track_map_;
+    std::chrono::steady_clock::time_point roi_track_time_{};
+    std::uint64_t roi_frames_since_full_ = 0;
 
     // 非阻塞最新帧单槽后台检测队列（覆盖旧帧、丢弃积压）。
     struct PendingFrame {

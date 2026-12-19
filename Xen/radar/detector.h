@@ -17,6 +17,11 @@ struct DetectOptions {
     double self_color_b = 0, self_color_g = 0, self_color_r = 0;
     // 开启后允许在 5v5 多玩家图标中通过已锁自身色或 FOV 视野光锥锁定唯一自身；关闭时保持单人严格唯一配对。
     bool allow_multi_candidate = false;
+    // 可选：局部 ROI 追踪窗口提示（仅在稳定追踪上一帧时传入，内部裁剪后精确回映全图坐标）。
+    // 若丢检、未精修、贴近裁剪边或未锁色多目标，自动无缝回退全图检测。
+    bool has_roi_hint = false;
+    double roi_center_x = 0, roi_center_y = 0;
+    int roi_size = 128;
 };
 
 struct Detection {

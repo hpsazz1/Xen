@@ -821,6 +821,49 @@ Detection detect_self(const cv::Mat& bgr, const DetectOptions& options) {
     cv::Mat frame;
     if (bgr.type() == CV_8UC4) cv::cvtColor(bgr,frame,cv::COLOR_BGRA2BGR);
     else frame = bgr;
+    if (options.has_roi_hint && options.roi_size >= 64 &&
+        frame.cols > options.roi_size && frame.rows > options.roi_size) {
+        const int sz = options.roi_size;
+        const int half = sz / 2;
+        const int x0 = std::clamp(static_cast<int>(std::lround(options.roi_center_x)) - half,
+            0, frame.cols - sz);
+        const int y0 = std::clamp(static_cast<int>(std::lround(options.roi_center_y)) - half,
+            0, frame.rows - sz);
+        const cv::Rect roi(x0, y0, sz, sz);
+        DetectOptions roi_opts = options;
+        roi_opts.has_roi_hint = false;
+        cv::Mat bg_roi;
+        if (options.background_gray != nullptr && !options.background_gray->empty() &&
+            options.background_gray->type() == CV_8U &&
+            options.background_gray->size() == frame.size()) {
+            bg_roi = (*options.background_gray)(roi);
+            roi_opts.background_gray = &bg_roi;
+        } else {
+            roi_opts.background_gray = nullptr;
+        }
+        Detection roi_res = detect_self(frame(roi), roi_opts);
+        constexpr double kEdgeMargin = 20.0;
+        const bool near_left = (x0 > 0) && (roi_res.circle_x < kEdgeMargin);
+        const bool near_right = (x0 + sz < frame.cols) && (roi_res.circle_x > sz - kEdgeMargin);
+        const bool near_top = (y0 > 0) && (roi_res.circle_y < kEdgeMargin);
+        const bool near_bottom = (y0 + sz < frame.rows) && (roi_res.circle_y > sz - kEdgeMargin);
+        const bool multi_unlocked = !options.has_self_color && roi_res.candidate_players > 1;
+        if (roi_res.valid && roi_res.refined && !multi_unlocked &&
+            !near_left && !near_right && !near_top && !near_bottom) {
+            const double ox = static_cast<double>(x0);
+            const double oy = static_cast<double>(y0);
+            roi_res.circle_x += ox; roi_res.circle_y += oy;
+            roi_res.raw_circle_x += ox; roi_res.raw_circle_y += oy;
+            roi_res.tip_x += ox; roi_res.tip_y += oy;
+            roi_res.fit_circle_x += ox; roi_res.fit_circle_y += oy;
+            roi_res.fit_anchor_x += ox; roi_res.fit_anchor_y += oy;
+            roi_res.fit_reference_x += ox; roi_res.fit_reference_y += oy;
+            if (roi_res.fit_tip_valid) {
+                roi_res.fit_tip_x += ox; roi_res.fit_tip_y += oy;
+            }
+            return roi_res;
+        }
+    }
     cv::Mat white(frame.size(),CV_8U,cv::Scalar(0));
     cv::Mat raw_color(frame.size(),CV_8U,cv::Scalar(0));
     cv::Mat color(frame.size(),CV_8U,cv::Scalar(0));
@@ -1254,20 +1297,26 @@ Detection detect_self(const cv::Mat& bgr, const DetectOptions& options) {
     cv::Point2d raw_center = pair.circle->center;
     bool anchor_corrected = false;
     if (primary_path) {
-        // 以打开后的圆质心定位原始色块：原始色块包含白尖外沿的细描边，
-        // 正是历史标定使用的点；打开运算只用于稳定圆/白尖配对和 yaw。
+        // 以打开后的圆质心定位原始色块：仅在候选圆附近局部窗口做连通域，
+        // 与全图结果等价且省去全图 479x479 二次连通域扫描。
+        constexpr int kRawPad = 24;
+        const int rx0 = std::max(0, pair.circle->box.x - kRawPad);
+        const int ry0 = std::max(0, pair.circle->box.y - kRawPad);
+        const int rx1 = std::min(raw_color.cols, pair.circle->box.x + pair.circle->box.width + kRawPad);
+        const int ry1 = std::min(raw_color.rows, pair.circle->box.y + pair.circle->box.height + kRawPad);
+        const cv::Rect raw_roi(rx0, ry0, rx1 - rx0, ry1 - ry0);
         cv::Mat raw_labels, raw_stats, raw_centroids;
         const int raw_count = cv::connectedComponentsWithStats(
-            raw_color,raw_labels,raw_stats,raw_centroids,8,CV_32S);
-        const int sx = std::clamp(static_cast<int>(std::lround(pair.circle->center.x)),
-            0,raw_color.cols - 1);
-        const int sy = std::clamp(static_cast<int>(std::lround(pair.circle->center.y)),
-            0,raw_color.rows - 1);
+            raw_color(raw_roi),raw_labels,raw_stats,raw_centroids,8,CV_32S);
+        const int sx = std::clamp(static_cast<int>(std::lround(pair.circle->center.x)) - rx0,
+            0,raw_roi.width - 1);
+        const int sy = std::clamp(static_cast<int>(std::lround(pair.circle->center.y)) - ry0,
+            0,raw_roi.height - 1);
         const int label = raw_count > 0 ? raw_labels.at<int>(sy,sx) : 0;
         if (label > 0) {
             const int raw_area = raw_stats.at<int>(label,cv::CC_STAT_AREA);
-            const cv::Point2d found(raw_centroids.at<double>(label,0),
-                raw_centroids.at<double>(label,1));
+            const cv::Point2d found(raw_centroids.at<double>(label,0) + rx0,
+                raw_centroids.at<double>(label,1) + ry0);
             if (raw_area >= 40 && raw_area <= 700 &&
                 cv::norm(found - pair.circle->center) <= 6.0) {
                 raw_center = found;

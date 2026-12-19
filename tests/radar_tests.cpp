@@ -1225,6 +1225,119 @@ void async_latest_frame_pipeline_unit() {
         "异步工作线程必须消费至少一帧并更新 frame_seq");
     svc.stop_async_worker();
 }
+void roi_tracking_unit(const std::filesystem::path& root) {
+    // 1. 真实证据帧全图 vs 128x128 局部 ROI 坐标与朝向完全一致，并测量耗时对比。
+    const auto directory = root / "docs/evidence/XEN-OBS-PLUGIN-EVAL-20261214-001";
+    const char* files[] = {"frame-2560x1440.jpg", "mirage-t.jpg", "mirage-ct.jpg"};
+    cv::Mat bench_panel;
+    radar::Detection bench_full;
+    for (const auto* name : files) {
+        const auto panel = radar_panel(directory / name);
+        expect(!panel.empty(), std::string("ROI 测试读取证据帧失败：") + name);
+        if (panel.empty()) continue;
+        const auto full = radar::detect_self(panel);
+        expect(full.valid && full.refined, std::string("ROI 全图基线必须 valid/refined：") + name);
+        if (!full.valid || !full.refined) continue;
+        if (bench_panel.empty()) { bench_panel = panel; bench_full = full; }
+
+        radar::DetectOptions roi_opts;
+        roi_opts.allow_multi_candidate = true;
+        roi_opts.has_roi_hint = true;
+        roi_opts.roi_center_x = full.circle_x + 4.0;
+        roi_opts.roi_center_y = full.circle_y - 3.0;
+        roi_opts.roi_size = 128;
+        const auto roi_res = radar::detect_self(panel, roi_opts);
+        expect(roi_res.valid && roi_res.refined, std::string("ROI 检测必须 valid/refined：") + name);
+        expect(std::hypot(roi_res.circle_x - full.circle_x, roi_res.circle_y - full.circle_y) <= 0.05,
+            std::string("ROI 与全图坐标必须一致：") + name +
+            " diff=" + std::to_string(std::hypot(roi_res.circle_x - full.circle_x, roi_res.circle_y - full.circle_y)));
+        expect(circular_difference(roi_res.yaw_screen_deg, full.yaw_screen_deg) <= 0.05,
+            std::string("ROI 与全图朝向必须一致：") + name);
+
+        // 2. 错位 ROI（目标不在裁剪框内）必须无缝回退全图并命中同一目标。
+        radar::DetectOptions miss_opts = roi_opts;
+        miss_opts.roi_center_x = full.circle_x > 240 ? 64.0 : 415.0;
+        miss_opts.roi_center_y = full.circle_y > 240 ? 64.0 : 415.0;
+        const auto fallback_res = radar::detect_self(panel, miss_opts);
+        expect(fallback_res.valid && fallback_res.refined &&
+            std::hypot(fallback_res.circle_x - full.circle_x, fallback_res.circle_y - full.circle_y) <= 0.05,
+            std::string("ROI 丢检必须自动无缝回退全图：") + name);
+    }
+
+    // 3. 5v5 已锁色多图标：ROI 内仅含队友时必须自动回退全图锁定自身，绝不误锁队友。
+    {
+        cv::Mat f(479, 479, CV_8UC3, cv::Scalar(42, 46, 52));
+        // 自身蓝色在右上 (360, 120)
+        cv::circle(f, {360, 120}, 10, cv::Scalar(235, 160, 40), -1, cv::LINE_AA);
+        cv::fillConvexPoly(f, std::vector<cv::Point>{{355, 109}, {365, 109}, {360, 103}},
+            cv::Scalar::all(255), cv::LINE_AA);
+        // 队友橙色在左下 (120, 360)
+        cv::circle(f, {120, 360}, 10, cv::Scalar(30, 140, 245), -1, cv::LINE_AA);
+        cv::fillConvexPoly(f, std::vector<cv::Point>{{115, 349}, {125, 349}, {120, 343}},
+            cv::Scalar::all(255), cv::LINE_AA);
+
+        radar::DetectOptions opts;
+        opts.allow_multi_candidate = true;
+        opts.has_self_color = true;
+        opts.self_color_b = 235; opts.self_color_g = 160; opts.self_color_r = 40;
+        opts.has_roi_hint = true;
+        opts.roi_center_x = 120; opts.roi_center_y = 360; // 故意指向队友
+        opts.roi_size = 128;
+        const auto res = radar::detect_self(f, opts);
+        expect(res.valid && res.refined &&
+            std::hypot(res.circle_x - 360.0, res.circle_y - 120.0) <= 2.0 &&
+            res.marker_b > res.marker_r + 60,
+            "已锁色 ROI 仅含队友时必须回退全图锁定自身蓝色，绝不误锁队友");
+
+        // 未锁色且无底图、多目标时，即使 ROI 内恰好只有 1 名玩家也不能绕过安全拒绝。
+        // 这里先把自身放进 (120, 120)，队友放 (145, 120) 同在 ROI 内。
+        cv::Mat f2(479, 479, CV_8UC3, cv::Scalar(42, 46, 52));
+        cv::circle(f2, {120, 120}, 10, cv::Scalar(235, 160, 40), -1, cv::LINE_AA);
+        cv::fillConvexPoly(f2, std::vector<cv::Point>{{115, 109}, {125, 109}, {120, 103}},
+            cv::Scalar::all(255), cv::LINE_AA);
+        cv::circle(f2, {175, 120}, 10, cv::Scalar(30, 140, 245), -1, cv::LINE_AA);
+        cv::fillConvexPoly(f2, std::vector<cv::Point>{{170, 109}, {180, 109}, {175, 103}},
+            cv::Scalar::all(255), cv::LINE_AA);
+        radar::DetectOptions unlocked;
+        unlocked.allow_multi_candidate = true;
+        unlocked.has_roi_hint = true;
+        unlocked.roi_center_x = 135; unlocked.roi_center_y = 120;
+        unlocked.roi_size = 128;
+        const auto res2 = radar::detect_self(f2, unlocked);
+        expect(!res2.valid, "未锁色多目标在 ROI 内无底图时必须安全拒绝并回退全图，不得误锁");
+    }
+
+    // 4. 单帧 detect_self 全图 vs 128x128 ROI 耗时对照（仅输出诊断统计）。
+    if (!bench_panel.empty()) {
+        auto bench = [&](bool use_roi) {
+            radar::DetectOptions opts;
+            opts.allow_multi_candidate = true;
+            opts.has_roi_hint = use_roi;
+            opts.roi_center_x = bench_full.circle_x;
+            opts.roi_center_y = bench_full.circle_y;
+            opts.roi_size = 128;
+            // 预热
+            for (int i = 0; i < 5; ++i) (void)radar::detect_self(bench_panel, opts);
+            std::vector<double> ms;
+            ms.reserve(40);
+            for (int i = 0; i < 40; ++i) {
+                const auto t0 = Clock::now();
+                const auto d = radar::detect_self(bench_panel, opts);
+                const auto t1 = Clock::now();
+                expect(d.valid, "ROI 基准帧检测必须 valid");
+                ms.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
+            }
+            std::sort(ms.begin(), ms.end());
+            const double p50 = ms[ms.size() / 2];
+            const double p95 = ms[(ms.size() * 95) / 100];
+            const double mx = ms.back();
+            std::cout << "[BENCH] detect_self " << (use_roi ? "ROI128" : "FULL479")
+                      << " P50=" << p50 << "ms P95=" << p95 << "ms Max=" << mx << "ms\n";
+        };
+        bench(false);
+        bench(true);
+    }
+}
 }
 int main(int argc,char** argv) {
     try {
@@ -1246,6 +1359,7 @@ int main(int argc,char** argv) {
         yaw_assist_large_delta_unit();
         request_id_monotonic_unit();
         async_latest_frame_pipeline_unit();
+        roi_tracking_unit(root);
         real_cache_evidence(root);
     } catch (const std::exception& exception) { ++failures; std::cerr << "[异常] " << exception.what() << '\n'; }
     if (!failures) std::cout << "radar tests passed\n";

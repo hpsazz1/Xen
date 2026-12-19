@@ -259,6 +259,10 @@ void Service::update_game(const std::string& map, const std::string& team, Round
         bg_gray_.release();
         bg_saved_to_disk_ = false;
         last_bg_sample_time_ = {};
+        roi_track_valid_ = false;
+        roi_last_candidates_ = 0;
+        roi_frames_since_full_ = 0;
+        roi_track_map_.clear();
         load_cached_background_locked(normalized_map);
     } else if (warmup_transition) {
         reset_self_color_locked();
@@ -280,6 +284,9 @@ void Service::reset_self_color_locked() {
     total_color_votes_ = 0;
     alt_color_streak_ = 0;
     alt_color_b_ = alt_color_g_ = alt_color_r_ = 0;
+    roi_track_valid_ = false;
+    roi_last_candidates_ = 0;
+    roi_frames_since_full_ = 0;
 }
 void Service::load_cached_background_locked(const std::string& map_key) {
     if (map_key.empty() || config_.cache_root.empty()) return;
@@ -308,6 +315,17 @@ void Service::save_cached_background_locked(const std::string& map_key, const cv
             if (!replace_file(tmp, target)) std::filesystem::remove(tmp, ec);
         }
     } catch (...) {}
+}
+bool Service::needs_background_sample_locked(const std::string& map_key, const cv::Size& size,
+                                               Clock::time_point now) const {
+    if (map_key.empty() || size.width <= 0 || size.height <= 0) return false;
+    if (bg_map_ != map_key || bg_gray_.empty() || bg_gray_.size() != size) return true;
+    const auto elapsed_ms = last_bg_sample_time_ == Clock::time_point{}
+        ? std::int64_t{100000}
+        : std::chrono::duration_cast<std::chrono::milliseconds>(now - last_bg_sample_time_).count();
+    const std::int64_t min_interval_ms = bg_samples_.size() < 5 ? 350 :
+        (bg_samples_.size() < 15 ? 1200 : 4000);
+    return elapsed_ms >= min_interval_ms;
 }
 void Service::update_background_sample_locked(const std::string& map_key, const cv::Mat& gray,
                                               Clock::time_point now) {
@@ -460,15 +478,15 @@ UploadReply Service::submit_frame(const std::vector<std::uint8_t>& jpeg, const F
         reply.reason = latest_.reason;
         return reply;
     }
-    cv::Mat frame_gray;
-    cv::cvtColor(frame, frame_gray, cv::COLOR_BGR2GRAY);
     cv::Mat bg_snapshot;
     DetectOptions detect_options;
     detect_options.allow_multi_candidate = true;
+    bool need_bg_sample = false;
+    std::string eff_map;
     {
         std::lock_guard lock(mutex_);
-        const std::string eff_map = position.map.empty() ? map_ : position.map;
-        if (!eff_map.empty()) update_background_sample_locked(eff_map, frame_gray, now);
+        eff_map = position.map.empty() ? map_ : position.map;
+        need_bg_sample = needs_background_sample_locked(eff_map, frame.size(), now);
         if (!bg_gray_.empty() && bg_gray_.size() == frame.size()) bg_snapshot = bg_gray_;
         if (self_color_locked_) {
             detect_options.has_self_color = true;
@@ -476,10 +494,43 @@ UploadReply Service::submit_frame(const std::vector<std::uint8_t>& jpeg, const F
             detect_options.self_color_g = self_color_g_;
             detect_options.self_color_r = self_color_r_;
         }
+        constexpr std::uint64_t kFullCheckInterval = 16;
+        constexpr std::int64_t kRoiMaxAgeMs = 250;
+        const bool roi_fresh = roi_track_valid_ && roi_track_map_ == eff_map &&
+            std::chrono::duration_cast<std::chrono::milliseconds>(now - roi_track_time_).count() <= kRoiMaxAgeMs;
+        const bool stable_track = self_color_locked_ || roi_last_candidates_ == 1;
+        if (roi_fresh && stable_track && roi_frames_since_full_ + 1 < kFullCheckInterval) {
+            detect_options.has_roi_hint = true;
+            detect_options.roi_center_x = roi_track_x_;
+            detect_options.roi_center_y = roi_track_y_;
+            detect_options.roi_size = 128;
+            ++roi_frames_since_full_;
+        } else {
+            roi_frames_since_full_ = 0;
+        }
+    }
+    if (need_bg_sample) {
+        cv::Mat frame_gray;
+        cv::cvtColor(frame, frame_gray, cv::COLOR_BGR2GRAY);
+        std::lock_guard lock(mutex_);
+        if (!eff_map.empty()) update_background_sample_locked(eff_map, frame_gray, now);
+        if (!bg_gray_.empty() && bg_gray_.size() == frame.size()) bg_snapshot = bg_gray_;
     }
     if (!bg_snapshot.empty()) detect_options.background_gray = &bg_snapshot;
     auto detection = detect_self(frame, detect_options);
     std::lock_guard lock(mutex_);
+    if (detection.valid && detection.refined) {
+        roi_track_valid_ = true;
+        roi_track_x_ = detection.circle_x;
+        roi_track_y_ = detection.circle_y;
+        roi_last_candidates_ = detection.candidate_players;
+        roi_track_map_ = eff_map;
+        roi_track_time_ = now;
+    } else {
+        roi_track_valid_ = false;
+        roi_last_candidates_ = 0;
+        roi_frames_since_full_ = 0;
+    }
     position.frame_seq = ++frame_sequence_;
     if (!jpeg.empty()) last_frame_ = jpeg;
     if (position.map.empty()) position.map = map_;

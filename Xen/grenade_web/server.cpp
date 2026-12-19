@@ -2041,7 +2041,7 @@ struct Server::Impl {
                 FD_ZERO(&reads);
                 FD_SET(listener, &reads);
                 for (const auto& slot : keep_alive) FD_SET(slot.socket, &reads);
-                timeval tv{0, 20000};
+                timeval tv{0, 5000};
                 const int ready = select(0, &reads, nullptr, nullptr, &tv);
                 if (ready <= 0) {
                     update_context();
