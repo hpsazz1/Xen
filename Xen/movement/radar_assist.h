@@ -73,6 +73,17 @@ PurePursuitOutput compute_pure_pursuit(double rx, double ry,
                                        double gate_yaw_deg,
                                        double lookahead_u = 42.0) noexcept;
 
+// flying 过门触发沿航向实时外推：s_radar_u 为距门控点剩余纵向距离（>0 在门后），
+// 返回外推后的等效剩余纵向距离 s_eff_u（<=0 表示已到/越过门控点）。
+// age_ms 钳位到 [0, 40] ms，避免过期旧帧大外推误触发；v_forward_u_s<=0（静止）不前推。
+double compute_flying_s_eff(double s_radar_u,
+                            double v_forward_u_s,
+                            std::int64_t age_ms,
+                            double lead_ms,
+                            double dt_since_frame_s = 0.0) noexcept;
+// 判断 flying 过门触发时刻的雷达帧龄是否新鲜（[0, 60] ms）。
+bool is_flying_trigger_frame_fresh(std::int64_t age_ms) noexcept;
+
 struct CycleConfig {
     bool continuous_glide = true;
     double glide_shift_dist_u = 44.0;
@@ -116,6 +127,8 @@ struct CycleResult {
     int yaw_steps = 0;
     double final_distance_u = 0;
     double final_yaw_delta_deg = 0;
+    std::int64_t trig_radar_age_ms = -1;
+    double trig_s_eff = 0.0;
     std::string message;
 };
 

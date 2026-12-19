@@ -800,6 +800,90 @@ void test_flying_start_cycle_and_anchor_fields() {
     }
 }
 
+void test_flying_age_ms_extrapolation() {
+    using namespace movement::radar_assist;
+
+    // 同一真实物理位置（距门 2.25u，满速 250 u/s）在不同雷达帧龄 age_ms 下应外推到相同 s_eff≈0
+    const double v = 250.0;
+    const double s_eff_6 = compute_flying_s_eff(2.25, v, 9, 0.0, 0.0);
+    const double s_eff_20 = compute_flying_s_eff(5.00, v, 20, 0.0, 0.0);
+    const double s_eff_35 = compute_flying_s_eff(8.75, v, 35, 0.0, 0.0);
+    expect(std::abs(s_eff_6 - 0.0) < 1e-6, "age=9ms, s=2.25u @250u/s 外推后应恰好过门");
+    expect(std::abs(s_eff_20 - 0.0) < 1e-6, "age=20ms, s=5.00u @250u/s 外推后应恰好过门");
+    expect(std::abs(s_eff_35 - 0.0) < 1e-6, "age=35ms, s=8.75u @250u/s 外推后应恰好过门");
+
+    // 超过 40ms 必须钳位至 40ms（10.0u @ 250 u/s），避免过期帧暴冲提前误触发
+    const double s_eff_40 = compute_flying_s_eff(15.0, v, 40, 0.0, 0.0);
+    const double s_eff_200 = compute_flying_s_eff(15.0, v, 200, 0.0, 0.0);
+    expect(std::abs(s_eff_40 - 5.0) < 1e-6 && std::abs(s_eff_200 - 5.0) < 1e-6,
+           "age_ms>40 必须钳位到 40ms，不得放大外推距离");
+
+    // 静止帧 (v=0) 与负数 age_ms 安全边界
+    expect(std::abs(compute_flying_s_eff(3.0, 0.0, 35, 20.0, 0.0) - 3.0) < 1e-6,
+           "静止帧 v=0 不得因 age_ms/lead_ms 误前推");
+    expect(std::abs(compute_flying_s_eff(3.0, v, -10, 0.0, 0.0) - 3.0) < 1e-6,
+           "负 age_ms 必须钳位到 0ms");
+
+    // 负 lead_ms 延迟微调单位一致性校验
+    expect(std::abs(compute_flying_s_eff(2.0, v, 12, -4.0, 0.0) - 0.0) < 1e-6,
+           "lead_ms=-4ms 与 age=12ms 合并为 8ms (2.0u @ 250u/s)");
+
+    // 帧新鲜度门禁：拒绝负值与 >60ms 过期帧
+    expect(is_flying_trigger_frame_fresh(0), "age=0ms 应判新鲜");
+    expect(is_flying_trigger_frame_fresh(40), "age=40ms 应判新鲜");
+    expect(is_flying_trigger_frame_fresh(60), "age=60ms 边界应判新鲜");
+    expect(!is_flying_trigger_frame_fresh(-1), "age=-1ms 应拒触发");
+    expect(!is_flying_trigger_frame_fresh(61), "age=61ms 过期帧应拒触发");
+
+    // 端到端：持续返回过期帧 (age_ms=150) 越过门控时，必须拒绝触发起跳
+    {
+        FakeMouseDevice dev;
+        dev.step_on_set_wasd = false;
+        dev.sim_x = -80.0;
+        dev.sim_y = 0.0;
+        dev.sim_yaw_game = 0.0;
+
+        radar::MovementAnchor anchor;
+        anchor.id = "MH-STALE-GUARD";
+        anchor.map = "de_mirage";
+        anchor.entry_mode = "flying";
+        anchor.x = -80.0; anchor.y = 0.0; anchor.yaw = 0.0;
+        anchor.gate_x = 0.0; anchor.gate_y = 0.0;
+        anchor.lead_ms = 0.0; anchor.min_runway_u = 60.0; anchor.walk_radius_u = 200.0;
+
+        movement::timeline::Plan plan;
+        plan.name = "stale-stub";
+        movement::timeline::Action a1;
+        a1.kind = movement::timeline::ActionKind::KEY;
+        a1.key = movement::timeline::Key::SPACE;
+        a1.start_ms = 0; a1.duration_ms = 20;
+        plan.actions = {a1};
+
+        movement::Config mcfg;
+        CycleConfig ccfg;
+        ccfg.chunk_interval_ms = 0;
+
+        std::atomic<std::uint64_t> seq{0};
+        CycleCallbacks cb;
+        cb.active = []() { return true; };
+        cb.latest_position = [&]() {
+            dev.sim_x += 10.0;
+            radar::Position p;
+            p.valid = true; p.refined = true; p.map = "de_mirage";
+            p.world_x = dev.sim_x; p.world_y = 0.0;
+            p.yaw_game_deg = 0.0; p.yaw_screen_deg = 90.0;
+            p.age_ms = 150; // 过期帧
+            p.frame_seq = seq.fetch_add(1) + 1;
+            return std::optional<radar::Position>(p);
+        };
+        cb.request_yaw = [&](std::chrono::milliseconds) { return std::nullopt; };
+
+        const auto res = run_assist_cycle(dev, anchor, plan, mcfg, ccfg, cb);
+        expect(!res.completed && dev.space_downs == 0 && res.cleanup_known,
+               "过期雷达帧 (age_ms=150) 必须拒绝触发 flying 起跳并释放按键");
+    }
+}
+
 void test_multi_anchor_selection_and_group_dedup() {
     radar::MovementAnchor a1;
     a1.id = "MH-MIRAGE-11"; a1.group = "MH-MIRAGE-11"; a1.name = "VIP上B小";
@@ -836,11 +920,12 @@ int main() {
     test_stuck_guard_and_release_cancel();
     test_hotkey_config_validation();
     test_flying_start_cycle_and_anchor_fields();
+    test_flying_age_ms_extrapolation();
     test_multi_anchor_selection_and_group_dedup();
     if (g_failures != 0) {
         std::cerr << "movement_radar_assist_tests failed: " << g_failures << "\n";
         return 1;
     }
-    std::cout << "movement_radar_assist_tests passed (7/7)\n";
+    std::cout << "movement_radar_assist_tests passed (8/8)\n";
     return 0;
 }

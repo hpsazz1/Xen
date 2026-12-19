@@ -193,7 +193,7 @@ bool fit_circle_points(const std::vector<cv::Point2d>& points,cv::Point2d& cente
     return true;
 }
 bool fit_robust_circle(const std::vector<cv::Point2d>& points,CircleFit& fit) {
-    if (points.size() < 20) return false;
+    if (points.size() < 15) return false;
     cv::Point2d center;
     double radius = 0, residual = 0;
     if (!fit_circle_points(points,center,radius,residual)) return false;
@@ -206,7 +206,7 @@ bool fit_robust_circle(const std::vector<cv::Point2d>& points,CircleFit& fit) {
     filtered.reserve(points.size());
     for (std::size_t i = 0; i < points.size(); ++i)
         if (errors[i] <= threshold) filtered.push_back(points[i]);
-    if (filtered.size() >= 20 && filtered.size() < points.size()) {
+    if (filtered.size() >= 15 && filtered.size() < points.size()) {
         if (!fit_circle_points(filtered,center,radius,residual)) return false;
         errors.clear();
         for (const auto& point : filtered)
@@ -242,8 +242,9 @@ bool marker_core_color(const cv::Mat& frame,const cv::Mat& color_labels,int labe
         }
     }
     if (count == 0) return false;
+    static const cv::Mat kernel = cv::getStructuringElement(cv::MORPH_ELLIPSE,{5,5});
     cv::Mat eroded;
-    cv::erode(mask,eroded,cv::getStructuringElement(cv::MORPH_ELLIPSE,{5,5}));
+    cv::erode(mask,eroded,kernel);
     cv::Mat use = cv::countNonZero(eroded) >= 8 ? eroded : mask;
     const cv::Scalar mean = cv::mean(frame(box),use);
     color = {mean[0],mean[1],mean[2]};
@@ -273,91 +274,104 @@ bool fit_subpixel_circle(const cv::Mat& frame,const cv::Mat& color_labels,int la
                 cv::Vec3d(pixel[0],pixel[1],pixel[2])));
         }
     }
+    constexpr int kRayCount = 120; // 每 3° 一条射线，兼顾亚像素精度与 ~1ms 热路径
+    static const auto kRayDirs = []() {
+        std::array<cv::Point2d, kRayCount> dirs{};
+        for (int i = 0; i < kRayCount; ++i) {
+            const double angle = (i * 3) / kDegreesPerRadian;
+            dirs[static_cast<std::size_t>(i)] = {std::cos(angle), std::sin(angle)};
+        }
+        return dirs;
+    }();
+    const auto median7 = [](std::array<double, 7>& v) -> double {
+        std::nth_element(v.begin(), v.begin() + 3, v.end());
+        return v[3];
+    };
+    struct Ray {
+        double dx = 0, dy = 0;
+        cv::Vec3d local{};
+        cv::Vec3d contrast{};
+        double denominator = 0;
+    };
+    std::vector<cv::Point2d> edges;
+    edges.reserve(kRayCount);
+    std::vector<Ray> rays;
+    rays.reserve(kRayCount);
+    std::vector<Ray> consistent_rays;
+    consistent_rays.reserve(kRayCount);
+    std::vector<double> bg_values;
+    bg_values.reserve(kRayCount);
+    std::array<double, 101> alphas{};
+    cv::Point2d last_bg_center = initial_center;
+    bool has_bg = false;
+
     const double yaw_radians = yaw_deg / kDegreesPerRadian;
     const cv::Point2d arrow(std::sin(yaw_radians),-std::cos(yaw_radians));
     cv::Point2d current = initial_center;
     CircleFit result;
     for (int iteration = 0; iteration < 3; ++iteration) {
-        std::vector<cv::Point2d> edges;
-        edges.reserve(220);
-        struct Ray {
-            int degree = 0;
-            double dx = 0, dy = 0;
-            cv::Vec3d local{};
-            cv::Vec3d contrast{};
-            double denominator = 0;
-        };
-        std::vector<Ray> rays;
-        rays.reserve(180);
-        for (int degree = 0; degree < 360; ++degree) {
-            const double angle = degree / kDegreesPerRadian;
-            const cv::Point2d direction(std::cos(angle),std::sin(angle));
-            // 白尖真实像素由 white_near 排除；固定锥只保留紧贴白尖的保守范围，
-            // 避免把其余干净圆弧一起丢掉而放大非圆图标形状的拟合偏差。
-            if (direction.dot(arrow) > 0.8) continue;
-            // 背景同时取贴近图标的内环和较远的外环：两者一致时用外环抑制
-            // 抗锯齿/压缩拖尾；外环跨入地图边界或装饰线时退回内环。
-            std::array<std::array<double,7>,3> inner{};
-            std::array<std::array<double,7>,3> outer{};
-            for (int sample = 0; sample < 7; ++sample) {
-                const double inner_radius = estimated_radius + 1.5 + sample * 0.25;
-                const double outer_radius = estimated_radius + 4.0 + sample * 1.0;
-                cv::Vec3d inner_value,outer_value;
-                bilinear_bgr(frame,current.x + inner_radius * direction.x,
-                    current.y + inner_radius * direction.y,inner_value);
-                bilinear_bgr(frame,current.x + outer_radius * direction.x,
-                    current.y + outer_radius * direction.y,outer_value);
-                for (int channel = 0; channel < 3; ++channel) {
-                    inner[channel][sample] = inner_value[channel];
-                    outer[channel][sample] = outer_value[channel];
+        edges.clear();
+        // 外环/内环背景仅在首轮或圆心漂移超过 0.75px 时重新采样，避免每轮重复 14×N 次双线性插值。
+        if (!has_bg || cv::norm(current - last_bg_center) > 0.75) {
+            rays.clear();
+            for (int i = 0; i < kRayCount; ++i) {
+                const cv::Point2d& direction = kRayDirs[static_cast<std::size_t>(i)];
+                if (direction.dot(arrow) > 0.8) continue;
+                std::array<std::array<double,7>,3> inner{};
+                std::array<std::array<double,7>,3> outer{};
+                for (int sample = 0; sample < 7; ++sample) {
+                    const double inner_radius = estimated_radius + 1.5 + sample * 0.25;
+                    const double outer_radius = estimated_radius + 4.0 + sample * 1.0;
+                    cv::Vec3d inner_value,outer_value;
+                    bilinear_bgr(frame,current.x + inner_radius * direction.x,
+                        current.y + inner_radius * direction.y,inner_value);
+                    bilinear_bgr(frame,current.x + outer_radius * direction.x,
+                        current.y + outer_radius * direction.y,outer_value);
+                    for (int channel = 0; channel < 3; ++channel) {
+                        inner[channel][sample] = inner_value[channel];
+                        outer[channel][sample] = outer_value[channel];
+                    }
                 }
+                double inner_local[3] = {}, outer_local[3] = {};
+                for (int channel = 0; channel < 3; ++channel) {
+                    inner_local[channel] = median7(inner[channel]);
+                    outer_local[channel] = median7(outer[channel]);
+                }
+                const cv::Vec3d ring_difference(
+                    inner_local[0] - outer_local[0],inner_local[1] - outer_local[1],
+                    inner_local[2] - outer_local[2]);
+                const double* local = std::sqrt(ring_difference.dot(ring_difference)) > 25.0
+                    ? inner_local : outer_local;
+                const cv::Vec3d contrast(marker[0] - local[0],marker[1] - local[1],marker[2] - local[2]);
+                const double denominator = contrast.dot(contrast);
+                if (denominator < 900.0) continue;
+                rays.push_back({direction.x,direction.y,{local[0],local[1],local[2]},contrast,denominator});
             }
-            double inner_local[3] = {}, outer_local[3] = {};
+            if (rays.size() < 12) return false;
+            cv::Vec3d median_background{};
             for (int channel = 0; channel < 3; ++channel) {
-                std::array<double,7> inner_values = inner[channel];
-                std::array<double,7> outer_values = outer[channel];
-                std::sort(inner_values.begin(),inner_values.end());
-                std::sort(outer_values.begin(),outer_values.end());
-                inner_local[channel] = inner_values[3];
-                outer_local[channel] = outer_values[3];
+                bg_values.clear();
+                for (const auto& ray : rays) bg_values.push_back(ray.local[channel]);
+                const std::size_t mid = bg_values.size() / 2;
+                std::nth_element(bg_values.begin(), bg_values.begin() + static_cast<std::ptrdiff_t>(mid), bg_values.end());
+                median_background[channel] = bg_values[mid];
             }
-            const cv::Vec3d ring_difference(
-                inner_local[0] - outer_local[0],inner_local[1] - outer_local[1],
-                inner_local[2] - outer_local[2]);
-            const double* local = std::sqrt(ring_difference.dot(ring_difference)) > 25.0
-                ? inner_local : outer_local;
-            const cv::Vec3d contrast(marker[0] - local[0],marker[1] - local[1],marker[2] - local[2]);
-            const double denominator = contrast.dot(contrast);
-            if (denominator < 900.0) continue;
-            rays.push_back({degree,direction.x,direction.y,{local[0],local[1],local[2]},contrast,denominator});
+            consistent_rays.clear();
+            for (const auto& ray : rays) {
+                const cv::Vec3d difference = ray.local - median_background;
+                if (std::sqrt(difference.dot(difference)) <= 40.0)
+                    consistent_rays.push_back(ray);
+            }
+            if (consistent_rays.size() * 10 >= rays.size() * 6 && consistent_rays.size() >= 20)
+                rays.swap(consistent_rays);
+            last_bg_center = current;
+            has_bg = true;
         }
-        if (rays.size() < 20) return false;
-        // 底图若存在与多数环带颜色显著不同的局部结构（绿框、墙体边缘等），
-        // 其 alpha 投影会污染圆心；仅当多数背景一致时才按中位背景剔除离群方向，
-        // 背景本身分成两大片时保留全部方向，避免只剩局部弧段导致拟合病态。
-        cv::Vec3d median_background{};
-        for (int channel = 0; channel < 3; ++channel) {
-            std::vector<double> values;
-            values.reserve(rays.size());
-            for (const auto& ray : rays) values.push_back(ray.local[channel]);
-            std::sort(values.begin(),values.end());
-            median_background[channel] = values[values.size() / 2];
-        }
-        std::vector<Ray> consistent_rays;
-        consistent_rays.reserve(rays.size());
-        for (const auto& ray : rays) {
-            const cv::Vec3d difference = ray.local - median_background;
-            if (std::sqrt(difference.dot(difference)) <= 40.0)
-                consistent_rays.push_back(ray);
-        }
-        if (consistent_rays.size() * 10 >= rays.size() * 6 && consistent_rays.size() >= 50)
-            rays = std::move(consistent_rays);
         for (const auto& ray : rays) {
             const double direction_x = ray.dx, direction_y = ray.dy;
             const double local[3] = {ray.local[0],ray.local[1],ray.local[2]};
             const cv::Vec3d contrast = ray.contrast;
             const double denominator = ray.denominator;
-            std::array<double,101> alphas{};
             for (int sample = 0; sample < 101; ++sample) {
                 const double radius = 5.0 + sample * 0.1;
                 cv::Vec3d value;
@@ -387,8 +401,6 @@ bool fit_subpixel_circle(const cv::Mat& frame,const cv::Mat& color_labels,int la
                 }
             }
             if (!found || crossing <= 7.0 || crossing >= 12.5) continue;
-            // 只用 0.5 交点时，单点量化会把亚像素边缘噪声带入圆心；在过渡带
-            // （alpha 0.15..0.85）做线性拟合再取 0.5，平均掉两侧采样噪声。
             {
                 const int crossing_index = std::clamp(
                     static_cast<int>((crossing - 5.0) / 0.1),0,100);
@@ -404,15 +416,14 @@ bool fit_subpixel_circle(const cv::Mat& frame,const cv::Mat& color_labels,int la
                     sum_ra += radius * alphas[sample];
                     ++count;
                 }
-                const double denominator = count * sum_rr - sum_r * sum_r;
-                if (count < 3 || std::abs(denominator) < 1e-12) continue;
-                const double slope = (count * sum_ra - sum_r * sum_a) / denominator;
+                const double slope_denom = count * sum_rr - sum_r * sum_r;
+                if (count < 3 || std::abs(slope_denom) < 1e-12) continue;
+                const double slope = (count * sum_ra - sum_r * sum_a) / slope_denom;
                 const double intercept = (sum_a - slope * sum_r) / count;
                 if (slope >= -0.05) continue;
                 crossing = (0.5 - intercept) / slope;
                 if (crossing <= 7.0 || crossing >= 12.5) continue;
             }
-            // 过渡前后也必须是干净的实心/背景；内侧检查紧邻边缘 1.8px 环带，避免背 C4 图标遮挡圆心时误弃干净外弧。
             const int crossing_index = std::clamp(
                 static_cast<int>((crossing - 5.0) / 0.1),0,100);
             double before_min = 1.0, after_max = 0.0;
@@ -426,14 +437,14 @@ bool fit_subpixel_circle(const cv::Mat& frame,const cv::Mat& color_labels,int la
             edges.emplace_back(current.x + crossing * direction_x,
                 current.y + crossing * direction_y);
         }
-        if (edges.size() < 20) return false;
+        if (edges.size() < 15) return false;
         if (!fit_robust_circle(edges,result)) return false;
         const double shift = cv::norm(result.center - current);
         current = result.center;
         if (shift < 1e-4) break;
     }
     if (!result.valid || !std::isfinite(result.radius) || result.radius < 6.0 ||
-        result.radius > 16.0 || result.residual > 0.5 || result.edges < 20) return false;
+        result.radius > 16.0 || result.residual > 0.5 || result.edges < 15) return false;
     fit = result;
     return true;
 }

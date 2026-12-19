@@ -210,6 +210,30 @@ PurePursuitOutput compute_pure_pursuit(double rx, double ry,
     return out;
 }
 
+double compute_flying_s_eff(double s_radar_u,
+                            double v_forward_u_s,
+                            std::int64_t age_ms,
+                            double lead_ms,
+                            double dt_since_frame_s) noexcept {
+    if (!std::isfinite(s_radar_u) || !std::isfinite(v_forward_u_s) ||
+        !std::isfinite(lead_ms) || !std::isfinite(dt_since_frame_s)) {
+        return s_radar_u;
+    }
+    const double v_fwd = std::max(0.0, v_forward_u_s);
+    if (v_fwd <= 1e-6) return s_radar_u;
+    const double clamped_age_ms = static_cast<double>(std::clamp<std::int64_t>(age_ms, 0, 40));
+    const double clamped_dt_s = std::clamp(dt_since_frame_s, 0.0, 0.08);
+    const double clamped_lead_ms = std::clamp(lead_ms, -40.0, 120.0);
+    const double dt_extrap_s = std::clamp(
+        clamped_dt_s + (clamped_age_ms + clamped_lead_ms) / 1000.0,
+        0.0, 0.14);
+    return s_radar_u - v_fwd * dt_extrap_s;
+}
+
+bool is_flying_trigger_frame_fresh(std::int64_t age_ms) noexcept {
+    return age_ms >= 0 && age_ms <= 60;
+}
+
 namespace {
 std::uint8_t wasd_mask_from_rel_deg(double rel_deg, std::uint8_t prev_mask) noexcept {
     // 8 方向中心角（度）：W=0, W+A=45, A=90, S+A=135, S=180, S+D=-135, D=-90, W+D=-45
@@ -645,15 +669,19 @@ CycleResult run_assist_cycle(IMouseController& device,
                     return result;
                 }
 
+                const double dt_since_est = std::clamp(
+                    std::chrono::duration<double>(now - est_time).count(), 0.0, 0.08);
+                const double clamped_age_ms = static_cast<double>(std::clamp<std::int64_t>(est_age_ms, 0, 40));
                 const double dt_pred = std::clamp(
-                    std::chrono::duration<double>(now - est_time).count() +
-                    (static_cast<double>(est_age_ms) + anchor.lead_ms) / 1000.0,
+                    dt_since_est + (clamped_age_ms + std::clamp(anchor.lead_ms, -40.0, 120.0)) / 1000.0,
                     0.0, 0.14);
-                const double pred_x = est_x + (v_fwd_model * fx + v_lat_model * lx) * dt_pred;
-                const double pred_y = est_y + (v_fwd_model * fy + v_lat_model * ly) * dt_pred;
-
-                const double s_pred = (anchor.gate_x - pred_x) * fx + (anchor.gate_y - pred_y) * fy;
-                const double lat_pred = (pred_x - anchor.gate_x) * lx + (pred_y - anchor.gate_y) * ly;
+                const double s_est_rem = (anchor.gate_x - est_x) * fx + (anchor.gate_y - est_y) * fy;
+                const double s_pred = compute_flying_s_eff(
+                    s_est_rem, v_fwd_model, est_age_ms, anchor.lead_ms, dt_since_est);
+                const double lat_est = (est_x - anchor.gate_x) * lx + (est_y - anchor.gate_y) * ly;
+                const double lat_pred = lat_est + v_lat_model * dt_pred;
+                const std::int64_t eff_age_now_ms = est_age_ms +
+                    static_cast<std::int64_t>(std::llround(dt_since_est * 1000.0));
                 result.final_distance_u = std::hypot(s_pred, lat_pred);
                 result.final_yaw_delta_deg = locked_dyaw;
 
@@ -670,17 +698,27 @@ CycleResult run_assist_cycle(IMouseController& device,
                     return result;
                 }
 
-                // 过门控点检测：确保末段已是纯 W 满速状态，过门瞬间不断 W 无缝切入起跳！
+                // 过门控点检测：确保末段已是纯 W 满速且帧新鲜，过门瞬间不断 W 无缝切入起跳！
                 if (s_pred <= v_fwd_model * 0.004) {
                     if (active_mask != 1) {
                         (void)ack(device.set_wasd_keyboard(1));
                         active_mask = 1;
                     }
-                    if (std::abs(lat_pred) <= lat_gate_limit_u && t_sprint_s >= 0.25) {
+                    if (!is_flying_trigger_frame_fresh(eff_age_now_ms)) {
+                        // 旧帧过期，拒绝提前误触发，等待新帧或超时/卡死保护接管。
+                        if (s_est_rem < -12.0) {
+                            result.final_state = State::FAILED;
+                            result.message = "雷达帧过期未及时触发起跳，已停止";
+                            result.cleanup_known = cleanup_keys();
+                            notify(State::FAILED, result.message, std::abs(lat_pred), locked_dyaw);
+                            return result;
+                        }
+                    } else if (std::abs(lat_pred) <= lat_gate_limit_u && t_sprint_s >= 0.25) {
+                        result.trig_radar_age_ms = est_age_ms;
+                        result.trig_s_eff = s_pred;
                         gate_triggered = true;
                         break;
-                    }
-                    if (s_pred < -6.0) {
+                    } else if (s_pred < -6.0) {
                         result.final_state = State::FAILED;
                         result.message = "行进未对正起跳线，已取消起跳";
                         result.cleanup_known = cleanup_keys();

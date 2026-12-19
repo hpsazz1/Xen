@@ -494,7 +494,7 @@ UploadReply Service::submit_frame(const std::vector<std::uint8_t>& jpeg, const F
             detect_options.self_color_g = self_color_g_;
             detect_options.self_color_r = self_color_r_;
         }
-        constexpr std::uint64_t kFullCheckInterval = 16;
+        constexpr std::uint64_t kFullCheckInterval = 48;
         constexpr std::int64_t kRoiMaxAgeMs = 250;
         const bool roi_fresh = roi_track_valid_ && roi_track_map_ == eff_map &&
             std::chrono::duration_cast<std::chrono::milliseconds>(now - roi_track_time_).count() <= kRoiMaxAgeMs;
