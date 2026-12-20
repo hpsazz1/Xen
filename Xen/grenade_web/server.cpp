@@ -68,7 +68,7 @@ function render(data){
   const distance=Number(d.position_distance)||0;
   const positionMatched=d.position_matched===true&&!d.position_pending;
   const excess=Math.max(0,distance-5).toFixed(1);
-  const description=d.position_pending?'出生号位已确认，等待雷达精修':`${positionMatched?'位置匹配':'位置不匹配'} ${distance.toFixed(1)}u · 还差 ${excess}u`;
+  const description=d.confirmed_spawn?'出生点已确认 '+esc(d.confirmed_spawn):d.position_pending?'等待确认出生号位':`${positionMatched?'位置匹配':'位置不匹配'} ${distance.toFixed(1)}u · 还差 ${excess}u`;
   const position=matched?`<div class="row"><span class="status" style="color:${positionMatched?'#7fe3a3':'#ffb450'}">${description}</span></div>`:'';
   if(side==='left'){
     root.innerHTML=`<div class="row"><span class="label">自动瞄点</span><span class="value">${plan}</span></div>${position}
@@ -411,18 +411,9 @@ ConsolePose parse_console_pose(const std::string& notes) {
         pose.has_angles = read_three_numbers(notes,at + 6,pose.yaw,pose.pitch,pose.roll);
     return pose;
 }
-int infer_spawn_slot(const std::string& name) {
-    std::size_t index = 0;
-    if (name.starts_with("CT")) index = 2;
-    else if (name.starts_with("T")) index = 1;
-    else return 0;
-    std::size_t digits = 0;
-    int value = 0;
-    while (index + digits < name.size() && std::isdigit(static_cast<unsigned char>(name[index + digits]))) {
-        value = value * 10 + (name[index + digits] - '0');
-        if (++digits > 2) return 0;
-    }
-    return digits && value > 0 && value < 100 ? value : 0;
+std::string spawn_team(const std::string& name, const std::string& team) {
+    if (!team.empty()) return team;
+    return name.starts_with("CT") ? "CT" : "T";
 }
 std::string utc_timestamp() {
     const auto time = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
@@ -676,7 +667,9 @@ struct Server::Impl {
                 current.local_team == weapon::Team::CT ? "CT" : "";
             const bool local_alive = weapon_snapshot.identity_match && weapon_snapshot.player_playing &&
                 weapon_snapshot.player_health && *weapon_snapshot.player_health > 0;
-            radar->update_game(current.valid ? current.map_name : "", team, phase, now, local_alive);
+            radar->update_game(current.valid ? current.map_name : "", team, phase, now, local_alive,
+                weapon_snapshot.carries_c4 && weapon_snapshot.team == weapon::Team::T,
+                weapon_snapshot.round_number);
         }
         const auto next = std::make_tuple(current.valid, current.map_name, current.local_team, current.context_epoch);
         if (!identity || next != *identity) {
@@ -856,6 +849,11 @@ struct Server::Impl {
             ? std::clamp(body["target_pitch"].get<double>(), -89.0, 89.0) : 0.0;
         const int station_plan_index = std::clamp(body.value("station_plan_index", 0), 0, 99);
         const int station_plan_count = std::clamp(body.value("station_plan_count", 0), 0, 99);
+        // HUD 只描述页面状态。找点和投掷独立读取服务确认，不信任客户端字段。
+        const auto fixed = text("confirmed_spawn",4);
+        if (!fixed.empty() && (!body.value("spawn",false) ||
+            !radar::plan_spawn_slot(fixed,spawn_team(fixed,{}))))
+            throw std::runtime_error("出生号位无效");
         Json document{{"schema_version",1},
             {"matched",body.value("matched",false)},
             {"auto_selected",auto_recommendation},
@@ -867,9 +865,10 @@ struct Server::Impl {
             {"target_pitch",target_pitch},
             {"station_plan_index",station_plan_index},
             {"station_plan_count",station_plan_count},
-            {"position_pending",body.value("position_pending",false)},
-            {"position_matched",body.value("position_matched",false) && !body.value("position_pending",false)},
-            {"position_distance",body.value("position_distance",0.0)},
+            {"confirmed_spawn",fixed},
+            {"position_pending",fixed.empty() && body.value("position_pending",false)},
+            {"position_matched",!fixed.empty() || (body.value("position_matched",false) && !body.value("position_pending",false))},
+            {"position_distance",fixed.empty() ? Json(body.value("position_distance",0.0)) : Json(nullptr)},
             {"selected",body.value("selected",false)},
             {"station",text("station",200)},
             {"coordinate",text("coordinate",120)},
@@ -965,6 +964,13 @@ struct Server::Impl {
                 {"plan_id",id},{"revision",reference.revision},
                 {"standing_width",reference.standing_image.cols},{"standing_height",reference.standing_image.rows},
                 {"standing_note",manifest.value("standing_note",std::string{})}};
+            const auto name = plan.value("name",std::string{});
+            const auto team = spawn_team(name,plan.value("team",std::string{}));
+            if (radar::plan_spawn_slot(name,team)>0) {
+                value["spawn_map"] = radar::normalize_map_name(plan.value("map",std::string{}));
+                value["spawn_team"] = team;
+                value["shared_spawn"] = manifest.value("standing_source",std::string{})=="shared_spawn";
+            }
             if (plan.contains("tactics") && plan["tactics"].is_string()) {
                 const auto& tactics = plan["tactics"].get_ref<const std::string&>();
                 if (!tactics.empty()) value["tactics"] = tactics;
@@ -1432,7 +1438,7 @@ struct Server::Impl {
                         anchor["valid"] = pose.has_position;
                         entry_json["anchor"] = std::move(anchor);
                     }
-                    if (const auto slot = infer_spawn_slot(plan.name); slot > 0)
+                    if (const auto slot = radar::plan_spawn_slot(plan.name,spawn_team(plan.name,plan.team)); slot > 0)
                         entry_json["spawn_slot"] = slot;
                     auto encoded = entry_json.dump();
                     check();

@@ -224,6 +224,7 @@ WeaponSnapshot parse_payload(std::string_view body, const GsiConfig& config, std
         // 独立 RoundPhase：只新增语义，不改变下方 GamePhase 的既有门禁。
         if (json.contains("map") && json["map"].is_object()) {
             const auto& map = json["map"];
+            result.round_number = integer(map,"round");
             if (map.contains("phase") && map["phase"].is_string()) {
                 if (map["phase"] == "warmup") result.round_phase = RoundPhase::WARMUP;
                 else if (map["phase"] == "live" && json.contains("round") && json["round"].is_object()) {
@@ -264,6 +265,7 @@ WeaponSnapshot parse_payload(std::string_view body, const GsiConfig& config, std
             const auto& item = value.value();
             if (!item.contains("name") || !item["name"].is_string()) continue;
             const auto& name = item["name"].get_ref<const std::string&>();
+            if (name == "weapon_c4" && result.team == Team::T) result.carries_c4 = true;
             std::string utility;
             if (name == "weapon_smokegrenade") utility = "smoke";
             else if (name == "weapon_flashbang") utility = "flash";
@@ -349,6 +351,14 @@ Status GsiState::ingest(std::string_view body, const GsiConfig& config,
             publish_map(std::move(incoming_map), now);
             const auto key = fingerprint(incoming);
             if (std::find(seen_states_.begin(), seen_states_.end(), key) != seen_states_.end()) {
+                // 买入、丢弃和拾取可在同一秒内不改变手持武器。只刷新当前同身份的
+                // 背包和回合信息，不重发控制快照，不延长 TTL，不接纳回退的武器状态。
+                if (now < current_.valid_until && current_.identity_match && current_.player_playing &&
+                    key == fingerprint(current_) && incoming.provider_timestamp_seconds == current_.provider_timestamp_seconds) {
+                    current_.grenades = std::move(incoming.grenades);
+                    current_.carries_c4 = incoming.carries_c4;
+                    current_.round_number = incoming.round_number;
+                }
                 // 同秒策略回退既可能是真实变化也可能是旧包；不再沿用中间阵营或准备态。
                 // 仅撤销策略，不修改旧武器快照/去重/TTL契约。
                 if ((incoming.team != current_.team || incoming.game_phase != current_.game_phase) &&
@@ -467,6 +477,9 @@ WeaponSnapshot GsiState::snapshot(Clock::time_point now) const {
         result.team = Team::UNKNOWN;
         result.game_phase = GamePhase::UNKNOWN;
         result.round_phase = RoundPhase::UNKNOWN;
+        result.carries_c4 = false;
+        result.grenades.clear();
+        result.round_number.reset();
     }
     return result;
 }

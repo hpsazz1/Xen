@@ -19,7 +19,7 @@ const node = (initialClasses='') => {
         toggle(name,force){const active=force===undefined?!classes.has(name):Boolean(force);
             if(active)classes.add(name);else classes.delete(name);return active;},
         add(name){classes.add(name);},remove(name){classes.delete(name);},contains(name){return classes.has(name);}},
-        addEventListener(){},querySelectorAll(){return [];},replaceChildren(){},append(){},
+        addEventListener(){},querySelectorAll(){return [];},replaceChildren(...children){this.children=children;},append(){},
         setAttribute(name,value){attributes.set(name,String(value));},
         getAttribute(name){return attributes.has(name)?attributes.get(name):null;},
         innerHTML:'',textContent:'',disabled:false};
@@ -297,6 +297,19 @@ check('Dust2出生点总图使用通用地图和阵营接口',()=>{
     state.map='de_dust2';state.team='T';state.group='T11';state.spawnImageFailed='';
     assert.equal(renderSpawnImage(node(),'T11'),true);
 });
+check('带 Spawn 编号的站位优先现行总图，缺图只回退本方案独立截图',()=>{
+    const p=pin('dust','T-Spawn-12 Mid Doors Smoke',[-493,-808,108.56],'de_dust2');
+    reset([p]);state.map=p.map;state.group=groups()[0].key;state.selected=p.id;state.spawnImageFailed='';
+    const container=page.document.getElementById('standing');
+    state.refs.set(p.id,{revision:'test',standing_ready:true,shared_spawn:false});
+    page.context.renderImages();
+    assert.equal(container.children[0].src,'/spawn-image.jpg?map=de_dust2&team=T');
+    container.children[0].onerror();
+    assert.equal(container.children[0].src,'/reference/standing.png?plan_id=dust&revision=test');
+    state.refs.get(p.id).shared_spawn=true;
+    page.context.renderImages();
+    assert.ok(container.innerHTML.includes('尚未导入'));
+});
 check('道具名称优先使用 json 中文 name',()=>{
     assert.equal(planName({...plan('a','Mirage T1 VIP烟'),name_zh:'Mirage A 默认烟'}),'Mirage A 默认烟');
     assert.equal(planName(plan('b','Mirage T2 过点烟')),'Mirage T2 过点烟');
@@ -344,7 +357,59 @@ check('手动选中方案后自动关闭时不被自动推荐覆盖',()=>{
     assert.equal(state.autoSelect,false);assert.equal(state.plan.id,'m');
     assert.equal(requests.some(item=>item.url==='/select.json'),false);
 });
-check('冻结期只用多帧号位推荐对应道具，不把估计号位当成已到位',()=>{
+check('确认后买入即推荐，解冻遮挡和实测偏差不要求微调，离位立即撤销',()=>{
+    const s=pin('fixed','T6 VIP烟',[1216,-307,0]);
+    reset([s]);
+    applyContext(contextBody({round_phase:'freezetime',inventory:[]}),clock.now);
+    state.stationRadar={maps:{de_mirage:{T:{plans:{fixed:{utility:'smoke'}}}}}};
+    state.radar={map:'de_mirage',team:'T',valid:false,age_ms:1500,freeze_spawn:{slot:6,x:1216,y:-307}};
+    maybeAutoSelect();
+    assert.equal(lastHud().matched,false);
+    applyContext(contextBody({round_phase:'freezetime',held_item:{utility:'flash'}}),clock.now);
+    assert.equal(lastHud().plan_id,'fixed');
+    assert.equal(lastHud().confirmed_spawn,'T6');
+    assert.equal(lastHud().position_matched,true);
+    assert.equal(lastHud().position_pending,false);
+    assert.equal(lastHud().position_distance,null);
+    state.radar={...state.radar,valid:true,x:1224,y:-307,spawn_slot:5};
+    applyContext(contextBody({round_phase:'live'}),clock.now);
+    assert.equal(lastHud().confirmed_spawn,'T6');
+    assert.equal(lastHud().position_distance,null);
+    state.radar.freeze_spawn={slot:0};
+    maybeAutoSelect();
+    assert.equal(lastHud().matched,false);
+    assert.ok(!lastHud().confirmed_spawn);
+});
+check('手动选择的固定方案不依赖站位映射或距离，换号、离位和回合切换后不沿用确认',()=>{
+    const s=pin('manual','CT-Spawn-5 快烟',[-1776,-1976,-264],'de_mirage','CT');
+    const other=pin('other','CT4 快烟',[-1656,-1976,-267],'de_mirage','CT');
+    reset([s,other]);
+    applyContext(contextBody({team:'CT',round_phase:'live'}),clock.now);
+    state.autoSelect=false;state.selected='manual';state.group=groups().find(group=>group.plans[0]===s).key;
+    state.radar={map:'de_mirage',team:'CT',valid:false,freeze_spawn:{slot:5,x:-1776,y:-1976}};
+    maybeAutoSelect();
+    assert.equal(lastHud().confirmed_spawn,'CT5');assert.equal(lastHud().position_matched,true);
+    assert.equal(lastHud().position_distance,null);assert.equal(lastHud().auto_selected,false);
+    state.selected='other';state.group=groups().find(group=>group.plans[0]===other).key;
+    state.radar={...state.radar,valid:true,x:-1656,y:-1976};
+    maybeAutoSelect();
+    assert.ok(!lastHud().confirmed_spawn);assert.equal(lastHud().position_matched,false);
+    state.selected='manual';state.group=groups().find(group=>group.plans[0]===s).key;
+    maybeAutoSelect();assert.equal(lastHud().confirmed_spawn,'CT5');
+    applyContext(contextBody({team:'CT',round_phase:'freezetime'}),clock.now);
+    assert.ok(!lastHud().confirmed_spawn);assert.equal(lastHud().position_matched,false);
+    assert.equal(requests.filter(r=>r.url==='/select.json').length,0);
+});
+check('带出生区地名的普通站位按距离推荐，保留 5u 匹配要求',()=>{
+    const s=pin('normal','T-Spawn Mid Flash',[-736,-1901,-153],'de_ancient','T');
+    reset([s]);state.map='de_ancient';state.inventory=['flash'];state.roundPhase='live';
+    state.stationRadar={maps:{de_ancient:{T:{plans:{normal:{utility:'flash'}}}}}};
+    state.radar={map:'de_ancient',team:'T',valid:true,x:-742,y:-1901,freeze_spawn:{slot:0}};
+    maybeAutoSelect();
+    assert.equal(lastHud().plan_id,'normal');assert.equal(lastHud().spawn,false);
+    assert.equal(lastHud().position_matched,false);assert.equal(lastHud().position_distance,6);
+});
+check('确认后按固定号位推荐，实测距离、白尖与相邻号位不覆盖确认',()=>{
     const s=pin('s','T2 VIP烟',[1216,-307,0]);
     const other=pin('o','T1 VIP烟',[1296,-352,0]);
     const normal=pin('n','楼梯 跳台烟',[1280,-300,0]);
@@ -357,39 +422,49 @@ check('冻结期只用多帧号位推荐对应道具，不把估计号位当成�
     maybeAutoSelect();
     const hud=lastHud();
     assert.equal(hud.plan_id,'s');assert.equal(hud.spawn,true);
-    assert.equal(hud.position_matched,false);
-    assert.equal(hud.station_plan_count,1);assert.equal(hud.position_pending,true);
+    assert.equal(hud.position_matched,true);
+    assert.equal(hud.confirmed_spawn,'T2');assert.equal(hud.position_distance,null);
+    assert.equal(hud.station_plan_count,1);assert.equal(hud.position_pending,false);
     assert.ok(requests.some(r=>r.url==='/select.json'));
     const pick=(r,inventory=['smoke'],phase='freezetime')=>autoPick(r,'',plans,state.stationRadar,'de_mirage','T',200,inventory,phase);
     assert.equal(pick(state.radar,[]),null);
-    assert.equal(pick(state.radar,['smoke'],'live'),null);
+    assert.equal(pick(state.radar,['smoke'],'live').id,'s');
+    assert.equal(pick(state.radar,['smoke'],'over'),null);
     assert.equal(pick({...state.radar,team:'CT'}),null);
     assert.equal(pick({...state.radar,map:'de_nuke'}),null);
     const current={...state.radar,valid:true,refined:true,x:1216,y:-301,spawn_slot:2,spawn_distance_units:6,spawn_margin_units:70};
     state.radar=current;maybeAutoSelect();
-    assert.equal(lastHud().position_matched,false);assert.equal(lastHud().position_distance,6);
+    assert.equal(lastHud().position_matched,true);assert.equal(lastHud().position_distance,null);
     assert.equal(lastHud().position_pending,false);
-    assert.equal(pick({...current,age_ms:501}),null);
+    assert.equal(pick({...current,age_ms:501}).id,'s');
+    // 方案在本号位的独占区域内，录入坐标与出生表的差值不套普通站位 5u。
+    assert.equal(pick({...current,freeze_spawn:{slot:2,x:1223,y:-307,binding_radius:44}})?.id,'s');
     assert.equal(pick({...current,freeze_spawn:{slot:2,x:NaN,y:-307}}),null);
     assert.equal(pick({...current,team:'CT'}),null);
     assert.equal(pick({...current,freeze_spawn:{slot:2,x:1250,y:-307}})?.id,'n');
     state.radar={...current,y:-304,spawn_distance_units:3};maybeAutoSelect();
     assert.equal(lastHud().position_matched,true);
     assert.equal(pick({...current,freeze_spawn:{slot:0}}),null);
-    assert.equal(pick({...current,spawn_slot:1,x:1296,y:-352}),null);
-    assert.equal(pick({...current,spawn_slot:1,x:1296,y:-352},['smoke'],'live').id,'o');
+    assert.equal(pick({...current,spawn_slot:1,x:1296,y:-352}).id,'s');
+    assert.equal(pick({...current,spawn_slot:1,x:1296,y:-352},['smoke'],'live').id,'s');
+    assert.equal(pick({...current,spawn_slot:1,x:1296,y:-352,freeze_spawn:{slot:0}},['smoke'],'live').id,'n');
+    assert.equal(pick({...current,spawn_slot:1,x:1296,y:-352,freeze_spawn:undefined},['smoke'],'live').id,'o');
 });
 check('已确认号位缺少本槽方案时保留正常附近点，冲突和跨回合旧帧不选点',()=>{
     const normal=pin('n','楼梯 跳台烟',[1280,-300,0]);
     reset([normal]);
     state.stationRadar={maps:{de_mirage:{T:{plans:{n:{utility:'smoke'}}}}}};
-    state.inventory=['smoke'];state.roundPhase='live';
+    state.inventory=['smoke'];state.roundPhase='over';
     state.radar={map:'de_mirage',team:'T',valid:true,refined:true,x:1216,y:-307,age_ms:20,
         spawn_slot:2,spawn_distance_units:1,spawn_margin_units:80,freeze_spawn:{slot:2,x:1216,y:-307}};
     maybeAutoSelect();
     assert.equal(lastHud().matched,false);
     state.roundPhase='freezetime';maybeAutoSelect();
     assert.equal(lastHud().plan_id,'n');assert.equal(lastHud().spawn,false);
+    assert.equal(lastHud().position_matched,false);assert.ok(lastHud().position_distance>5);
+    state.roundPhase='live';maybeAutoSelect();
+    assert.equal(lastHud().plan_id,'n');assert.ok(!lastHud().confirmed_spawn);
+    state.roundPhase='freezetime';
     state.radar.freeze_spawn={slot:0};maybeAutoSelect();
     assert.equal(lastHud().matched,false);
     assert.equal(lastHud().position_matched,false);

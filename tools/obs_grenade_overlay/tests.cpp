@@ -72,9 +72,37 @@ int main() {
     view = model.update(selection, reference, catalog, "http://host:5015");
     check(view.visible && view.payload["title"] == "T1 VIP烟", "实际方案有图时显示正确标题");
     check(!view.payload.contains("tactics"), "无后续打法时参考payload不虚构tactics字段");
+    {
+        Json hud{{"spawn",true},{"position_matched",true},{"confirmed_spawn","T6"},{"position_distance",nullptr}};
+        check(xen_obs::hud_spawn_status(hud) == "出生点已确认 T6", "固定号位无实测距离也显示确认号位");
+        hud["position_matched"] = false;
+        check(xen_obs::hud_spawn_status(hud).empty(), "撤销确认后不显示旧号位");
+        hud["spawn"] = false; hud["position_matched"] = true;
+        check(xen_obs::hud_spawn_status(hud).empty(), "普通方案仍使用距离显示");
+    }
     check(!view.payload.contains("recommended_throw_time"), "无推荐投掷时间时不虚构字段");
     check(view.payload["aim_url"] == "http://host:5015/reference/aim.png?plan_id=t1.json&revision=r1",
           "图片绑定实际方案及资源版本");
+    {
+        auto fixed = reference;
+        fixed["spawn_map"] = "de_mirage";
+        fixed["spawn_team"] = "T";
+        fixed["shared_spawn"] = true;
+        fixed["standing_marker"] = {{"label","T2"}};
+        const auto current = model.update(selection, fixed, catalog, "http://host:5015");
+        check(current.visible && current.payload.at("standing_url") == "http://host:5015/spawn-image.jpg?map=de_mirage&team=T" &&
+            !current.payload.contains("standing_marker") && !current.payload.contains("standing_fallback_url") &&
+            current.payload.at("aim_url") == view.payload.at("aim_url"),
+            "固定站位采用菜单同一张总图，保留瞄点，不使用旧共图或标记");
+        fixed["spawn_map"] = "de_ancient";
+        fixed["spawn_team"] = "CT";
+        fixed["shared_spawn"] = false;
+        const auto independent = model.update(selection, fixed, catalog, "http://host:5015");
+        check(independent.payload.at("standing_url") == "http://host:5015/spawn-image.jpg?map=de_ancient&team=CT" &&
+            independent.payload.contains("standing_fallback_url") &&
+            independent.payload.at("standing_fallback_url") == view.payload.at("standing_url"),
+            "缺总图时可保留该方案独立站位截图");
+    }
     {
         auto zh_catalog = catalog;
         zh_catalog[0]["name_zh"] = "T1 VIP烟（中文）";

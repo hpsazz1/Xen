@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 
 namespace radar {
 double wrap_degrees(double value) noexcept {
@@ -31,6 +32,24 @@ std::string normalize_map_name(std::string_view map) {
         if (value == known) return std::string("de_") + known;
     if (value == "dust_2") return "de_dust2";
     return value;
+}
+int plan_spawn_slot(std::string_view name, std::string_view team) noexcept {
+    if ((team != "CT" && team != "T") || !name.starts_with(team)) return 0;
+    name.remove_prefix(team.size());
+    if (name.starts_with("-Spawn-")) {
+        name.remove_prefix(7);
+        if (name.starts_with("S")) name.remove_prefix(1);
+    } else if (name.starts_with("来源")) {
+        name.remove_prefix(std::string_view("来源").size());
+    }
+    if (name.empty() || name.front()<'1' || name.front()>'9') return 0;
+    int slot = 0;
+    const auto end = name.data()+name.size();
+    const auto parsed = std::from_chars(name.data(),end,slot);
+    if (parsed.ec != std::errc{} || slot > 99) return 0;
+    auto rest = name.substr(static_cast<std::size_t>(parsed.ptr-name.data()));
+    if (rest.starts_with("号")) rest.remove_prefix(std::string_view("号").size());
+    return rest.empty() || rest.front()==' ' || rest.front()=='\t' ? slot : 0;
 }
 std::string normalize_team(std::string_view team) {
     if (team == "T" || team == "t" || team == "terrorist") return "T";

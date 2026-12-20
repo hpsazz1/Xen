@@ -387,6 +387,12 @@ double hud_position_excess(double distance, double match_distance) noexcept {
     return distance > match_distance ? distance - match_distance : 0.0;
 }
 
+std::string hud_spawn_status(const Json& hud) {
+    if (!hud.value("spawn",false) || !hud.value("position_matched",false)) return {};
+    const auto slot = text(hud,"confirmed_spawn");
+    return slot.empty() ? std::string{} : "出生点已确认 " + slot;
+}
+
 HudVisibility resolve_hud_visibility(bool display_has_plan,
                                      bool grenade_card_allowed,
                                      bool guidance_active,
@@ -577,6 +583,25 @@ void MenuSelectionState::reset() {
     opened_ = false; baseline_known_ = false; pending_after_open_ = false;
 }
 
+void bind_reference_images(Json& card, const std::string& base_url) {
+    const auto plan = text(card,"plan_id"), revision = text(card,"revision");
+    if (!valid_plan_id(plan) || revision.empty()) return;
+    const auto suffix = "?plan_id=" + percent_encode(plan) + "&revision=" + percent_encode(revision);
+    if (card.value("aim_ready",false)) card["aim_url"] = base_url + "/reference/aim.png" + suffix;
+    const auto map = text(card,"spawn_map"), team = text(card,"spawn_team");
+    const bool has_standing = card.value("standing_ready",false);
+    if (!map.empty() && (team == "T" || team == "CT")) {
+        card["standing_ready"] = true;
+        card["standing_url"] = base_url + "/spawn-image.jpg?map=" + percent_encode(map) + "&team=" + team;
+        card.erase("standing_marker");
+        // 旧共图上的编号可能不同。没有正式总图时只允许回退本方案独立截图。
+        if (has_standing && !card.value("shared_spawn",true))
+            card["standing_fallback_url"] = base_url + "/reference/standing.png" + suffix;
+    } else if (has_standing) {
+        card["standing_url"] = base_url + "/reference/standing.png" + suffix;
+    }
+}
+
 View Model::update(const Json& selection, const Json& reference, const Json& catalog,
                    const std::string& base_url) {
     View result;
@@ -645,11 +670,8 @@ View Model::update(const Json& selection, const Json& reference, const Json& cat
     result.payload["standing_ready"] = standing_ready;
     if (!tactics.empty()) result.payload["tactics"] = tactics;
     if (!recommended.empty()) result.payload["recommended_throw_time"] = recommended;
-    if (aim_ready || standing_ready) {
-        const auto suffix = "?plan_id=" + percent_encode(actual) + "&revision=" + percent_encode(revision);
-        if (standing_ready) result.payload["standing_url"] = base_url + "/reference/standing.png" + suffix;
-        if (aim_ready) result.payload["aim_url"] = base_url + "/reference/aim.png" + suffix;
-    } else {
+    if (bound) bind_reference_images(result.payload,base_url);
+    if (!aim_ready && !result.payload.value("standing_ready",false)) {
         result.payload["reason"] = "PgUp采站位图；试投成功并复位后PgDn采瞄点图，两者互相独立。";
     }
     return result;

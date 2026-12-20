@@ -12,6 +12,7 @@
 #include "source_context/source_context.h"
 #include "grenade_alignment/grenade_alignment.h"
 #include "radar/yaw_assist.h"
+#include "radar/radar.h"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -242,6 +243,46 @@ void admit(const Context& context, Mode mode) {
         (context.device->left_button_cleanup_required() && !(mode==Mode::GRENADE_TEST && context.runtime)))
         throw std::runtime_error("左键清理尚未确认，不能开始新任务");
 }
+
+bool same_spawn(const Context& context, std::uint64_t generation) {
+    if (!generation) return true;
+    const auto current = context.radar ? context.radar->confirmed_spawn() : std::nullopt;
+    return current && current->generation == generation && current->map == context.map.map_name &&
+        current->team == weapon::team_name(context.map.local_team);
+}
+
+// 只有出生表和方案的静态身份相符才使用固定站位。普通站位沿用实测路径。
+std::uint64_t check_grenade_station(const Context& context, const Json& plan) {
+    if (!context.radar) return 0;
+    const auto map = plan.value("map",std::string{});
+    const auto team = plan.value("team",std::string{});
+    const auto name = plan.value("name",std::string{});
+    const auto side = name.starts_with("CT") ? "CT" : "T";
+    if (const auto slot = radar::plan_spawn_slot(name,side)) {
+        if (const auto fixed = context.radar->confirmed_spawn()) {
+            // 静态站位核对防止历史编号误配，与玩家当前坐标无关。
+            const auto offset = plan_station_distance(plan,fixed->x,fixed->y);
+            if (map!=fixed->map || side!=fixed->team || (!team.empty() && team!=fixed->team) ||
+                fixed->team!=weapon::team_name(context.map.local_team) || slot!=fixed->slot ||
+                !offset || (*offset!=0 && *offset>=fixed->binding_radius) || !fixed->generation)
+                throw std::runtime_error("当前出生号位与方案不符，请重新选点");
+            return fixed->generation;
+        }
+        if (context.radar->requires_spawn_confirmation())
+            throw std::runtime_error("本回合出生号位未确认或已离位，请重新选点");
+    }
+    if (const auto position=context.radar->latest_position(); position && position->valid) {
+        if (!map.empty() && position->map != map)
+            throw std::runtime_error("当前位置与方案地图不一致，请确认已进入正确地图后再对齐");
+        if (!team.empty() && !position->team.empty() && position->team != team)
+            throw std::runtime_error("当前位置与方案阵营不一致，请确认当前阵营后再对齐");
+        if (const auto distance=plan_station_distance(plan,position->world_x,position->world_y);
+            distance && *distance > 5.0)
+            throw std::runtime_error("当前位置不在方案站位，请先按站位图站到方案站位后再对齐（当前偏差 "+
+                std::to_string(static_cast<int>(std::lround(*distance)))+" 单位，容限 5）");
+    }
+    return 0;
+}
 }
 
 std::optional<double> plan_station_distance(const Json& plan, double x, double y) {
@@ -308,6 +349,7 @@ struct Session::Impl {
         Context context;
         std::shared_ptr<RuntimeGrenadeControl> control;
         std::shared_ptr<detail::GrenadePosture> posture;
+        std::uint64_t spawn_generation = 0;
     };
     std::atomic<std::shared_ptr<const AlignedGrenade>> aligned_grenade;
     void check_posture_cleanup() {
@@ -987,6 +1029,7 @@ void Session::maintain_grenade(const Context& context, bool input_healthy) noexc
         }
         const auto ready = impl_->aligned_grenade.load();
         if (ready && (ready->epoch != impl_->grenade_epoch.load() ||
+             !same_spawn(context,ready->spawn_generation) ||
              ready->context.map.context_epoch != context.map.context_epoch ||
              ready->repeat_revision != impl_->repeat_revision.load() ||
              ready->context.config.aim.counts_per_pixel_x != context.config.aim.counts_per_pixel_x ||
@@ -1012,7 +1055,7 @@ void Session::maintain_grenade(const Context& context, bool input_healthy) noexc
                     }
             } else {
                 bool moved_away = false;
-                if (context.radar) {
+                if (context.radar && !ready->spawn_generation) {
                     if (const auto pos = context.radar->latest_position(); pos && pos->valid) {
                         const auto source = impl_->repeat_plan.load();
                         if (source) {
@@ -1058,31 +1101,17 @@ bool Session::align_grenade(const Context& context) noexcept {
         impl_->aligned_grenade.store(nullptr);
         impl_->check_posture_cleanup();
         if (snapshot()->cleanup_unknown) throw std::runtime_error("蹲姿释放未确认，不能开始新的对齐");
-        if (context.radar) {
-            const auto position=context.radar->latest_position();
-            if (position && position->valid) {
-                const auto map=source->plan.value("map",std::string{});
-                const auto team=source->plan.value("team",std::string{});
-                if (!map.empty() && position->map != map)
-                    throw std::runtime_error("当前位置与方案地图不一致，请确认已进入正确地图后再对齐");
-                if (!team.empty() && !position->team.empty() && position->team != team)
-                    throw std::runtime_error("当前位置与方案阵营不一致，请确认当前阵营后再对齐");
-                if (const auto distance=plan_station_distance(
-                        source->plan,position->world_x,position->world_y);
-                    distance && *distance > 5.0)
-                    throw std::runtime_error("当前位置不在方案站位，请先按站位图站到方案站位后再对齐（当前偏差 "+
-                        std::to_string(static_cast<int>(std::lround(*distance)))+" 单位，容限 5）");
-            }
-        }
+        const auto spawn_generation=check_grenade_station(context,source->plan);
         const auto epoch = ++impl_->grenade_epoch;
         const auto revision = impl_->repeat_revision.load();
         const auto path = s->grenade_selected_path;
         impl_->guidance("aligning","正在对齐；左键取消",path);
-        return impl_->launch(State::RUNNING,true,[this,context,source,epoch,revision,path] {
+        return impl_->launch(State::RUNNING,true,[this,context,source,epoch,revision,path,spawn_generation] {
             std::shared_ptr<RuntimeGrenadeControl> control;
             std::shared_ptr<detail::GrenadePosture> posture;
-            const auto permitted = [this,epoch,revision,&control,&posture] {
+            const auto permitted = [this,epoch,revision,&control,&posture,&context,spawn_generation] {
                 return !impl_->canceled.load() && impl_->grenade_epoch.load() == epoch &&
+                    same_spawn(context,spawn_generation) &&
                     impl_->repeat_revision.load() == revision && (!control || control->valid()) &&
                     (!posture || posture->valid());
             };
@@ -1361,6 +1390,7 @@ bool Session::align_grenade(const Context& context) noexcept {
                 const auto result = grenade_alignment::run(reference,context.config,context.device,impl_->canceled,false,permitted,std::move(stream));
                 if (result.emergency_stop) cancel("急停键已取消对齐并撤销测试许可");
                 auto evidence = result.evidence;
+                if (spawn_generation) evidence["spawn_generation"]=spawn_generation;
                 evidence["yaw_assist"] = yaw_evidence;
                 evidence["pitch_assist"] = pitch_evidence;
                 evidence["code_identity"] = code_identity(); evidence["plan"] = source->plan;
@@ -1372,7 +1402,7 @@ bool Session::align_grenade(const Context& context) noexcept {
                 const bool aligned = result.aligned && permitted();
                 if (aligned) {
                     auto published = std::make_shared<const Impl::AlignedGrenade>(
-                        Impl::AlignedGrenade{epoch,revision,reference.revision,context,posture?control:nullptr,posture});
+                        Impl::AlignedGrenade{epoch,revision,reference.revision,context,posture?control:nullptr,posture,spawn_generation});
                     impl_->aligned_grenade.store(published);
                     // 取消可穿过最后一次许可检查；发布后再核对，只撤销本次持蹲所有权。
                     if (!permitted()) {
@@ -1413,6 +1443,7 @@ bool Session::throw_grenade(const Context& context) noexcept {
         if (!ready || !source || !context.config.keyboard.grenade_assist_enabled ||
             !s->movement_test_enabled || s->movement_test_mode != Mode::GRENADE_TEST ||
             s->grenade_guidance_state != "aligned" || ready->epoch != impl_->grenade_epoch.load() ||
+            !same_spawn(context,ready->spawn_generation) ||
             ready->repeat_revision != impl_->repeat_revision.load() ||
             !context.map.valid || ready->context.map.context_epoch != context.map.context_epoch ||
             source->plan.value("map",std::string{}) != context.map.map_name)
@@ -1429,8 +1460,9 @@ bool Session::throw_grenade(const Context& context) noexcept {
                 std::shared_ptr<detail::GrenadePosture> posture;
                 ~FinishPosture(){if(posture) posture->finish();}
             } finish_posture{ready->posture};
-            const auto permitted = [this,ready,&control] {
+            const auto permitted = [this,ready,&control,&work] {
                 return !impl_->canceled.load() && impl_->grenade_epoch.load()==ready->epoch &&
+                    same_spawn(work.context,ready->spawn_generation) &&
                     impl_->repeat_revision.load()==ready->repeat_revision && (!control || control->valid()) &&
                     (!ready->posture || ready->posture->valid());
             };
@@ -1454,7 +1486,10 @@ bool Session::throw_grenade(const Context& context) noexcept {
                 // 上键对齐成功后，下键直接消费对齐结果并执行方案；不再做二次画面复核。
                 // 只有含后续跳投/移动动作的方案才保留按住拉环；纯左右键投掷按下即完整执行。
                 // 按住下键进入拉环并保持，松开下键才执行后续投掷动作；去掉的只是下键前的画面复核。
-                impl_->run_movement(work,{}, {}, true, &early_pin_release);
+                // 首次输出前复核确认代际。执行中的 W/跳跃会主动离位，不能中断动作时间线。
+                std::function<bool()> check_spawn;
+                if (ready->spawn_generation) check_spawn = permitted;
+                impl_->run_movement(work,{},check_spawn,true,&early_pin_release);
                 execution_returned = true;
                 if (control && snapshot()->cleanup_unknown) control->finish(false);
                 if (early_pin_release && permitted() && !snapshot()->cleanup_unknown) {

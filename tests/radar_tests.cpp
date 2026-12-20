@@ -1171,13 +1171,15 @@ void multi_player_fov_self_lock_unit(const std::filesystem::path& root) {
         {255, 290, 135}, {295, 310, 180}, {330, 330, 225},
     };
     int locked_valid = 0;
+    std::vector<std::vector<std::uint8_t>> training;
     for (int i = 0; i < 6; ++i) {
         cv::Mat f = bg_bgr.clone();
         draw_player(f, {positions[i][0], positions[i][1]}, positions[i][2], kBlue, true, false);
         draw_player(f, {100 + i * 25.0, 120}, 90.0 + i * 20.0, kOrange, false, false);
         draw_player(f, {360 - i * 15.0, 150 + i * 10.0}, 200.0, kPurple, false, false);
         draw_player(f, {150, 200 + i * 18.0}, 300.0, kGreen, false, false);
-        const auto rep = svc.submit_frame(encode_jpg(f), meta, t0 + std::chrono::milliseconds(i * 500));
+        training.push_back(encode_jpg(f));
+        const auto rep = svc.submit_frame(training.back(), meta, t0 + std::chrono::milliseconds(i * 500));
         if (rep.valid) ++locked_valid;
     }
     const auto p_after = svc.latest(t0 + 3s);
@@ -1226,17 +1228,26 @@ void multi_player_fov_self_lock_unit(const std::filesystem::path& root) {
            "冻结期队友的异色光锥不能夺取自身锁色");
     expect(slot_at(freeze+450ms)==1 && obscured && !obscured->valid && !obscured->spawn_slot,
            "缺白尖时多帧自身色只提供出生推荐，不能生成精修坐标或正式号位");
-    expect(slot_at(freeze+2s)==0,"过期帧不能继续推荐出生点");
+    expect(Json::parse(svc.position_json(freeze+450ms))["freeze_spawn"].value("binding_radius",0.0)==50.0,
+           "方案归属只使用相邻核准点间距的一半，与实时雷达距离无关");
+    expect(slot_at(freeze+2s)==1 && !svc.latest(freeze+2s)->valid,
+           "冻结期购买遮挡保留已确认号位，不延长实测有效期");
     cv::Mat tie = bg_bgr.clone();
     cv::circle(tie,{245,310},10,kBlue,cv::FILLED,cv::LINE_AA);
     for (int i=0; i<4; ++i)
         (void)svc.submit_frame(encode_jpg(tie), meta, freeze+500ms+i*40ms);
-    expect(slot_at(freeze+630ms)==0,"相邻号位同色支持接近时立即撤回推荐");
+    expect(slot_at(freeze+630ms)==1,"相邻号位同色支持接近不能撤销已确认号位");
     for (int i=0; i<3; ++i)
         (void)svc.submit_frame(packed_jpg, meta, freeze+650ms+i*40ms);
     expect(slot_at(freeze+740ms)==1,"号位证据恢复后可重新推荐");
     svc.update_game("de_ancient","T",radar::RoundPhase::LIVE,freeze+750ms,true);
-    expect(slot_at(freeze+750ms)==0,"解冻立即清空出生推荐");
+    expect(slot_at(freeze+750ms)==1,"解冻尚未离位应保留出生确认");
+    cv::Mat away = bg_bgr.clone();
+    cv::circle(away,{275,310},10,kBlue,cv::FILLED,cv::LINE_AA);
+    (void)svc.submit_frame(encode_jpg(away),meta,freeze+752ms);
+    expect(slot_at(freeze+752ms)==1,"单次错测不撤销已确认站位");
+    (void)svc.submit_frame(encode_jpg(away),meta,freeze+755ms);
+    expect(slot_at(freeze+755ms)==0 && !svc.confirmed_spawn(),"缺白尖但锁色圆盘连续移出必须清除确认");
     svc.update_game("de_ancient","T",radar::RoundPhase::FREEZETIME,freeze+760ms,true);
     (void)svc.submit_frame(packed_jpg,meta,freeze+770ms);
     expect(slot_at(freeze+770ms)==0,"新回合不能继承上一回合票数");
@@ -1244,6 +1255,61 @@ void multi_player_fov_self_lock_unit(const std::filesystem::path& root) {
     for (int i=0; i<3; ++i)
         (void)svc.submit_frame(packed_jpg,meta,freeze+790ms+i*30ms);
     expect(slot_at(freeze+860ms)==0,"死亡观战不能生成出生推荐");
+
+    // 色块外框、左侧字和右侧深色显示屏，使用非录像中的自身色。
+    const auto bomb = [&](cv::Mat& image, int x, int y, cv::Scalar tint) {
+        cv::rectangle(image,{x-10,y-7,20,13},tint,cv::FILLED);
+        cv::rectangle(image,{x+1,y-5,7,4},tint*0.48,cv::FILLED);
+        cv::rectangle(image,{x-8,y-3,5,4},tint*0.52,cv::FILLED);
+    };
+    const auto sample = [&](cv::Mat image, int ms, bool carrying) {
+        const auto time = freeze+std::chrono::milliseconds(ms);
+        svc.update_game("de_ancient","T",radar::RoundPhase::FREEZETIME,time,true,carrying,6);
+        svc.submit_frame(encode_jpg(image),meta,time);
+        return Json::parse(svc.position_json(time)).value("c4_marker",std::string{});
+    };
+    cv::Mat covered = bg_bgr.clone();
+    cv::circle(covered,{240,310},10,kBlue,cv::FILLED);
+    bomb(covered,240,310,kBlue);
+    expect(sample(covered,865,true)=="self","自身 C4 需要识别同色屏框");
+    sample(covered,870,true);
+    sample(covered,875,true);
+    expect(slot_at(freeze+875ms)==1,"自身 C4 无白尖时仍可独立确认");
+    auto ally=packed.clone();
+    bomb(ally,250,310,kOrange);
+    expect(sample(ally,880,false)=="teammate","重叠的异色 C4 不能夺取身份");
+    bomb(ally,250,310,{245,245,245});
+    expect(sample(ally,885,false)=="ground" && slot_at(freeze+885ms)==1,
+           "白色落包不能切号");
+    svc.update_game("de_ancient","T",radar::RoundPhase::FREEZETIME,freeze+890ms,true,false,7);
+    expect(!svc.confirmed_spawn(),"连续冻结但 GSI 回合号变化也必须重置");
+    for (int i=0; i<3; ++i) sample(covered,892+i,true);
+    expect(svc.confirmed_spawn().has_value(),"重新确认后检查换边");
+    svc.update_game("de_ancient","CT",radar::RoundPhase::FREEZETIME,freeze+895ms,true);
+    expect(!svc.confirmed_spawn(),"同帧换边必须撤销确认");
+    // 换图会丢弃底图，单独训练一个实例，避免影响下方同图热身切换的前置条件。
+    radar::Service switched(cfg);
+    expect(switched.load(err),"换图回归需要当前标定");
+    switched.update_game("de_ancient","T",radar::RoundPhase::LIVE,t0);
+    for (int i=0;i<6;++i) switched.submit_frame(training.at(i),meta,t0+i*500ms);
+    const auto confirm = [&](Clock::time_point start) {
+        switched.update_game("de_ancient","T",radar::RoundPhase::FREEZETIME,start);
+        for (int i=0;i<3;++i) switched.submit_frame(packed_jpg,meta,start+i*50ms);
+        expect(switched.confirmed_spawn().has_value(),"边界测试必须从已确认的出生点开始");
+    };
+    confirm(freeze);
+    switched.update_game("de_ancient","T",radar::RoundPhase::FREEZETIME,freeze+11s);
+    expect(!switched.confirmed_spawn(),"无回合号且游戏心跳断流不能跨回合沿用");
+    confirm(freeze+12s);
+    switched.update_game("de_ancient","T",radar::RoundPhase::LIVE,freeze+13s,false);
+    expect(!switched.confirmed_spawn(),"死亡必须撤销已确认站位");
+    confirm(freeze+14s);
+    switched.update_game("de_mirage","T",radar::RoundPhase::FREEZETIME,freeze+15s);
+    expect(!switched.confirmed_spawn(),"换图必须撤销确认");
+    switched.update_game("de_ancient","T",radar::RoundPhase::FREEZETIME,freeze+16s,true,true);
+    for (int i=0;i<6;++i) switched.submit_frame(packed_jpg,meta,freeze+16s+i*50ms);
+    expect(!switched.confirmed_spawn() && !switched.latest(freeze+17s)->self_color_locked,
+           "GSI 自己带包时，单凭队友白尖和异色光锥不能首次锁色");
 
     // 5. 热身切入正式冻结期（WARMUP -> FREEZETIME）必须自动重置颜色锁，避免热身颜色带入正式局
     svc.update_game("de_ancient", "T", radar::RoundPhase::WARMUP, t0 + 7s, true);

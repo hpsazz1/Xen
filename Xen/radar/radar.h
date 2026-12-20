@@ -16,6 +16,8 @@ double wrap_degrees(double value) noexcept;
 std::string normalize_map_name(std::string_view map);
 // 阵营统一为 T/CT；无法识别返回空串。
 std::string normalize_team(std::string_view team);
+// 读取方案名称中的明确阵营及编号，不读文件名、来源编号或普通出生区名称。
+int plan_spawn_slot(std::string_view name, std::string_view team) noexcept;
 }
 
 #endif

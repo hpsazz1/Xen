@@ -551,15 +551,19 @@ public:
         const int positionTop = planBottom + 2;
         const int itemTop = positionTop + 24;
         const int timeTop = itemTop + 24;
-        const double positionDistance = data.value("position_distance",0.0);
-        const double positionExcess = xen_obs::hud_position_excess(positionDistance);
         label(L"自动瞄点",8,2);
         planValue(plan,78,2,client.right-6,planBottom);
         if (matched) {
             std::wostringstream positionText;
-            if (data.value("position_pending",false)) {
-                positionText << L"出生号位已确认，等待雷达精修";
+            const auto spawnStatus = xen_obs::hud_spawn_status(data);
+            if (!spawnStatus.empty()) {
+                positionText << wide(spawnStatus);
+            } else if (data.value("position_pending",false) || !data.contains("position_distance") ||
+                       !data["position_distance"].is_number()) {
+                positionText << L"站位待确认";
             } else {
+                const double positionDistance = data["position_distance"].get<double>();
+                const double positionExcess = xen_obs::hud_position_excess(positionDistance);
                 positionText << (positionMatched ? L"位置匹配 " : L"位置不匹配 ")
                              << std::fixed << std::setprecision(1) << positionDistance << L"u"
                              << L" · 还差 " << positionExcess << L"u";
@@ -1714,7 +1718,7 @@ private:
             const bool aligning_now = guidance_state == "aligning";
             const bool guidance_active = aligning_now ||
                 (same_plan && !guidance_state.empty() && guidance_state != "hidden");
-            // 仅在正在对齐或“同一方案且人仍在 ≤5u 站位内”的已对齐/失败态暂停自动走位，
+            // 仅在正在对齐或同一方案仍匹配（固定号位确认或普通站位 ≤5u）的已对齐/失败态暂停自动走位，
             // 绝不让离开旧站位后的残留 aligned 状态锁死下一个点位的自动走位。
             assist_hold_ = aligning_now ||
                 (same_plan && auto_hud.value("position_matched", false) &&
@@ -1941,16 +1945,13 @@ private:
                     const auto rev = string_field(reference, "revision");
                     const bool aim_ok = !rev.empty() && reference.value("aim_ready", reference.value("ready", false));
                     const bool stand_ok = !rev.empty() && reference.value("standing_ready", reference.value("ready", false));
-                    if (aim_ok || stand_ok) {
+                    if (aim_ok || stand_ok || (!rev.empty() && reference.contains("spawn_map"))) {
                         Json card = reference;
                         card["plan_id"] = active_ref_id;
                         card["ready"] = aim_ok;
                         card["aim_ready"] = aim_ok;
                         card["standing_ready"] = stand_ok;
-                        const auto suffix = "?plan_id=" + xen_obs::percent_encode(active_ref_id) +
-                            "&revision=" + xen_obs::percent_encode(rev);
-                        if (stand_ok) card["standing_url"] = target.base + "/reference/standing.png" + suffix;
-                        if (aim_ok) card["aim_url"] = target.base + "/reference/aim.png" + suffix;
+                        xen_obs::bind_reference_images(card,target.base);
                         if (string_field(card, "recommended_throw_time").empty() && catalog.is_array()) {
                             for (const auto& entry : catalog) {
                                 if (entry.is_object() && string_field(entry, "id") == active_ref_id) {

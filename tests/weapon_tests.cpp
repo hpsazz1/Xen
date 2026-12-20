@@ -48,6 +48,36 @@ int main() {
 
     constexpr std::int64_t utc = 1700000000000;
     auto full = payload(config);
+    {
+        GsiState inventory;
+        auto packet=full;
+        packet["player"]["team"]="T";
+        const auto now=Clock::now();
+        inventory.ingest(packet.dump(),config,now,utc);
+        auto& items=packet["player"]["weapons"];
+        items["weapon_1"]={{"name","weapon_smokegrenade"},{"state","holstered"}};
+        inventory.ingest(packet.dump(),config,now+1ms,utc+1);
+        expect(inventory.snapshot(now+1ms).grenades==std::vector<std::string>{"smoke"},
+               "同秒买烟且未换枪也要立即更新背包");
+        const auto before=inventory.snapshot(now+1ms);
+        packet["map"]["round"]=3;
+        items["weapon_2"]={{"name","weapon_c4"},{"state","holstered"}};
+        inventory.ingest(packet.dump(),config,now+2ms,utc+2);
+        const auto after=inventory.snapshot(now+2ms);
+        expect(after.carries_c4 && after.grenades==before.grenades && after.round_number==3 &&
+               after.valid_until==before.valid_until && after.revision==before.revision,
+               "收起的 C4 独立于道具和手持控制许可，不给控制续期");
+        items.erase("weapon_2");
+        inventory.ingest(packet.dump(),config,now+3ms,utc+3);
+        expect(!inventory.snapshot(now+3ms).carries_c4,"同秒丢包不再持有 C4");
+        items["weapon_2"]={{"name","weapon_c4"},{"state","active"},{"type","C4"}};
+        items["weapon_0"]["state"]="holstered";
+        inventory.ingest(packet.dump(),config,now+4ms,utc+4);
+        expect(inventory.snapshot(now+4ms).carries_c4 && !inventory.snapshot(now+4s).carries_c4,
+               "手持 C4 也是携带证据，过期不能使用");
+        packet["player"]["steamid"]="1";
+        expect(!parse_payload(packet.dump(),config,utc).carries_c4,"观战身份不得报告本地携带");
+    }
     auto parsed = parse_payload(full.dump(), config, utc + 500);
     expect(parsed.team == Team::UNKNOWN && parsed.valid, "旧payload缺阵营仍保留武器有效性");
     auto team_payload = full;

@@ -54,6 +54,9 @@ private:
 std::string percent_encode(std::string_view value, bool file_path = false);
 std::string file_url(const std::filesystem::path& path);
 bool valid_plan_id(std::string_view value);
+// 菜单选择与 HUD 直达图卡共享相同的站位总图、独立截图及瞄点资源绑定。
+void bind_reference_images(Json& card, const std::string& base_url);
+std::string hud_spawn_status(const Json& hud);
 
 // 时间戳以十进制字符串传输，避免JSON/网页浮点舍入；此包只证明绘制调用区间。
 Json sync_paint_packet(const std::string& marker_id, const std::string& source_session,

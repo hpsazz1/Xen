@@ -75,7 +75,8 @@ public:
     // 每次 /context.json 或 /radar/position.json 先同步游戏上下文。
     void update_game(const std::string& map, const std::string& team, RoundPhase phase,
                      std::chrono::steady_clock::time_point now,
-                     bool local_alive = true);
+                     bool local_alive = true, bool carries_c4 = false,
+                     std::optional<int> round_number = std::nullopt);
     // 手动重置当前局内自身颜色锁（换图时也会自动重置）。
     void reset_self_color_lock();
     // 插件轮询 `/context.json` 时取当前请求；过期请求自动作废。
@@ -123,6 +124,8 @@ public:
     std::optional<YawReading> latest_yaw() override;
     std::optional<YawReading> request_yaw(std::chrono::milliseconds timeout) override;
     std::optional<Position> latest_position() override;
+    std::optional<ConfirmedSpawn> confirmed_spawn() override;
+    bool requires_spawn_confirmation() override;
     std::vector<MovementAnchor> movement_anchors() const;
     bool reload_movement_anchors(std::string& error);
 
@@ -153,14 +156,21 @@ private:
     RoundPhase phase_ = RoundPhase::UNKNOWN;
     bool local_alive_ = true;
     std::chrono::steady_clock::time_point freezetime_since_{};
+    std::chrono::steady_clock::time_point last_context_{};
     bool spawn_request_issued_ = false;
-    // 冻结期只供道具菜单选择方案。实测位置、角度和身法仍只消费精修结果。
+    // 投票仅限当回合冻结期。锁存后不再重投，解冻后由离位证据撤销。
     struct FreezeSpawn {
         SpawnPoint point;
         int votes = 0;
         std::chrono::steady_clock::time_point sampled_at{};
     };
     FreezeSpawn freeze_spawn_;
+    std::optional<ConfirmedSpawn> confirmed_spawn_;
+    std::optional<int> round_number_;
+    std::uint64_t spawn_generation_ = 0;
+    int departure_votes_ = 0;
+    bool carries_c4_ = false;
+    std::string c4_marker_;
     std::uint64_t request_sequence_ = 0;
     std::optional<Request> pending_;
     Position latest_;

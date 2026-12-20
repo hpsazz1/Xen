@@ -242,7 +242,7 @@ public:
     Context context;
     Request request;
     Json plan;
-    Harness(const std::filesystem::path& root,const std::filesystem::path& model) {
+    Harness(const std::filesystem::path& root,const std::filesystem::path& model, bool fixed=false) {
         ::runtime::detail::StartupAdapter adapter;
         adapter.create_capture=[value=scene](const CaptureConfig& config) {
             require(config.roi_width==320 && config.roi_height==320,"必须复用320×320生产ROI");
@@ -279,6 +279,7 @@ public:
         context.map.valid=true; context.map.map_name="de_mirage"; context.map.local_team=weapon::Team::T;
         context.map.context_epoch=1;
         movement::timeline::Plan value; value.name="T垃圾桶左 蹲姿W跳投";
+        if (fixed) value.name="T-Spawn-6 测试烟";
         value.map="de_mirage"; value.team="T"; value.crouch=true; value.mask={true,15,0,0};
         value.notes="setpos 0 0 0; setang 0 0 0";
         movement::timeline::Action left; left.kind=movement::timeline::ActionKind::BUTTON; left.duration_ms=180;
@@ -424,6 +425,59 @@ public:
 private:
     std::shared_ptr<std::atomic<double>> yaw_;
 };
+class StationRadar final : public radar::Assist {
+public:
+    radar::ConfirmedSpawn fixed{"de_mirage","T",6,7,0,1,44};
+    bool measured = true;
+    bool departed = false;
+    bool requires_spawn_confirmation() override { return true; }
+    std::optional<radar::ConfirmedSpawn> confirmed_spawn() override {
+        if (departed) return std::nullopt;
+        return fixed;
+    }
+    std::optional<radar::Position> latest_position() override {
+        radar::Position position;
+        position.valid = position.refined = measured;
+        position.map = fixed.map; position.team = fixed.team;
+        position.world_x = 16;
+        return position;
+    }
+    std::optional<radar::YawReading> latest_yaw() override { return {}; }
+    std::optional<radar::YawReading> request_yaw(std::chrono::milliseconds) override { return {}; }
+};
+void confirmed_station(const std::filesystem::path& root,const std::filesystem::path& model) {
+    const auto radar=std::make_shared<StationRadar>();
+    {
+        Harness h(root/"ordinary",model);
+        h.context.radar=radar;
+        require(!h.session.align_grenade(h.context) && h.session.snapshot()->message.find("容限 5")!=std::string::npos,
+                "同坐标的普通方案仍须通过 5u 站位校验");
+    }
+    Harness h(root/"fixed",model,true);
+    h.context.radar=radar;
+    h.align();
+    h.session.maintain_grenade(h.context,true);
+    require(h.session.snapshot()->grenade_guidance_state=="aligned","已确认站位不能因偏差取消对齐");
+    ++radar->fixed.generation;
+    require(!h.session.throw_grenade(h.context),"新回合同号不能消费旧对齐");
+    h.session.cancel_grenade("换回合清理");
+    h.session.poll(); h.assert_released();
+    radar->measured=false;
+    radar->departed=true;
+    require(!h.session.align_grenade(h.context),"离位不能重新使用无实测的旧出生方案");
+    radar->departed=false;
+    radar->fixed.slot=5;
+    require(!h.session.align_grenade(h.context),"无实测也不能借用相邻号位");
+    radar->fixed.slot=6;
+    h.align();
+    h.device->set_throw_key_held(true);
+    require(h.session.throw_grenade(h.context),"已确认站位无雷达实测时仍能进入投掷");
+    await([&]{std::lock_guard lock(h.scene->mutex);return h.scene->left;},"未进入合成拉环");
+    h.device->set_throw_key_held(false);
+    wait_idle(h.session);
+    require(h.session.snapshot()->state==State::COMPLETED,"固定站位合成投掷未完成");
+    h.assert_released();
+}
 void radar_coarse(const std::filesystem::path& root,const std::filesystem::path& model) {
     Harness h(root,model);
     // 初始画面偏出局部/宽搜范围，必须先由雷达粗转把视角带回来。
@@ -444,12 +498,12 @@ void radar_coarse(const std::filesystem::path& root,const std::filesystem::path&
         "雷达粗转步数必须为1～3步");
     require(std::abs(yaw.value("final_delta_deg",999.0))<=1.0,
         "雷达粗转最终误差必须≤1°");
-    require(std::abs(yaw.value("handoff_deadband_deg",0.0)-2.5)<1e-9,
+    require(std::abs(yaw.value("handoff_deadband_deg",0.0)-1.2)<1e-9,
         "生产找点必须声明雷达测量死区并交给ECC");
-    require(std::abs(yaw.value("output_gain",0.0)-0.7)<1e-9,
+    require(std::abs(yaw.value("output_gain",0.0)-0.88)<1e-9,
         "生产找点必须使用阻尼输出避免越过目标");
     require(std::abs(yaw.value("large_delta_deg",0.0)-20.0)<1e-9 &&
-        std::abs(yaw.value("large_delta_gain",0.0)-0.85)<1e-9,
+        std::abs(yaw.value("large_delta_gain",0.0)-0.92)<1e-9,
         "生产找点必须声明大角度增益以减少雷达分段");
     require(yaw.value("max_counts_per_step",0.0)>14*8,
         "大角度粗转单步上限不能再限制在旧8°");
@@ -536,6 +590,7 @@ int main(int argc,char** argv) {
         const auto model=std::filesystem::u8path(argv[2]);
         if(argc==3) {
             end_to_end(root/"complete",model);
+            confirmed_station(root/"fixed",model);
             radar_coarse(root/"radar-coarse",model);
         }
         publication_cancel(root/"publication-cancel",model);

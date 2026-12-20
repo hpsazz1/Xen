@@ -69,6 +69,9 @@ struct WeaponSnapshot {
     WeaponClass weapon_class = WeaponClass::UNKNOWN;
     // GSI player.weapons 中当前携带的投掷物类型（smoke/flash/molotov/he/decoy）。
     std::vector<std::string> grenades;
+    // 本地背包的正证据，未见 C4 不能据此判断队友或地面位置。
+    bool carries_c4 = false;
+    std::optional<int> round_number;
     WeaponState state = WeaponState::UNKNOWN;
     std::optional<int> ammo_clip, ammo_clip_max, ammo_reserve;
     std::optional<std::uint64_t> provider_timestamp_seconds;

@@ -24,6 +24,51 @@ constexpr std::size_t kMaximumFrameExports = 5000;
 constexpr auto kFreezeSampleGap = std::chrono::milliseconds(500);
 constexpr int kFreezeVotes = 3;
 
+struct BombMarker {
+    cv::Point center;
+    cv::Vec3d color{};
+    double contrast = 0;
+    bool ground = false;
+};
+
+// 479px 面板上的 C4 为约 20×13 的同色横框。右上有深屏，左侧字样和屏幕下缘
+// 仍在同一色相内。比较局部亮度比而非预定义玩家色，白色落包单独处理。
+BombMarker bomb_near(const cv::Mat& frame, cv::Point origin, int range) {
+    BombMarker best;
+    const auto peak = [](const auto& p) -> double {return std::max({p[0],p[1],p[2]});};
+    for (int y=std::max(8,origin.y-range); y<=std::min(frame.rows-9,origin.y+range); ++y) {
+        for (int x=std::max(10,origin.x-range); x<=std::min(frame.cols-11,origin.x+range); ++x) {
+            const auto at = [&](int dx, int dy) {return frame.at<cv::Vec3b>(y+dy,x+dx);};
+            if (peak(at(4,-6))<102 || peak(at(4,-3))>peak(at(4,-6))*0.85) continue;
+            cv::Vec3d tint;
+            for (int dx : {-8,-4,0,4,8})
+                tint += cv::Vec3d(at(dx,-6))+cv::Vec3d(at(dx,4));
+            tint *= 0.1;
+            const double high = peak(tint);
+            if (high<110) continue;
+            int rim = 0;
+            for (int dx : {-8,-4,0,4,8})
+                for (int dy : {-6,4})
+                    if (cv::norm(cv::Vec3d(at(dx,dy))-tint)<53) ++rim;
+            if (rim<9) continue;
+            double screen=0, surround=0, letters=0;
+            for (int dx=2;dx<=6;++dx) {
+                for (int dy=-5;dy<=-2;++dy) screen+=peak(at(dx,dy));
+                surround+=peak(at(dx,0))+peak(at(dx,-6));
+                for (int dy=-3;dy<=0;++dy) letters+=peak(at(dx-10,dy));
+            }
+            screen/=20; surround/=10; letters/=20;
+            const double score=(surround-screen)/high;
+            if (score<0.18 || score<=best.contrast || screen<0.23*high || letters>high*0.96 ||
+                peak(at(9,-3))<high*0.75 || peak(at(0,-3))<high*0.72) continue;
+            const bool neutral = high-std::min({tint[0],tint[1],tint[2]})<42;
+            if (neutral && high<202) continue;
+            best={{x,y},tint,score,neutral};
+        }
+    }
+    return best;
+}
+
 // 当前 HUD 的圆盘直径约 20px。使用与局部锁色分割相同的色差尺度，跳过白尖和暗背景。
 // 各号位独立计数，让相交区域同时计入两边，只有不重叠部分能拉开差距。
 int spawn_color_support(const cv::Mat& frame, double x, double y, const cv::Vec3d& color) {
@@ -213,6 +258,8 @@ bool Service::load(std::string& error) {
     std::string library_error;
     std::lock_guard lock(mutex_);
     calibrations_.clear();
+    confirmed_spawn_.reset();
+    freeze_spawn_ = {};
     library_ = {};
     if (!load_library(root,library_,library_error)) {
         library_error_ = library_error;
@@ -261,20 +308,34 @@ bool Service::load(std::string& error) {
     return error.empty();
 }
 void Service::update_game(const std::string& map, const std::string& team, RoundPhase phase,
-                          Clock::time_point now, bool local_alive) {
+                          Clock::time_point now, bool local_alive, bool carries_c4,
+                          std::optional<int> round_number) {
     const auto normalized_map = normalize_map_name(map);
     const auto normalized_team = normalize_team(team);
     std::lock_guard lock(mutex_);
-    if (phase != phase_ || map_ != normalized_map || team_ != normalized_team ||
-        local_alive_ != local_alive) {
+    // 旧 GSI 缺回合号时，超过网页上下文最大租期且没有任何游戏心跳，不能
+    // 把断流两侧的两个冻结阶段视为同一回合。雷达帧或购买界面遮挡不影响心跳。
+    const bool interrupted = phase == RoundPhase::FREEZETIME && phase_ == phase &&
+        (!round_number || !round_number_) && now-last_context_>std::chrono::seconds(10);
+    last_context_ = now;
+    const bool changed = interrupted || map_ != normalized_map || team_ != normalized_team ||
+        local_alive_ != local_alive || (round_number && round_number_ && round_number != round_number_);
+    if (changed || phase != phase_) {
+        if (changed || phase_ != RoundPhase::FREEZETIME || phase != RoundPhase::LIVE)
+            confirmed_spawn_.reset();
+        departure_votes_ = 0;
+        c4_marker_.clear();
         freeze_spawn_ = {};
         alt_color_streak_ = 0;
         if (phase == RoundPhase::FREEZETIME) {
+            spawn_request_issued_ = false;
             roi_track_valid_ = false;
             freezetime_since_ = now;
         }
     }
+    if (round_number || map_ != normalized_map) round_number_ = round_number;
     local_alive_ = local_alive;
+    carries_c4_ = carries_c4 && local_alive && normalized_team == "T";
     if (phase != RoundPhase::FREEZETIME || phase_ != phase) spawn_request_issued_ = false;
     const bool map_switched = !normalized_map.empty() && !map_.empty() && normalized_map != map_;
     const bool warmup_transition = (phase == RoundPhase::WARMUP && phase_ != RoundPhase::WARMUP &&
@@ -306,6 +367,7 @@ void Service::reset_self_color_lock() {
     reset_self_color_locked();
 }
 void Service::reset_self_color_locked() {
+    confirmed_spawn_.reset();
     freeze_spawn_ = {};
     self_color_locked_ = false;
     self_color_b_ = self_color_g_ = self_color_r_ = 0;
@@ -466,6 +528,18 @@ void Service::record_self_color_vote_locked(int b, int g, int r) {
         }
     }
 }
+// 白尖或圆心暂时不可用时，必须看到原位色块减少及异位成片锁色，不能凭空白判走。
+static bool moved_color_disk(const cv::Mat& frame, double x, double y, const cv::Vec3d& color) {
+    if (spawn_color_support(frame,x,y,color)>=70) return false;
+    for (int row=std::max(10,static_cast<int>(y)-60);row<frame.rows-10 && row<=y+60;row+=5) {
+        for (int col=std::max(10,static_cast<int>(x)-60);col<frame.cols-10 && col<=x+60;col+=5) {
+            if (std::hypot(col-x,row-y)<12 ||
+                cv::norm(cv::Vec3d(frame.at<cv::Vec3b>(row,col))-color)>62) continue;
+            if (spawn_color_support(frame,col,row,color)>=145) return true;
+        }
+    }
+    return false;
+}
 void Service::observe_freeze_spawn_locked(const cv::Mat& frame, const Position& position,
                                           Clock::time_point now) {
     if (!local_alive_ || !self_color_locked_ ||
@@ -481,11 +555,42 @@ void Service::observe_freeze_spawn_locked(const cv::Mat& frame, const Position& 
         return;
     }
     const cv::Vec3d color(self_color_b_,self_color_g_,self_color_r_);
+    const auto& spawns = map_it->second.at(team_);
+    BombMarker bomb;
+    if (team_=="T") {
+        for (const auto& [slot,point] : spawns) {
+            const cv::Point center(cvRound(world_to_radar_x(cal->second,point.x)),
+                                   cvRound(world_to_radar_y(cal->second,point.y)));
+            const auto found = bomb_near(frame,center,2);
+            if (found.contrast>bomb.contrast) bomb=found;
+        }
+        // 掉落点在玩家前方，可能已经在全部出生圆盘以外。
+        if (!bomb.contrast && !spawns.empty()) {
+            const auto& p=spawns.begin()->second;
+            bomb=bomb_near(frame,{cvRound(world_to_radar_x(cal->second,p.x)),
+                                  cvRound(world_to_radar_y(cal->second,p.y))},65);
+        }
+        if (bomb.contrast) {
+            const double gap=cv::norm(bomb.color-color);
+            c4_marker_=bomb.ground ? "ground" : gap<=62 ? "self" : gap>=86 ? "teammate" : "unknown";
+        }
+    }
+    if (confirmed_spawn_ || phase_!=RoundPhase::FREEZETIME) return;
     int best = 0, second = 0;
     const SpawnPoint* winner = nullptr;
-    for (const auto& [slot,point] : map_it->second.at(team_)) {
-        const int support = spawn_color_support(frame,world_to_radar_x(cal->second,point.x),
-                                               world_to_radar_y(cal->second,point.y),color);
+    for (const auto& [slot,point] : spawns) {
+        const auto x=world_to_radar_x(cal->second,point.x);
+        const auto y=world_to_radar_y(cal->second,point.y);
+        int support = spawn_color_support(frame,x,y,color);
+        // 仅同色且仍有原色弧的背包可以补偿深屏和字样。队友和白色落包永远不加票。
+        if (c4_marker_=="self" && std::hypot(x-bomb.center.x,y-bomb.center.y)<=2.5) {
+            int arc=0;
+            for (const int dy : {-8,8})
+                for (int dx=-4;dx<=4;++dx)
+                    if (cv::norm(cv::Vec3d(frame.at<cv::Vec3b>(bomb.center.y+dy,bomb.center.x+dx))-color)<=62)
+                        ++arc;
+            if (arc>=4 && support>=50) support+=carries_c4_ ? 48 : 32;
+        }
         if (support > best) {
             second = best;
             best = support;
@@ -495,7 +600,9 @@ void Service::observe_freeze_spawn_locked(const cv::Mat& frame, const Position& 
         }
     }
     // 至少看见约四分之一圆盘，并有独立可见区域。未核准的相邻点也参与消歧。
-    if (!winner || !winner->verified || best < 80 || best-second < std::max(10,best/10)) {
+    if (!winner || !winner->verified || best < 80 || best-second < std::max(10,best/10) ||
+        std::any_of(spawns.begin(),spawns.end(),
+                    [](const auto& pair){return !pair.second.verified;})) {
         freeze_spawn_ = {};
         return;
     }
@@ -503,6 +610,15 @@ void Service::observe_freeze_spawn_locked(const cv::Mat& frame, const Position& 
         now > freeze_spawn_.sampled_at && now-freeze_spawn_.sampled_at <= kFreezeSampleGap;
     const int votes = consecutive ? std::min(kFreezeVotes,freeze_spawn_.votes+1) : 1;
     freeze_spawn_ = {*winner,votes,now};
+    if (votes == kFreezeVotes) {
+        double spacing = std::numeric_limits<double>::infinity();
+        for (const auto& [slot,point] : spawns) {
+            if (slot!=winner->slot)
+                spacing = std::min(spacing,std::hypot(point.x-winner->x,point.y-winner->y));
+        }
+        confirmed_spawn_ = ConfirmedSpawn{map_,team_,winner->slot,winner->x,winner->y,
+            ++spawn_generation_,std::isfinite(spacing) ? spacing/2 : 0};
+    }
 }
 bool Service::expired_locked(Clock::time_point now) const {
     return pending_ && now - pending_->created_at >
@@ -535,6 +651,7 @@ UploadReply Service::submit_frame(const std::vector<std::uint8_t>& jpeg, const F
         position.reason = "雷达帧解码失败或为空";
         std::lock_guard lock(mutex_);
         freeze_spawn_ = {};
+        c4_marker_.clear();
         position.frame_seq = ++frame_sequence_;
         if (!jpeg.empty()) last_frame_ = jpeg;
         if (metadata.request_id && pending_ && pending_->id == metadata.request_id) clear_pending_locked();
@@ -607,13 +724,30 @@ UploadReply Service::submit_frame(const std::vector<std::uint8_t>& jpeg, const F
 
     // 仅在本地玩家存活时更新颜色锁与换局自动纠偏，避免死亡观战期把观战队友颜色误锁成自己。
     // 冻结期允许首次锁色。已有锁时，多人重叠会把自身光锥配到队友白尖，
-    // 此时既不更新颜色均值，也不累计异色解锁票。解冻后恢复原纠偏路径。
+    // 此时既不更新颜色均值，也不累计异色解锁票。确认离位后恢复原纠偏路径。
     const bool freeze = phase_ == RoundPhase::FREEZETIME;
-    if (local_alive_ && (!freeze || (!self_color_locked_ && now >= freezetime_since_ &&
+    const auto agrees_with_bomb = [&] {
+        if (!freeze || !carries_c4_) return true;
+        // 冷启动时不能凭背包猜颜色。光锥与本人背包的彩色外框应相互印证。
+        const auto cal=calibrations_.find(map_);
+        const auto map=library_.spawns.find(map_);
+        if (cal==calibrations_.end() || !cal->second.valid || map==library_.spawns.end() ||
+            !map->second.contains(team_)) return false;
+        const cv::Vec3d candidate(detection.marker_b,detection.marker_g,detection.marker_r);
+        for (const auto& [slot,point] : map->second.at(team_)) {
+            const double x=world_to_radar_x(cal->second,point.x);
+            const double y=world_to_radar_y(cal->second,point.y);
+            if (!point.verified || std::hypot(detection.circle_x-x,detection.circle_y-y)>8) continue;
+            const auto marker=bomb_near(frame,{cvRound(x),cvRound(y)},2);
+            if (marker.contrast && !marker.ground && cv::norm(marker.color-candidate)<=62) return true;
+        }
+        return false;
+    };
+    if (local_alive_ && !confirmed_spawn_ && (!freeze || (!self_color_locked_ && now >= freezetime_since_ &&
         position.map == map_ && position.team == team_))) {
-        if (detection.valid && detection.fov_cone_confident) {
+        if (detection.valid && detection.fov_cone_confident && agrees_with_bomb()) {
             record_self_color_vote_locked(detection.marker_b, detection.marker_g, detection.marker_r);
-        } else if (self_color_locked_ && detection.alt_cone_detected) {
+        } else if (self_color_locked_ && detection.alt_cone_detected && !carries_c4_) {
             const double db = alt_color_b_ - detection.alt_cone_b;
             const double dg = alt_color_g_ - detection.alt_cone_g;
             const double dr = alt_color_r_ - detection.alt_cone_r;
@@ -637,7 +771,20 @@ UploadReply Service::submit_frame(const std::vector<std::uint8_t>& jpeg, const F
         }
     }
 
-    if (phase_ == RoundPhase::FREEZETIME) observe_freeze_spawn_locked(frame,position,now);
+    c4_marker_.clear();
+    if (freeze || (confirmed_spawn_ && team_=="T")) observe_freeze_spawn_locked(frame,position,now);
+    if (phase_ == RoundPhase::LIVE && confirmed_spawn_ && position.map==map_ && position.team==team_) {
+        // 圆盘直径约 20px。白尖缺失时也能用锁色圆盘的迁移判断离位。
+        // 购买菜单等全遮挡没有新位置，不能单独成为离位证据。
+        const auto& cal = calibrations_.at(map_);
+        const double x = world_to_radar_x(cal,confirmed_spawn_->x);
+        const double y = world_to_radar_y(cal,confirmed_spawn_->y);
+        const bool away = detection.valid && detection.refined && detection.self_color_matched
+            ? std::hypot(detection.circle_x-x,detection.circle_y-y)>3.0
+            : moved_color_disk(frame,x,y,{self_color_b_,self_color_g_,self_color_r_});
+        departure_votes_ = away ? departure_votes_+1 : 0;
+        if (departure_votes_>=2) confirmed_spawn_.reset();
+    }
     position.candidate_players = detection.candidate_players;
     position.fov_cone_score = detection.fov_cone_score;
     position.self_color_locked = self_color_locked_;
@@ -794,18 +941,17 @@ std::string Service::position_json(Clock::time_point now) const {
     if (!position) result["reason"] = "尚无雷达位置";
     // 单独发布菜单建议，绝不把号位的静态坐标写进 Position 或 UploadReply。
     // 未确认时显式返回 0，阻止菜单把开局第一帧误检的队友当作本人的出生点。
-    if (phase_ == RoundPhase::FREEZETIME && verified_spawns && position) {
-        const auto& sample = freeze_spawn_;
-        const auto& point = sample.point;
-        const bool recent = now >= sample.sampled_at && now-sample.sampled_at <= kFreezeSampleGap &&
-            position->age_ms <= config_.position_max_age_ms;
-        const bool conflict = position->valid && position->spawn_slot != point.slot;
-        if (local_alive_ && recent && sample.votes >= kFreezeVotes && !conflict) {
-            result["freeze_spawn"] = {{"slot",point.slot},{"x",point.x},{"y",point.y}};
-        } else {
-            result["freeze_spawn"] = {{"slot",0}};
-        }
+    if (confirmed_spawn_) {
+        const auto& point = *confirmed_spawn_;
+        result["freeze_spawn"] = {{"slot",point.slot},{"x",point.x},{"y",point.y},
+                                  {"binding_radius",point.binding_radius}};
+        result["map"] = point.map;
+        result["team"] = point.team;
+    } else if (verified_spawns && phase_!=RoundPhase::WARMUP) {
+        result["freeze_spawn"] = {{"slot",0}};
     }
+    result["c4_marker"] = c4_marker_;
+    result["carries_c4"] = carries_c4_;
     result["spawn_map"] = std::move(spawn_map);
     result["nearby"] = position ? nearby_json(position->nearby) : Json::array();
     return result.dump();
@@ -911,6 +1057,10 @@ bool Service::calibrate_points(const std::string& map, const CalibrationPoint& f
     result.hud_fingerprint = config_.hud_fingerprint;
     std::lock_guard lock(mutex_);
     calibrations_[map_key] = result;
+    if (map_key==map_) {
+        confirmed_spawn_.reset();
+        freeze_spawn_ = {};
+    }
     save_calibrations_locked();
     return true;
 }
@@ -948,6 +1098,21 @@ std::optional<YawReading> Service::latest_yaw() {
 }
 std::optional<Position> Service::latest_position() {
     return latest(Clock::now());
+}
+std::optional<ConfirmedSpawn> Service::confirmed_spawn() {
+    std::lock_guard lock(mutex_);
+    return confirmed_spawn_;
+}
+bool Service::requires_spawn_confirmation() {
+    std::lock_guard lock(mutex_);
+    if (phase_==RoundPhase::WARMUP) return false;
+    const auto cal=calibrations_.find(map_);
+    const auto map=library_.spawns.find(map_);
+    if (cal==calibrations_.end() || !cal->second.valid ||
+        map==library_.spawns.end() || !map->second.contains(team_)) return false;
+    const auto& slots=map->second.at(team_);
+    return !slots.empty() && std::all_of(slots.begin(),slots.end(),
+        [](const auto& entry){return entry.second.verified;});
 }
 std::vector<MovementAnchor> Service::movement_anchors() const {
     std::lock_guard lock(mutex_);
@@ -1102,6 +1267,10 @@ bool Service::set_spawn_verified(const std::string& map, const std::string& team
         std::filesystem::rename(temporary,path,code);
         if (code) { error = "出生点表替换失败"; return false; }
         auto& memory = library_.spawns[map_key][team_key][slot];
+        if (map_key==map_ && team_key==team_ && !verified) {
+            confirmed_spawn_.reset();
+            freeze_spawn_ = {};
+        }
         memory.verified = verified;
         memory.confidence = verified ? "high" : "low";
         if (has_latest_ && latest_.valid && latest_.map == map_key &&

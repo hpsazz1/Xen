@@ -332,6 +332,11 @@ void selection_tests(const std::filesystem::path& root) {
         const auto waiting = get(port,"/auto-hud.json").json();
         expect(pending_hud.status==200 && waiting.value("position_pending",false) &&
             !waiting.value("position_matched",true),"出生号位待精修时 HUD 不得宣称到位");
+        const auto fixed = post_json(port,"/auto-hud.json",{{"matched",true},{"spawn",true},
+            {"confirmed_spawn","T1"},{"position_distance",nullptr},{"position_matched",true},{"plan_id","t.json"}});
+        expect(fixed.status==200 && fixed.json().value("confirmed_spawn","")=="T1" &&
+            fixed.json().at("position_distance").is_null() && fixed.json().value("position_matched",false),
+            "确认站位可用且无实测距离，不能显示零距离");
         const auto empty = post_json(port,"/auto-hud.json",{{"matched",false},{"held",""},
             {"station",""},{"coordinate",""},{"target_item",""},{"plan",""},{"plan_id",""}});
         expect(empty.status==200 && empty.json()["matched"]==false &&
@@ -365,6 +370,9 @@ void selection_tests(const std::filesystem::path& root) {
     expect(guidance.value("actual_plan_id",std::string{})=="t.json" && guidance["guidance"]["state"]=="aligning",
         "手机读取实际Session选择和对齐状态，不需要主机GUI");
     const auto info=get(port,"/reference.json?plan_id=t.json");
+    expect(info.status==200 && info.json().value("spawn_map","")=="de_mirage" &&
+        info.json().value("spawn_team","")=="T" && !info.json().value("shared_spawn",true),
+        "固定出生方案给浮窗发布总图身份，保留独立站位图的来源");
     expect(info.status==200 && info.json().value("standing_width",0)==640 && info.json()["geometry"]["source_width"]==320 &&
         info.json()["standing_marker"]["x"]==0.2 && info.json().value("name_zh",std::string{})=="T1 VIP烟 中文" &&
         info.json().value("recommended_throw_time",std::string{})=="1:11",

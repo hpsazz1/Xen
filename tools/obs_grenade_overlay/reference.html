@@ -188,13 +188,17 @@ const hintText=string(value.message)||string(value.reason)||'站好位置后，�
   }
   function loadStanding() {
     const frame=$('standing'),image=$('standing-image'),placeholder=$('standing-placeholder');
-    const failed=()=>{frame.dataset.status='failed';placeholder.textContent='站位图加载失败';};
+    const failed=()=>{frame.dataset.status='failed';placeholder.textContent=value.spawn_map?'出生点总图未导入或读取失败':'站位图加载失败';};
     if(value.standing_ready!==true){placeholder.textContent='PgUp 采集站位图';return;}
-    let url;
-    try {url=new URL(string(value.standing_url));if(!['http:','https:'].includes(url.protocol))throw Error('image URL');}
-    catch {failed();return;}
     image.onload=()=>{frame.dataset.status='ready';};
-    image.onerror=failed;image.src=url.href;
+    const load=(source,fallback)=>{
+      let url;
+      try {url=new URL(string(source));if(!['http:','https:'].includes(url.protocol))throw Error('image URL');}
+      catch {failed();return;}
+      image.onerror=fallback?()=>load(fallback,null):failed;
+      image.src=url.href;
+    };
+    load(value.standing_url,value.standing_fallback_url);
   }
   document.body.classList.toggle('images', new URLSearchParams(location.search).get('images')==='1');
   loadStanding();
