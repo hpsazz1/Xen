@@ -138,6 +138,8 @@ private:
     void update_background_sample_locked(const std::string& map_key, const cv::Mat& gray,
                                          std::chrono::steady_clock::time_point now);
     void record_self_color_vote_locked(int b, int g, int r);
+    void observe_freeze_spawn_locked(const cv::Mat& frame, const Position& position,
+                                     std::chrono::steady_clock::time_point now);
     std::optional<Position> latest_locked(std::chrono::steady_clock::time_point now) const;
 
     Config config_;
@@ -152,6 +154,13 @@ private:
     bool local_alive_ = true;
     std::chrono::steady_clock::time_point freezetime_since_{};
     bool spawn_request_issued_ = false;
+    // 冻结期只供道具菜单选择方案。实测位置、角度和身法仍只消费精修结果。
+    struct FreezeSpawn {
+        SpawnPoint point;
+        int votes = 0;
+        std::chrono::steady_clock::time_point sampled_at{};
+    };
+    FreezeSpawn freeze_spawn_;
     std::uint64_t request_sequence_ = 0;
     std::optional<Request> pending_;
     Position latest_;

@@ -66,9 +66,10 @@ function render(data){
   const held=esc(d.held||'');
   const plan=matched?esc(d.plan||''):'';
   const distance=Number(d.position_distance)||0;
-  const positionMatched=d.position_matched===true;
+  const positionMatched=d.position_matched===true&&!d.position_pending;
   const excess=Math.max(0,distance-5).toFixed(1);
-  const position=matched?`<div class="row"><span class="status" style="color:${positionMatched?'#7fe3a3':'#ffb450'}">${positionMatched?'位置匹配':'位置不匹配'} ${distance.toFixed(1)}u · 还差 ${excess}u</span></div>`:'';
+  const description=d.position_pending?'出生号位已确认，等待雷达精修':`${positionMatched?'位置匹配':'位置不匹配'} ${distance.toFixed(1)}u · 还差 ${excess}u`;
+  const position=matched?`<div class="row"><span class="status" style="color:${positionMatched?'#7fe3a3':'#ffb450'}">${description}</span></div>`:'';
   if(side==='left'){
     root.innerHTML=`<div class="row"><span class="label">自动瞄点</span><span class="value">${plan}</span></div>${position}
       <div class="row"><span class="label">手持道具</span><span class="value">${held}</span></div>`;
@@ -866,7 +867,8 @@ struct Server::Impl {
             {"target_pitch",target_pitch},
             {"station_plan_index",station_plan_index},
             {"station_plan_count",station_plan_count},
-            {"position_matched",body.value("position_matched",false)},
+            {"position_pending",body.value("position_pending",false)},
+            {"position_matched",body.value("position_matched",false) && !body.value("position_pending",false)},
             {"position_distance",body.value("position_distance",0.0)},
             {"selected",body.value("selected",false)},
             {"station",text("station",200)},

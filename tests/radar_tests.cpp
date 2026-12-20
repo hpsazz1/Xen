@@ -1139,7 +1139,12 @@ void multi_player_fov_self_lock_unit(const std::filesystem::path& root) {
     std::filesystem::remove_all(cache);
     std::filesystem::create_directories(cache);
     write_json(cache / "anchors.json", {{"schema_version", 1}, {"anchors", Json::array()}});
-    write_json(cache / "spawns.json", {{"schema_version", 1}, {"maps", Json::object()}});
+    // 出生点投影落在 (240,310) 与 (250,310)，相距一个图标半径。
+    const Json spawn_a{{"x",400.0},{"y",-1100.0},{"z",0.0},{"verified",true}};
+    const Json spawn_b{{"x",500.0},{"y",-1100.0},{"z",0.0},{"verified",true}};
+    const Json slots{{"1",spawn_a},{"2",spawn_b}};
+    write_json(cache / "spawns.json", {{"schema_version",1},
+        {"maps",{{"ancient",{{"T",slots},{"CT",slots}}}}}});
     radar::Config cfg;
     cfg.enabled = true;
     cfg.cache_root = cache.string();
@@ -1191,6 +1196,54 @@ void multi_player_fov_self_lock_unit(const std::filesystem::path& root) {
     expect(p_dead && !p_dead->valid && p_dead->self_color_locked &&
            p_dead->self_color_b > p_dead->self_color_r + 40,
            "死亡观战橙色队友期间绝不能解锁或覆盖已锁定的蓝色自身");
+
+    // 同一局下一回合。自身白尖被遮住，队友光锥看似稳定，不能把队友当作自己。
+    const auto freeze = t0 + 6100ms;
+    svc.update_game("de_ancient", "T", radar::RoundPhase::FREEZETIME, freeze, true);
+    const auto slot_at = [&](Clock::time_point now) {
+        const auto doc = Json::parse(svc.position_json(now));
+        return doc.contains("freeze_spawn") ? doc.at("freeze_spawn").value("slot",0) : 0;
+    };
+    cv::Mat packed = bg_bgr.clone();
+    draw_player(packed, {250,310}, 90, kOrange, true, false);
+    cv::circle(packed,{240,310},10,kBlue,cv::FILLED,cv::LINE_AA);
+    const auto packed_jpg = encode_jpg(packed);
+    radar::Service cold(cfg);
+    expect(cold.load(err),"出生号位冷启动加载失败");
+    cold.update_game("de_ancient","T",radar::RoundPhase::FREEZETIME,freeze,true);
+    cv::Mat lone = bg_bgr.clone();
+    draw_player(lone,{250,310},90,kOrange,false,false);
+    (void)cold.submit_frame(encode_jpg(lone),meta,freeze);
+    const auto pending = Json::parse(cold.position_json(freeze));
+    expect(pending.contains("freeze_spawn") && pending.at("freeze_spawn").value("slot",-1)==0,
+           "未锁色时即使只配到一名队友也必须等待自身身份确认");
+    (void)svc.submit_frame(packed_jpg, meta, freeze);
+    expect(slot_at(freeze)==0, "冻结期单帧不能确认号位");
+    for (int i=1; i<=9; ++i)
+        (void)svc.submit_frame(packed_jpg, meta, freeze + i*50ms);
+    const auto obscured = svc.latest(freeze+450ms);
+    expect(obscured && obscured->self_color_locked && obscured->self_color_b > obscured->self_color_r+40,
+           "冻结期队友的异色光锥不能夺取自身锁色");
+    expect(slot_at(freeze+450ms)==1 && obscured && !obscured->valid && !obscured->spawn_slot,
+           "缺白尖时多帧自身色只提供出生推荐，不能生成精修坐标或正式号位");
+    expect(slot_at(freeze+2s)==0,"过期帧不能继续推荐出生点");
+    cv::Mat tie = bg_bgr.clone();
+    cv::circle(tie,{245,310},10,kBlue,cv::FILLED,cv::LINE_AA);
+    for (int i=0; i<4; ++i)
+        (void)svc.submit_frame(encode_jpg(tie), meta, freeze+500ms+i*40ms);
+    expect(slot_at(freeze+630ms)==0,"相邻号位同色支持接近时立即撤回推荐");
+    for (int i=0; i<3; ++i)
+        (void)svc.submit_frame(packed_jpg, meta, freeze+650ms+i*40ms);
+    expect(slot_at(freeze+740ms)==1,"号位证据恢复后可重新推荐");
+    svc.update_game("de_ancient","T",radar::RoundPhase::LIVE,freeze+750ms,true);
+    expect(slot_at(freeze+750ms)==0,"解冻立即清空出生推荐");
+    svc.update_game("de_ancient","T",radar::RoundPhase::FREEZETIME,freeze+760ms,true);
+    (void)svc.submit_frame(packed_jpg,meta,freeze+770ms);
+    expect(slot_at(freeze+770ms)==0,"新回合不能继承上一回合票数");
+    svc.update_game("de_ancient","T",radar::RoundPhase::FREEZETIME,freeze+780ms,false);
+    for (int i=0; i<3; ++i)
+        (void)svc.submit_frame(packed_jpg,meta,freeze+790ms+i*30ms);
+    expect(slot_at(freeze+860ms)==0,"死亡观战不能生成出生推荐");
 
     // 5. 热身切入正式冻结期（WARMUP -> FREEZETIME）必须自动重置颜色锁，避免热身颜色带入正式局
     svc.update_game("de_ancient", "T", radar::RoundPhase::WARMUP, t0 + 7s, true);

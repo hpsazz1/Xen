@@ -218,8 +218,29 @@ function targetAnglesFor(plan,mapping){
   return {has_target_angles:false,target_yaw:0,target_pitch:0};
 }
 function autoPickCandidates(radar,held,plans,mapping,map,team,threshold=200,inventory=null,roundPhase=''){
-  if(!radar||radar.valid!==true||!mapping)return [];
+  if(!radar||!mapping||(radar.map&&radar.map!==map)||(radar.team&&radar.team!==team))return [];
   const entries=mapping.maps?.[map]?.[team]?.plans||{};
+  const hint=roundPhase==='freezetime'?radar.freeze_spawn:null;
+  if(hint){
+    if(!radar.map||!radar.team||!Number.isInteger(hint.slot)||hint.slot<=0||
+       !Number.isFinite(hint.x)||!Number.isFinite(hint.y)||!(radar.age_ms>=0&&radar.age_ms<=500))return [];
+    if(radar.valid&&Number(radar.spawn_slot)!==hint.slot)return [];
+    // 只匹配实测出生表对应的方案。号位可以先推荐，精修坐标仍单独决定是否到位。
+    const measured=radar.valid===true&&radar.refined===true&&Number.isFinite(radar.x)&&Number.isFinite(radar.y);
+    const candidates=[];
+    for(const plan of plans){
+      if(spawnStationNumber(plan)!==hint.slot)continue;
+      const entry=entries[plan.id],utility=entry?.utility||inferredUtility(plan);
+      if(!utility||(Array.isArray(inventory)&&!inventory.includes(utility)))continue;
+      const p=plan.anchor?.position||entry?.setpos;
+      if(!Array.isArray(p)||!Number.isFinite(p[0])||!Number.isFinite(p[1])||
+         Math.hypot(p[0]-hint.x,p[1]-hint.y)>5)continue;
+      candidates.push({plan,distance:measured?Math.hypot(p[0]-radar.x,p[1]-radar.y):null});
+    }
+    if(candidates.length)return candidates.sort((a,b)=>planUsage(b.plan)-planUsage(a.plan)||a.plan.name.localeCompare(b.plan.name));
+    // 号位没有可用方案时，仍允许按实测坐标推荐附近普通点。
+  }
+  if(radar.valid!==true)return [];
   const worldX=Number(radar.x),worldY=Number(radar.y);
   const worldValid=Number.isFinite(worldX)&&Number.isFinite(worldY)&&(worldX!==0||worldY!==0);
   const playerSpawn=Number(radar.spawn_slot)||0;
@@ -231,7 +252,7 @@ function autoPickCandidates(radar,held,plans,mapping,map,team,threshold=200,inve
     if(!utility)continue;
     if(Array.isArray(inventory)&&!inventory.includes(utility))continue;
     const spawnNumber=spawnStationNumber(plan);
-    if(spawnNumber>0&&!(atSpawn&&playerSpawn===spawnNumber))continue;
+    if(spawnNumber>0&&(hint||!(atSpawn&&playerSpawn===spawnNumber)))continue;
     let distance=NaN;let pixelFallback=false;
     const position=Array.isArray(plan.anchor?.position)?plan.anchor.position:entry?.setpos;
     if(worldValid&&Array.isArray(position)&&position.length>=2){
@@ -252,7 +273,7 @@ function autoPickCandidates(radar,held,plans,mapping,map,team,threshold=200,inve
     if(item.source!=='plan'||!item.plan_id)continue;
     const plan=visible.get(item.plan_id);if(!plan)continue;
     const spawnNumber=spawnStationNumber(plan);
-    if(spawnNumber>0&&!(atSpawn&&playerSpawn===spawnNumber))continue;
+    if(spawnNumber>0&&(hint||!(atSpawn&&playerSpawn===spawnNumber)))continue;
     const utility=item.utility_type||inferredUtility(plan);
     if(!utility)continue;
     if(Array.isArray(inventory)&&!inventory.includes(utility))continue;
@@ -360,7 +381,7 @@ function togglePreferredDefault(){
 }
 function cycleStationPlan(){
   let list=[],fullKey='',currentId=state.selected||state.plan?.id||'';
-  if(state.autoSelect&&ready()&&state.stationRadar&&state.radar&&state.radar.valid===true){
+  if(state.autoSelect&&ready()&&state.stationRadar&&state.radar){
     const candidates=autoPickCandidates(state.radar,state.heldItem,visiblePlans(),state.stationRadar,state.map,state.team,200,state.inventory,state.roundPhase);
     if(candidates.length){
       const nearest=stationPositionKey(candidates[0].plan);
@@ -369,7 +390,7 @@ function cycleStationPlan(){
       list=sortStationPlans(candidates.filter(c=>stationPositionKey(c.plan)===nearest).map(c=>c.plan),preferredId);
     }
   }
-  if(list.length<2&&currentId){
+  if(list.length<2&&currentId&&!(state.autoSelect&&state.radar?.freeze_spawn)){
     const cur=findPlan(currentId);
     if(cur){
       const sk=stationPositionKey(cur);
@@ -536,17 +557,29 @@ function maybeAutoSelect(){
     publishAutoHud(summary('自动选择已关闭'));return;
   }
   if(!ready()||!state.stationRadar){publishAutoHud(summary('等待雷达映射'));return;}
-  if(!state.radar||state.radar.valid!==true){publishAutoHud(summary('雷达不可用'));return;}
+  const freeze=state.radar?.freeze_spawn;
+  if(freeze&&state.roundPhase!=='freezetime'){
+    state.lastAutoHud=null;publishAutoHud(summary('等待回合状态同步'));return;
+  }
+  if(freeze&&!freeze.slot){
+    state.lastAutoHud=null;publishAutoHud(summary('等待确认出生号位'));return;
+  }
+  if(!state.radar||(!freeze&&state.radar.valid!==true)){publishAutoHud(summary('雷达不可用'));return;}
   const chosen=autoPick(state.radar,state.heldItem,visiblePlans(),state.stationRadar,state.map,state.team,200,state.inventory,state.roundPhase);
-  if(!chosen){state.stationCyclePick=null;publishAutoHud(summary('附近没有匹配瞄点'));return;}
+  if(!chosen){
+    if(freeze)state.lastAutoHud=null;
+    state.stationCyclePick=null;publishAutoHud(summary('附近没有匹配瞄点'));return;
+  }
   if(state.stationCyclePick&&state.stationCyclePick.key!==preferredStationKey(chosen))state.stationCyclePick=null;
   const station=stationLabelFor(chosen),coordinate=stationCoordinate(chosen),plan=targetZh(chosen),target=targetItemFor(chosen,state.stationRadar);
-  const positionDistance=Number(chosen._autoDistance)||0;
+  const measured=Number.isFinite(chosen._autoDistance);
+  const positionDistance=measured?chosen._autoDistance:0;
   const angles=targetAnglesFor(chosen,state.stationRadar);
   const spIdx=Number(chosen._stationPlanIndex)||1,spCnt=Number(chosen._stationPlanCount)||1;
   state.lastAutoHud={station,coordinate,plan,plan_id:chosen.id,target_item:target,position_distance:positionDistance};
   state.lastAutoAt=performance.now();
-  publishAutoHud({matched:true,auto_selected:true,position_matched:positionDistance<=5,position_distance:positionDistance,
+  publishAutoHud({matched:true,auto_selected:true,position_pending:!measured,
+    position_matched:measured&&positionDistance<=5,position_distance:positionDistance,
     selected:state.selected===chosen.id,station,coordinate,held:heldLabel(state.heldItem),
     target_item:target,plan,plan_id:chosen.id,spawn:spawnStationNumber(chosen)>0,
     station_plan_index:spIdx,station_plan_count:spCnt,...angles,reason:''});
@@ -593,6 +626,11 @@ function applyContext(value,started){
   const now=performance.now(),deadline=started+value.remaining_ms;if(!Number.isFinite(started)||started>now||deadline<=now){clearContext();return;}
   const key=JSON.stringify([value.map,value.team,String(value.epoch),String(value.generation)]),changed=key!==state.contextKey||state.deadline<=now;
   const roundPhase=typeof value.round_phase==='string'?value.round_phase:'';
+  const enteringFreeze=roundPhase==='freezetime'&&state.roundPhase!=='freezetime';
+  if((state.radar?.freeze_spawn&&(changed||roundPhase!=='freezetime'))||
+     (enteringFreeze&&state.radar?.map&&!state.radar.freeze_spawn)){
+    state.radar=null;state.lastAutoHud=null;state.lastAutoAt=0;state.stationCyclePick=null;
+  }
   const switchGeneration=Number.isSafeInteger(value.auto_switch_generation)&&value.auto_switch_generation>=0?value.auto_switch_generation:null;
   let switchToAuto=false;
   if(switchGeneration!==null){
@@ -777,11 +815,12 @@ function renderRadar(value){
   const hasSlot=Number(value.spawn_slot)>0;
   const slot=hasSlot?`${value.team||''}${value.spawn_slot} 出生点`:'未识别号位';
   const low=hasSlot&&value.confidence!=='high'?'（未验证）':hasSlot?'（已确认）':'';
-  $('radar-badge').textContent=slot+low;
+  const freeze=value.freeze_spawn;
+  $('radar-badge').textContent=freeze?(freeze.slot?`${value.team}${freeze.slot} 出生点推荐`:'等待确认出生号位'):slot+low;
   const nearby=(value.nearby||[]).slice(0,5);
   $('radar-nearby').textContent=nearby.length?'就在附近：'+nearby.map(item=>
     `${item.name}（${Math.round(item.distance_units)}u${item.different_layer?'，不同层':''}${item.source==='by-map'?'，参考':''}${item.verified?'，已验证':''}）`).join(' · '):'';
-  if(value.valid||hasSlot)bar.classList.remove('hidden');else bar.classList.add('hidden');
+  if(freeze||value.valid||hasSlot)bar.classList.remove('hidden');else bar.classList.add('hidden');
   const candidate=value.candidate||null;
   const rows=[];
   if(hasSlot)rows.push(`检测号位：${value.team||''}${value.spawn_slot}（置信 ${value.confidence||'low'}）`);

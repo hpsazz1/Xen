@@ -557,9 +557,13 @@ public:
         planValue(plan,78,2,client.right-6,planBottom);
         if (matched) {
             std::wostringstream positionText;
-            positionText << (positionMatched ? L"位置匹配 " : L"位置不匹配 ")
-                         << std::fixed << std::setprecision(1) << positionDistance << L"u"
-                         << L" · 还差 " << positionExcess << L"u";
+            if (data.value("position_pending",false)) {
+                positionText << L"出生号位已确认，等待雷达精修";
+            } else {
+                positionText << (positionMatched ? L"位置匹配 " : L"位置不匹配 ")
+                             << std::fixed << std::setprecision(1) << positionDistance << L"u"
+                             << L" · 还差 " << positionExcess << L"u";
+            }
             status(positionText.str(),78,positionTop,client.right-6,
                 positionMatched?RGB(127,227,163):RGB(255,180,80));
         }

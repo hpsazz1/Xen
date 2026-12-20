@@ -327,6 +327,11 @@ void selection_tests(const std::filesystem::path& root) {
             read["auto_selected"]==true && read["auto_recommended"]==true &&
             read["auto_walk_range"]==42.5 && read["spawn"]==true,
             "自动点位 HUD 可回读且自动走位触发与自动推荐一致");
+        const auto pending_hud = post_json(port,"/auto-hud.json",{{"matched",true},{"spawn",true},
+            {"position_pending",true},{"position_matched",true},{"plan_id","t.json"}});
+        const auto waiting = get(port,"/auto-hud.json").json();
+        expect(pending_hud.status==200 && waiting.value("position_pending",false) &&
+            !waiting.value("position_matched",true),"出生号位待精修时 HUD 不得宣称到位");
         const auto empty = post_json(port,"/auto-hud.json",{{"matched",false},{"held",""},
             {"station",""},{"coordinate",""},{"target_item",""},{"plan",""},{"plan_id",""}});
         expect(empty.status==200 && empty.json()["matched"]==false &&
@@ -1040,10 +1045,21 @@ void radar_endpoints(const std::filesystem::path& root,
     expect(frame_reply.status == 200 && frame_reply.json().value("valid",false) &&
         frame_reply.json().value("spawn_slot",0) == 4,
         "原始JPEG上传必须解出Mirage T4出生点");
+    const auto initial = service->latest(std::chrono::steady_clock::now());
     const auto async_reply = post_radar_frame(port,"?map=de_mirage&team=T&request_id=0&async=1",jpeg_bytes);
     expect(async_reply.status == 200 && async_reply.json().value("valid",false) &&
         async_reply.json().value("reason",std::string{}) == "queued",
         "async=1 实时雷达帧必须走非阻塞单槽并立即返回 queued");
+    // queued 只表示进入单槽。等待异步帧发布，避免拿前一帧全图结果与新帧 ROI 结果比较。
+    const auto publish_deadline = std::chrono::steady_clock::now() + 1000ms;
+    auto published = service->latest(std::chrono::steady_clock::now());
+    while (initial && (!published || published->frame_seq <= initial->frame_seq) &&
+           std::chrono::steady_clock::now() < publish_deadline) {
+        std::this_thread::sleep_for(2ms);
+        published = service->latest(std::chrono::steady_clock::now());
+    }
+    expect(initial && published && published->frame_seq > initial->frame_seq,
+           "异步上传必须在限时内发布新帧");
     const auto position = get(port,"/radar/position.json").json();
     expect(position.value("valid",false) && position.value("spawn_slot",0) == 4 &&
         std::abs(position.value("x",0.0) - 1216) < 2 &&
