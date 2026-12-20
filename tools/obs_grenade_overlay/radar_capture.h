@@ -50,6 +50,8 @@ private:
     std::int64_t backoff_ms_ = 0;
     std::int64_t retry_at_ms_ = 0;
 };
+int capture_interval_ms(bool game, bool fast, std::int64_t now_ms,
+                        std::int64_t freeze_until_ms, int menu_interval_ms) noexcept;
 // 雷达线程单步动作：停止请求优先；设置关闭返回 disabled（不抓帧、不保留退避）；
 // 没有触发或仍在退避期返回 idle；触发且退避结束才返回 capture。
 enum class RadarLoopAction { exit, disabled, idle, capture };

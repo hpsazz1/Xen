@@ -1841,6 +1841,7 @@ private:
                 model.reset(); cache_identity.clear(); reference = Json::object(); catalog = Json::array();
                 last_configuration = config.revision;
                 radar_request_id_.store(0);
+                freeze_capture_until_ms_.store(0,std::memory_order_relaxed);
                 last_teleport_id = 0;
             }
             if (config.enabled) try {
@@ -1887,6 +1888,7 @@ private:
                     next_reference = Clock::now() + std::chrono::seconds(1);
                 }
                 // 雷达请求只读context；任何解析/网络失败都不影响道具菜单与采集。
+                Json freeze_context;
                 try {
                     const auto context = get_json(session.value,connection.value,"/context.json");
                     if (context.status == 200 && context.document.is_object()) {
@@ -1913,17 +1915,23 @@ private:
                         if (heldIt != context.document.end() && heldIt->is_object())
                             held = heldIt->value("utility",std::string{});
                         { std::lock_guard lock(hud_mutex_); held_utility_ = held; }
+                        freeze_context = context.document;
                     }
                 } catch (...) {}
+                // 只为同图同队、尚未确认的冻结期续期。请求阻塞或断线后自行回到普通节拍。
+                std::int64_t freeze_until = 0;
                 try {
                     const auto position = get_json(session.value,connection.value,"/radar/position.json");
                     if (position.status == 200 && position.document.is_object()) {
+                        if (xen_obs::waiting_for_spawn(freeze_context,position.document))
+                            freeze_until = steady_ns()/1000000 + 400;
                         std::lock_guard lock(hud_mutex_);
                         radar_position_ = std::move(position.document);
                         radar_position_received_at_ = Clock::now();
                         ++radar_position_seq_;
                     }
                 } catch (...) {}
+                freeze_capture_until_ms_.store(freeze_until,std::memory_order_relaxed);
                 try {
                     const auto mhud = get_json(session.value,connection.value,"/movement-hud.json");
                     if (mhud.status == 200 && mhud.document.is_object()) {
@@ -2040,17 +2048,14 @@ private:
             if (action == RadarLoopAction::exit) break;
             const bool fast_radar = radar_fast_mode_.load(std::memory_order_relaxed) ||
                 grenade_walk_fast_mode_.load(std::memory_order_relaxed);
+            const int interval = xen_obs::radar::capture_interval_ms(game,fast_radar,now_ms(),
+                freeze_capture_until_ms_.load(std::memory_order_relaxed),config.radar_menu_interval_ms);
             if (action != RadarLoopAction::capture) {
-                // 无触发或仍在退避期：不抓帧、不上传；高速抓帧态下缩短轮询步长保证 14ms 节拍精度。
-                std::this_thread::sleep_for(std::chrono::milliseconds((game && fast_radar) ? 2 : 50));
+                const bool rapid = game && interval < 80 && !recovery.paused();
+                std::this_thread::sleep_for(std::chrono::milliseconds(rapid ? 2 : 50));
                 continue;
             }
-            if (scheduled) {
-                // 实测 CS2 小地图内容刷新周期约 15.4ms（~64Hz）；fast_radar 匹配上限，空闲/对枪保持 80ms。
-                const int game_interval_ms = fast_radar ? 14 : 80;
-                next_capture = now + std::chrono::milliseconds(
-                    game ? game_interval_ms : std::clamp(config.radar_menu_interval_ms,100,2000));
-            }
+            if (scheduled) next_capture = now + std::chrono::milliseconds(interval);
             std::string map, team;
             { std::lock_guard lock(mutex_); map = radar_map_; team = radar_team_; }
             const xen_obs::radar::Roi roi{config.radar_roi_x,config.radar_roi_y,
@@ -2098,6 +2103,7 @@ private:
     std::atomic<bool> radar_stopping_{false}, radar_menu_active_{false};
     std::atomic<bool> radar_game_active_{false}, radar_fast_mode_{false}, grenade_walk_fast_mode_{false};
     std::atomic<std::uint64_t> radar_request_id_{0};
+    std::atomic<std::int64_t> freeze_capture_until_ms_{0};
     std::string radar_map_, radar_team_;
     HWND menu_window_ = nullptr, return_window_ = nullptr, checked_foreground_ = nullptr, pending_capture_ = nullptr;
     HWND sync_window_ = nullptr;

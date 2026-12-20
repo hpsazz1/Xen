@@ -232,6 +232,67 @@ void image_probe_unit() {
     Scene too_far;too_far.x=150;
     expect(!probe_scene(too_far).valid,"超出局部/宽搜范围的画面不得被预匹配冒充可用");
 }
+void rotated_view_coarse_match() {
+    const auto make_reference=[] {
+        // 连续的建筑纹理比逐像素噪声更能在旋转后保留相关峰。
+        auto result=texture();
+        cv::GaussianBlur(result,result,{7,7},1.1);
+        result.convertTo(result,-1,3.0,-255);
+        return result;
+    };
+    const auto rotated=[](const cv::Mat& input, cv::Point2d offset, double angle) {
+        auto transform=cv::getRotationMatrix2D({160,160},angle,1.0);
+        transform.at<double>(0,2)+=offset.x;
+        transform.at<double>(1,2)+=offset.y;
+        cv::Mat frame;
+        cv::warpAffine(input,frame,transform,{320,320},cv::INTER_LINEAR,cv::BORDER_CONSTANT);
+        return frame;
+    };
+    for (const auto& offset : {cv::Point2d(-51,5),cv::Point2d(71,-37)}) {
+        Scene scene;
+        scene.original=make_reference();
+        // 斜向抬头时局部视野会绕视轴旋转，参考中心的位移仍可独立验证。
+        const auto rotation = offset.x < 0 ? -3.2 : 3.3;
+        scene.observed=rotated(scene.original,offset,rotation);
+        const auto probe=probe_scene(scene);
+        expect(probe.valid && cv::norm(probe.error-offset)<1.5 && probe.patch_mode=="rotation_coarse",
+            "分散纹理的小角度旋转须恢复参考中心粗偏差，避免误用局部平移："+probe.patch_mode);
+        expect(!run(scene,true).aligned && scene.moves==0,"旋转粗定位不能放行投前复核");
+        scene.x=offset.x;scene.y=offset.y;
+        scene.response_counts_per_pixel_x=scene.response_counts_per_pixel_y=2;
+        scene.prepare_frame=[&](std::uint64_t) {
+            scene.observed=rotated(scene.original,{},rotation*scene.x/offset.x);
+        };
+        const auto result=run(scene);
+        expect(result.aligned && scene.moves>0 && std::max(std::abs(scene.x),std::abs(scene.y))<=0.35 &&
+            result.evidence.at("match").value("patch_mode",std::string{})!="rotation_coarse",
+            "旋转视野须交回局部精对并满足真实残差："+result.error);
+    }
+    Scene conflict;
+    conflict.original=make_reference();
+    const auto left=rotated(conflict.original,{-30,20},-3.2);
+    const auto right=rotated(conflict.original,{35,-20},3.3);
+    conflict.observed=left.clone();
+    right.colRange(160,320).copyTo(conflict.observed.colRange(160,320));
+    expect(!probe_scene(conflict).valid,"两侧反向旋转不能伪装成共同旋转");
+    conflict.observed=translated(conflict.original,-30,20);
+    translated(conflict.original,35,-20).colRange(160,320).copyTo(conflict.observed.colRange(160,320));
+    expect(!probe_scene(conflict).valid,"两侧各自平移不能伪装成共同旋转");
+}
+void orthogonal_motion_rejected() {
+    Scene scene;
+    // 首三帧只在垂直方向收敛。第四帧水平偏差突增，不能让先前的纵向误差掩盖它。
+    scene.prepare_frame=[&](std::uint64_t sequence) {
+        scene.x=sequence<4 ? 0.3 : 8.6;
+        scene.y=sequence<4 ? -6.0+0.5*(sequence-1) : -6.3;
+    };
+    scene.stop_after_frames=4;
+    const auto result=run(scene);
+    expect(!result.aligned && scene.moves==3 && scene.sequence==4 &&
+        std::all_of(scene.commands.begin(),scene.commands.end(),[](const auto& c){return c.dx_counts==0;}) &&
+        result.error.find("对齐误差反向增大")!=std::string::npos,
+        "仅纵向修正时，异常横移必须在追加输出前停止："+result.error);
+}
 void aligned_and_control() {
     for (const auto offset:std::array<cv::Point2d,6>{{{0,0},{24,-17},{-13,29},{1.1,-1.2},{1.5,0.5},{-0.5,1.5}}}) {
         Scene scene;scene.x=offset.x;scene.y=offset.y;
@@ -1000,7 +1061,7 @@ int main(int argc,char** argv) {
             return failures?1:0;
         }
         aligned_and_control();precision_control();coupled_subpixel_precision();image_failures();image_probe_unit();wide_reference_vertical();smooth_large_move();sparse_texture_coverage();timing_geometry_and_cancellation();posture_startup_stability();delayed_network_response_no_pingpong();
-        synthetic_cloud_consensus();pure_sky_rejected();
+        synthetic_cloud_consensus();pure_sky_rejected();rotated_view_coarse_match();orthogonal_motion_rejected();
         const auto clock_evidence=clock_recovery();
         const auto root=argc==2?std::filesystem::path(argv[1]):
             argc==3&&std::string(argv[1])=="--output-root"?std::filesystem::path(argv[2]):

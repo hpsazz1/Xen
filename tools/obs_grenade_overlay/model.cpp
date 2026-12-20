@@ -387,6 +387,18 @@ double hud_position_excess(double distance, double match_distance) noexcept {
     return distance > match_distance ? distance - match_distance : 0.0;
 }
 
+bool waiting_for_spawn(const Json& context, const Json& position) {
+    if (!context.is_object() || !position.is_object() ||
+        !context.contains("valid") || context["valid"]!=true ||
+        text(context,"round_phase")!="freezetime") return false;
+    const auto team=text(context,"team"), map=text(context,"map");
+    if ((team!="CT" && team!="T") || map.empty() || text(position,"map")!=map ||
+        text(position,"team")!=team) return false;
+    const auto hint=position.find("freeze_spawn");
+    return hint!=position.end() && hint->is_object() && hint->contains("slot") &&
+           (*hint)["slot"].is_number_integer() && (*hint)["slot"]==0;
+}
+
 std::string hud_spawn_status(const Json& hud) {
     if (!hud.value("spawn",false) || !hud.value("position_matched",false)) return {};
     const auto slot = text(hud,"confirmed_spawn");

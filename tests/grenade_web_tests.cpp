@@ -1140,6 +1140,20 @@ void radar_endpoints(const std::filesystem::path& root,
             "按请求编号上传后必须返回有效位置");
         const auto after = get(port,"/context.json").json();
         expect(after["radar_request"].is_null(),"已抓帧的spawn请求不得重复下发");
+        // 一个实测帧并不等于三帧确认。模拟页面在换回合时迟到的旧 HUD。
+        expect(!service->confirmed_spawn(),"未满足确认条件");
+        const auto stale = post_json(port,"/auto-hud.json",{{"matched",true},{"spawn",true},
+            {"confirmed_spawn","T4"},{"position_distance",nullptr},{"position_matched",true},
+            {"plan_id","old.json"},{"auto_selected",true}});
+        const auto latest_hud = get(port,"/auto-hud.json").json();
+        expect(stale.status==200 && !latest_hud.value("matched",true) &&
+            !latest_hud.value("position_matched",true) && latest_hud.value("confirmed_spawn","").empty() &&
+            !latest_hud.value("auto_selected",true) && latest_hud.value("plan_id","").empty(),
+            "缺少当前服务确认时，旧页面回执不得向 OBS 宣称可用");
+        const auto normal = post_json(port,"/auto-hud.json",{{"matched",true},{"spawn",false},
+            {"position_distance",2.5},{"position_matched",true},{"plan_id","ordinary.json"}});
+        expect(normal.status==200 && get(port,"/auto-hud.json").json().value("plan_id","")=="ordinary.json",
+            "普通站位 HUD 继续使用实测结果");
     }
     // 超限正文由request_target在读取正文前拒绝；客户端继续写会收到RST，
     // 因此只验证连接被拒绝而非要求完整HTTP响应。

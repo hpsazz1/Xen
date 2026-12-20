@@ -73,6 +73,24 @@ int main() {
     check(view.visible && view.payload["title"] == "T1 VIP烟", "实际方案有图时显示正确标题");
     check(!view.payload.contains("tactics"), "无后续打法时参考payload不虚构tactics字段");
     {
+        Json context{{"valid",true},{"round_phase","freezetime"},{"map","de_ancient"},{"team","CT"}};
+        Json position{{"map","de_ancient"},{"team","CT"},{"freeze_spawn",{{"slot",0}}}};
+        check(xen_obs::waiting_for_spawn(context,position),"未确认的冻结期应尽快取得连续样本");
+        position["freeze_spawn"]["slot"]=3;
+        check(!xen_obs::waiting_for_spawn(context,position),"已确认不再加密采样");
+        position["freeze_spawn"]["slot"]=0;
+        position["team"]="T";
+        check(!xen_obs::waiting_for_spawn(context,position),"换边后的旧快照不触发加密");
+        position["team"]="CT";
+        context["round_phase"]="live";
+        check(!xen_obs::waiting_for_spawn(context,position),"解冻离位不再申请连续样本");
+        context["round_phase"]="freezetime";
+        context["valid"]=false;
+        check(!xen_obs::waiting_for_spawn(context,position),"无效上下文不能提高采样频率");
+        context["valid"]=true;
+        check(!xen_obs::waiting_for_spawn(context,Json::object()),"无核准出生字段时保持旧节拍");
+    }
+    {
         Json hud{{"spawn",true},{"position_matched",true},{"confirmed_spawn","T6"},{"position_distance",nullptr}};
         check(xen_obs::hud_spawn_status(hud) == "出生点已确认 T6", "固定号位无实测距离也显示确认号位");
         hud["position_matched"] = false;

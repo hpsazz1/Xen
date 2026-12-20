@@ -526,6 +526,7 @@ function resumeAutoSelection(){
 }
 function publishAutoHud(summary){
   const payload={...summary,auto_walk_range:state.autoWalkRange};
+  if(summary.confirmed_spawn)payload.spawn_generation=state.radar?.freeze_spawn?.generation||'';
   const signature=JSON.stringify(payload);if(signature===lastAutoHudSignature)return;lastAutoHudSignature=signature;
   fetch('/auto-hud.json',{method:'POST',headers:{'Content-Type':'application/json'},body:signature,signal:AbortSignal.timeout(1500)}).catch(()=>{});
 }
@@ -804,7 +805,10 @@ function applySelection(value){if(!value||value.generation!==state.serviceGenera
   if(state.selected&&guidance?.plan_id===state.selected&&guidance.message)$('action-note').textContent=guidance.message;
 }
 window.addEventListener('pageshow',event=>{if(event.persisted)clearContext();});document.addEventListener('visibilitychange',()=>{if(document.hidden||performance.now()>=state.deadline)clearContext();});
-async function pollContext(){const started=performance.now(),abort=new AbortController();const timeout=setTimeout(()=>{clearContext();abort.abort();},2000);try{const response=await fetch('/context.json',{cache:'no-store',signal:abort.signal});if(!response.ok)throw Error('读取状态失败');const value=await response.json();if(abort.signal.aborted)throw Error('读取状态超时');applyContext(value,started);if(ready()){const selection=await fetch('/selection.json',{cache:'no-store',signal:abort.signal});if(selection.ok)applySelection(await selection.json());}}catch{clearContext();}finally{clearTimeout(timeout);setTimeout(pollContext,Math.max(0,500-(performance.now()-started)));}}
+function refreshInterval(){
+  return state.roundPhase==='freezetime'&&state.radar?.freeze_spawn?.slot===0?125:500;
+}
+async function pollContext(){const started=performance.now(),abort=new AbortController();const timeout=setTimeout(()=>{clearContext();abort.abort();},2000);try{const response=await fetch('/context.json',{cache:'no-store',signal:abort.signal});if(!response.ok)throw Error('读取状态失败');const value=await response.json();if(abort.signal.aborted)throw Error('读取状态超时');applyContext(value,started);if(ready()){const selection=await fetch('/selection.json',{cache:'no-store',signal:abort.signal});if(selection.ok)applySelection(await selection.json());}}catch{clearContext();}finally{clearTimeout(timeout);setTimeout(pollContext,Math.max(0,refreshInterval()-(performance.now()-started)));}}
 function radarShape(value){
   const canvas=$('rv-canvas'),ctx=canvas.getContext('2d');
   const image=new Image();
@@ -845,7 +849,8 @@ function renderRadar(value){
   const freeze=value.freeze_spawn;
   const fixed=confirmedSpawn(value,state.map,state.team,state.roundPhase);
   $('radar-badge').textContent=fixed?`出生点已确认 ${value.team}${fixed.slot}`:
-    freeze&&state.roundPhase==='freezetime'?'等待确认出生号位':slot+low;
+    freeze&&state.roundPhase==='freezetime'?'等待确认出生号位':
+    freeze&&hasSlot?'实测候选 '+slot:slot+low;
   const nearby=(value.nearby||[]).slice(0,5);
   $('radar-nearby').textContent=nearby.length?'就在附近：'+nearby.map(item=>
     `${item.name}（${Math.round(item.distance_units)}u${item.different_layer?'，不同层':''}${item.source==='by-map'?'，参考':''}${item.verified?'，已验证':''}）`).join(' · '):'';
@@ -893,7 +898,7 @@ async function pollRadar(){
     const value=await response.json();
     if(generation===state.generation&&phase===state.roundPhase)renderRadar(value);
   }catch{if(generation===state.generation&&phase===state.roundPhase)renderRadar(null);}
-  finally{setTimeout(pollRadar,500);}
+  finally{setTimeout(pollRadar,refreshInterval());}
 }
 async function requestTeleport(button,capture){
   const plan=state.selected||state.plan?.id;

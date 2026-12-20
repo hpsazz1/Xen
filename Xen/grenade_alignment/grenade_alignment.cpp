@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <thread>
 #include <vector>
+#include <opencv2/calib3d.hpp>
 #include <opencv2/imgproc.hpp>
 #include <opencv2/video/tracking.hpp>
 
@@ -61,6 +62,8 @@ struct Match {
     int patches = 0;
     std::string error;
     std::vector<cv::Point2d> centers;
+    bool coarse_only = false;
+    bool motion_conflict = false;
     // 仅用于回放定责，不参与控制判据；旧版路径标记legacy/fallback_texture。
     std::string patch_mode = "legacy";
     int candidate_count = 0, selected_count = 0, patch_count = 0, inlier_count = 0;
@@ -457,6 +460,71 @@ Match match_legacy(const cv::Mat& reference, const cv::Mat& current, cv::Point2d
         static_cast<double>(combined.inlier_count) / static_cast<double>(combined.patch_count) : 0;
     return refine_match(reference,current,combined,center,target_offset);
 }
+// 大俯仰下水平转动会让各处位移随位置改变。仅在平移共识失败后尝试相似变换，
+// 用分散硬纹理估计目标点的粗位移；不替代末段平移精修或稳定帧判据。
+Match match_rotation(const cv::Mat& reference, const cv::Mat& current, const cv::Mat& magnitude,
+                     cv::Point2d center, cv::Point2d target_offset) {
+    const int side=reference.cols, width=side/5, step=width/2;
+    std::vector<cv::Point2d> from, to;
+    std::vector<double> scores;
+    for (int y=step/2;y+width<=side*7/8;y+=step)
+        for (int x=step/2;x+width<=side;x+=step) {
+            const cv::Rect patch(x,y,width,width);
+            if (!safe_patch(patch,center,side) || cv::mean(magnitude(patch))[0]<kMinimumHardEdgeHf)
+                continue;
+            cv::Scalar mean, deviation;
+            cv::meanStdDev(reference(patch),mean,deviation);
+            if (deviation[0]<6.0) continue;
+            if (const auto p=measure_patch(reference,current,patch,0,center,side,0.82,width/8)) {
+                from.push_back(p->center);
+                to.push_back(p->center+p->shift);
+                scores.push_back(p->score);
+            }
+        }
+    if (from.size()<4) return {};
+    const double tolerance=side*kAgreementRatio;
+    cv::Mat inliers;
+    const auto warp=cv::estimateAffinePartial2D(from,to,inliers,cv::RANSAC,tolerance);
+    if (warp.empty() || !cv::checkRange(warp)) return {};
+    const double a=warp.at<double>(0,0), b=warp.at<double>(1,0);
+    const double angle=std::abs(std::atan2(b,a))*180.0/CV_PI;
+    if (angle<1.0 || angle>6.0 || std::abs(std::hypot(a,b)-1.0)>0.015) return {};
+    const auto project=[&](cv::Point2d p) {
+        return cv::Point2d(a*p.x-b*p.y+warp.at<double>(0,2),
+                           b*p.x+a*p.y+warp.at<double>(1,2));
+    };
+    Match result;
+    result.score=1;
+    // 拟合后再核对残差与覆盖；排除只靠同一条边或局部重叠块支撑的解。
+    for (std::size_t i=0;i<from.size();++i) {
+        const auto residual=project(from[i])-to[i];
+        if (!inliers.at<unsigned char>(static_cast<int>(i)) || cv::norm(residual)>tolerance) continue;
+        result.centers.push_back(from[i]);
+        result.score=std::min(result.score,scores[i]);
+        result.cluster_residual+=residual.dot(residual);
+    }
+    if (result.centers.size()<4 || result.centers.size()*3<from.size()*2) return {};
+    double area=0;
+    for (const auto& p : result.centers) for (const auto& q : result.centers) {
+        if (cv::norm(q-p)<side*0.25) continue;
+        for (const auto& r : result.centers)
+            area=std::max(area,std::abs((q-p).cross(r-p))*0.5);
+    }
+    if (area<width*width*0.5) return {};
+    const auto target=center+target_offset;
+    result.shift=project(target)-target;
+    const auto displacement=result.shift+target_offset;
+    const double error=std::max(std::abs(displacement.x),std::abs(displacement.y));
+    if (error<=side*0.025 || error>=side*kSearchRatio) return {};
+    result.valid=true;
+    result.coarse_only=true;
+    result.patch_mode="rotation_coarse";
+    result.patch_count=static_cast<int>(from.size());
+    result.inlier_count=result.patches=static_cast<int>(result.centers.size());
+    result.inlier_ratio=static_cast<double>(result.patches)/result.patch_count;
+    result.cluster_residual/=result.patches;
+    return result;
+}
 Match match(const cv::Mat& reference, const cv::Mat& current_bgr, cv::Point2d center,
             cv::Point2d target_offset, bool hf_consensus) {
     cv::Mat current;
@@ -532,6 +600,24 @@ Match match(const cv::Mat& reference, const cv::Mat& current_bgr, cv::Point2d ce
                 matches.push_back(*measured);
         }
     }
+    // 两个空间分散、相互独立的运动簇不能互相作证；不允许回退继续挑中其中一侧。
+    if (matches.size()>=4) {
+        const auto coherent=[&](const PatchMatch& seed) {
+            for (const auto& other : matches)
+                if (cv::norm(seed.center-other.center)>=side*0.25 &&
+                    cv::norm(seed.shift-other.shift)<=side*kAgreementRatio) return true;
+            return false;
+        };
+        for (const auto& a : matches) for (const auto& b : matches)
+            if (cv::norm(a.shift-b.shift)>side*0.1 && coherent(a) && coherent(b)) {
+                Match conflict;
+                conflict.motion_conflict=true;
+                conflict.error="不同区域存在相互冲突的运动，请确认站位和画面";
+                conflict.patch_mode="conflicting_motion";
+                conflict.patch_count=static_cast<int>(matches.size());
+                return conflict;
+            }
+    }
     auto combined = combine_consensus(matches,side);
     combined.candidate_count = candidate_count;
     combined.selected_count = static_cast<int>(selected.size());
@@ -545,6 +631,8 @@ Match match(const cv::Mat& reference, const cv::Mat& current_bgr, cv::Point2d ce
         fallback.candidate_count = candidate_count;
         fallback.selected_count = static_cast<int>(selected.size());
         if (fallback.valid) return fallback;
+        auto rotation=match_rotation(reference,current,reference_magnitude,center,target_offset);
+        if (rotation.valid) return rotation;
         auto wide = match_wide(reference,current,center,target_offset);
         if (wide.valid) return wide;
         return fallback;
@@ -697,7 +785,6 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
         auto initial_frame_wait=Clock::time_point{};
         bool using_source_clock=false;
         auto observe_after=started;
-        double previous_error=std::numeric_limits<double>::infinity();
         double best_error=std::numeric_limits<double>::infinity();
         auto last_progress=dependencies.now();
         const auto in_flight_wait_limit = config.capture.backend != CaptureBackend::DESKTOP_DUPLICATION
@@ -769,7 +856,7 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
             try {
                 measured=match(reference_gray,frame.bgr,center,reference.target-center,
                     config.grenade_alignment.hf_consensus);
-                if (!measured.valid && !wide_reference.empty()) {
+                if (!measured.valid && !measured.motion_conflict && !wide_reference.empty()) {
                     auto wide=match_wide_reference(wide_reference,reference,frame.bgr);
                     if (wide.valid) {
                         measured=std::move(wide);
@@ -822,7 +909,7 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
                 {"source_timing_valid",timing.source_time_timing_valid}});
             check_permission();
             if (dependencies.now()>=deadline) break;
-            if (normalized<=alignedRatio) {
+            if (normalized<=alignedRatio && !measured.coarse_only) {
                 if (verify_only || normalized<=comfortableAlignedRatio || cliff_probe_attempted ||
                     commands>=kMaximumAlignmentCommands-1) {
                     awaiting_move_effect = false;
@@ -862,9 +949,11 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
                     awaiting_move_effect = false;
                 }
             }
-            if (normalized>previous_error+0.025)
+            // 同一反向增大门按轴复核，防止原来较大的另一轴掩盖视角突变。
+            const double increased=std::max(std::abs(error.x)-std::abs(move_origin_error.x),
+                                            std::abs(error.y)-std::abs(move_origin_error.y));
+            if (commands && increased/320.0>0.025)
                 throw std::runtime_error("对齐误差反向增大，请核对鼠标换算或手动移动");
-            previous_error=normalized;
             if (normalized<best_error-0.5/320.0) {best_error=normalized;last_progress=now;}
             if (commands && now-last_progress>500ms)
                 throw std::runtime_error("鼠标输出后未观察到持续接近瞄点，已停止");
@@ -1198,7 +1287,7 @@ ImageProbe probe_image(const Reference& reference,const AppConfig& config,
             return result;
         Match measured=match(reference_gray,frame.bgr,center,reference.target-center,
             config.grenade_alignment.hf_consensus);
-        if (!measured.valid && !wide_reference.empty()) {
+        if (!measured.valid && !measured.motion_conflict && !wide_reference.empty()) {
             auto wide=match_wide_reference(wide_reference,reference,frame.bgr);
             if (wide.valid) measured=std::move(wide);
         }

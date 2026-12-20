@@ -278,6 +278,14 @@ int main() {
         const auto capped = custom.on_attempt(AttemptOutcome::failure, 11);
         check(capped.backoff_ms == 1, "最大退避不得小于首次退避");
 
+        // 冻结期等三票时加密采样，确认、失联、退到后台后恢复原节拍。
+        using xen_obs::radar::capture_interval_ms;
+        check(capture_interval_ms(true,false,1000,1400,300)==33,"有效等待窗口按 33 毫秒调度");
+        check(capture_interval_ms(true,false,1400,1400,300)==80,"冻结状态过期不维持高频");
+        check(capture_interval_ms(true,false,1000,0,300)==80,"已确认恢复普通游戏间隔");
+        check(capture_interval_ms(true,true,1000,1400,300)==14,"走位或身法保留快速间隔");
+        check(capture_interval_ms(false,false,1000,1400,300)==300,"仅菜单时保留配置节拍");
+        check(capture_interval_ms(false,true,1000,1400,25)==100,"仅菜单时保留下限");
         // 设置关闭：不抓帧、不重试；停止请求：线程可退出；正常触发与原有调度一致。
         check(xen_obs::radar::radar_loop_action(false, false, true, true) ==
                   RadarLoopAction::disabled,

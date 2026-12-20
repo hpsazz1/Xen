@@ -243,6 +243,13 @@ RecoveryUpdate RecoveryState::on_attempt(AttemptOutcome outcome,
     return update;
 }
 
+int capture_interval_ms(bool game, bool fast, std::int64_t now_ms,
+                        std::int64_t freeze_until_ms, int menu_interval_ms) noexcept {
+    if (!game) return std::clamp(menu_interval_ms,100,2000);
+    if (fast) return 14;
+    return now_ms < freeze_until_ms ? 33 : 80;
+}
+
 RadarLoopAction radar_loop_action(bool stopping, bool enabled, bool triggered,
                                   bool retry_ready) noexcept {
     if (stopping) return RadarLoopAction::exit;

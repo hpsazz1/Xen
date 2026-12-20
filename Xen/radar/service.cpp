@@ -36,10 +36,13 @@ struct BombMarker {
 BombMarker bomb_near(const cv::Mat& frame, cv::Point origin, int range) {
     BombMarker best;
     const auto peak = [](const auto& p) -> double {return std::max({p[0],p[1],p[2]});};
+    // JPEG 色度采样会让小块深屏的单通道峰值接近外框。用 BT.601 亮度比较内部明暗，
+    // 颜色归属、外框一致性、白包和最低可见度仍使用原始通道。
+    const auto luma = [](const auto& p) {return 0.114*p[0]+0.587*p[1]+0.299*p[2];};
     for (int y=std::max(8,origin.y-range); y<=std::min(frame.rows-9,origin.y+range); ++y) {
         for (int x=std::max(10,origin.x-range); x<=std::min(frame.cols-11,origin.x+range); ++x) {
             const auto at = [&](int dx, int dy) {return frame.at<cv::Vec3b>(y+dy,x+dx);};
-            if (peak(at(4,-6))<102 || peak(at(4,-3))>peak(at(4,-6))*0.85) continue;
+            if (peak(at(4,-6))<102 || luma(at(4,-3))>luma(at(4,-6))*0.85) continue;
             cv::Vec3d tint;
             for (int dx : {-8,-4,0,4,8})
                 tint += cv::Vec3d(at(dx,-6))+cv::Vec3d(at(dx,4));
@@ -51,15 +54,19 @@ BombMarker bomb_near(const cv::Mat& frame, cv::Point origin, int range) {
                 for (int dy : {-6,4})
                     if (cv::norm(cv::Vec3d(at(dx,dy))-tint)<53) ++rim;
             if (rim<9) continue;
-            double screen=0, surround=0, letters=0;
+            double screen=0, surround=0, letters=0, letter_rim=0;
             for (int dx=2;dx<=6;++dx) {
-                for (int dy=-5;dy<=-2;++dy) screen+=peak(at(dx,dy));
-                surround+=peak(at(dx,0))+peak(at(dx,-6));
-                for (int dy=-3;dy<=0;++dy) letters+=peak(at(dx-10,dy));
+                for (int dy=-5;dy<=-2;++dy) screen+=luma(at(dx,dy));
+                surround+=luma(at(dx,0))+luma(at(dx,-6));
+                for (int dy=-3;dy<=0;++dy) letters+=luma(at(dx-10,dy));
+                letter_rim+=luma(at(dx-10,-6))+luma(at(dx-10,4));
             }
-            screen/=20; surround/=10; letters/=20;
-            const double score=(surround-screen)/high;
-            if (score<0.18 || score<=best.contrast || screen<0.23*high || letters>high*0.96 ||
+            screen/=20; surround/=10; letters/=20; letter_rim/=10;
+            const double brightness=luma(tint);
+            const double score=(surround-screen)/brightness;
+            // 右侧亮边可能来自相邻圆盘，左侧字形也必须比同侧边框暗。
+            if (score<0.18 || score<=best.contrast || screen<0.23*brightness ||
+                letters>std::min(brightness,letter_rim)*0.96 ||
                 peak(at(9,-3))<high*0.75 || peak(at(0,-3))<high*0.72) continue;
             const bool neutral = high-std::min({tint[0],tint[1],tint[2]})<42;
             if (neutral && high<202) continue;
@@ -944,7 +951,7 @@ std::string Service::position_json(Clock::time_point now) const {
     if (confirmed_spawn_) {
         const auto& point = *confirmed_spawn_;
         result["freeze_spawn"] = {{"slot",point.slot},{"x",point.x},{"y",point.y},
-                                  {"binding_radius",point.binding_radius}};
+                                  {"binding_radius",point.binding_radius},{"generation",std::to_string(point.generation)}};
         result["map"] = point.map;
         result["team"] = point.team;
     } else if (verified_spawns && phase_!=RoundPhase::WARMUP) {

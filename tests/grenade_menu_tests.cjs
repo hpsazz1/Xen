@@ -357,12 +357,27 @@ check('手动选中方案后自动关闭时不被自动推荐覆盖',()=>{
     assert.equal(state.autoSelect,false);assert.equal(state.plan.id,'m');
     assert.equal(requests.some(item=>item.url==='/select.json'),false);
 });
+check('解冻后冻结确认撤销，高置信实测候选不能标为已确认',()=>{
+    const p=createPage();
+    p.menu.applyContext(contextBody({round_phase:'live'}),p.clock.now);
+    p.document.getElementById('rv-canvas').getContext=()=>({});
+    p.context.Image=class {};
+    vm.runInNewContext("renderRadar({map:'de_mirage',team:'T',valid:true,confidence:'high',spawn_slot:6,freeze_spawn:{slot:0}})",p.context);
+    const badge=p.nodes.get('radar-badge').textContent;
+    assert.ok(!badge.includes('已确认'),badge);
+    assert.ok(badge.includes('候选'),badge);
+    assert.equal(vm.runInNewContext("refreshInterval()",p.context),500);
+    p.menu.state.roundPhase='freezetime';
+    assert.equal(vm.runInNewContext("refreshInterval()",p.context),125);
+    p.menu.state.radar.freeze_spawn={slot:6,x:1216,y:-307};
+    assert.equal(vm.runInNewContext("refreshInterval()",p.context),500);
+});
 check('确认后买入即推荐，解冻遮挡和实测偏差不要求微调，离位立即撤销',()=>{
     const s=pin('fixed','T6 VIP烟',[1216,-307,0]);
     reset([s]);
     applyContext(contextBody({round_phase:'freezetime',inventory:[]}),clock.now);
     state.stationRadar={maps:{de_mirage:{T:{plans:{fixed:{utility:'smoke'}}}}}};
-    state.radar={map:'de_mirage',team:'T',valid:false,age_ms:1500,freeze_spawn:{slot:6,x:1216,y:-307}};
+    state.radar={map:'de_mirage',team:'T',valid:false,age_ms:1500,freeze_spawn:{slot:6,x:1216,y:-307,generation:'89'}};
     maybeAutoSelect();
     assert.equal(lastHud().matched,false);
     applyContext(contextBody({round_phase:'freezetime',held_item:{utility:'flash'}}),clock.now);
@@ -370,6 +385,7 @@ check('确认后买入即推荐，解冻遮挡和实测偏差不要求微调，�
     assert.equal(lastHud().confirmed_spawn,'T6');
     assert.equal(lastHud().position_matched,true);
     assert.equal(lastHud().position_pending,false);
+    assert.equal(lastHud().spawn_generation,'89');
     assert.equal(lastHud().position_distance,null);
     state.radar={...state.radar,valid:true,x:1224,y:-307,spawn_slot:5};
     applyContext(contextBody({round_phase:'live'}),clock.now);
@@ -386,10 +402,11 @@ check('手动选择的固定方案不依赖站位映射或距离，换号、离�
     reset([s,other]);
     applyContext(contextBody({team:'CT',round_phase:'live'}),clock.now);
     state.autoSelect=false;state.selected='manual';state.group=groups().find(group=>group.plans[0]===s).key;
-    state.radar={map:'de_mirage',team:'CT',valid:false,freeze_spawn:{slot:5,x:-1776,y:-1976}};
+    state.radar={map:'de_mirage',team:'CT',valid:false,freeze_spawn:{slot:5,x:-1776,y:-1976,generation:'94'}};
     maybeAutoSelect();
     assert.equal(lastHud().confirmed_spawn,'CT5');assert.equal(lastHud().position_matched,true);
     assert.equal(lastHud().position_distance,null);assert.equal(lastHud().auto_selected,false);
+    assert.equal(lastHud().spawn_generation,'94');
     state.selected='other';state.group=groups().find(group=>group.plans[0]===other).key;
     state.radar={...state.radar,valid:true,x:-1656,y:-1976};
     maybeAutoSelect();

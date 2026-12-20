@@ -429,6 +429,7 @@ struct Server::Impl {
     mutable std::mutex mutex;
     std::mutex marks_mutex;
     std::mutex auto_hud_mutex;
+    std::uint64_t hud_spawn_generation = 0;
     Json auto_hud = Json{{"schema_version",1},{"matched",false},{"auto_selected",false},
         {"position_matched",false},{"position_distance",0.0},{"selected",false},
         {"auto_walk_range",200.0},{"spawn",false},
@@ -819,8 +820,22 @@ struct Server::Impl {
         if (!output) throw std::runtime_error("中文名纠错文件写入失败");
         return document.dump();
     }
+    // 页面可能在离位、死亡或换回合后才发送上一轮的 HUD。只展示服务仍持有的同代确认。
+    void check_hud_spawn_locked(const std::optional<radar::ConfirmedSpawn>& spawn) {
+        const auto fixed = auto_hud.value("confirmed_spawn",std::string{});
+        if (!radar || fixed.empty()) return;
+        if (spawn && spawn->generation == hud_spawn_generation &&
+            spawn->team + std::to_string(spawn->slot) == fixed) return;
+        auto_hud = Json{{"schema_version",1},{"matched",false},{"auto_selected",false},
+            {"auto_recommended",false},{"spawn",false},{"confirmed_spawn",""},
+            {"position_matched",false},{"position_pending",false},{"position_distance",0.0},
+            {"plan_id",""},{"selected",false},{"reason","出生号位尚未确认或已失效"}};
+        hud_spawn_generation = 0;
+    }
     std::string auto_hud_json() {
+        const auto spawn = radar ? radar->confirmed_spawn() : std::nullopt;
         std::lock_guard lock(auto_hud_mutex);
+        check_hud_spawn_locked(spawn);
         return auto_hud.dump();
     }
     std::string set_auto_hud(const Json& body) {
@@ -878,8 +893,13 @@ struct Server::Impl {
             {"plan_id",text("plan_id",160)},
             {"reason",text("reason",120)},
             {"updated_at",utc_timestamp()}};
+        const auto spawn = radar && !fixed.empty() ? radar->confirmed_spawn() : std::nullopt;
+        const auto generation_text = text("spawn_generation",20);
         std::lock_guard lock(auto_hud_mutex);
         auto_hud = std::move(document);
+        hud_spawn_generation = spawn && generation_text == std::to_string(spawn->generation)
+            ? spawn->generation : 0;
+        check_hud_spawn_locked(spawn);
         return auto_hud.dump();
     }
     std::filesystem::path catalog_path(const std::string& id, Clock::time_point deadline) {

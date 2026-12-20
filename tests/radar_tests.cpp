@@ -1230,6 +1230,10 @@ void multi_player_fov_self_lock_unit(const std::filesystem::path& root) {
            "缺白尖时多帧自身色只提供出生推荐，不能生成精修坐标或正式号位");
     expect(Json::parse(svc.position_json(freeze+450ms))["freeze_spawn"].value("binding_radius",0.0)==50.0,
            "方案归属只使用相邻核准点间距的一半，与实时雷达距离无关");
+    const auto published_spawn=Json::parse(svc.position_json(freeze+450ms)).at("freeze_spawn");
+    const auto active_spawn=svc.confirmed_spawn();
+    expect(active_spawn && published_spawn.value("generation",std::string{})==std::to_string(active_spawn->generation),
+           "页面回执需要与服务端同代的出生号位标识");
     expect(slot_at(freeze+2s)==1 && !svc.latest(freeze+2s)->valid,
            "冻结期购买遮挡保留已确认号位，不延长实测有效期");
     cv::Mat tie = bg_bgr.clone();
@@ -1278,6 +1282,22 @@ void multi_player_fov_self_lock_unit(const std::filesystem::path& root) {
     auto ally=packed.clone();
     bomb(ally,250,310,kOrange);
     expect(sample(ally,880,false)=="teammate","重叠的异色 C4 不能夺取身份");
+    // 色度混叠会抬高深屏的单通道峰值，外框、字形和亮度对比仍然独立可见。
+    auto chroma = packed.clone();
+    bomb(chroma,250,310,{142,64,175});
+    cv::rectangle(chroma,{251,305,7,4},{133,10,164},cv::FILLED);
+    expect(sample(chroma,881,false)=="teammate" && slot_at(freeze+881ms)==1,
+           "深屏单通道峰值接近边框时也要正确识别队友 C4");
+    cv::rectangle(chroma,{251,305,7,4},{142,64,175},cv::FILLED);
+    expect(sample(chroma,882,false).empty() && slot_at(freeze+882ms)==1,
+           "没有深屏的色块不能当作队友 C4");
+    // 相邻图标会使右侧更亮。只有深屏、左侧没有字形的色块仍应拒绝。
+    auto flat = bg_bgr.clone();
+    cv::rectangle(flat,{240,303,20,13},{120,85,185},cv::FILLED);
+    cv::rectangle(flat,{240,303,10,13},{100,65,165},cv::FILLED);
+    cv::rectangle(flat,{251,305,7,4},{60,42,92},cv::FILLED);
+    expect(sample(flat,883,false).empty() && slot_at(freeze+883ms)==1,
+           "右侧高亮不能替代左侧独立的暗色字形");
     bomb(ally,250,310,{245,245,245});
     expect(sample(ally,885,false)=="ground" && slot_at(freeze+885ms)==1,
            "白色落包不能切号");
