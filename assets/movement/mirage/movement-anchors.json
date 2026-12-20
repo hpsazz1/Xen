@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "anchors": [
+    {
+      "id": "MH-MIRAGE-12",
+      "group": "MH-MIRAGE-12",
+      "name": "拱门上B小",
+      "map": "de_mirage",
+      "plan_file": "mh-mirage-12-corner.json",
+      "required_weapon": "knife",
+      "x": -801.96875,
+      "y": -788.084656,
+      "z": -198.875,
+      "yaw": 179.557983,
+      "entry_mode": "corner_snap",
+      "radar_x": 227.51,
+      "radar_y": 234.44,
+      "pos_tolerance_u": 1.35,
+      "yaw_tolerance_deg": 0.35,
+      "recommend_radius_u": 110.0,
+      "walk_radius_u": 65.0,
+      "allow_auto_walk": true,
+      "enabled": true,
+      "verified": true,
+      "snap_mask": 3,
+      "snap_ms": 420
+    },
+    {
+      "id": "MH-MIRAGE-14",
+      "group": "MH-MIRAGE-14",
+      "name": "中路过VIP上黑屋",
+      "map": "de_mirage",
+      "plan_file": "mh-mirage-14-corner.json",
+      "required_weapon": "knife",
+      "x": -801.96875,
+      "y": -788.084656,
+      "z": -198.875,
+      "yaw": 179.557983,
+      "entry_mode": "corner_snap",
+      "radar_x": 227.51,
+      "radar_y": 234.44,
+      "pos_tolerance_u": 1.35,
+      "yaw_tolerance_deg": 0.35,
+      "recommend_radius_u": 110.0,
+      "walk_radius_u": 65.0,
+      "allow_auto_walk": true,
+      "enabled": true,
+      "verified": true,
+      "snap_mask": 3,
+      "snap_ms": 420
+    }
+  ]
+}
