@@ -38,11 +38,11 @@ const createPage = sharedStorage => {
             if(options&&options.method==='POST')requests.push({url,body:options.body});
             return new Promise(()=>{});
         },AbortController,AbortSignal,console,localStorage:storage};
-    vm.runInNewContext(script+`\nglobalThis.menu={state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage,planStationDistance,maybeAutoSelect,stopAutoForManual,toggleAutoSelection,rememberSelection,restoreSelection,applyContext,applySelection,updateAutoButton,selectDefaultStationPoint,togglePreferredDefault,cycleStationPlan,loadPreferredStations,PREFERRED_STATION_KEY,SELECTION_KEY,MANUAL_MATCH_DISTANCE,MANUAL_HUD_HOLD_MS};`,context);
+    vm.runInNewContext(script+`\nglobalThis.menu={state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage,manualStationDistance,maybeAutoSelect,stopAutoForManual,toggleAutoSelection,rememberSelection,restoreSelection,applyContext,applySelection,updateAutoButton,selectDefaultStationPoint,togglePreferredDefault,cycleStationPlan,loadPreferredStations,PREFERRED_STATION_KEY,SELECTION_KEY,MANUAL_MATCH_DISTANCE,MANUAL_HUD_HOLD_MS};`,context);
     return {context,menu:context.menu,nodes,requests,storage,clock,document};
 };
 const page=createPage();
-const {state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage,planStationDistance,maybeAutoSelect,stopAutoForManual,toggleAutoSelection,rememberSelection,restoreSelection,applyContext,applySelection,updateAutoButton,selectDefaultStationPoint,togglePreferredDefault,cycleStationPlan,loadPreferredStations,PREFERRED_STATION_KEY,SELECTION_KEY,MANUAL_MATCH_DISTANCE,MANUAL_HUD_HOLD_MS} = page.menu;
+const {state,title,station,target,planName,stationZh,targetZh,visiblePlans,groups,groupPlans,standingSource,sharedSpawn,setDebug,renderSpawnImage,nameFixKey,autoPick,planUsage,manualStationDistance,maybeAutoSelect,stopAutoForManual,toggleAutoSelection,rememberSelection,restoreSelection,applyContext,applySelection,updateAutoButton,selectDefaultStationPoint,togglePreferredDefault,cycleStationPlan,loadPreferredStations,PREFERRED_STATION_KEY,SELECTION_KEY,MANUAL_MATCH_DISTANCE,MANUAL_HUD_HOLD_MS} = page.menu;
 const {requests,storage,clock}=page;
 const plan = (id,name,map='de_mirage',team='T') => ({id,name,map,team});
 const pin = (id,name,position,map='de_mirage',team='T') => ({...plan(id,name,map,team),anchor:{position,valid:true}});
@@ -68,9 +68,11 @@ check('手动方案按当前位置计算站位距离',()=>{
     const p=pin('a','T家右楼梯 拱门内侧烟',[1422.938,-248.031]);
     reset([p]);
     state.radar={valid:true,x:1298,y:-356};
-    assert.ok(planStationDistance(p)>100);
+    assert.ok(manualStationDistance(p)>100);
     state.radar={valid:true,x:1422.9,y:-248.0};
-    assert.ok(planStationDistance(p)<1);
+    assert.ok(manualStationDistance(p)<1);
+    state.radar.x=null;
+    assert.equal(manualStationDistance(p),null);
 });
 check('自定义站位使用首个空白前的完整token',()=>{
     const p=plan('a','T垃圾桶左 快跳台烟 备用瞄角');
@@ -417,6 +419,48 @@ check('手动选择的固定方案不依赖站位映射或距离，换号、离�
     applyContext(contextBody({team:'CT',round_phase:'freezetime'}),clock.now);
     assert.ok(!lastHud().confirmed_spawn);assert.equal(lastHud().position_matched,false);
     assert.equal(requests.filter(r=>r.url==='/select.json').length,0);
+});
+check('非数值和低质量位置不能冒充普通站位的零距离',()=>{
+    const p=pin('axis','A 烟',[0,100,0]);
+    const map={maps:{de_mirage:{T:{plans:{axis:{utility:'smoke',radar_x:10,radar_y:20}}}}}};
+    const at=(r)=>autoPick(r,'smoke',[p],map,'de_mirage','T',200,['smoke'],'live');
+    const base={valid:true,x:0,y:100,radar_x:10,radar_y:20};
+    assert.equal(at(base).id,p.id);
+    for(const x of [null,false,'','0',NaN,Infinity,undefined]){
+        assert.equal(at({...base,x}),null,'异常坐标不得按零或像素回退 '+String(x));
+    }
+    assert.equal(at({...base,refined:false}),null);
+    for(const distance_units of [null,false,'',-1,NaN,Infinity]){
+        assert.equal(at({valid:true,x:500,y:500,nearby:[
+            {source:'plan',plan_id:p.id,utility_type:'smoke',distance_units}
+        ]}),null);
+    }
+    assert.equal(at({valid:true,radar_x:10,radar_y:20}).id,p.id);
+    map.maps.de_mirage.T.plans.axis.radar_x=1;
+    assert.equal(at({valid:true,radar_x:null,radar_y:20}),null);
+});
+check('普通站位的 5u 边界保持，手选不把空坐标当成零',()=>{
+    const p=pin('axis','A 烟',[0,100,0]);
+    for(const auto of [true,false]){
+        for(const x of [null,5,5.01]){
+            const fresh=createPage();
+            const {state,applyContext,maybeAutoSelect}=fresh.menu;
+            state.plans=[p];applyContext(contextBody({round_phase:'live'}),100);
+            state.autoSelect=auto;state.selected=p.id;state.inventory=['smoke'];
+            state.group=fresh.menu.groups()[0].key;
+            assert.equal(fresh.menu.groupPlans()[0]?.id,p.id);
+            state.stationRadar={maps:{de_mirage:{T:{plans:{axis:{utility:'smoke'}}}}}};
+            state.radar={valid:true,map:'de_mirage',team:'T',x,y:100};
+            maybeAutoSelect();
+            const hud=JSON.parse(fresh.requests.filter(q=>q.url==='/auto-hud.json').at(-1).body);
+            assert.equal(hud.position_matched,x===5,'自动='+auto+' 坐标='+x);
+            if(!auto&&x===5){
+                state.radar.x=null;maybeAutoSelect();
+                const invalid=JSON.parse(fresh.requests.filter(q=>q.url==='/auto-hud.json').at(-1).body);
+                assert.equal(invalid.position_matched,false,'明确畸形的坐标不得使用手选缓存');
+            }
+        }
+    }
 });
 check('带出生区地名的普通站位按距离推荐，保留 5u 匹配要求',()=>{
     const s=pin('normal','T-Spawn Mid Flash',[-736,-1901,-153],'de_ancient','T');

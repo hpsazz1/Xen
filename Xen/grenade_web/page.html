@@ -182,7 +182,7 @@ function spawnStationNumber(plan){
 }
 function target(plan){const name=title(plan),space=name.search(/\s/);return space<0?name:name.slice(space).trimStart()||name;}
 function planName(plan){return plan.name_zh||plan.name||'';}
-function stationAnchor(plan){const p=plan&&plan.anchor&&plan.anchor.position;if(!Array.isArray(p)||p.length<3)return null;const values=p.slice(0,3).map(Number);return values.every(Number.isFinite)?values:null;}
+function stationAnchor(plan){const p=plan&&plan.anchor&&plan.anchor.position;if(!Array.isArray(p)||p.length<3)return null;const values=p.slice(0,3);return values.every(Number.isFinite)?values:null;}
 function stationPositionKey(plan){
   const p=stationAnchor(plan);
   // 0.1u 网格会把 1422.94/1422.97 这种同一站位的 setpos 落在两个格子里；
@@ -288,6 +288,11 @@ function matchesSpawn(plan,hint,entry){
   const offset=Math.hypot(p[0]-hint.x,p[1]-hint.y);
   return offset===0||(Number.isFinite(hint.binding_radius)&&offset<hint.binding_radius);
 }
+// 旧帧可只提供雷达像素。世界坐标一旦出现就要成对有效，不能把空值转换成零。
+function usableStationRadar(radar){
+  return radar?.valid===true&&radar.refined!==false&&
+    ((!('x' in radar)&&!('y' in radar))||(Number.isFinite(radar.x)&&Number.isFinite(radar.y)));
+}
 function autoPickCandidates(radar,held,plans,mapping,map,team,threshold=200,inventory=null,roundPhase=''){
   if(!radar||(radar.map&&radar.map!==map)||(radar.team&&radar.team!==team))return [];
   const entries=mapping?.maps?.[map]?.[team]?.plans||{};
@@ -305,8 +310,8 @@ function autoPickCandidates(radar,held,plans,mapping,map,team,threshold=200,inve
     if(candidates.length)return candidates.sort((a,b)=>planUsage(b.plan)-planUsage(a.plan)||a.plan.name.localeCompare(b.plan.name));
     // 号位没有可用方案时，仍允许按实测坐标推荐附近普通点。
   }
-  if(!mapping||radar.valid!==true)return [];
-  const worldX=Number(radar.x),worldY=Number(radar.y);
+  if(!mapping||!usableStationRadar(radar))return [];
+  const worldX=radar.x,worldY=radar.y;
   const worldValid=Number.isFinite(worldX)&&Number.isFinite(worldY)&&(worldX!==0||worldY!==0);
   const playerSpawn=Number(radar.spawn_slot)||0;
   const atSpawn=playerSpawn>0&&Number(radar.spawn_distance_units)<=Number(radar.spawn_margin_units);
@@ -321,10 +326,10 @@ function autoPickCandidates(radar,held,plans,mapping,map,team,threshold=200,inve
     let distance=NaN;let pixelFallback=false;
     const position=Array.isArray(plan.anchor?.position)?plan.anchor.position:entry?.setpos;
     if(worldValid&&Array.isArray(position)&&position.length>=2){
-      distance=Math.hypot(Number(position[0])-worldX,Number(position[1])-worldY);
-    }else if(entry&&Number.isFinite(Number(entry.radar_x))&&Number.isFinite(Number(entry.radar_y))){
-      const rx=Number(radar.radar_x),ry=Number(radar.radar_y);
-      distance=Math.hypot(Number(entry.radar_x)-rx,Number(entry.radar_y)-ry);
+      if(!Number.isFinite(position[0])||!Number.isFinite(position[1]))continue;
+      distance=Math.hypot(position[0]-worldX,position[1]-worldY);
+    }else if(entry&&[entry.radar_x,entry.radar_y,radar.radar_x,radar.radar_y].every(Number.isFinite)){
+      distance=Math.hypot(entry.radar_x-radar.radar_x,entry.radar_y-radar.radar_y);
       pixelFallback=true;
     }else continue;
     if(!Number.isFinite(distance)||(pixelFallback?distance>8:distance>threshold))continue;
@@ -342,8 +347,8 @@ function autoPickCandidates(radar,held,plans,mapping,map,team,threshold=200,inve
     const utility=item.utility_type||inferredUtility(plan);
     if(!utility)continue;
     if(Array.isArray(inventory)&&!inventory.includes(utility))continue;
-    const distance=Number(item.distance_units);
-    if(!Number.isFinite(distance)||distance>threshold)continue;
+    const distance=item.distance_units;
+    if(!Number.isFinite(distance)||distance<0||distance>threshold)continue;
     const target=Number(Array.isArray(plan.anchor?.angles)?plan.anchor.angles[1]:NaN);
     const current=Number(radar.yaw_game);
     const yawDiff=Number.isFinite(target)&&Number.isFinite(current)?Math.abs(((target-current+540)%360)-180):180;
@@ -547,14 +552,14 @@ function updateAutoButton(){
   button.setAttribute('aria-pressed',state.autoSelect?'true':'false');
 }
 function manualStationDistance(plan){
-  const radar=state.radar;if(!radar||radar.valid!==true)return null;
+  const radar=state.radar;if(!usableStationRadar(radar))return null;
+  if((radar.map&&radar.map!==state.map)||(radar.team&&radar.team!==state.team))return null;
   const position=Array.isArray(plan?.anchor?.position)?plan.anchor.position:null;
   if(!position||position.length<2)return null;
-  const x=Number(position[0]),y=Number(position[1]),rx=Number(radar.x),ry=Number(radar.y);
+  const x=position[0],y=position[1],rx=radar.x,ry=radar.y;
   if(![x,y,rx,ry].every(Number.isFinite))return null;
   return Math.hypot(x-rx,y-ry);
 }
-function planStationDistance(plan){return manualStationDistance(plan)??0;}
 function publishManualHud(plan,positionDistance,positionMatched,confirmed=''){
   const sk=stationPositionKey(plan),same=sortStationPlans(visiblePlans().filter(p=>stationPositionKey(p)===sk),preferredPlanIdFor(plan));
   const idx=Math.max(1,same.findIndex(p=>p.id===plan.id)+1);
@@ -614,6 +619,7 @@ function maybeAutoSelect(){
         publishManualHud(manual,positionDistance,positionMatched);
         return;
       }
+      if(state.radar?.valid===true)resetManualHudCache();
       const cached=manualHudCache;
       if(cached&&cached.planId===manual.id&&cached.map===state.map&&cached.team===state.team&&
         performance.now()-cached.at<=MANUAL_HUD_HOLD_MS){
