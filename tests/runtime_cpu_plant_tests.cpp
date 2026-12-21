@@ -10,10 +10,12 @@
 #include "log/log.h"
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <cmath>
 #include <iostream>
 #include <mutex>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 #include <utility>
 
@@ -154,7 +156,13 @@ private:
 }
 
 int main(int argc, char** argv) {
-    if (argc != 2) return 2;
+    int soak_seconds = 0;
+    if (argc == 4 && std::string_view(argv[2]) == "--soak-seconds") {
+        const std::string_view value(argv[3]);
+        const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), soak_seconds);
+        if (error != std::errc{} || end != value.data() + value.size() ||
+            soak_seconds < 1 || soak_seconds > 86400) return 2;
+    } else if (argc != 2) return 2;
     WSADATA data{};
     if (WSAStartup(MAKEWORD(2, 2), &data)) return 2;
     LogConfig logging; logging.enable_console = logging.enable_file = logging.enable_ringbuf = false;
@@ -185,7 +193,7 @@ int main(int argc, char** argv) {
         require(runtime->start(config, mouse), "实际CPU Runtime启动失败");
         require(runtime->snapshot().provider == "CPUExecutionProvider", "严格CPU身份不符");
         focus.focus(true);
-        const auto frame = [&] {
+        const auto frame = [&](bool verbose = true) {
             const auto before = runtime->snapshot().processed_frames;
             { std::lock_guard lock(plant->mutex); ++plant->pending; }
             await([&] { return runtime->snapshot().processed_frames > before; }, "实际CPU帧未完成");
@@ -196,17 +204,40 @@ int main(int argc, char** argv) {
             const auto& target = snapshot.last_aim.target;
             require(std::abs((target.matched_observation_x1 + target.matched_observation_x2) / 2 -
                 plant->last_expected_center) < .05, "真实Detector结果与像素独立oracle不符");
-            std::cout << "帧=" << snapshot.processed_frames << " calls=" << plant->calls
-                << " armed=" << snapshot.output_armed << " held=" << snapshot.aim_hold_active
-                << " cmd=" << snapshot.last_aim.has_command << " source=" << snapshot.source_context.available
-                << " focus=" << snapshot.source_context.focused
-                << " epoch=" << snapshot.source_context.control_safety_epoch
-                << " x=" << plant->last_expected_center << '\n';
+            if (verbose) {
+                std::cout << "帧=" << snapshot.processed_frames << " calls=" << plant->calls
+                    << " armed=" << snapshot.output_armed << " held=" << snapshot.aim_hold_active
+                    << " cmd=" << snapshot.last_aim.has_command << " source=" << snapshot.source_context.available
+                    << " focus=" << snapshot.source_context.focused
+                    << " epoch=" << snapshot.source_context.control_safety_epoch
+                    << " x=" << plant->last_expected_center << '\n';
+            }
             require(!snapshot.last_profile.mouse_physical_effect_timing_valid &&
                 !snapshot.last_profile.mouse_protocol_ack_timing_valid, "内存回执被误报成协议或物理证据");
             return plant->calls;
         };
         require(frame() == 0 && !runtime->snapshot().output_armed, "未收到输入健康前不得武装或派发");
+        // 只延长合成捕获与内存鼠标的未武装阶段，结束后继续原有的恢复与停止断言。
+        if (soak_seconds > 0) {
+            const auto started = Clock::now();
+            auto next_report = started;
+            const auto duration = std::chrono::seconds(soak_seconds);
+            while (Clock::now() - started < duration) {
+                require(frame(false) == 0, "未武装长稳期间发生派发");
+                const auto state = runtime->snapshot();
+                require(state.state == RuntimeState::RUNNING && !state.output_armed &&
+                        !state.emergency_stopped && !focus.failed, "隔离长稳状态异常");
+                const auto now = Clock::now();
+                if (now >= next_report) {
+                    std::cout << "elapsed_ms=" << std::chrono::duration_cast<std::chrono::milliseconds>(
+                        now - started).count() << " frames=" << state.processed_frames << std::endl;
+                    next_report = now + 10s;
+                }
+            }
+            std::cout << "completed_ms=" << std::chrono::duration_cast<std::chrono::milliseconds>(
+                Clock::now() - started).count() << " frames=" << runtime->snapshot().processed_frames
+                << " calls=0" << std::endl;
+        }
         require(runtime->post_intent({RuntimeIntentType::INPUT_HEALTH_CHANGED, true}),
             "输入健康意图投递失败");
         require(runtime->snapshot().output_armed,
