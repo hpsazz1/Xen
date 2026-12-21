@@ -327,20 +327,35 @@ public:
                         else if (calibration_budget&&!calibration_budget->reserve(intent.dx_counts,intent.dy_counts,RecoilClock::now()))
                             rejection=RecoilDispatchRejection::CALIBRATION_BUDGET;
                         if (rejection == RecoilDispatchRejection::NONE) {
-                            backend_called = true;
-                            backend_called_at = RecoilClock::now();
-                            auto output = mouse->move(command);
-                            const auto returned_at = RecoilClock::now();
-                            backend_returned_at = returned_at;
-                            if(output.backend_completed_at==RecoilTime{} || output.backend_completed_at<backend_called_at ||
-                                output.backend_completed_at>returned_at) output.succeeded=false;
-                            // 未知不能视作零后重试；同owner后续输出也失去可信账本。
-                            // planned_at是离散曲线的计划P，可因仲裁/ACK等待迟到；
-                            // 库存预计作用必须从本次真实后端提交C计时，不能回溯到P。
-                            const bool recorded=ledger->record(recipe, output, true, backend_called_at);
-                            receipt.status = output.succeeded&&recorded ? RecoilReceiptStatus::ACKNOWLEDGED : RecoilReceiptStatus::UNKNOWN;
-                            receipt.completed_at = output.backend_completed_at;
-                            if (receipt.status==RecoilReceiptStatus::UNKNOWN) arbiter->latch_output_fault();
+                            if (command.dx_counts == 0 && command.dy_counts == 0) {
+                                // 混合瞄准X与压枪配方恰好抵消为零位移：物理无需发包，避免后端拒收(0,0)误锁共享输出故障；
+                                // 外部账本仍按压枪配方记账，与 Aim 内部已计入的 tracking_x 保持位移守恒。
+                                const auto noop_at = RecoilClock::now();
+                                backend_called_at = noop_at;
+                                backend_returned_at = noop_at;
+                                MouseMoveReceipt output;
+                                output.succeeded = true;
+                                output.backend_completed_at = noop_at;
+                                const bool recorded = ledger->record(recipe, output, true, noop_at);
+                                receipt.status = recorded ? RecoilReceiptStatus::ACKNOWLEDGED : RecoilReceiptStatus::UNKNOWN;
+                                receipt.completed_at = noop_at;
+                                if (receipt.status == RecoilReceiptStatus::UNKNOWN) arbiter->latch_output_fault();
+                            } else {
+                                backend_called = true;
+                                backend_called_at = RecoilClock::now();
+                                auto output = mouse->move(command);
+                                const auto returned_at = RecoilClock::now();
+                                backend_returned_at = returned_at;
+                                if(output.backend_completed_at==RecoilTime{} || output.backend_completed_at<backend_called_at ||
+                                    output.backend_completed_at>returned_at) output.succeeded=false;
+                                // 未知不能视作零后重试；同owner后续输出也失去可信账本。
+                                // planned_at是离散曲线的计划P，可因仲裁/ACK等待迟到；
+                                // 库存预计作用必须从本次真实后端提交C计时，不能回溯到P。
+                                const bool recorded=ledger->record(recipe, output, true, backend_called_at);
+                                receipt.status = output.succeeded&&recorded ? RecoilReceiptStatus::ACKNOWLEDGED : RecoilReceiptStatus::UNKNOWN;
+                                receipt.completed_at = output.backend_completed_at;
+                                if (receipt.status==RecoilReceiptStatus::UNKNOWN) arbiter->latch_output_fault();
+                            }
                         }
                     }
                     RecoilExecutionRecord execution{intent,receipt,before.profile,backend_called,controller.snapshot().firing_started_at,

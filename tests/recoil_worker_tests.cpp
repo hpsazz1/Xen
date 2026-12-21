@@ -30,6 +30,7 @@ public:
     std::function<void()> on_poll;
     std::atomic<int> moves{0};
     std::atomic<int> block_on_move{0};
+    std::atomic<bool> reject_zero_move{false};
     struct Call { MouseMoveCommand command; RecoilTime called_at; };
     std::mutex calls_mutex;
     std::vector<Call> calls;
@@ -39,6 +40,7 @@ public:
     MouseMoveReceipt move(const MouseMoveCommand& command) noexcept override {
         { std::lock_guard lock(calls_mutex); calls.push_back({command,RecoilClock::now()}); }
         const auto count=++moves;entered=true;while((block||count==block_on_move)&&!proceed)std::this_thread::sleep_for(1ms);
+        if (reject_zero_move && command.dx_counts == 0 && command.dy_counts == 0) return {};
         MouseMoveReceipt result; result.succeeded = !unknown; result.backend_completed_at = missing_time?RecoilTime{}:
             pre_call_receipt?last_poll_at.load():RecoilClock::now(); return result;
     }
@@ -735,6 +737,59 @@ int main() {
             check(until([&]{return f.worker->snapshot().reason == RecoilReason::WAIT_RELEASE;}), "换枪需新边沿");
             const auto count = f.mouse->moves.load(); std::this_thread::sleep_for(25ms);
             check(count == f.mouse->moves, "换枪按住不重新起压");
+        }
+        {
+            // 回归 XEN-CS2-20261221-007（batch-12-134.json command_id=158）：
+            // mixed_aim 的 tracking_x=+1 与压枪配方 (-1, 0) 相抵为零位移时，
+            // 真实 KMBOX NET 会拒收 (0,0) 返回空回执，不得触发共享输出故障锁存。
+            auto mouse = std::make_shared<Mouse>();
+            mouse->reject_zero_move = true;
+            auto arbiter = std::make_shared<AutoStopOutputArbiter>();
+            auto ledger = std::make_shared<MotionLedger>();
+            auto profile = std::make_shared<RecoilProfile>();
+            const std::string json = R"({"schema_version":3,"id":"worker_zero_cancel","revision":1,
+                "weapon_id":"mac10","sensitivity":1.4,"verified":false,"sample_semantics":"discrete_delta",
+                "events":[[5,0,0],[20,-1,0]]})";
+            std::string error;
+            check(load_recoil_profile(json, *profile, error), "零抵消曲线通过Loader");
+            check(confirm_recoil_profile(*profile, error), "零抵消曲线显式确认");
+            ledger->reset(14, 16, RecoilClock::now());
+            RecoilWorker worker(mouse, arbiter, ledger, [&] {
+                RecoilInput input;
+                input.permission = true; input.focused = true; input.profile = profile;
+                input.weapon_block = RecoilWeaponBlock::NONE; input.profile_conditions_match = true;
+                input.device_epoch = 1; input.weapon_generation = 1; input.weapon_trust_generation = 1;
+                return input;
+            }, [] { return TriggerFiringSignal{}; });
+            RecoilConfig config; config.enabled = true; config.mixed_aim = true;
+            check(worker.start(config), "零抵消Worker启动");
+            check(until([&]{ return worker.snapshot().phase == RecoilPhase::READY; }), "零抵消Worker就绪");
+            // 先进入 FIRING 启动弹序计时，再持仲裁锁等到 (-1, 0) 到期后注入 tracking_x=+1 并放锁，
+            // 确保二者在同一子步合并为 (0, 0)，避免被空闲期的独立 X 路径提前消费。
+            mouse->held = true;
+            check(until([&]{ return worker.snapshot().phase == RecoilPhase::FIRING; }), "零抵消Worker进入FIRING");
+            std::unique_lock<std::timed_mutex> owner;
+            check(until([&]{ owner = arbiter->try_enter_aim(); return owner.owns_lock(); }), "测试取得Aim仲裁锁");
+            std::this_thread::sleep_for(30ms);
+            worker.submit_tracking_x(1);
+            owner.unlock();
+            check(until([&]{
+                const auto st = worker.snapshot();
+                return st.phase == RecoilPhase::EXHAUSTED || st.faulted || arbiter->output_faulted();
+            }, 1500ms), "等待零抵消子步执行完毕");
+            const auto log = worker.execution_log();
+            worker.stop();
+            check(!arbiter->output_faulted(), "混合瞄准零抵消不得锁存共享输出故障");
+            check(ledger->healthy(), "混合瞄准零抵消不得污染MotionLedger");
+            check(mouse->moves.load() == 0, "零位移合并命令不得下发后端move(0,0)");
+            check(log.records.size() == 1 &&
+                  log.records[0].intent.dx_counts == -1 && log.records[0].intent.dy_counts == 0 &&
+                  log.records[0].receipt.status == RecoilReceiptStatus::ACKNOWLEDGED,
+                  "零抵消子步须以ACKNOWLEDGED完成并记入账本");
+            const auto snap = ledger->snapshot(RecoilClock::now());
+            check(snap.complete && snap.events.size() == 1 &&
+                  snap.events[0].dx_counts == -1 && snap.events[0].dy_counts == 0,
+                  "MotionLedger须完整记录压枪配方(-1,0)以与Aim内部tracking_x守恒");
         }
         std::cout << "recoil_worker_tests passed\n";
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }

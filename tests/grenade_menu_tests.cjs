@@ -783,5 +783,26 @@ check('手选冻结期有本人圆盘确认即可推荐，完全遮挡、迟到�
     state.roundPhase='live';maybeAutoSelect();
     assert.equal(hud().position_pending,true);assert.equal(hud().matched,false);
 });
+check('手选非对局阶段或冻结期已有有效实测位置时不误挂待确认',()=>{
+    const fresh=createPage();
+    const {state,applyContext,maybeAutoSelect}=fresh.menu;
+    const hud=()=>JSON.parse(fresh.requests.filter(q=>q.url==='/auto-hud.json').at(-1).body);
+    applyContext(contextBody({radar_self_color:'yellow',radar_color_generation:'1',round_phase:'unknown'}),100);
+    state.radar={self_color:'yellow',self_color_generation:'1',valid:false,freeze_spawn:{slot:0}};
+    maybeAutoSelect();
+    assert.notEqual(hud().position_pending,true);
+    applyContext(contextBody({radar_self_color:'yellow',radar_color_generation:'1',round_phase:'over'}),100);
+    maybeAutoSelect();
+    assert.notEqual(hud().position_pending,true);
+    applyContext(contextBody({radar_self_color:'yellow',radar_color_generation:'1',round_phase:'freezetime'}),100);
+    state.radar={self_color:'yellow',self_color_generation:'1',map:'de_mirage',team:'T',
+        valid:true,x:100,y:200,freeze_spawn:{slot:0}};
+    maybeAutoSelect();
+    assert.notEqual(hud().position_pending,true);
+    state.radar={self_color:'yellow',self_color_generation:'1',map:'de_mirage',team:'T',
+        valid:false,freeze_spawn:{slot:0}};
+    maybeAutoSelect();
+    assert.equal(hud().position_pending,true);
+});
 if(failures){console.error(`OBS道具菜单真实JS专项失败：${failures}/${checks}`);process.exitCode=1;}
 else console.log(`OBS道具菜单真实JS专项通过：${checks}/${checks}`);

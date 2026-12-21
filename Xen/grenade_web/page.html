@@ -113,9 +113,11 @@ let colorRequest=0;
 const radarColorLabels={auto:'自动',yellow:'黄色',blue:'蓝色',green:'绿色',orange:'橙色',purple:'紫色'};
 function awaitingSelfPosition(){
   if(state.radarColor==='auto')return false;
-  // 冻结期的固定号位由当前圆盘逐帧复核，白尖无法精修不代表没有站位证据。
+  // 非对局阶段（死亡/观战/回合结束/热身）或上下文失效时不应挂「我的雷达位置待确认」。
+  if(!state.map||!['freezetime','live'].includes(state.roundPhase))return false;
+  // 冻结期的固定号位由当前圆盘逐帧复核；已有有效实测位置或已确认号位时不再误报待确认。
   if(state.roundPhase==='freezetime'&&state.radar?.freeze_spawn)
-    return !confirmedSpawn(state.radar,state.map,state.team,state.roundPhase);
+    return !confirmedSpawn(state.radar,state.map,state.team,state.roundPhase)&&!state.radar?.valid;
   return !state.radar?.valid;
 }
 function updateRadarColor(){
