@@ -1458,11 +1458,14 @@ struct Service::Impl {
     }
 
     void record_trigger(bool accepted, const std::string& anchor, const std::string& reason,
-                        const std::string& knife = "not_attempted", bool cleanup_known = true) {
+                        const std::string& knife = "not_attempted", bool cleanup_known = true,
+                        const std::string& weapon = "", double dist = -1.0, double dyaw = 0.0) {
         last_trigger = {{"sequence", ++trigger_sequence}, {"accepted", accepted},
             {"anchor_id", anchor}, {"reason", reason}, {"knife", knife}, {"cleanup_known", cleanup_known}};
-        LOG_INFO("movement", "身法触发 seq={} accepted={} anchor={} reason={} knife={} cleanup={}",
-                 trigger_sequence, accepted, anchor.empty() ? "-" : anchor, reason, knife, cleanup_known);
+        if (!weapon.empty()) last_trigger["weapon"] = weapon;
+        LOG_INFO("movement", "身法触发 seq={} accepted={} anchor={} weapon={} dist={:.1f}u dyaw={:.2f}deg reason={} knife={} cleanup={}",
+                 trigger_sequence, accepted, anchor.empty() ? "-" : anchor,
+                 weapon.empty() ? "-" : weapon, dist, dyaw, reason, knife, cleanup_known);
     }
 
     CycleResult execute(const AppConfig& cfg, const std::shared_ptr<IMouseController>& dev,
@@ -1649,11 +1652,14 @@ struct Service::Impl {
             const auto anchors = sources.anchors();
             const auto weapon_snap = sources.weapon();
             const bool holding_knife = is_holding_knife_snapshot(weapon_snap, Clock::now());
+            const bool spectator_or_dead = weapon_snap.identity_match &&
+                (!weapon_snap.player_playing || (weapon_snap.player_health && *weapon_snap.player_health <= 0));
 
-            if (!enabled || !pos || !pos->valid || !pos->refined || pos->age_ms < 0 || pos->age_ms > 1500 ||
+            if (!enabled || spectator_or_dead || !pos || !pos->valid || !pos->refined || pos->age_ms < 0 || pos->age_ms > 1500 ||
                 !std::isfinite(pos->yaw_game_deg) || anchors.empty()) {
                 if (trigger_pressed_edge)
-                    record_trigger(false, {}, !enabled ? "雷达身法已关闭" : anchors.empty() ? "无可用锚点" : "雷达位置无效");
+                    record_trigger(false, {}, !enabled ? "雷达身法已关闭" : spectator_or_dead ? "玩家死亡、观战中或状态无效" : anchors.empty() ? "无可用锚点" : "雷达位置无效",
+                                   "not_attempted", true, weapon_snap.raw_name);
                 candidate_count.store(0, std::memory_order_relaxed);
                 pinned_anchor_id.clear();
                 publish_hud({{"matched", false}, {"state", "idle"}, {"enabled", enabled}});
@@ -1759,7 +1765,7 @@ struct Service::Impl {
                 }
 
                 if (!reason.empty()) {
-                    record_trigger(false, anchor.id, reason);
+                    record_trigger(false, anchor.id, reason, "not_attempted", true, weapon_snap.raw_name, dist, dyaw);
                     sticky_state = State::NEARBY;
                     sticky_msg = reason;
                     sticky_until = Clock::now() + std::chrono::milliseconds(1200);
@@ -1783,7 +1789,9 @@ struct Service::Impl {
     }
 };
 
-Service::Service() : impl_(std::make_unique<Impl>()) {}
+Service::Service() : impl_(std::make_unique<Impl>()) {
+    Log::register_module("movement", LogLevel::INFO);
+}
 Service::~Service() { stop(); }
 
 bool Service::start(std::shared_ptr<radar::Service> radar,
@@ -1811,6 +1819,7 @@ bool Service::start(Sources sources, std::filesystem::path plans_root) noexcept 
         impl_->last_trigger = nullptr;
         impl_->publish_hud({{"matched", false}, {"state", "idle"}});
         impl_->running.store(true, std::memory_order_release);
+        LOG_INFO("movement", "独立雷达身法服务已启动 plans_root={}", impl_->plans_root.string());
         impl_->worker = std::thread([this]() {
             try {
                 impl_->loop();

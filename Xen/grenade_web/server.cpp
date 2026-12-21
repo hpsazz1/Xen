@@ -665,6 +665,7 @@ struct Server::Impl {
                 color=saved["color"].get<std::string>();
         }
         if (!radar->set_self_color(color)) radar->set_self_color("auto");
+        LOG_INFO("grenade_web", "已恢复雷达本人颜色设置 color={} path={}", radar->self_color(), path.string());
     }
     void set_radar_color(const Json& body) {
         if (!radar) throw std::runtime_error("雷达未启用");
@@ -693,6 +694,7 @@ struct Server::Impl {
             throw std::runtime_error("雷达颜色保存失败，保留原设置");
         }
         if (!radar->set_self_color(color)) throw std::runtime_error("雷达未接受所选颜色");
+        LOG_INFO("grenade_web", "已保存并应用雷达本人颜色 color={} path={}", color, path.string());
         // 旧页面的选择和 HUD 可能在改色后才到达，即使两个颜色对应同一出生号也须换代。
         std::scoped_lock lock(mutex,auto_hud_mutex);
         ++color_revision;

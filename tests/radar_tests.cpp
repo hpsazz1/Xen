@@ -1597,6 +1597,70 @@ void roi_tracking_unit(const std::filesystem::path& root) {
         bench(true);
     }
 }
+void color_drift_and_cone_edge_regression() {
+    // 1. 假光锥门禁：无双侧 102° 锐利锥边的前向亮区不得在未锁色时骗过 fov_cone_confident 误锁队友。
+    {
+        cv::Mat bg(479, 479, CV_8U, cv::Scalar(55));
+        cv::Mat frame(479, 479, CV_8UC3, cv::Scalar(55, 55, 55));
+        // 仅在“黄色队友”正前方画一块柔和矩形亮区，模拟亮区地图背景或文字干扰（无 102° 锐利锥边）。
+        cv::rectangle(frame, {165, 290}, {215, 345}, cv::Scalar(82, 82, 82), -1);
+        cv::circle(frame, {190, 365}, 10, cv::Scalar(73, 230, 230), -1, cv::LINE_AA);
+        cv::fillConvexPoly(frame, std::vector<cv::Point>{{184, 353}, {196, 353}, {190, 346}},
+            cv::Scalar::all(255), cv::LINE_AA);
+        radar::DetectOptions opts;
+        opts.allow_multi_candidate = true;
+        opts.background_gray = &bg;
+        const auto det = radar::detect_self(frame, opts);
+        expect(!det.fov_cone_confident,
+               "仅前向亮区、无双侧 102° 锐利锥边的候选不得通过 fov_cone_confident 锁色门禁");
+    }
+    // 2. 自动锁色冻结：已锁定橙色后，混入偏黄像素不得将锁定色 EMA 拖偏。
+    {
+        radar::Config cfg;
+        cfg.enabled = true;
+        cfg.cache_root = "temp/XEN-CS2-20261221-006/test-drift-cache";
+        radar::Service service(cfg);
+        service.update_game("de_mirage", "T", radar::RoundPhase::LIVE, Clock::now(), true, false, 9);
+        const auto encoded = [](const cv::Mat& img) {
+            std::vector<std::uint8_t> buf;
+            cv::imencode(".jpg", img, buf, {cv::IMWRITE_JPEG_QUALITY, 90});
+            return buf;
+        };
+        auto t = Clock::now();
+        cv::Mat bg(479, 479, CV_8U, cv::Scalar(55));
+        std::filesystem::create_directories(std::filesystem::u8path(cfg.cache_root) / "backgrounds");
+        cv::imwrite((std::filesystem::u8path(cfg.cache_root) / "backgrounds" / "de_mirage.png").string(), bg);
+        service.update_game("de_dust2", "T", radar::RoundPhase::LIVE, t, true, false, 9);
+        service.update_game("de_mirage", "T", radar::RoundPhase::LIVE, t + std::chrono::milliseconds(10), true, false, 9);
+        auto draw_self = [](cv::Mat& img, cv::Point c, cv::Scalar color) {
+            std::vector<cv::Point> cone{c, {c.x - 95, c.y - 77}, {c.x + 95, c.y - 77}};
+            cv::fillConvexPoly(img, cone, cv::Scalar(92, 92, 92), cv::LINE_AA);
+            cv::circle(img, c, 10, color, -1, cv::LINE_AA);
+            cv::fillConvexPoly(img, std::vector<cv::Point>{{c.x - 6, c.y - 12}, {c.x + 6, c.y - 12}, {c.x, c.y - 19}},
+                cv::Scalar::all(255), cv::LINE_AA);
+        };
+        for (int i = 0; i < 4; ++i) {
+            cv::Mat img(479, 479, CV_8UC3, cv::Scalar(55, 55, 55));
+            draw_self(img, {240, 240}, cv::Scalar(45, 119, 210));
+            service.submit_frame(encoded(img), {0, "de_mirage", "T", 0}, t + std::chrono::milliseconds(20 + i * 20));
+        }
+        const auto locked = service.latest(t + std::chrono::milliseconds(200));
+        expect(locked && locked->self_color_locked, "应通过清晰 102° 光锥锁定橙色");
+        const int init_g = locked ? locked->self_color_g : -1;
+        // 连续喂入 8 帧橙黄混色干扰（绿通道从 120 抬高至 180，仍在旧距离 65 内）
+        for (int i = 0; i < 8; ++i) {
+            cv::Mat img(479, 479, CV_8UC3, cv::Scalar(55, 55, 55));
+            draw_self(img, {240, 240}, cv::Scalar(58, 178, 210));
+            service.submit_frame(encoded(img), {0, "de_mirage", "T", 0}, t + std::chrono::milliseconds(150 + i * 20));
+        }
+        const auto after = service.latest(t + std::chrono::milliseconds(400));
+        expect(after && after->self_color_locked && std::abs(after->self_color_g - init_g) <= 2,
+               "锁定橙色后混色干扰不得将锁定色绿通道拖偏，实际 init_g=" + std::to_string(init_g) +
+               " after_g=" + std::to_string(after ? after->self_color_g : -1));
+        std::error_code ec;
+        std::filesystem::remove_all(std::filesystem::u8path(cfg.cache_root), ec);
+    }
+}
 }
 int main(int argc,char** argv) {
     try {
@@ -1607,6 +1671,7 @@ int main(int argc,char** argv) {
         nuke_edge_regression(root);
         color_fallback_unit();
         multi_player_fov_self_lock_unit(root);
+        color_drift_and_cone_edge_regression();
         color_recolor_regression(root);
         calibration_unit();
         anchors_unit();

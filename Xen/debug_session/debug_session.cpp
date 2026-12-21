@@ -1045,6 +1045,8 @@ bool Session::align_grenade(const Context& context) noexcept {
         const auto revision = impl_->repeat_revision.load();
         const auto path = s->grenade_selected_path;
         impl_->guidance("aligning","正在对齐；左键取消",path);
+        LOG_INFO("debug_session", "道具手动精对开始 path={} epoch={} spawn_gen={}",
+                 path, epoch, spawn_generation);
         return impl_->launch(State::RUNNING,true,[this,context,source,epoch,revision,path,spawn_generation] {
             std::shared_ptr<RuntimeGrenadeControl> control;
             std::shared_ptr<detail::GrenadePosture> posture;
@@ -1103,6 +1105,8 @@ bool Session::align_grenade(const Context& context) noexcept {
                 }
                 impl_->guidance(aligned?"aligned":result.canceled?"hidden":"failed",
                     aligned?"对齐完成，按住下键拉环，松开投掷":result.error,{},epoch);
+                LOG_INFO("debug_session", "道具手动精对结束 path={} epoch={} aligned={} canceled={} error={}",
+                         path, epoch, aligned, result.canceled, result.error);
                 impl_->update([&](Snapshot& next) {
                     if (impl_->grenade_epoch.load() != epoch) return;
                     next.state = result.canceled ? State::CANCELED : aligned ? State::COMPLETED : State::FAILED;

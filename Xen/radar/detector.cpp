@@ -857,10 +857,14 @@ double detail::spawn_cone_score(const cv::Mat& frame, const cv::Mat& background,
         }
     }
     double best=0;
-    for (std::size_t i=0; i<edges.size(); ++i) {
-        const double left=edges[i], right=-edges[(i+51)%edges.size()];
-        // 单条高亮墙边不足以定位，弱边占主要权重。
-        best=std::max(best,0.65*std::min(left,right)+0.175*(left+right));
+    // CS2 真实视锥在 16:9 下约 102° (sep=51)，4:3/合成夹具约 88–96° (sep=44–48)；
+    // 只接受双侧同时过圆心的锐利明暗边，杜绝前向矩形亮区或文字误触发。
+    for (int sep : {44, 45, 48, 51, 52}) {
+        for (std::size_t i=0; i<edges.size(); ++i) {
+            const double left=edges[i], right=-edges[(i+sep)%edges.size()];
+            // 单条高亮墙边不足以定位，弱边占主要权重。
+            best=std::max(best,0.65*std::min(left,right)+0.175*(left+right));
+        }
     }
     return best;
 }
@@ -1001,6 +1005,7 @@ Detection detect_self(const cv::Mat& bgr, const DetectOptions& options) {
             cv::Vec3d color{};
             double pair_dist = 0;
             double fov_score = 0;
+            double cone_edge_score = 0;
             bool primary = false;
         };
         const bool has_bg = options.background_gray != nullptr &&
@@ -1102,14 +1107,17 @@ Detection detect_self(const cv::Mat& bgr, const DetectOptions& options) {
 
         result.candidate_players = static_cast<int>(candidates.size());
 
-        // 2. 若有静态底图，对全部候选计算 FOV 视野光锥得分。
+        // 2. 若有静态底图，对全部候选计算 FOV 视野光锥得分与双侧 102° 锥边几何得分。
         int best_fov_idx = -1, second_fov_idx = -1;
+        int best_edge_idx = -1, second_edge_idx = -1;
         if (has_bg && !candidates.empty()) {
             for (std::size_t i = 0; i < candidates.size(); ++i) {
                 const auto far_tip = farthest_point(
                     white_labels, candidates[i].tip.label, candidates[i].circle.enclosing_center);
                 candidates[i].fov_score = compute_diff_fov_cone_score(
                     frame, *options.background_gray, candidates[i].circle.enclosing_center, far_tip);
+                candidates[i].cone_edge_score = detail::spawn_cone_score(
+                    frame, *options.background_gray, candidates[i].circle.enclosing_center);
             }
             for (int i = 0; i < static_cast<int>(candidates.size()); ++i) {
                 if (best_fov_idx < 0 || candidates[i].fov_score > candidates[best_fov_idx].fov_score) {
@@ -1118,8 +1126,19 @@ Detection detect_self(const cv::Mat& bgr, const DetectOptions& options) {
                 } else if (second_fov_idx < 0 || candidates[i].fov_score > candidates[second_fov_idx].fov_score) {
                     second_fov_idx = i;
                 }
+                if (best_edge_idx < 0 || candidates[i].cone_edge_score > candidates[best_edge_idx].cone_edge_score) {
+                    second_edge_idx = best_edge_idx;
+                    best_edge_idx = i;
+                } else if (second_edge_idx < 0 || candidates[i].cone_edge_score > candidates[second_edge_idx].cone_edge_score) {
+                    second_edge_idx = i;
+                }
             }
         }
+        // 双侧锐利明暗锥边只属于本人视野光锥；单靠前向中值亮度易被地图亮区或自身光锥穿过队友欺骗。
+        constexpr double kMinConeEdgeLock = 10.0;
+        constexpr double kMinConeEdgeMargin = 3.5;
+        constexpr double kMinAltConeEdge = 12.0;
+        constexpr double kMinAltConeEdgeMargin = 4.5;
 
         // 3. 决策锁定唯一自身：
         int chosen_idx = -1;
@@ -1150,11 +1169,25 @@ Detection detect_self(const cv::Mat& bgr, const DetectOptions& options) {
                         }
                     }
                     result.fov_cone_margin = candidates[chosen_idx].fov_score - best_other;
-                    if (candidates[chosen_idx].fov_score >= 8.0 &&
+                    const double chosen_edge = candidates[chosen_idx].cone_edge_score;
+                    double best_other_edge = 0.0;
+                    int best_other_edge_idx = -1;
+                    for (int i = 0; i < static_cast<int>(candidates.size()); ++i) {
+                        if (i == chosen_idx) continue;
+                        if (best_other_edge_idx < 0 || candidates[i].cone_edge_score > best_other_edge) {
+                            best_other_edge = candidates[i].cone_edge_score;
+                            best_other_edge_idx = i;
+                        }
+                    }
+                    const bool chosen_edge_ok = chosen_edge >= kMinConeEdgeLock &&
+                        (candidates.size() == 1 || (chosen_edge - best_other_edge) >= kMinConeEdgeMargin);
+                    if (chosen_edge_ok && candidates[chosen_idx].fov_score >= 8.0 &&
                         (candidates.size() == 1 || result.fov_cone_margin >= 5.0)) {
                         result.fov_cone_confident = true;
                     } else if (best_other_idx >= 0 && best_other >= 12.0 &&
                                (best_other - candidates[chosen_idx].fov_score) >= 8.0 &&
+                               candidates[best_other_idx].cone_edge_score >= kMinAltConeEdge &&
+                               (candidates[best_other_idx].cone_edge_score - chosen_edge) >= kMinAltConeEdgeMargin &&
                                bgr_distance(candidates[best_other_idx].color, locked_bgr) > 80.0) {
                         result.alt_cone_detected = true;
                         result.alt_cone_b = static_cast<int>(std::lround(candidates[best_other_idx].color[0]));
@@ -1167,7 +1200,13 @@ Detection detect_self(const cv::Mat& bgr, const DetectOptions& options) {
                 if (has_bg && best_fov_idx >= 0) {
                     const double top1 = candidates[best_fov_idx].fov_score;
                     const double top2 = second_fov_idx >= 0 ? candidates[second_fov_idx].fov_score : 0.0;
+                    const double top1_edge = candidates[best_fov_idx].cone_edge_score;
+                    const double top2_edge = (best_edge_idx == best_fov_idx)
+                        ? (second_edge_idx >= 0 ? candidates[second_edge_idx].cone_edge_score : 0.0)
+                        : (best_edge_idx >= 0 ? candidates[best_edge_idx].cone_edge_score : 0.0);
                     if (top1 >= 10.0 && (candidates.size() == 1 || top1 - top2 >= 6.0) &&
+                        top1_edge >= kMinAltConeEdge &&
+                        (candidates.size() == 1 || top1_edge - top2_edge >= kMinAltConeEdgeMargin) &&
                         bgr_distance(candidates[best_fov_idx].color, locked_bgr) > 80.0) {
                         result.alt_cone_detected = true;
                         result.alt_cone_b = static_cast<int>(std::lround(candidates[best_fov_idx].color[0]));
@@ -1181,12 +1220,13 @@ Detection detect_self(const cv::Mat& bgr, const DetectOptions& options) {
                 return result;
             }
         } else if (candidates.size() == 1) {
-            // 未锁色且画面只有 1 名玩家（如单人跑图或残局）：放行，并只在有底图且光锥确认时标 confident 供锁色。
+            // 未锁色且画面只有 1 名玩家（如单人跑图或残局）：放行，并只在双侧锥边与净增亮均达标时标 confident 供锁色。
             chosen_idx = 0;
             if (has_bg) {
                 result.fov_cone_score = candidates[0].fov_score;
                 result.fov_cone_margin = candidates[0].fov_score;
-                if (candidates[0].fov_score >= 8.0) result.fov_cone_confident = true;
+                if (candidates[0].fov_score >= 8.0 && candidates[0].cone_edge_score >= kMinConeEdgeLock)
+                    result.fov_cone_confident = true;
             }
         } else if (candidates.size() >= 2) {
             if (!has_bg) {
@@ -1195,9 +1235,18 @@ Detection detect_self(const cv::Mat& bgr, const DetectOptions& options) {
             }
             const double top1 = candidates[best_fov_idx].fov_score;
             const double top2 = second_fov_idx >= 0 ? candidates[second_fov_idx].fov_score : 0.0;
+            const double edge1 = best_edge_idx >= 0 ? candidates[best_edge_idx].cone_edge_score : 0.0;
+            const double edge2 = second_edge_idx >= 0 ? candidates[second_edge_idx].cone_edge_score : 0.0;
             result.fov_cone_score = top1;
             result.fov_cone_margin = top1 - top2;
-            if (top1 >= 8.0 && (top1 - top2) >= 5.0) {
+            if (best_edge_idx >= 0 && edge1 >= kMinConeEdgeLock && (edge1 - edge2) >= kMinConeEdgeMargin &&
+                candidates[best_edge_idx].fov_score >= 6.0) {
+                chosen_idx = best_edge_idx;
+                result.fov_cone_score = candidates[best_edge_idx].fov_score;
+                result.fov_cone_margin = edge1 - edge2;
+                result.fov_cone_confident = true;
+            } else if (best_fov_idx >= 0 && top1 >= 8.0 && (top1 - top2) >= 5.0 &&
+                       candidates[best_fov_idx].cone_edge_score >= kMinConeEdgeLock) {
                 chosen_idx = best_fov_idx;
                 result.fov_cone_confident = true;
             } else {

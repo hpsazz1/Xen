@@ -1665,7 +1665,7 @@ private:
                         if (it != context.document.end() && it->is_object()) {
                             const auto request = it->value("id",static_cast<std::uint64_t>(0));
                             const auto reason = it->value("reason",std::string{});
-                            if (request > 0 && (reason == "spawn" || reason == "coarse"))
+                            if (request > 0 && reason == "spawn")
                                 radar_request_id_.store(request);
                         }
                         const auto teleport = context.document.find("teleport_request");

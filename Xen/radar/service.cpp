@@ -267,6 +267,7 @@ RoundPhase round_phase_from_name(const std::string& name) noexcept {
     return RoundPhase::UNKNOWN;
 }
 Service::Service(Config config) : config_(std::move(config)) {
+    Log::register_module("radar", LogLevel::INFO);
     // OBS插件用request_id是否大于上次已抓请求来决定是否抓帧；Xen进程重启若从0
     // 重新编号，插件会长期忽略新请求，导致"雷达不可用或抓帧超时"。
     // 以steady_clock微秒作为同一系统启动内的单调起点，保证跨进程重启仍递增。
@@ -391,6 +392,8 @@ bool Service::load(std::string& error) {
     } catch (const std::exception& exception) {
         error = std::string("雷达标定文件读取失败：") + exception.what();
     }
+    LOG_INFO("radar", "雷达服务加载完成 map_calibrations={} movement_anchors={} ok={}",
+             calibrations_.size(), movement_anchors_.size(), error.empty());
     return error.empty();
 }
 void Service::update_game(const std::string& map, const std::string& team, RoundPhase phase,
@@ -443,6 +446,9 @@ void Service::update_game(const std::string& map, const std::string& team, Round
         reset_self_color_locked();
     }
     if (phase_ != phase || map_ != normalized_map || team_ != normalized_team) {
+        LOG_INFO("radar", "雷达游戏上下文变化 map={}->{} team={}->{} phase={}->{} alive={} carries_c4={}",
+                 map_, normalized_map, team_, normalized_team,
+                 round_phase_name(phase_), round_phase_name(phase), local_alive_, carries_c4_);
         map_ = normalized_map;
         team_ = normalized_team;
         phase_ = phase;
@@ -452,6 +458,7 @@ bool Service::set_self_color(std::string_view color) {
     if (color!="auto" && !player_color(color)) return false;
     std::lock_guard lock(mutex_);
     if (self_color_mode_==color) return true;
+    const auto previous = self_color_mode_;
     self_color_mode_=color;
     reset_self_color_locked();
     clear_pending_locked();
@@ -460,6 +467,8 @@ bool Service::set_self_color(std::string_view color) {
     has_latest_=false;
     latest_request_id_=0;
     condition_.notify_all();
+    LOG_INFO("radar", "雷达本人颜色模式切换 {}->{} rev={} locked={}",
+             previous, self_color_mode_, color_revision_.load(), self_color_locked_);
     return true;
 }
 std::string Service::self_color() const {
@@ -598,7 +607,7 @@ void Service::update_background_sample_locked(const std::string& map_key, const 
     }
 }
 void Service::record_self_color_vote_locked(int b, int g, int r) {
-    if (!local_alive_) return;
+    if (self_color_mode_ != "auto" || !local_alive_) return;
     if (b == 0 && g == 0 && r == 0) return;
     const auto dist = [](double b1, double g1, double r1, double b2, double g2, double r2) {
         const double db = b1 - b2, dg = g1 - g2, dr = r1 - r2;
@@ -606,10 +615,7 @@ void Service::record_self_color_vote_locked(int b, int g, int r) {
     };
     if (self_color_locked_) {
         if (dist(self_color_b_, self_color_g_, self_color_r_, b, g, r) <= 65.0) {
-            // 温和跟踪自身核心色，清零异色连续计数
-            self_color_b_ = 0.85 * self_color_b_ + 0.15 * b;
-            self_color_g_ = 0.85 * self_color_g_ + 0.15 * g;
-            self_color_r_ = 0.85 * self_color_r_ + 0.15 * r;
+            // CS2 雷达图标颜色为恒定 UI 纯色；锁色后冻结核心 BGR，禁止 EMA 在重叠帧把锁色渐进拖偏至相邻颜色。
             alt_color_streak_ = 0;
         }
         return;
@@ -644,12 +650,14 @@ void Service::record_self_color_vote_locked(int b, int g, int r) {
     }
 }
 void Service::observe_alternate_color_locked(int b, int g, int r) {
+    if (self_color_mode_ != "auto" || !local_alive_) return;
     if (std::hypot(alt_color_b_-b,alt_color_g_-g,alt_color_r_-r)>60.0) alt_color_streak_=0;
     alt_color_b_=b;
     alt_color_g_=g;
     alt_color_r_=r;
     if (++alt_color_streak_>=5) {
-        LOG_INFO("radar", "检测到连续异色强视野光锥，自动解除旧自身颜色锁重新学习");
+        LOG_INFO("radar", "检测到连续异色强视野光锥，自动解除旧自身颜色锁重新学习 old=({:.0f},{:.0f},{:.0f}) alt=({},{},{})",
+                 self_color_b_, self_color_g_, self_color_r_, b, g, r);
         reset_self_color_locked();
         record_self_color_vote_locked(b,g,r);
     }
@@ -750,6 +758,8 @@ void Service::observe_freeze_spawn_locked(const cv::Mat& frame, const Position& 
         }
         confirmed_spawn_ = ConfirmedSpawn{map_,team_,winner->slot,winner->x,winner->y,
             ++spawn_generation_,std::isfinite(spacing) ? spacing/2 : 0};
+        LOG_INFO("radar", "出生号位已确认 map={} team={} slot={} gen={} mode={} c4={}",
+                 map_, team_, winner->slot, spawn_generation_, self_color_mode_, c4_marker_);
     }
 }
 bool Service::expired_locked(Clock::time_point now) const {
@@ -926,11 +936,11 @@ UploadReply Service::process_frame(const std::vector<std::uint8_t>& jpeg, const 
                 const auto& seed=identity.color->bgr;
                 record_self_color_vote_locked(cvRound(seed[0]),cvRound(seed[1]),cvRound(seed[2]));
             }
-        } else if (detection.valid && detection.fov_cone_confident &&
+        } else if (detection.valid && detection.refined && detection.fov_cone_confident &&
                    agrees_with_bomb({double(detection.marker_b),double(detection.marker_g),double(detection.marker_r)},
                                     detection.circle_x,detection.circle_y)) {
             record_self_color_vote_locked(detection.marker_b, detection.marker_g, detection.marker_r);
-        } else if (self_color_locked_ && detection.alt_cone_detected && !carries_c4_) {
+        } else if (self_color_locked_ && detection.refined && detection.alt_cone_detected && !carries_c4_) {
             observe_alternate_color_locked(detection.alt_cone_b,detection.alt_cone_g,detection.alt_cone_r);
         }
     }

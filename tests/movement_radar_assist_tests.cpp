@@ -1177,10 +1177,71 @@ void test_service_trigger() {
     std::filesystem::remove(root);
 }
 
+void test_spectator_blocks_candidates() {
+    using namespace movement::radar_assist;
+    using namespace std::chrono_literals;
+    const auto root = std::filesystem::temp_directory_path() / "xen_spectator_test";
+    std::filesystem::create_directories(root);
+    std::ofstream(root / "sample.json") << R"({"name":"s","map":"de_mirage","actions":[{"kind":"key","key":"SPACE","start_ms":0,"duration_ms":20}]})";
+
+    radar::MovementAnchor anchor;
+    anchor.id = "MH-MIRAGE-01-NEAR";
+    anchor.map = "de_mirage";
+    anchor.valid = true;
+    anchor.x = 100.0; anchor.y = 100.0; anchor.yaw = 0.0;
+    anchor.recommend_radius_u = 280.0; anchor.walk_radius_u = 230.0;
+    anchor.allow_auto_walk = true; anchor.enabled = true; anchor.plan_file = "sample.json";
+
+    auto dev = std::make_shared<FakeMouseDevice>();
+    dev->physical_input = [](InputSnapshot& snap) {
+        snap.virtual_keys['E'] = true;
+    };
+    Service::Sources sources;
+    sources.position = [] {
+        radar::Position p;
+        p.valid = true; p.refined = true; p.map = "de_mirage";
+        p.world_x = 120.0; p.world_y = 100.0; p.yaw_game_deg = 0.0; p.age_ms = 10;
+        return std::optional<radar::Position>(p);
+    };
+    sources.anchors = [anchor] { return std::vector<radar::MovementAnchor>{anchor}; };
+    sources.yaw = [](std::chrono::milliseconds) {
+        radar::YawReading r; r.map = "de_mirage"; r.yaw_game_deg = 0.0; r.yaw_screen_deg = 90.0;
+        return std::optional<radar::YawReading>(r);
+    };
+    sources.weapon = [] {
+        weapon::WeaponSnapshot w;
+        w.identity_match = true;
+        w.player_playing = false; // 死亡观战中，但地图仍为 de_mirage
+        w.player_health = 0;
+        w.raw_name = "weapon_knife";
+        w.valid_until = std::chrono::steady_clock::now() + 2s;
+        return w;
+    };
+
+    Service service;
+    AppConfig cfg;
+    cfg.keyboard.movement_assist_enabled = true;
+    cfg.keyboard.movement_assist_virtual_keys = {0x45};
+    cfg.mouse.allow_send_input = true;
+    cfg.movement.enabled = false;
+    service.update_context(cfg, dev, false);
+    expect(service.start(std::move(sources), root), "观战用例应启动服务");
+    std::this_thread::sleep_for(60ms);
+    service.stop();
+    const auto hud = nlohmann::json::parse(service.hud_json());
+    expect(!hud.value("matched", true), "死亡观战且保留地图上下文时不得产生身法候选");
+    expect(dev->digit_downs == 0 && dev->space_downs == 0, "死亡观战按 E 不得输出任何按键");
+    expect(hud.contains("last_trigger") && hud["last_trigger"]["accepted"] == false,
+           "死亡观战按 E 必须记录拒绝诊断");
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+}
+
 } // namespace
 
 int main() {
     test_service_trigger();
+    test_spectator_blocks_candidates();
     test_anchors_loading_and_selection();
     test_walk_command_and_knife_check();
     test_full_cycle_walk_yaw_and_run_plan();
@@ -1194,6 +1255,6 @@ int main() {
         std::cerr << "movement_radar_assist_tests failed: " << g_failures << "\n";
         return 1;
     }
-    std::cout << "movement_radar_assist_tests passed (10/10)\n";
+    std::cout << "movement_radar_assist_tests passed (11/11)\n";
     return 0;
 }

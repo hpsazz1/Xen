@@ -42,7 +42,7 @@
     <div class="game-state" aria-live="polite"><strong id="game-state">等待游戏状态</strong><span id="sync-state">GSI 未同步</span></div>
     <div class="top-actions">
       <fieldset class="radar-color" id="radar-color" aria-label="我的雷达颜色" disabled
-        title="手选后只识别指定颜色，遮挡时等待确认。更改后重新判断位置和推荐，选择自动可恢复识别。">
+        title="手选后永久锁定并开机自启动保存，跨回合/死亡/观战/换边/换图/重启均保持不变。遮挡时拒绝定位但不改锁其他颜色，选自动恢复识别。">
         <span>我的雷达颜色</span>
         <label style="--swatch:#d0d5df"><input type="radio" name="radar-color" value="auto" id="radar-color-auto" checked><span>自动</span></label>
         <label style="--swatch:#ffe14b"><input type="radio" name="radar-color" value="yellow" id="radar-color-yellow"><span>黄</span></label>
@@ -110,6 +110,7 @@ mode:'station',group:null,plan:null,selected:null,pending:null,refs:new Map(),ma
 const $=id=>document.getElementById(id);
 const radarColors=['auto','yellow','blue','green','orange','purple'];
 let colorRequest=0;
+const radarColorLabels={auto:'自动',yellow:'黄色',blue:'蓝色',green:'绿色',orange:'橙色',purple:'紫色'};
 function awaitingSelfPosition(){
   if(state.radarColor==='auto')return false;
   // 冻结期的固定号位由当前圆盘逐帧复核，白尖无法精修不代表没有站位证据。
@@ -120,7 +121,10 @@ function awaitingSelfPosition(){
 function updateRadarColor(){
   $('radar-color').disabled=state.colorSaving||!state.colorGeneration;
   for(const color of radarColors)$('radar-color-'+color).checked=state.radarColor===color;
-  $('radar-color-status').textContent=state.colorSaving?'保存中':awaitingSelfPosition()?'待确认':'';
+  if(state.colorSaving){$('radar-color-status').textContent='保存中';return;}
+  if(state.radarColor==='auto'){$('radar-color-status').textContent='自动';return;}
+  const label='锁定:'+radarColorLabels[state.radarColor];
+  $('radar-color-status').textContent=awaitingSelfPosition()?label+'·待确认':label;
 }
 function forgetRadarChoice(){
   state.radar=null;state.lastAutoHud=null;state.lastAutoAt=0;state.stationCyclePick=null;
