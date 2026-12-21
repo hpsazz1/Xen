@@ -13,6 +13,30 @@ Import-Functions (Join-Path $RepositoryRoot 'scripts/benchmark_runtime.ps1')
 $root = Join-Path ([IO.Path]::GetTempPath()) ('xen-publication-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $root | Out-Null
 try {
+    # 使用真实替换函数，避免依赖 ONNX 环境或连接辅机。
+    Import-Functions (Join-Path $RepositoryRoot 'scripts/deploy_model.ps1')
+    $incoming = Join-Path $root 'incoming.onnx'
+    $deployed = Join-Path $root 'active.onnx'
+    $previous = Join-Path $root 'active.onnx.bak'
+    [IO.File]::WriteAllText($incoming, 'model-b')
+    [IO.File]::WriteAllText($deployed, 'model-a')
+    Copy-FileAtomically -SourcePath $incoming -TargetPath $deployed -BackupPath $previous
+    if (-not (Test-Path -LiteralPath $previous -PathType Leaf) -or
+        [IO.File]::ReadAllText($previous) -cne 'model-a' -or
+        [IO.File]::ReadAllText($deployed) -cne 'model-b') {
+        throw '同名换版必须保留被替换的模型字节'
+    }
+    [IO.File]::WriteAllText($incoming, 'model-c')
+    $refused = $false
+    try {
+        Copy-FileAtomically -SourcePath $incoming -TargetPath $deployed -BackupPath $previous
+    } catch { $refused = $true }
+    if (-not $refused -or [IO.File]::ReadAllText($previous) -cne 'model-a' -or
+        [IO.File]::ReadAllText($deployed) -cne 'model-b') {
+        throw '备份冲突必须拒绝替换并保留现有模型和原备份'
+    }
+    Write-Host '同名模型换版与备份冲突保护通过'
+
     $ort = Join-Path $root 'ort'; $opencv = Join-Path $root 'opencv/build/x64/vc16/lib'
     $crt = Join-Path $root 'VS/VC/Redist/MSVC/14.44/x64/Microsoft.VC143.CRT'
     foreach ($directory in @($ort, $opencv, $crt)) { New-Item -ItemType Directory -Path $directory -Force | Out-Null }

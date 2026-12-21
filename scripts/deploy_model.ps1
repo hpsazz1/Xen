@@ -203,7 +203,25 @@ function Write-BytesAtomically([string]$TargetPath, [byte[]]$Bytes) {
     }
 }
 
-function Copy-FileAtomically([string]$SourcePath, [string]$TargetPath) {
+# 主辅机使用相同的替换逻辑。备份可能位于不同卷，独占写入并核对旧字节后才允许替换。
+function Publish-XenStagedModel {
+    param([string]$StagePath, [string]$TargetPath, [string]$BackupPath)
+    if (Test-Path -LiteralPath $TargetPath -PathType Leaf) {
+        if ((Get-Item -LiteralPath $TargetPath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw '目标模型不能是重解析点。'
+        }
+        [IO.File]::Copy($TargetPath, $BackupPath, $false)
+        $saved = (Get-FileHash -LiteralPath $BackupPath -Algorithm SHA256 -ErrorAction Stop).Hash
+        if ($saved -cne (Get-FileHash -LiteralPath $TargetPath -Algorithm SHA256 -ErrorAction Stop).Hash) {
+            throw '旧模型备份与替换前的文件不一致，已停止换版。'
+        }
+        [IO.File]::Replace($StagePath, $TargetPath, [NullString]::Value, $true)
+    } else {
+        [IO.File]::Move($StagePath, $TargetPath)
+    }
+}
+
+function Copy-FileAtomically([string]$SourcePath, [string]$TargetPath, [string]$BackupPath) {
     $dir = Split-Path -Parent $TargetPath
     if (-not (Test-Path -LiteralPath $dir -PathType Container)) {
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
@@ -211,11 +229,7 @@ function Copy-FileAtomically([string]$SourcePath, [string]$TargetPath) {
     $tempPath = Join-Path $dir (".$(Split-Path -Leaf $TargetPath).tmp-$([guid]::NewGuid().ToString('N'))")
     try {
         Copy-Item -LiteralPath $SourcePath -Destination $tempPath -Force
-        if (Test-Path -LiteralPath $TargetPath -PathType Leaf) {
-            [IO.File]::Replace($tempPath, $TargetPath, [NullString]::Value, $true)
-        } else {
-            [IO.File]::Move($tempPath, $TargetPath)
-        }
+        Publish-XenStagedModel $tempPath $TargetPath $BackupPath
     } finally {
         if (Test-Path -LiteralPath $tempPath -PathType Leaf) {
             Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue
@@ -349,7 +363,7 @@ if ($DryRun) {
     return
 }
 
-$stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
+$stamp = (Get-Date).ToString('yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N')
 
 # 2. 主机原子同步、备份并更新 config.ini 与 settings.json
 Assert-PackageStopped $hostRoot
@@ -362,7 +376,8 @@ if (Test-Path -LiteralPath $hostConfigPath -PathType Leaf) {
 if (Test-Path -LiteralPath $hostSettingsPath -PathType Leaf) {
     Copy-Item -LiteralPath $hostSettingsPath -Destination (Join-Path $HostBackupRoot "settings.json.bak-$stamp") -Force
 }
-Copy-FileAtomically -SourcePath $resolvedSource -TargetPath $hostModelTarget
+$hostModelBackup = Join-Path $HostBackupRoot "$TargetFileName.bak-$stamp"
+Copy-FileAtomically -SourcePath $resolvedSource -TargetPath $hostModelTarget -BackupPath $hostModelBackup
 $hostActualSha = Get-LowerSha256 $hostModelTarget
 if ($hostActualSha -cne $sourceSha256) {
     throw "主机模型回读 SHA-256 不一致：expected=$sourceSha256 actual=$hostActualSha"
@@ -463,15 +478,15 @@ if (`$actualSha -cne `$expectedSha) {
     throw "辅机本地暂存 SHA-256 不一致：`$actualSha"
 }
 
-if (Test-Path -LiteralPath `$modelPath -PathType Leaf) {
-    [IO.File]::Replace(`$stagePath, `$modelPath, [NullString]::Value, `$true)
-} else {
-    [IO.File]::Move(`$stagePath, `$modelPath)
-}
-
 if (-not (Test-Path -LiteralPath `$backupRoot -PathType Container)) {
     New-Item -ItemType Directory -Path `$backupRoot -Force | Out-Null
 }
+
+function Publish-XenStagedModel {
+${function:Publish-XenStagedModel}
+}
+`$modelBackup = Join-Path `$backupRoot "`$targetName.bak-model-`$stamp"
+Publish-XenStagedModel `$stagePath `$modelPath `$modelBackup
 
 function Write-AtomicBytes([string]`$Target, [byte[]]`$Bytes) {
     `$dir = Split-Path -Parent `$Target

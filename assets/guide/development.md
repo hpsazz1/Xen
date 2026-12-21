@@ -190,6 +190,11 @@ Xen-unified-<版本>/
 | [scripts/test_directml.ps1](../../scripts/test_directml.ps1) | DirectML 独立构建与专项验证 |
 | [scripts/test_openvino.ps1](../../scripts/test_openvino.ps1) | OpenVINO 独立构建与专项验证 |
 
+[模型部署](../../scripts/deploy_model.ps1)遇到同名模型时，先在各端备份目录保存并核验旧权重。
+按同一时间戳和唯一编号匹配模型、配置和工作台备份。备份冲突或校验失败时停止替换。
+恢复前先停用目标包，核对各端的实际文件与本次备份，恢复后检查模型路径、摘要和类别顺序。
+使用新文件名时保留原模型。单个文件的原子替换不保证双机同时成功。
+
 其余专项入口位于 [scripts/](../../scripts/)。脚本是参数和证据格式的事实源；不要长期维护一次性脚本。
 
 差量发布要求显式指定 `PackageRoot`、`DestinationRoot`、`RemotePackageRoot` 和 `Runtime`。
