@@ -271,6 +271,63 @@ int main() {
               "上传失败重试应退避到 2 秒且不刷日志");
         check(upload.ready(3000) && !upload.ready(2999), "上传失败重试受退避边界约束");
 
+        // 转场仅短暂变暗。冻结期仍等号位时，在购买菜单遮挡前再看一次。
+        RecoveryState transition;
+        transition.on_attempt(AttemptOutcome::black_frame, 1000);
+        check(!transition.ready(1199, true) && transition.ready(1200, true),
+              "等待号位时首个黑帧应在 200 毫秒后允许一次提前抓帧");
+        check(!transition.ready(1200, false) && !transition.ready(1999, false),
+              "冻结期结束或失联后不能提前重试");
+        const auto lit = transition.on_attempt(AttemptOutcome::success, 1210);
+        check(lit.log_recovered && !lit.paused && transition.ready(1210),
+              "转场结束的有效帧应立即恢复上传");
+        transition.on_attempt(AttemptOutcome::black_frame, 1500);
+        check(transition.ready(1700, true), "恢复后的新转场应重新允许提前抓帧");
+        const auto dark = transition.on_attempt(AttemptOutcome::black_frame, 1710);
+        check(dark.paused && !dark.log_failure && !dark.log_recovered &&
+              !transition.ready(2499, true) && transition.ready(2500, true),
+              "提前抓帧仍黑时不刷日志，不提前或推迟原定的一秒重试");
+        const auto persistent = transition.on_attempt(AttemptOutcome::black_frame, 2500);
+        check(persistent.backoff_ms == 2000 && !transition.ready(4499, true) &&
+              transition.ready(4500, true), "持续黑屏仍按原节奏倍增，不重复提前抓帧");
+        transition.reset();
+        transition.on_attempt(AttemptOutcome::failure, 5000);
+        check(!transition.ready(5999, true) && transition.ready(6000, true),
+              "网络与抓帧错误不得借冻结期缩短等待");
+        transition.on_attempt(AttemptOutcome::black_frame, 6000);
+        check(!transition.ready(7999, true), "网络失败后黑屏不得开启提前抓帧");
+        transition.reset();
+        transition.on_attempt(AttemptOutcome::black_frame, 8000);
+        const auto failed_upload = transition.on_attempt(AttemptOutcome::failure, 8210);
+        check(!failed_upload.log_failure && failed_upload.backoff_ms == 1000 &&
+              !transition.ready(9209, true) && transition.ready(9210, true),
+              "提前抓帧时上传失败应从该次失败起完整退避一秒");
+        transition.reset();
+        transition.on_attempt(AttemptOutcome::black_frame, 10000);
+        transition.reset();
+        check(transition.ready(10001, true) && !transition.paused(),
+              "设置关闭应清除黑帧提前重试记录");
+        transition.on_attempt(AttemptOutcome::black_frame, 11000);
+        check(transition.ready(11950, true), "冻结期请求晚到仍允许本次复查");
+        const auto slow_black = transition.on_attempt(AttemptOutcome::black_frame, 11950, 12010);
+        check(slow_black.paused && slow_black.backoff_ms == 0 && transition.ready(12010) &&
+              transition.retry_at_ms() == 12000 && transition.backoff_ms() == 1000,
+              "提前复查返回时已过常规期限，不应额外等两秒或产生负等待");
+        const auto regular = transition.on_attempt(AttemptOutcome::black_frame, 12010, 12013);
+        check(regular.backoff_ms == 2000 && transition.retry_at_ms() == 14013,
+              "跨期复查后的常规失败仍从返回时刻起按两秒退避");
+        transition.reset();
+        transition.on_attempt(AttemptOutcome::black_frame, 15000);
+        const auto slow_failure = transition.on_attempt(AttemptOutcome::failure, 15950, 16100);
+        check(!slow_failure.log_failure && slow_failure.backoff_ms == 1000 &&
+              !transition.ready(17099, true) && transition.ready(17100, true),
+              "提前上传跨过原期限后报错，从返回时刻起仍只等待一秒");
+        transition.reset();
+        transition.on_attempt(AttemptOutcome::black_frame, 18000);
+        const auto at_deadline = transition.on_attempt(AttemptOutcome::failure, 19000, 19005);
+        check(at_deadline.backoff_ms == 2000 && transition.retry_at_ms() == 21005,
+              "恰在原期限开始属于常规重试");
+
         // 非法退避参数应被夹取，避免无界等待或立即重试。
         RecoveryState custom(RecoveryPolicy{0, 0});
         const auto custom_update = custom.on_attempt(AttemptOutcome::failure, 10);

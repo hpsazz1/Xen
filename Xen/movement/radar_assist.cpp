@@ -1463,6 +1463,10 @@ struct Service::Impl {
         last_trigger = {{"sequence", ++trigger_sequence}, {"accepted", accepted},
             {"anchor_id", anchor}, {"reason", reason}, {"knife", knife}, {"cleanup_known", cleanup_known}};
         if (!weapon.empty()) last_trigger["weapon"] = weapon;
+        if (dist >= 0.0 && std::isfinite(dist) && std::isfinite(dyaw)) {
+            last_trigger["distance"] = dist;
+            last_trigger["yaw_delta"] = dyaw;
+        }
         LOG_INFO("movement", "身法触发 seq={} accepted={} anchor={} weapon={} dist={:.1f}u dyaw={:.2f}deg reason={} knife={} cleanup={}",
                  trigger_sequence, accepted, anchor.empty() ? "-" : anchor,
                  weapon.empty() ? "-" : weapon, dist, dyaw, reason, knife, cleanup_known);
@@ -1470,8 +1474,18 @@ struct Service::Impl {
 
     CycleResult execute(const AppConfig& cfg, const std::shared_ptr<IMouseController>& dev,
                         const radar::MovementAnchor& anchor, const weapon::WeaponSnapshot& initial,
-                        const movement::timeline::Plan& plan, CycleCallbacks cb,
+                        const movement::timeline::Plan& plan, const auto& make_hud,
                         bool& trigger_held, double dist, double dyaw) {
+        State last_stage = State::IDLE;
+        std::optional<Clock::time_point> running_since;
+        CycleCallbacks cb;
+        cb.on_state = [&](State st, const std::string& msg, double d, double dy) {
+            // 只记录本次执行阶段，退出结果另存。进入时间线不代表已成功起跳。
+            if (st == State::SWITCHING_KNIFE || st == State::WALKING ||
+                st == State::ALIGNING_YAW || st == State::RUNNING) last_stage = st;
+            if (st == State::RUNNING && !running_since) running_since = Clock::now();
+            publish_hud(make_hud(st, msg, d, dy));
+        };
         CycleResult result;
         result.final_distance_u = dist;
         result.final_yaw_delta_deg = dyaw;
@@ -1489,7 +1503,7 @@ struct Service::Impl {
         }
         if (!guard.lease.finish || !guard.lease.valid) {
             if (result.message.empty()) result.message = "设备输出通道不可用";
-            record_trigger(false, anchor.id, result.message);
+            record_trigger(false, anchor.id, result.message, "not_attempted", true, initial.raw_name, dist, dyaw);
             return result;
         }
         output_active.store(true, std::memory_order_release);
@@ -1547,11 +1561,11 @@ struct Service::Impl {
         // 获取独占通道可能等待，不能用等待前的快照越过许可和位置检查。
         if (!in_range() || !cb.active()) {
             result.message = abort_reason.empty() ? "启动前位置失效或超出范围" : abort_reason;
-            record_trigger(false, anchor.id, result.message);
+            record_trigger(false, anchor.id, result.message, "not_attempted", true, initial.raw_name, dist, dyaw);
             return result;
         }
 
-        record_trigger(true, anchor.id, "启动检查通过", "switching", false);
+        record_trigger(true, anchor.id, "启动检查通过", "switching", false, initial.raw_name, dist, dyaw);
         const auto attempt = trigger_sequence;
         const char* knife = "failed";
         bool down_ack = false, up_ack = false, release_pending = false;
@@ -1607,14 +1621,21 @@ struct Service::Impl {
             unconfirmed_device = dev;
             result.message += "，输入释放未确认";
         }
+        const auto running_ms = running_since
+            ? std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - *running_since).count()
+            : -1;
+        if (running_since) last_trigger["running_ms"] = running_ms;
         last_trigger["knife"] = knife;
         last_trigger["digit3_down_ack"] = down_ack;
         last_trigger["digit3_up_ack"] = up_ack;
         last_trigger["cleanup_known"] = result.cleanup_known;
         last_trigger["result"] = result.message;
-        LOG_INFO("movement", "身法结束 seq={} anchor={} knife={} digit3_down_ack={} digit3_up_ack={} state={} walk={} yaw={} dist={:.1f}u dyaw={:.2f}deg cleanup={} msg={}",
-                 attempt, anchor.id, knife, down_ack, up_ack, state_name(result.final_state), result.walk_steps, result.yaw_steps,
-                 result.final_distance_u, result.final_yaw_delta_deg, result.cleanup_known, result.message);
+        last_trigger["last_stage"] = state_name(last_stage);
+        last_trigger["final_state"] = state_name(result.final_state);
+        LOG_INFO("movement", "身法结束 seq={} anchor={} knife={} digit3_down_ack={} digit3_up_ack={} state={} last_stage={} running_ms={} walk={} yaw={} dist={:.1f}u dyaw={:.2f}deg cleanup={} msg={}",
+                 attempt, anchor.id, knife, down_ack, up_ack, state_name(result.final_state),
+                 state_name(last_stage), running_ms, result.walk_steps, result.yaw_steps, result.final_distance_u,
+                 result.final_yaw_delta_deg, result.cleanup_known, result.message);
         if (second_press) record_trigger(false, anchor.id, "再次按键取消身法", "not_attempted", result.cleanup_known);
         return result;
     }
@@ -1670,7 +1691,8 @@ struct Service::Impl {
             const auto candidates = radar::select_movement_anchors(anchors, pos->map, pos->world_x, pos->world_y);
             candidate_count.store(static_cast<int>(candidates.size()), std::memory_order_relaxed);
             if (candidates.empty()) {
-                if (trigger_pressed_edge) record_trigger(false, {}, "不在锚点范围内");
+                if (trigger_pressed_edge)
+                    record_trigger(false, {}, "不在锚点范围内", "not_attempted", true, weapon_snap.raw_name);
                 pinned_anchor_id.clear();
                 publish_hud({{"matched", false}, {"state", "idle"}, {"enabled", enabled}});
                 std::this_thread::sleep_for(std::chrono::milliseconds(15));
@@ -1771,11 +1793,7 @@ struct Service::Impl {
                     sticky_until = Clock::now() + std::chrono::milliseconds(1200);
                     publish_hud(make_hud(sticky_state, sticky_msg, dist, dyaw));
                 } else {
-                    CycleCallbacks cb;
-                    cb.on_state = [&](State st, const std::string& msg, double d, double dy) {
-                        publish_hud(make_hud(st, msg, d, dy));
-                    };
-                    const auto res = execute(cfg, dev, anchor, weapon_snap, plan, std::move(cb),
+                    const auto res = execute(cfg, dev, anchor, weapon_snap, plan, make_hud,
                                              prev_trigger_held, dist, dyaw);
                     sticky_state = res.final_state;
                     sticky_msg = res.message;

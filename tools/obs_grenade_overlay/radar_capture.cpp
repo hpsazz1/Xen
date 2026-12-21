@@ -203,29 +203,39 @@ RecoveryState::RecoveryState(RecoveryPolicy policy) noexcept {
 
 void RecoveryState::reset() noexcept {
     paused_ = false;
+    black_probe_pending_ = false;
     backoff_ms_ = 0;
     retry_at_ms_ = 0;
 }
 
-bool RecoveryState::ready(std::int64_t now_ms) const noexcept {
-    return !paused_ || now_ms >= retry_at_ms_;
+bool RecoveryState::ready(std::int64_t now_ms, bool waiting_for_spawn) const noexcept {
+    if (!paused_ || now_ms >= retry_at_ms_) return true;
+    constexpr std::int64_t kBlackProbeDelayMs = 200;
+    return waiting_for_spawn && black_probe_pending_ &&
+           now_ms - (retry_at_ms_ - policy_.initial_backoff_ms) >= kBlackProbeDelayMs;
 }
 
 RecoveryUpdate RecoveryState::on_attempt(AttemptOutcome outcome,
-                                         std::int64_t now_ms) noexcept {
+                                         std::int64_t started_ms,
+                                         std::int64_t finished_ms) noexcept {
     RecoveryUpdate update;
     update.outcome = outcome;
     if (outcome == AttemptOutcome::success) {
         // 只有从故障段恢复时才需要写一条恢复日志；正常帧保持原行为。
         update.log_recovered = paused_;
-        update.paused = false;
-        update.backoff_ms = 0;
-        paused_ = false;
-        backoff_ms_ = 0;
-        retry_at_ms_ = 0;
+        reset();
         return update;
     }
     const bool entering = !paused_;
+    const bool early_probe = black_probe_pending_ && started_ms < retry_at_ms_;
+    black_probe_pending_ = entering && outcome == AttemptOutcome::black_frame;
+    if (early_probe) {
+        // 短转场额外检查一次。仍黑则沿用原期限，上传等错误从本次失败重新等待。
+        if (outcome == AttemptOutcome::failure) retry_at_ms_ = finished_ms + policy_.initial_backoff_ms;
+        update.paused = true;
+        update.backoff_ms = std::max<std::int64_t>(0, retry_at_ms_ - finished_ms);
+        return update;
+    }
     if (entering) {
         backoff_ms_ = policy_.initial_backoff_ms;
     } else if (backoff_ms_ >= policy_.max_backoff_ms) {
@@ -236,7 +246,7 @@ RecoveryUpdate RecoveryState::on_attempt(AttemptOutcome outcome,
         backoff_ms_ *= 2;
     }
     paused_ = true;
-    retry_at_ms_ = now_ms + backoff_ms_;
+    retry_at_ms_ = finished_ms + backoff_ms_;
     update.paused = true;
     update.log_failure = entering;
     update.backoff_ms = backoff_ms_;

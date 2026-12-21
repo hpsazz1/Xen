@@ -1061,7 +1061,8 @@ void test_service_trigger() {
         {"down_failed", "down_unconfirmed"}, {"up_failed", "up_unconfirmed"},
         {"unknown", "up_unconfirmed"}, {"timeout", "timeout"}, {"emergency", "canceled"},
         {"hurt", "canceled"}, {"exception", "exception"}, {"cancel", "canceled"},
-        {"stop", "canceled"}, {"flash", "confirmed"}, {"late_switch", "confirmed"}
+        {"stop", "canceled"}, {"flash", "confirmed"}, {"late_switch", "confirmed"},
+        {"manual_plan", "confirmed"}, {"switch_plan", "confirmed"}
     };
     for (const auto& test : cases) {
         const std::string id = test.id;
@@ -1078,6 +1079,7 @@ void test_service_trigger() {
         dev->physical_input = [&](InputSnapshot& snap) {
             snap.virtual_keys['E'] = ++polls >= 2;
             if (id == "manual") snap.virtual_keys['W'] = true;
+            if (id == "manual_plan" && dev->space_downs) snap.virtual_keys['W'] = true;
             if (dev->digit_down) {
                 holding_digit.store(true);
                 if (id == "emergency") snap.virtual_keys[0x23] = true;
@@ -1097,6 +1099,11 @@ void test_service_trigger() {
             position.map = "de_mirage"; position.valid = position.refined = true;
             if (id == "outside") position.world_x = 500;
             if (id == "too_far") position.world_x = 190;
+            if (!leases && (id == "gun" || id == "busy" || id == "lost_position")) {
+                position.world_x = 3;
+                position.world_y = 4;
+                position.yaw_game_deg = 12.5;
+            }
             if (id == "lost_position" && leases) position.valid = false;
             return position;
         };
@@ -1115,12 +1122,15 @@ void test_service_trigger() {
             w.valid_until = std::chrono::steady_clock::now() + (id == "stale" ? -1s : 2s);
             w.raw_name = test.weapon;
             if (dev->digit_ups && ++after_up > 4 && id != "timeout" && id != "stop" &&
-                (id != "late_switch" || after_up <= 7)) w.raw_name = "weapon_knife";
+                (id != "late_switch" || after_up <= 7) &&
+                (id != "switch_plan" || !dev->space_downs)) w.raw_name = "weapon_knife";
             if (w.raw_name == "weapon_ak47") {
                 w.status = id == "reload" ? weapon::Status::RELOADING : weapon::Status::READY;
                 w.state = id == "reload" ? weapon::WeaponState::RELOADING : weapon::WeaponState::ACTIVE;
                 w.valid = id != "reload";
-                if (dev->space_downs || dev->current_wasd || dev->total_move_dx) motion_before_confirmation = true;
+                if (dev->space_downs || dev->current_wasd || dev->total_move_dx) {
+                    if (id != "switch_plan" || !dev->space_downs) motion_before_confirmation = true;
+                }
             }
             return w;
         };
@@ -1159,6 +1169,15 @@ void test_service_trigger() {
             expect(event["sequence"] == 2 && event["accepted"] == false &&
                    event["reason"] == "再次按键取消身法", "二次按下独立记录且只取消");
         } else {
+            expect(event.value("weapon", "") == test.weapon, id + " 应保留按下时的武器，不得用切刀后快照覆盖");
+            if (id == "gun" || id == "busy" || id == "lost_position") {
+                expect(event.value("distance", -1.0) == 5.0 && event.value("yaw_delta", 0.0) == -12.5,
+                       id + " 应记录触发时的实测距离和角差");
+            }
+            if (id == "outside" || id == "disabled") {
+                expect(!event.contains("distance") && !event.contains("yaw_delta"),
+                       id + " 无候选时不能把缺失几何当成零距离或零角差");
+            }
             expect(event["sequence"] == 1 && event["accepted"] == accepted && event["knife"] == test.knife,
                    id + " 触发与切刀结果错误 " + event.dump());
             if (accepted) expect(event["digit3_down_ack"] == !dev->fail_down &&
@@ -1170,7 +1189,32 @@ void test_service_trigger() {
         expect(!dev->current_wasd && !dev->current_shift && !dev->current_space &&
                leases == finished && released == (id != "unknown") && event["cleanup_known"] == released,
                id + " 退出时上报真实清理结果，归还租约");
-        if (jump_expected) expect(hud["state"] == "completed", id + " 确认切刀后应完整执行身法");
+        if (id == "manual_plan" || id == "switch_plan") {
+            expect(hud["state"] == "idle" && event.value("last_stage", "") == "running" &&
+                   event.value("final_state", "") == "idle", id + " 计划内接管应同时保留执行阶段和退出结果");
+        } else if (jump_expected) {
+            expect(hud["state"] == "completed" && event.value("last_stage", "") == "running" &&
+                   event.value("final_state", "") == "completed", id + " 确认切刀后应完整执行身法");
+        }
+        if (id == "late_switch" || id == "emergency") {
+            const auto stage = event.value("last_stage", "");
+            expect(event.value("final_state", "") == "idle" && !stage.empty() && stage != "running",
+                   id + " 未进入计划时不能误记为计划内接管");
+        }
+        if (id == "emergency" || id == "timeout" || id == "exception") {
+            expect(event.value("last_stage", "") == "switching_knife",
+                   id + " 切刀阶段中断应保留实际阶段");
+        }
+        if (jump_expected) {
+            expect(event.value("running_ms", -1) >= 0,
+                   id + " 进入方案后即使中止也应有本次执行阶段耗时");
+        } else {
+            expect(!event.contains("running_ms"), id + " 进入方案前退出不应虚构执行阶段耗时");
+        }
+        if (!accepted) {
+            expect(!event.contains("last_stage") && !event.contains("final_state"),
+                   id + " 启动被拒不能虚构执行阶段");
+        }
         if (dev->fail_up) expect(dev->cleanup_calls > 0, id + " 抬起未确认应走键盘清理");
     }
     std::filesystem::remove(root / "sample.json");

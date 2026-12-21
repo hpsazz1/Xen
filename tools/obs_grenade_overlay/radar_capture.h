@@ -36,10 +36,14 @@ public:
     explicit RecoveryState(RecoveryPolicy policy = {}) noexcept;
     // 设置/配置变化或重新启用后复位到正常状态。
     void reset() noexcept;
-    // 在 now_ms 是否允许发起下一次抓帧/上传尝试。
-    bool ready(std::int64_t now_ms) const noexcept;
-    // 记录一次尝试：成功结束故障段；黑帧/失败进入或延长退避。
-    RecoveryUpdate on_attempt(AttemptOutcome outcome, std::int64_t now_ms) noexcept;
+    // 等待出生号位时，首次黑帧允许一次提前抓帧。仍黑时保留原定重试时间。
+    bool ready(std::int64_t now_ms, bool waiting_for_spawn = false) const noexcept;
+    // 按开始时刻区分提前与常规尝试，从返回时刻计算新的退避。
+    RecoveryUpdate on_attempt(AttemptOutcome outcome, std::int64_t started_ms,
+                              std::int64_t finished_ms) noexcept;
+    RecoveryUpdate on_attempt(AttemptOutcome outcome, std::int64_t now_ms) noexcept {
+        return on_attempt(outcome, now_ms, now_ms);
+    }
     bool paused() const noexcept { return paused_; }
     std::int64_t backoff_ms() const noexcept { return backoff_ms_; }
     std::int64_t retry_at_ms() const noexcept { return retry_at_ms_; }
@@ -47,6 +51,7 @@ public:
 private:
     RecoveryPolicy policy_;
     bool paused_ = false;
+    bool black_probe_pending_ = false;
     std::int64_t backoff_ms_ = 0;
     std::int64_t retry_at_ms_ = 0;
 };

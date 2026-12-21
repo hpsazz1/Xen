@@ -1797,12 +1797,16 @@ private:
             const auto now = Clock::now();
             const bool scheduled = (menu || game) && now >= next_capture;
             const bool requested = request > last_request;
+            const auto current_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                now.time_since_epoch()).count();
+            const auto freeze_until = freeze_capture_until_ms_.load(std::memory_order_relaxed);
             const auto action = xen_obs::radar::radar_loop_action(
-                radar_stopping_.load(), true, scheduled || requested, recovery.ready(now_ms()));
+                radar_stopping_.load(), true, scheduled || requested,
+                recovery.ready(current_ms, game && current_ms < freeze_until));
             if (action == RadarLoopAction::exit) break;
             const bool fast_radar = radar_fast_mode_.load(std::memory_order_relaxed);
-            const int interval = xen_obs::radar::capture_interval_ms(game,fast_radar,now_ms(),
-                freeze_capture_until_ms_.load(std::memory_order_relaxed),config.radar_menu_interval_ms);
+            const int interval = xen_obs::radar::capture_interval_ms(
+                game, fast_radar, current_ms, freeze_until, config.radar_menu_interval_ms);
             if (action != RadarLoopAction::capture) {
                 const bool rapid = game && interval < 80 && !recovery.paused();
                 std::this_thread::sleep_for(std::chrono::milliseconds(rapid ? 2 : 50));
@@ -1822,11 +1826,11 @@ private:
                 std::clamp(config.radar_jpeg_quality,40,100),250,captured_at);
             if (request > last_request) last_request = request;
             const auto update = recovery.on_attempt(
-                xen_obs::radar::attempt_outcome(result.ok, result.black), now_ms());
+                xen_obs::radar::attempt_outcome(result.ok, result.black), current_ms, now_ms());
             if (update.log_failure) {
                 if (update.outcome == AttemptOutcome::black_frame) {
                     blog(LOG_ERROR,
-                        "[xen-obs-overlay] 雷达抓帧黑屏，已暂停上传并自动重试（退避 %lld ms）；请检查独占全屏或ROI设置：%s",
+                        "[xen-obs-overlay] 雷达抓帧黑屏，已暂停上传（常规退避 %lld ms，等待出生号位时可提前复查一次）：%s",
                         static_cast<long long>(update.backoff_ms), result.error.c_str());
                 } else {
                     blog(LOG_WARNING,
