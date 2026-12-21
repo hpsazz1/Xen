@@ -3,15 +3,21 @@
 #include <windows.h>
 
 namespace xen_obs {
-// 若窗口带 WS_EX_LAYERED，先初始化分层窗口透明属性再设置截图排除或允许捕获（本机 Win10 在相反顺序下返回 error=8）；
-// 非分层 DXGI SwapChain 窗口直接设置 DisplayAffinity，避免 WS_EX_LAYERED + WDA_EXCLUDEFROMCAPTURE 在 Desktop Duplication 录制时触发 DWM 本机不可见。
-inline DWORD prepare_desktop_window(HWND window, BYTE opacity, bool exclude_from_capture = true) {
+// 只在创建及每次显示前调用。Win10 隐藏再显示非分层 DXGI 窗口时，即使回读 0x11，
+// 录制仍可能留下黑块。趁窗口隐藏先解除旧属性再重新排除，避免可见帧短暂入镜。
+template<typename SetAffinity = decltype(&SetWindowDisplayAffinity)>
+inline DWORD prepare_desktop_window(HWND window, BYTE opacity, bool exclude_from_capture = true,
+                                    SetAffinity set_affinity = &SetWindowDisplayAffinity) {
+    if (IsWindowVisible(window)) return ERROR_INVALID_STATE;
     const LONG_PTR ex_style = GetWindowLongPtrW(window, GWL_EXSTYLE);
     if ((ex_style & WS_EX_LAYERED) != 0) {
+        // 分层窗口必须先初始化透明属性，否则本机 Win10 返回 error=8。
         if (!SetLayeredWindowAttributes(window, 0, opacity, LWA_ALPHA)) return GetLastError();
+    } else if (exclude_from_capture) {
+        if (!set_affinity(window, WDA_NONE)) return GetLastError();
     }
     const DWORD expected = exclude_from_capture ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE;
-    if (!SetWindowDisplayAffinity(window, expected)) return GetLastError();
+    if (!set_affinity(window, expected)) return GetLastError();
     DWORD affinity = exclude_from_capture ? WDA_NONE : WDA_EXCLUDEFROMCAPTURE;
     if (!GetWindowDisplayAffinity(window, &affinity)) return GetLastError();
     return affinity == expected ? ERROR_SUCCESS : ERROR_INVALID_STATE;

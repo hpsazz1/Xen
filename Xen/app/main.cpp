@@ -314,22 +314,20 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (!grenade_bridge.start({},shared_gsi,radar_service)) {
         append_message(app_message,"OBS道具接口未启动：" + grenade_bridge.snapshot().error);
     }
-    // 辅机身法雷达闭环服务：持刀+按住触发键时通过同一把 KMBOX 串行完成走位、水平对齐与身法执行。
+    // 独立雷达身法在触发键按下沿取得设备租约，切刀后进入原动作。
     movement::radar_assist::Service movement_radar_assist;
     if (radar_service) {
         movement_radar_assist.set_output_lease_acquirer(
-            [&runtime](std::atomic_bool& canceled, std::string& reason) -> std::shared_ptr<void> {
-                if (runtime.snapshot().state != RuntimeState::RUNNING) {
-                    return std::make_shared<int>(0);
+            [&runtime](std::atomic_bool& canceled, std::string& reason)
+                -> movement::radar_assist::Service::OutputLease {
+                if (runtime.snapshot().state == RuntimeState::STOPPED) {
+                    return {[&runtime] { return runtime.snapshot().state == RuntimeState::STOPPED; },
+                            [](bool) {}};
                 }
                 auto control = runtime.acquire_grenade_control(canceled, reason, false);
                 if (!control) return {};
-                return std::shared_ptr<void>(new std::shared_ptr<RuntimeGrenadeControl>(std::move(control)),
-                    [](void* ptr) {
-                        auto* holder = static_cast<std::shared_ptr<RuntimeGrenadeControl>*>(ptr);
-                        if (*holder) (*holder)->finish(true);
-                        delete holder;
-                    });
+                return {[control] { return control->valid(); },
+                        [control](bool known) { control->finish(known); }};
             });
         movement_radar_assist.start(radar_service, shared_gsi, "cache/movement/plans");
     }
@@ -653,12 +651,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 !debug_workspace.snapshot()->cleanup_unknown;
             return context;
         };
+        if (grenade_bridge.poll_radar_color_change()) {
+            const auto selected = debug_workspace.snapshot();
+            if (selected->movement_test_mode == debug_session::Mode::GRENADE_TEST &&
+                (bridge_selection || selected->movement_voice_selected))
+                debug_workspace.invalidate_repeat("雷达颜色已更改，等待重新确认站位");
+        }
         if (actions.movement_draft_changed)
             debug_workspace.update_movement_draft(actions.debug_request,make_debug_context());
         debug_workspace.maintain_grenade(make_debug_context(),keyboard_poll.input_healthy && !actions.hotkey_capture_consumed);
         if (keyboard_routing.grenade_cancel_pressed) {
-            // 对齐/投掷进行中左键仍是取消；空闲时左键改作“切回自动推荐”的页面代际请求。
-            if (debug_workspace.busy()) debug_workspace.cancel_grenade();
+            // 等待投掷时线程已空闲，但已对齐身份仍可能持有蹲姿和设备租约。
+            if (debug_workspace.busy() || debug_workspace.snapshot()->grenade_guidance_state=="aligned")
+                debug_workspace.cancel_grenade();
             else grenade_bridge.request_auto_select();
         }
         if (emergency_pressed || actions.training_stop_requested || actions.stop_requested) {
@@ -919,23 +924,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 if (!holding_grenade && movement_radar_assist.has_multiple_candidates()) {
                     movement_radar_assist.request_cycle_anchor();
                 } else if (active_keyboard_config.grenade_assist_enabled) {
-                    if (debug_workspace.busy()) debug_workspace.cancel_grenade("已切换同站位其他点位");
+                    debug_workspace.cancel_grenade("已切换同站位其他点位");
                     grenade_bridge.request_cycle_station();
                 }
             }
             prev_cycle_station_key_held = cycle_held;
-        }
-        // OBS 道具自动走位停稳后下发的自动视觉精对请求（走位 + 水平 + 预抬头 + aim.png 精对闭环）。
-        if (auto align_plan = grenade_bridge.poll_align_request()) {
-            if (!interface_blocked && !actions.hotkey_capture_consumed && !debug_workspace.busy() &&
-                !movement_radar_assist.active() && !bridge_selection) {
-                const auto snap = debug_workspace.snapshot();
-                if (!snap->grenade_selected_path.empty() &&
-                    std::filesystem::u8path(snap->grenade_selected_path).filename().u8string() ==
-                        std::filesystem::u8path(*align_plan).u8string()) {
-                    debug_workspace.align_grenade(interface_context);
-                }
-            }
         }
         // 重采原子发布后只检查小清单时间，撤销旧对齐；OBS按资源版本刷新图片。
         const auto reference_now=std::chrono::steady_clock::now();

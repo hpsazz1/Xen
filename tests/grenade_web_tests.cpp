@@ -313,20 +313,39 @@ void selection_tests(const std::filesystem::path& root) {
             "中文名纠错可恢复默认");
     }
     {
+        // 实录 17:05:29.291 已投掷，29.990 旧客户端又请求同一方案，30.145 曾进入新会话。
+        // 让资源、心跳与输入许可保持可用，验证迟到请求和 HUD 重发都没有动作入口。
+        for (const auto* state : {"hidden","failed","selected"}) {
+            auto current=selected;
+            current.grenade_guidance_state=state;
+            if (std::string_view(state)=="selected") current.grenade_selected_path=utf8(plans/"ct.json");
+            server.publish_capture(std::make_shared<const debug_session::Snapshot>(current),AppConfig{},true);
+            for (int repeat=0;repeat!=2;++repeat) {
+                const auto late=post_json(port,"/align-grenade.json",{{"plan_id","t.json"}});
+                expect(late.status==405,"旧到位请求不能启动精对");
+                const auto hud=post_json(port,"/auto-hud.json",{{"matched",true},{"auto_selected",true},
+                    {"position_matched",true},{"has_target_angles",true},{"target_yaw",61.0},
+                    {"target_pitch",-42.0},{"auto_walk_range",200},{"plan_id","t.json"}});
+                expect(hud.status==200 && !hud.json().contains("target_yaw") &&
+                    !hud.json().contains("target_pitch") && !hud.json().contains("auto_walk_range") &&
+                    !server.poll_selection(),"重复 HUD 刷新只能显示，不能排队或回传走位转向指令");
+            }
+        }
+        server.publish_capture(std::make_shared<const debug_session::Snapshot>(selected),AppConfig{},true);
         const auto fill = post_json(port,"/auto-hud.json",{{"matched",true},{"auto_selected",true},
             {"auto_walk_range",42.5},{"spawn",true},
             {"station","A小箱子里侧"},{"coordinate","489.97, 1943.97, 96.03"},{"held","烟雾弹"},
             {"plan","Dust 2 A Boost 过点烟雾弹（A Short 投）"},{"plan_id","t.json"}});
         expect(fill.status==200 && fill.json()["matched"]==true &&
             fill.json()["auto_selected"]==true && fill.json()["auto_recommended"]==true &&
-            fill.json()["auto_walk_range"]==42.5 && fill.json()["spawn"]==true,
-            "自动点位 HUD 可写入，自动推荐恢复为 OBS 自动走位触发");
+            !fill.json().contains("auto_walk_range") && fill.json()["spawn"]==true,
+            "自动点位 HUD 可写入，丢弃旧走位范围");
         const auto read = get(port,"/auto-hud.json").json();
         expect(read["station"]=="A小箱子里侧" && read["held"]=="烟雾弹" &&
             read["plan"]=="Dust 2 A Boost 过点烟雾弹（A Short 投）" &&
             read["auto_selected"]==true && read["auto_recommended"]==true &&
-            read["auto_walk_range"]==42.5 && read["spawn"]==true,
-            "自动点位 HUD 可回读且自动走位触发与自动推荐一致");
+            !read.contains("auto_walk_range") && read["spawn"]==true,
+            "自动点位 HUD 仅回读推荐和出生标记");
         const auto pending_hud = post_json(port,"/auto-hud.json",{{"matched",true},{"spawn",true},
             {"position_pending",true},{"position_matched",true},{"plan_id","t.json"}});
         const auto waiting = get(port,"/auto-hud.json").json();
@@ -341,8 +360,8 @@ void selection_tests(const std::filesystem::path& root) {
             {"station",""},{"coordinate",""},{"target_item",""},{"plan",""},{"plan_id",""}});
         expect(empty.status==200 && empty.json()["matched"]==false &&
             empty.json()["station"]=="" && empty.json()["plan"]=="" &&
-            empty.json()["auto_walk_range"]==200.0 && empty.json()["spawn"]==false,
-            "自动点位 HUD 未匹配置空并重置走位范围/出生点标记");
+            !empty.json().contains("auto_walk_range") && empty.json()["spawn"]==false,
+            "自动点位 HUD 未匹配置空并重置出生点标记");
         const auto hud = get(port,"/auto-hud");
         expect(hud.status==200 &&
             hud.body.find("自动瞄点")!=std::string::npos &&
@@ -1142,7 +1161,7 @@ void radar_endpoints(const std::filesystem::path& root,
         expect(after["radar_request"].is_null(),"已抓帧的spawn请求不得重复下发");
         // 一个实测帧并不等于三帧确认。模拟页面在换回合时迟到的旧 HUD。
         expect(!service->confirmed_spawn(),"未满足确认条件");
-        const auto stale = post_json(port,"/auto-hud.json",{{"matched",true},{"spawn",true},
+        const auto stale = post_json(port,"/auto-hud.json",{{"matched",true},{"spawn",true},{"generation",after["generation"]},
             {"confirmed_spawn","T4"},{"position_distance",nullptr},{"position_matched",true},
             {"plan_id","old.json"},{"auto_selected",true}});
         const auto latest_hud = get(port,"/auto-hud.json").json();
@@ -1150,7 +1169,7 @@ void radar_endpoints(const std::filesystem::path& root,
             !latest_hud.value("position_matched",true) && latest_hud.value("confirmed_spawn","").empty() &&
             !latest_hud.value("auto_selected",true) && latest_hud.value("plan_id","").empty(),
             "缺少当前服务确认时，旧页面回执不得向 OBS 宣称可用");
-        const auto normal = post_json(port,"/auto-hud.json",{{"matched",true},{"spawn",false},
+        const auto normal = post_json(port,"/auto-hud.json",{{"matched",true},{"spawn",false},{"generation",after["generation"]},
             {"position_distance",2.5},{"position_matched",true},{"plan_id","ordinary.json"}});
         expect(normal.status==200 && get(port,"/auto-hud.json").json().value("plan_id","")=="ordinary.json",
             "普通站位 HUD 继续使用实测结果");
@@ -1176,6 +1195,70 @@ void radar_endpoints(const std::filesystem::path& root,
         ancient_night_ctx.value("team",std::string{}) == "CT",
         "GSI 上报 de_ancient_night 后 /context.json 必须返回归一化后的 de_ancient");
     server.stop();
+}
+
+void radar_color_menu(const std::filesystem::path& root) {
+    const auto plans=root/"radar-menu"/"plans";
+    std::filesystem::create_directories(plans);
+    write_plan(plans/"t.json","T4 快烟","de_mirage");
+    auto gsi=std::make_shared<weapon::GsiReceiver>();
+    weapon::GsiConfig settings;
+    settings.enabled=true; settings.port=unused_port(); settings.ttl_ms=5000;
+    expect(gsi->start(settings),"雷达颜色夹具启动回环 GSI");
+    const auto now=utc_seconds();
+    expect(post_context(settings.port,now,"de_mirage","T"),"颜色夹具进入 Mirage");
+    grenade_web::Config config;
+    config.bind_address="127.0.0.1"; config.port=0; config.plans_root=utf8(plans);
+    radar::Config radar_config;
+    radar_config.enabled=true; radar_config.cache_root=utf8(root/"radar-cache");
+    for (const auto* first : {"auto","green","auto"}) {
+        grenade_web::Server server;
+        auto service=std::make_shared<radar::Service>(radar_config);
+        std::string error;
+        expect(service->load(error),"重启时从测试缓存载入雷达");
+        expect(server.start(config,gsi,service),"启动带雷达的颜色夹具");
+        const auto port=server.snapshot().port;
+        const auto context=[&] { return get(port,"/context.json").json(); };
+        auto status=context();
+        expect(status.value("radar_self_color","")==first,"旧配置默认自动，重启后保留最后一次手选或恢复自动");
+        if (std::string_view(first)=="green") {
+            const Json ordinary={{"matched",true},{"plan_id","t.json"},{"generation",status["generation"]}};
+            expect(post_json(port,"/auto-hud.json",ordinary).status==200,"换图前普通推荐已发布");
+            expect(post_context(settings.port,now+1,"de_ancient","CT"),"颜色夹具换图换边");
+            status=context();
+            expect(status.value("radar_self_color","")=="green" && status.value("map","")=="de_ancient",
+                "换图不改变本人颜色");
+            expect(!get(port,"/auto-hud.json").json().value("matched",true) &&
+                   post_json(port,"/auto-hud.json",ordinary).status==409,
+                   "换图后即使页面未发清空消息也不能残留旧站位推荐");
+            const auto change=post_json(port,"/radar/self-color.json",{{"color","auto"},{"generation",status["generation"]}});
+            expect(change.status==200 && context().value("radar_self_color","")=="auto","恢复自动并保存");
+        } else if (status.value("map","")=="de_mirage") {
+            const auto generation=status.value("generation","");
+            expect(post_json(port,"/radar/self-color.json",{{"color","red"},{"generation",generation}}).status==409 &&
+                context()["generation"]==generation,"不支持的颜色不得改变当前状态");
+            expect(select_plan(port,"t.json",generation).status==202,"改色前存在旧颜色的待用方案");
+            const auto old=server.poll_selection();
+            const Json hud={{"matched",true},{"plan_id","t.json"},{"generation",generation},{"position_matched",true}};
+            expect(post_json(port,"/auto-hud.json",hud).status==200,"改色前旧推荐有效");
+            const auto reply=post_json(port,"/radar/self-color.json",{{"color","green"},{"generation",generation}});
+            const auto current=context();
+            expect(reply.status==200 && current.value("radar_self_color","")=="green" && current["generation"]!=generation,
+                "手选绿色即时换代");
+            expect(server.poll_radar_color_change() && !server.poll_radar_color_change(),
+                "主线程必须只收到一次改色撤销通知");
+            expect(old && !server.selection_current(*old) && !server.poll_selection(),"改色作废已经发出的选择");
+            expect(!get(port,"/auto-hud.json").json().value("matched",true) &&
+                post_json(port,"/auto-hud.json",hud).status==409 &&
+                select_plan(port,"t.json",generation).status==409,"旧推荐、迟到 HUD、迟到选择均不可复活");
+            expect(post_json(port,"/radar/self-color.json",{{"color","blue"},{"generation",generation}}).status==409,
+                "迟到的旧颜色请求不可覆盖绿色");
+            expect(post_json(port,"/radar/self-color.json",{{"color","green"},{"generation",current["generation"]}}).status==200 &&
+                context()["generation"]==current["generation"],"相同值重送不清除新确认");
+        }
+        server.stop();
+    }
+    gsi->stop();
 }
 }
 
@@ -1327,6 +1410,7 @@ int main(int argc, char** argv) {
     selection_tests(root);
     video_sync_tests(root);
     radar_endpoints(root,gsi,gsi_config.port);
+    radar_color_menu(root);
     gsi->stop();
     auto invalid = config; invalid.bind_address = "203.0.113.8";
     expect(!server.start(invalid,gsi) && !server.snapshot().error.empty(),"公开地址绑定在创建监听前拒绝");

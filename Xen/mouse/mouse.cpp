@@ -241,6 +241,13 @@ public:
     bool supports_wasd_keyboard() const noexcept override {
         return inner_ && output_owner_.held() && inner_->supports_wasd_keyboard();
     }
+    bool supports_digit3_key() const noexcept override {
+        return inner_ && output_owner_.held() && inner_->supports_digit3_key();
+    }
+    KeyboardReceipt set_digit3_key(bool down) noexcept override {
+        if (!inner_ || !output_owner_.held()) return {KeyboardDisposition::REJECTED};
+        return inner_->set_digit3_key(down);
+    }
     bool supports_left_ctrl_key() const noexcept override {
         return inner_ && output_owner_.held() && inner_->supports_left_ctrl_key();
     }

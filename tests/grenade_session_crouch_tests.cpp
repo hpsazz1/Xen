@@ -129,7 +129,6 @@ struct Scene {
     bool moved_without_crouch=false, jumped_without_crouch=false, walked_without_crouch=false;
     bool released_button_without_crouch=false;
     bool emergency=false;
-    std::shared_ptr<std::atomic<double>> radar_yaw;
     std::vector<std::string> events;
 };
 // 所有输出只改内存。软件组合状态与poll_input的合成物理状态分离。
@@ -164,7 +163,6 @@ public:
         scene_->max_abs_dx=std::max(scene_->max_abs_dx,std::abs(command.dx_counts));
         scene_->moved_without_crouch |= !scene_->ctrl;
         scene_->x-=command.dx_counts; scene_->y-=command.dy_counts;
-        if (scene_->radar_yaw) scene_->radar_yaw->fetch_add(command.dx_counts / 14.0);
         MouseMoveReceipt receipt; receipt.succeeded=true; receipt.backend_completed_at=Clock::now(); return receipt;
     }
     KeyboardReceipt set_left_ctrl_key(bool down) noexcept override {
@@ -242,7 +240,8 @@ public:
     Context context;
     Request request;
     Json plan;
-    Harness(const std::filesystem::path& root,const std::filesystem::path& model, bool fixed=false) {
+    Harness(const std::filesystem::path& root,const std::filesystem::path& model, bool fixed=false,
+            const std::string& angles="0 0 0") {
         ::runtime::detail::StartupAdapter adapter;
         adapter.create_capture=[value=scene](const CaptureConfig& config) {
             require(config.roi_width==320 && config.roi_height==320,"必须复用320×320生产ROI");
@@ -281,7 +280,7 @@ public:
         movement::timeline::Plan value; value.name="T垃圾桶左 蹲姿W跳投";
         if (fixed) value.name="T-Spawn-6 测试烟";
         value.map="de_mirage"; value.team="T"; value.crouch=true; value.mask={true,15,0,0};
-        value.notes="setpos 0 0 0; setang 0 0 0";
+        value.notes="setpos 0 0 0; setang "+angles;
         movement::timeline::Action left; left.kind=movement::timeline::ActionKind::BUTTON; left.duration_ms=180;
         value.actions={left,{movement::timeline::ActionKind::KEY,movement::timeline::Key::CTRL,0,1},
             {movement::timeline::ActionKind::KEY,movement::timeline::Key::W,80,160},
@@ -372,7 +371,22 @@ void end_to_end(const std::filesystem::path& root,const std::filesystem::path& m
       require(jump!=h.scene->events.end() && release!=h.scene->events.end() && jump<release,
         "生产组合不得改变先跳再松鼠标的动作顺序"); }
     h.assert_released();
+    const auto check_inactive=[&](const std::string& phase) {
+        const auto before=h.session.snapshot();
+        require(before->grenade_guidance_state=="hidden" && !h.session.busy(),phase+"应撤销旧对齐");
+        // 轮询与维护不会模拟新的上键，即使方案、位置和输入许可一直可用。
+        for (int i=0;i<10;++i) {
+            h.session.poll();
+            h.session.maintain_grenade(h.context,true);
+        }
+        require(!h.session.busy() && h.session.snapshot()->report_directory==before->report_directory &&
+                h.session.snapshot()->grenade_guidance_state=="hidden",phase+"不能自行创建下一场精对");
+        require(!h.session.throw_grenade(h.context),phase+"不能再次消费上次对齐");
+        h.assert_released();
+    };
+    check_inactive("已投掷");
     h.align(); h.session.cancel_grenade("合成局部取消"); h.session.poll(); h.assert_released();
+    check_inactive("已取消");
     h.align(); h.focus.focused=false;
     await([&]{return !h.runtime->snapshot().source_context.focused;},"真实回环失焦未到达Runtime");
     h.session.maintain_grenade(h.context,true); h.session.poll(); h.assert_released();
@@ -385,6 +399,7 @@ void end_to_end(const std::filesystem::path& root,const std::filesystem::path& m
     auto edited=h.request; auto draft=h.plan; draft["notes"]="下一次草稿"; edited.plan_text=draft.dump();
     require(h.session.update_movement_draft(edited,h.context),"生产会话未接受修改草稿");
     h.session.poll(); h.assert_released();
+    check_inactive("已换方案");
     h.load_and_enable(); h.align();
     require(h.session.align_grenade(h.context),"重复上键未释放旧姿态后开始新找点");
     wait_idle(h.session);
@@ -415,15 +430,15 @@ void publication_cancel(const std::filesystem::path& root,const std::filesystem:
 }
 class FakeRadar final : public radar::Assist {
 public:
-    explicit FakeRadar(std::shared_ptr<std::atomic<double>> yaw):yaw_(std::move(yaw)) {}
+    int reads=0;
+    double yaw=101.13;
     std::optional<radar::YawReading> latest_yaw() override {
-        radar::YawReading reading; reading.yaw_screen_deg=yaw_->load(); return reading;
+        ++reads;
+        radar::YawReading reading; reading.yaw_screen_deg=yaw; return reading;
     }
     std::optional<radar::YawReading> request_yaw(std::chrono::milliseconds) override {
         return latest_yaw();
     }
-private:
-    std::shared_ptr<std::atomic<double>> yaw_;
 };
 class StationRadar final : public radar::Assist {
 public:
@@ -478,90 +493,42 @@ void confirmed_station(const std::filesystem::path& root,const std::filesystem::
     require(h.session.snapshot()->state==State::COMPLETED,"固定站位合成投掷未完成");
     h.assert_released();
 }
-void radar_coarse(const std::filesystem::path& root,const std::filesystem::path& model) {
-    Harness h(root,model);
-    // 初始画面偏出局部/宽搜范围，必须先由雷达粗转把视角带回来。
-    h.scene->radar_yaw=std::make_shared<std::atomic<double>>(101.13);
-    h.scene->x=-150.0;
-    h.context.radar=std::make_shared<FakeRadar>(h.scene->radar_yaw);
-    h.context.config.radar.counts_per_degree=14.0;
-    h.context.config.radar.coarse_max_steps=3;
-    h.context.config.radar.coarse_tolerance_deg=1.0;
+void visual_only(const std::filesystem::path& root,const std::filesystem::path& model) {
+    Harness h(root,model,false,"-35 0 0");
+    auto radar=std::make_shared<FakeRadar>();
+    h.context.radar=radar;
+    // 同一方案带有抬头角度。覆盖水平偏离、近水平死区、显式和推算灵敏度。
+    for (const double yaw : {101.13, 90.0}) {
+        radar->yaw=yaw;
+        h.context.config.radar.counts_per_degree=yaw==90.0 ? 0.0 : 14.0;
+        h.context.config.movement.sensitivity=2.0;
+        h.context.config.movement.yaw_degrees_per_count=0.05;
+        { std::lock_guard lock(h.scene->mutex); h.scene->x=-150.0; h.scene->y=-2.0; }
+        require(h.session.align_grenade(h.context),"生产入口未接受手动找点");
+        wait_idle(h.session);
+        const auto failed=h.session.snapshot();
+        require(radar->reads==0 && h.scene->moves==0,
+            "纹理不足时仍请求了雷达角度或输出了水平/垂直移动");
+        require(failed->state==State::FAILED && failed->grenade_guidance_state=="failed" &&
+                failed->message.find("手动靠近参考瞄点")!=std::string::npos &&
+                failed->result && !failed->result->at("image_probe").at("valid").get<bool>() &&
+                failed->result->at("commands")==0,"无共同纹理必须保留预匹配证据并提示手动调整："+failed->message);
+        require(!h.session.throw_grenade(h.context),"精对失败不可消费投掷");
+        h.assert_released();
+    }
+    // 玩家自行把画面移回有效纹理，再按一次上键即可两轴精对。
+    { std::lock_guard lock(h.scene->mutex); h.scene->x=10; h.scene->y=-10; }
     h.align();
     const auto aligned=h.session.snapshot();
-    require(aligned->result && aligned->result->contains("yaw_assist"),
-        "生产找点报告缺少yaw_assist证据");
-    const auto& yaw=(*aligned->result)["yaw_assist"];
-    require(yaw.value("state",std::string{})=="aligned" && yaw.value("available",false),
-        "雷达粗转未在交给ECC前收敛："+yaw.value("reason",std::string{}));
-    require(yaw.value("steps",0)>=1 && yaw.value("steps",0)<=3,
-        "雷达粗转步数必须为1～3步");
-    require(std::abs(yaw.value("final_delta_deg",999.0))<=1.0,
-        "雷达粗转最终误差必须≤1°");
-    require(std::abs(yaw.value("handoff_deadband_deg",0.0)-1.2)<1e-9,
-        "生产找点必须声明雷达测量死区并交给ECC");
-    require(std::abs(yaw.value("output_gain",0.0)-0.88)<1e-9,
-        "生产找点必须使用阻尼输出避免越过目标");
-    require(std::abs(yaw.value("large_delta_deg",0.0)-20.0)<1e-9 &&
-        std::abs(yaw.value("large_delta_gain",0.0)-0.92)<1e-9,
-        "生产找点必须声明大角度增益以减少雷达分段");
-    require(yaw.value("max_counts_per_step",0.0)>14*8,
-        "大角度粗转单步上限不能再限制在旧8°");
-    require(h.scene->max_abs_dx<=static_cast<int>(h.context.config.aim.max_counts_per_frame),
-        "粗转输出必须按单帧上限平滑分片，不能单包大跳");
-    require(yaw.value("steps_log",Json::array()).is_array() &&
-        !yaw.value("steps_log",Json::array()).empty(),
-        "雷达粗转证据必须包含逐步 steps_log");
-    h.session.cancel_grenade("结束粗转夹具"); h.session.poll(); h.assert_released();
+    require(aligned->result && aligned->result->at("image_probe").at("valid").get<bool>() &&
+            !aligned->result->contains("yaw_assist") && !aligned->result->contains("pitch_assist") &&
+            radar->reads==0 && h.scene->moves>0 &&
+            h.scene->max_abs_dx<=static_cast<int>(h.context.config.aim.max_counts_per_frame),
+            "有效图像必须只经视觉路径精对且遵守单帧输出上限");
+    h.session.cancel_grenade("手动找点后取消"); h.session.poll(); h.assert_released();
 
-    // counts_per_degree=0 时必须按 movement 的 sensitivity*yaw_degrees_per_count 估算，
-    // 不能漏乘 sensitivity；逐步证据必须带步进四要素。
-    h.context.config.radar.counts_per_degree=0.0;
-    h.context.config.movement.sensitivity=2.0;
-    h.context.config.movement.yaw_degrees_per_count=0.05;
-    h.scene->x=-150.0;
-    h.scene->y=-2.0;
-    h.scene->radar_yaw->store(102.05);
-    h.align();
-    const auto scaled=h.session.snapshot();
-    require(scaled->result && scaled->result->contains("yaw_assist"),
-        "灵敏度估算夹具缺少yaw_assist证据");
-    const auto& scaled_yaw=(*scaled->result)["yaw_assist"];
-    require(std::abs(scaled_yaw.value("counts_per_degree",0.0)-10.0)<1e-9,
-        "counts_per_degree 必须包含 movement.sensitivity 因子");
-    const auto& scaled_steps=scaled_yaw.value("steps_log",Json::array());
-    require(scaled_steps.is_array() && !scaled_steps.empty() &&
-        scaled_steps.front().contains("delta_before_deg") &&
-        scaled_steps.front().contains("counts") &&
-        scaled_steps.front().contains("delta_after_deg") &&
-        scaled_steps.front().contains("sign_flip"),
-        "逐步日志必须包含 delta_before/counts/delta_after/sign_flip");
-    require(scaled_yaw.value("state",std::string{})=="attempted" &&
-        scaled_yaw.value("reason",std::string{}).find("死区")!=std::string::npos,
-        "灵敏度夹具移动后应停在测量死区并交给ECC");
-    h.session.cancel_grenade("结束灵敏度粗转夹具"); h.session.poll(); h.assert_released();
-
-    // 图像预匹配已经能直接定位时跳过雷达粗转，由ECC同时修正两轴，避免先X后Y。
-    const auto deadband_moves_before=h.scene->moves;
-    h.scene->x=10.0;
-    h.scene->y=-10.0;
-    h.scene->radar_yaw->store(92.5);
-    h.align();
-    const auto deadband=h.session.snapshot();
-    require(deadband->result && deadband->result->contains("yaw_assist"),
-        "图像直接定位夹具缺少yaw_assist证据");
-    const auto& deadband_yaw=(*deadband->result)["yaw_assist"];
-    require(deadband_yaw.value("state",std::string{})=="skipped" &&
-        deadband_yaw.value("steps",0)==0,
-        "图像可直接定位时必须跳过雷达粗转，由ECC同时修正两轴");
-    // 此时只允许ECC自身移动；粗转阶段不产生额外单帧大跳。
-    require(h.scene->moves>=deadband_moves_before,
-        "测量死区夹具状态异常");
-    h.session.cancel_grenade("结束测量死区夹具"); h.session.poll(); h.assert_released();
-
-    // 急停必须沿用原语义：粗转阶段也不得输出，最终由ECC入口返回急停取消。
+    // 急停仍须撤销许可并阻止任何输出。
     const auto moves_before=h.scene->moves;
-    h.scene->radar_yaw->store(92.5);
     h.scene->emergency=true;
     require(h.session.align_grenade(h.context),"急停夹具未接受找点请求");
     wait_idle(h.session);
@@ -570,7 +537,7 @@ void radar_coarse(const std::filesystem::path& root,const std::filesystem::path&
     // 但状态和文案必须仍是急停取消。
     require(emergency->state==State::CANCELED &&
         emergency->message.find("急停")!=std::string::npos,
-        "粗转阶段按End必须返回原急停取消 state="+emergency->message);
+        "精对阶段按End必须返回原急停取消 state="+emergency->message);
     require(h.scene->moves==moves_before,"急停时不得产生任何鼠标输出");
     h.scene->emergency=false;
     h.assert_released();
@@ -591,7 +558,7 @@ int main(int argc,char** argv) {
         if(argc==3) {
             end_to_end(root/"complete",model);
             confirmed_station(root/"fixed",model);
-            radar_coarse(root/"radar-coarse",model);
+            visual_only(root/"visual-only",model);
         }
         publication_cancel(root/"publication-cancel",model);
         std::filesystem::remove_all(root);

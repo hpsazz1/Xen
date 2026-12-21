@@ -37,8 +37,6 @@ public:
         int size = sizeof(address);
         if (getsockname(socket_, reinterpret_cast<sockaddr*>(&address), &size)) return;
         port = ntohs(address.sin_port);
-        DWORD timeout = 20;
-        setsockopt(socket_, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
         worker_ = std::thread([this] { run(); });
     }
     ~Device() {
@@ -129,25 +127,34 @@ private:
         while (!stop_) {
             std::size_t idle_generation;
             { std::lock_guard lock(mutex_); idle_generation = requested_idle_; }
-            std::array<unsigned char, 72> bytes{};
-            sockaddr_in source{}; int size = sizeof(source);
-            int received = recvfrom(socket_, reinterpret_cast<char*>(bytes.data()), 72, 0,
-                reinterpret_cast<sockaddr*>(&source), &size);
-            if (received < 16) {
-                const int error = received == SOCKET_ERROR ? WSAGetLastError() : 0;
-                if (error == WSAETIMEDOUT) {
-                    {
-                        std::lock_guard lock(mutex_);
-                        observed_idle_ = idle_generation;
-                        if (idle_generation) stop_ = true;
-                    }
-                    changed_.notify_all();
-                } else if (error) {
-                    { std::lock_guard lock(mutex_); receiver_error_ = error; stop_ = true; }
-                    changed_.notify_all();
+            // 先用 select 观察空队列。阻塞 recvfrom 在超时边界可能漏收下一包，
+            // 不能让模拟设备把本应明确应答的释放误判成丢包。
+            fd_set pending;
+            FD_ZERO(&pending);
+            FD_SET(socket_, &pending);
+            timeval timeout{0, 20000};
+            const int ready = select(0, &pending, nullptr, nullptr, &timeout);
+            if (!ready) {
+                {
+                    std::lock_guard lock(mutex_);
+                    observed_idle_ = idle_generation;
+                    if (idle_generation) stop_ = true;
                 }
+                changed_.notify_all();
                 continue;
             }
+            std::array<unsigned char, 72> bytes{};
+            sockaddr_in source{}; int size = sizeof(source);
+            const int received = ready == SOCKET_ERROR ? SOCKET_ERROR :
+                recvfrom(socket_, reinterpret_cast<char*>(bytes.data()), 72, 0,
+                    reinterpret_cast<sockaddr*>(&source), &size);
+            if (received == SOCKET_ERROR) {
+                const auto error = WSAGetLastError();
+                { std::lock_guard lock(mutex_); receiver_error_ = error; stop_ = true; }
+                changed_.notify_all();
+                return;
+            }
+            if (received < 16) continue;
             const auto received_us = elapsed_us();
             auto command = read(bytes.data() + 12);
             bool output = command == left || command == right || command == keyboard || command == move;
@@ -340,7 +347,8 @@ void combined_buttons_and_space() {
     expect(mouse->set_right_button(true).disposition == ButtonDisposition::APPLICATION_UNKNOWN, "right丢ACK为UNKNOWN");
     expect(mouse->set_left_button(true).disposition == ButtonDisposition::REJECTED, "right故障禁止新left down");
     device.response = 0;
-    mouse->set_left_button(false);
+    expect(mouse->set_left_button(false).disposition == ButtonDisposition::ACKNOWLEDGED,
+           "左键释放必须实际收到匹配应答");
     expect(mouse->left_button_faulted(), "left up不能清除right未知债务");
     expect(mouse->set_right_button(false).disposition == ButtonDisposition::ACKNOWLEDGED && !mouse->left_button_faulted(),
            "right明确up清债");

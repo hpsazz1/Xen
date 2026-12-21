@@ -1219,6 +1219,105 @@ void multi_player_fov_self_lock_unit(const std::filesystem::path& root) {
     const auto pending = Json::parse(cold.position_json(freeze));
     expect(pending.contains("freeze_spawn") && pending.at("freeze_spawn").value("slot",-1)==0,
            "未锁色时即使只配到一名队友也必须等待自身身份确认");
+    // 本人绿盘的白尖被挡，右侧蓝盘白尖与本人光锥同向。只按白尖前方亮度会锁到蓝盘。
+    std::filesystem::create_directories(cache / "backgrounds");
+    expect(cv::imwrite((cache / "backgrounds/de_ancient.png").string(),bg_gray),"写入冷启动底图");
+    cv::Mat overlap = bg_bgr.clone();
+    for (int y=330; y<380; ++y) {
+        for (int x=165; x<320; ++x) {
+            if (std::abs(x-240) < (y-310)*1.23)
+                overlap.at<cv::Vec3b>(y,x) += cv::Vec3b(42,42,42);
+        }
+    }
+    cv::circle(overlap,{240,310},10,kGreen,cv::FILLED,cv::LINE_AA);
+    draw_player(overlap,{250,310},180,kBlue,false,false);
+    const auto overlap_jpg = encode_jpg(overlap);
+    radar::Service dense(cfg);
+    expect(dense.load(err),"冷启动重叠回归加载失败");
+    dense.update_game("de_ancient","T",radar::RoundPhase::FREEZETIME,freeze,true);
+    for (int i=0; i<7; ++i)
+        dense.submit_frame(overlap_jpg,meta,freeze+i*40ms);
+    const auto cold_result = dense.latest(freeze+250ms);
+    expect(cold_result && cold_result->self_color_locked && cold_result->self_color_g > cold_result->self_color_b &&
+           dense.confirmed_spawn() && dense.confirmed_spawn()->slot==1,
+           "重叠冷启动不能把本人光锥借给同向蓝色队友，应确认绿色本人 1 号");
+    const auto first_generation=dense.confirmed_spawn() ? dense.confirmed_spawn()->generation : 0;
+    expect(dense.self_color()=="auto" && dense.set_self_color("auto") && dense.confirmed_spawn() &&
+           !dense.set_self_color("unknown") && dense.confirmed_spawn(),
+           "旧设置自动，同值重送或非法设置不撤销有效确认");
+    expect(dense.set_self_color("yellow") && !dense.confirmed_spawn() && !dense.latest(freeze+300ms)->valid &&
+           dense.last_frame().empty() && Json::parse(dense.position_json(freeze+300ms)).at("freeze_spawn").at("slot")==0,
+           "改色立即失效旧号、待用位置及 JPEG，显式发布待确认");
+    for (int i=0; i<8; ++i)
+        dense.submit_frame(overlap_jpg,meta,freeze+310ms+i*40ms);
+    expect(!dense.confirmed_spawn() && !dense.latest(freeze+640ms)->valid &&
+           Json::parse(dense.context_json(freeze+640ms)).at("self_color")=="yellow",
+           "手选色缺失不能借用旁边的绿色本人或蓝色队友");
+    const auto modes = {std::pair{"yellow",cv::Scalar(73,230,230)},std::pair{"blue",kBlue},
+                        std::pair{"green",kGreen},std::pair{"orange",kOrange},std::pair{"purple",kPurple}};
+    auto time=freeze+650ms;
+    for (const auto& [name,tint] : modes) {
+        expect(dense.set_self_color(name),"应接受五种颜色");
+        cv::Mat chosen=bg_bgr.clone();
+        draw_player(chosen,{240,310},0,tint,false,false);
+        for (int i=0; i<3; ++i)
+            dense.submit_frame(encode_jpg(chosen),meta,time+=40ms);
+        const auto current=dense.confirmed_spawn();
+        expect(current && current->slot==1 && current->generation>first_generation &&
+               dense.latest(time)->valid && dense.self_color()==name,
+               std::string("手选颜色可以用清楚的本人图标独立确认和定位：")+name);
+        expect(dense.set_self_color(name) && current && dense.confirmed_spawn() &&
+               dense.confirmed_spawn()->generation==current->generation,
+               "重连重送相同颜色不破坏现有确认");
+    }
+    // 采集停止时不应无限期沿用手选号位。断帧后同色重现也须重新积累有效帧。
+    const auto before_stall=dense.confirmed_spawn();
+    time+=std::chrono::milliseconds(cfg.position_max_age_ms+10);
+    expect(Json::parse(dense.position_json(time))["freeze_spawn"]["slot"]==0,
+           "手选颜色在无新画面时必须撤销超期的站位证据");
+    cv::Mat recovered=bg_bgr.clone();
+    draw_player(recovered,{240,310},0,kPurple,false,false);
+    const auto recovered_jpg=encode_jpg(recovered);
+    dense.submit_frame(recovered_jpg,meta,time+=40ms);
+    expect(!dense.confirmed_spawn(),"手选断流后首帧不能复活旧确认");
+    dense.submit_frame(recovered_jpg,meta,time+=40ms);
+    dense.submit_frame(recovered_jpg,meta,time+=40ms);
+    const auto after_stall=dense.confirmed_spawn();
+    expect(before_stall && after_stall && before_stall->generation!=after_stall->generation,
+           "断流后须以新的出生确认代际恢复");
+    dense.submit_frame(overlap_jpg,meta,time+=40ms);
+    expect(!dense.confirmed_spawn() && !dense.latest(time)->valid,
+           "手选本人已被完全遮挡，不能保留可用的旧号和推荐");
+    for (int i=0;i<3;++i) dense.submit_frame(recovered_jpg,meta,time+=40ms);
+    dense.update_game("de_ancient","T",radar::RoundPhase::LIVE,time+=40ms,true);
+    dense.submit_frame(overlap_jpg,meta,time+=40ms);
+    expect(!dense.confirmed_spawn() && Json::parse(dense.position_json(time))["freeze_spawn"]["slot"]==0,
+           "解冻后手选本人遮挡时生产与页面均暂不可用");
+    dense.submit_frame(recovered_jpg,meta,time+=40ms);
+    expect(dense.confirmed_spawn() && dense.confirmed_spawn()->slot==1,
+           "解冻后同色圆盘在原位恢复，不能因一帧遮挡永久丢失推荐");
+    cv::Mat shifted=bg_bgr.clone();
+    draw_player(shifted,{275,310},0,kPurple,false,false);
+    const auto shifted_jpg=encode_jpg(shifted);
+    dense.submit_frame(shifted_jpg,meta,time+=40ms);
+    expect(!dense.confirmed_spawn(),"解冻后离位首帧不能继续显示手选原站位");
+    dense.submit_frame(shifted_jpg,meta,time+=40ms);
+    dense.submit_frame(recovered_jpg,meta,time+=40ms);
+    expect(!dense.confirmed_spawn(),"已确认离位后不能重新激活旧出生号");
+    dense.update_game("de_mirage","T",radar::RoundPhase::WARMUP,time+=40ms);
+    dense.update_game("de_ancient","T",radar::RoundPhase::FREEZETIME,time+=40ms);
+    expect(dense.self_color()=="purple" && !dense.confirmed_spawn(),"换图换局清确认，保留手选");
+    dense.start_async_worker();
+    for (int i=0; i<6; ++i)
+        dense.submit_frame_async(overlap_jpg,meta,time+=40ms);
+    expect(dense.set_self_color("auto"),"恢复自动");
+    dense.stop_async_worker();
+    expect(dense.last_frame().empty() && !dense.latest(time)->self_color_locked && !dense.confirmed_spawn(),
+           "恢复自动时不能让排队或在途旧帧重新发布结果");
+    for (int i=0; i<7; ++i)
+        dense.submit_frame(overlap_jpg,meta,time+=400ms);
+    expect(dense.confirmed_spawn() && dense.confirmed_spawn()->slot==1 && dense.latest(time)->self_color_g>150,
+           "恢复自动后旧颜色无效，冻结帧不得污染就绪底图，须重新判定绿色本人");
     (void)svc.submit_frame(packed_jpg, meta, freeze);
     expect(slot_at(freeze)==0, "冻结期单帧不能确认号位");
     for (int i=1; i<=9; ++i)
@@ -1266,6 +1365,27 @@ void multi_player_fov_self_lock_unit(const std::filesystem::path& root) {
         cv::rectangle(image,{x+1,y-5,7,4},tint*0.48,cv::FILLED);
         cv::rectangle(image,{x-8,y-3,5,4},tint*0.52,cv::FILLED);
     };
+    // 实录中出生时 C4 横框曾先于全部玩家出现，不能把旧锁色的孤立背包当作圆盘。
+    radar::Service stale(cfg);
+    expect(stale.load(err),"过期自动颜色回归加载失败");
+    stale.update_game("de_ancient","T",radar::RoundPhase::LIVE,t0);
+    for (int i=0;i<6;++i) stale.submit_frame(training.at(i),meta,t0+i*500ms);
+    expect(stale.latest(t0+3s)->self_color_locked && stale.latest(t0+3s)->self_color_b>200,
+           "过期颜色回归须先自动锁蓝");
+    stale.update_game("de_ancient","T",radar::RoundPhase::FREEZETIME,freeze);
+    auto only_bomb=bg_bgr.clone();
+    bomb(only_bomb,250,310,kBlue);
+    for (int i=0;i<4;++i) stale.submit_frame(encode_jpg(only_bomb),meta,freeze+i*20ms);
+    expect(!stale.confirmed_spawn(),"只有 C4 横框没有独立圆弧，不能按旧锁色确认出生号");
+    bool wrong=false;
+    for (int i=0;i<12;++i) {
+        stale.submit_frame(overlap_jpg,meta,freeze+100ms+i*20ms);
+        const auto reported=stale.confirmed_spawn();
+        if (reported && reported->slot!=1) wrong=true;
+    }
+    expect(!wrong && stale.confirmed_spawn() && stale.confirmed_spawn()->slot==1 &&
+           stale.latest(freeze+350ms)->self_color_g>stale.latest(freeze+350ms)->self_color_b,
+           "独立圆盘和两侧锥边连续指向本人时应纠正过期的自动锁色，期间不能确认邻位");
     const auto sample = [&](cv::Mat image, int ms, bool carrying) {
         const auto time = freeze+std::chrono::milliseconds(ms);
         svc.update_game("de_ancient","T",radar::RoundPhase::FREEZETIME,time,true,carrying,6);

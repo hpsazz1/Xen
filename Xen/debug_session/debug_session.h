@@ -101,7 +101,7 @@ struct Context {
     std::function<bool()> output_permitted;
     bool runtime_idle = false, input_recording_idle = false, cleanup_known = false;
     weapon::MapSnapshot map;
-    // 可选雷达 yaw 粗转；为空或没有标定/帧时直接跳过并记录 evidence。
+    // 仅核对站位与出生确认，精对的位移来自实时图像。
     std::shared_ptr<radar::Assist> radar;
 };
 

@@ -4,6 +4,7 @@
 #include <iostream>
 #include <set>
 #include <string_view>
+#include <vector>
 
 int main() {
     int failures = 0;
@@ -83,7 +84,7 @@ int main() {
             L"STATIC", L"Xen截图排除离线检查", WS_POPUP, -10000, -10000, 800, 430,
             nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         if (!window) { check(false, "创建测试窗口失败"); continue; }
-        // 覆盖非分层 DXGI 窗（菜单/参考卡）与分层窗两种路径；不创建OBS场景、不显示窗口或输出输入。
+        // 覆盖非分层 DXGI 窗（菜单/参考卡）与分层窗两种路径，窗口在屏幕外，不创建 OBS 场景。
         check(xen_obs::prepare_desktop_window(window, 235) == ERROR_SUCCESS, "窗口初始化后截图排除应成功");
         DWORD affinity = WDA_NONE;
         check(GetWindowDisplayAffinity(window, &affinity) && affinity == WDA_EXCLUDEFROMCAPTURE,
@@ -107,6 +108,39 @@ int main() {
         check(xen_obs::prepare_desktop_window(window, 235, true) == ERROR_SUCCESS &&
             GetWindowDisplayAffinity(window, &affinity) && affinity == WDA_EXCLUDEFROMCAPTURE,
             "关闭调试允许捕获后应恢复截图排除0x11");
+        if ((ex_style & WS_EX_LAYERED) == 0) {
+            // Win10 上旧路径重显时也回读 0x11。记录并执行真实写入，单看最终值会漏掉黑块。
+            std::vector<DWORD> writes;
+            const auto set_affinity = [&](HWND target, DWORD value) {
+                writes.push_back(value);
+                return SetWindowDisplayAffinity(target, value);
+            };
+            // 复用同一个 HWND，交替显示与隐藏；窗口保持在屏幕外，不改变前台焦点。
+            for (const bool exclude : {true, true, false, false, true}) {
+                const DWORD expected = exclude ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE;
+                writes.clear();
+                check(xen_obs::prepare_desktop_window(window, 230, exclude, set_affinity) == ERROR_SUCCESS,
+                    "隐藏时可以重新准备参考卡或菜单的捕获属性");
+                check(writes == (exclude ? std::vector<DWORD>{WDA_NONE, WDA_EXCLUDEFROMCAPTURE}
+                                         : std::vector<DWORD>{WDA_NONE}),
+                    "每次重显前在隐藏窗口解除旧属性再排除，允许录制时只需解除");
+                ShowWindow(window, SW_SHOWNOACTIVATE);
+                check(IsWindowVisible(window) && GetWindowDisplayAffinity(window, &affinity) &&
+                    affinity == expected, "复用窗口重显后必须保留对应捕获设置");
+                writes.clear();
+                check(xen_obs::prepare_desktop_window(window, 230, !exclude, set_affinity) == ERROR_INVALID_STATE &&
+                    writes.empty() &&
+                    GetWindowDisplayAffinity(window, &affinity) && affinity == expected,
+                    "窗口可见期间禁止刷新捕获属性，避免短暂泄露或遮挡");
+                ShowWindow(window, SW_HIDE);
+            }
+            check(xen_obs::prepare_desktop_window(window, 230, true, [](HWND target, DWORD value) {
+                if (value == WDA_NONE) return SetWindowDisplayAffinity(target, value);
+                SetLastError(ERROR_ACCESS_DENIED);
+                return FALSE;
+            }) == ERROR_ACCESS_DENIED && !IsWindowVisible(window),
+                "重新排除失败时应向调用方报告错误并保持隐藏");
+        }
         DestroyWindow(window);
     }
     {

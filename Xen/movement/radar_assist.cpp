@@ -45,7 +45,7 @@ const char* state_name(State s) noexcept {
     switch (s) {
         case State::IDLE: return "idle";
         case State::NEARBY: return "nearby";
-        case State::NEED_KNIFE: return "need_knife";
+        case State::SWITCHING_KNIFE: return "switching_knife";
         case State::WALKING: return "walking";
         case State::ALIGNING_YAW: return "aligning_yaw";
         case State::RUNNING: return "running";
@@ -63,18 +63,38 @@ bool is_knife_weapon_name(const std::string& raw_name) noexcept {
         raw_name == "weapon_bayonet" || raw_name.starts_with("weapon_knife_");
 }
 
+namespace {
+bool live_player(const weapon::WeaponSnapshot& snap, Clock::time_point now) noexcept {
+    if (!snap.identity_match || !snap.player_playing || !snap.player_health || *snap.player_health <= 0 ||
+        now < snap.received_at || now >= snap.valid_until) return false;
+    // GSI 的 valid 只表示可用枪械，刀、道具、换弹和空弹同样能提供有效玩家状态。
+    return (snap.status == weapon::Status::READY && snap.valid) ||
+        snap.status == weapon::Status::NON_FIREARM || snap.status == weapon::Status::RELOADING ||
+        snap.status == weapon::Status::EMPTY || snap.status == weapon::Status::UNKNOWN_WEAPON;
+}
+
+bool any_held(const InputSnapshot& snap, const std::vector<int>& keys) noexcept {
+    return std::any_of(keys.begin(), keys.end(), [&](int key) {
+        return key > 0 && key < 256 && snap.virtual_keys[static_cast<std::size_t>(key)];
+    });
+}
+
+// 租约归还必须反映真实释放结果。通道归还完成前持续阻止其他输出接管。
+struct OutputGuard {
+    std::atomic<bool>& active;
+    Service::OutputLease lease;
+    bool cleanup_known = true;
+    ~OutputGuard() {
+        try { if (lease.finish) lease.finish(cleanup_known); } catch (...) {}
+        active.store(false, std::memory_order_release);
+    }
+};
+} // namespace
+
 bool is_holding_knife_snapshot(const weapon::WeaponSnapshot& snap,
                                std::chrono::steady_clock::time_point now) noexcept {
-    if (!snap.identity_match || !snap.player_playing) return false;
-    if (snap.player_health && *snap.player_health <= 0) return false;
-    if (snap.status == weapon::Status::DISABLED ||
-        snap.status == weapon::Status::UNAVAILABLE ||
-        snap.status == weapon::Status::EXPIRED ||
-        snap.status == weapon::Status::IDENTITY_MISMATCH ||
-        snap.status == weapon::Status::PLAYER_INACTIVE) return false;
-    if (snap.valid_until != std::chrono::steady_clock::time_point{} && now >= snap.valid_until)
-        return false;
-    return snap.state == weapon::WeaponState::ACTIVE && is_knife_weapon_name(snap.raw_name);
+    return live_player(snap, now) && snap.state == weapon::WeaponState::ACTIVE &&
+        is_knife_weapon_name(snap.raw_name);
 }
 
 bool is_health_dropped(std::optional<int> start_health,
@@ -772,9 +792,10 @@ CycleResult run_assist_cycle(IMouseController& device,
             tcb.permitted = cb.active;
             tcb.canceled = [&]() { return !cb.active(); };
             const auto tres = movement::timeline::run_plan(device, plan, move_config, tcb);
-            keyboard_debt = false; // run_plan 内部在退出前统一执行 cleanup_wasd_keyboard
-            result.cleanup_known = tres.cleanup_known;
-            if (!tres.cleanup_known) {
+            // 助跑 W 跨越交接边界。时间线若在首条指令前取消，尚无自身键盘责任；
+            // 必须由助跑方再核实释放，且不能用本次成功覆盖时间线的未知清理结果。
+            result.cleanup_known = cleanup_keys() && tres.cleanup_known;
+            if (!result.cleanup_known) {
                 result.final_state = State::FAILED;
                 result.message = "身法执行后按键释放未确认";
                 return result;
@@ -1371,8 +1392,7 @@ CycleResult run_assist_cycle(IMouseController& device,
 }
 
 struct Service::Impl {
-    std::shared_ptr<radar::Service> radar;
-    std::shared_ptr<weapon::GsiReceiver> gsi;
+    Sources sources;
     std::filesystem::path plans_root;
 
     mutable std::mutex ctx_mutex;
@@ -1427,9 +1447,173 @@ struct Service::Impl {
         }
     }
 
-    void publish_hud(const Json& doc) {
+    std::uint64_t trigger_sequence = 0;
+    Json last_trigger;
+    std::weak_ptr<IMouseController> unconfirmed_device;
+
+    void publish_hud(Json doc) {
+        if (!last_trigger.is_null()) doc["last_trigger"] = last_trigger;
         std::lock_guard lock(hud_mutex);
         hud_payload = doc.dump();
+    }
+
+    void record_trigger(bool accepted, const std::string& anchor, const std::string& reason,
+                        const std::string& knife = "not_attempted", bool cleanup_known = true) {
+        last_trigger = {{"sequence", ++trigger_sequence}, {"accepted", accepted},
+            {"anchor_id", anchor}, {"reason", reason}, {"knife", knife}, {"cleanup_known", cleanup_known}};
+        LOG_INFO("movement", "身法触发 seq={} accepted={} anchor={} reason={} knife={} cleanup={}",
+                 trigger_sequence, accepted, anchor.empty() ? "-" : anchor, reason, knife, cleanup_known);
+    }
+
+    CycleResult execute(const AppConfig& cfg, const std::shared_ptr<IMouseController>& dev,
+                        const radar::MovementAnchor& anchor, const weapon::WeaponSnapshot& initial,
+                        const movement::timeline::Plan& plan, CycleCallbacks cb,
+                        bool& trigger_held, double dist, double dyaw) {
+        CycleResult result;
+        result.final_distance_u = dist;
+        result.final_yaw_delta_deg = dyaw;
+        OutputLeaseAcquirer acquirer;
+        {
+            std::lock_guard lock(ctx_mutex);
+            acquirer = output_lease_acquirer;
+        }
+        std::atomic_bool canceled{false};
+        OutputGuard guard{output_active, {}};
+        try {
+            if (acquirer) guard.lease = acquirer(canceled, result.message);
+        } catch (...) {
+            result.message = "设备输出通道申请异常";
+        }
+        if (!guard.lease.finish || !guard.lease.valid) {
+            if (result.message.empty()) result.message = "设备输出通道不可用";
+            record_trigger(false, anchor.id, result.message);
+            return result;
+        }
+        output_active.store(true, std::memory_order_release);
+        std::string abort_reason;
+        bool switching = true, knife_ready = false, second_press = false;
+        const auto abort = [&](const char* reason) {
+            if (abort_reason.empty()) abort_reason = reason;
+            return false;
+        };
+        cb.active = [&] {
+            if (!abort_reason.empty()) return false;
+            if (!running.load(std::memory_order_relaxed) || !guard.lease.valid())
+                return abort("服务停止或设备租约已撤销");
+            {
+                std::lock_guard lock(ctx_mutex);
+                if (blocked || !config.keyboard.movement_assist_enabled ||
+                    config.keyboard.movement_assist_virtual_keys != cfg.keyboard.movement_assist_virtual_keys ||
+                    config.keyboard.emergency_virtual_keys != cfg.keyboard.emergency_virtual_keys ||
+                    !config.mouse.allow_send_input || device != dev)
+                    return abort("输入许可已撤销");
+            }
+            InputSnapshot snap;
+            if (dev->status() != MouseStatus::READY || !dev->output_owner_exclusive() ||
+                !dev->poll_input(snap) || !snap.state_valid || snap.status != InputMonitorStatus::READY)
+                return abort("设备或监听不可用");
+            const bool held = any_held(snap, cfg.keyboard.movement_assist_virtual_keys);
+            second_press = held && !trigger_held;
+            trigger_held = held;
+            if (any_held(snap, cfg.keyboard.emergency_virtual_keys)) return abort("触发安全急停");
+            if (has_manual_override_input(snap)) return abort("检测到手动操作，已停止");
+            if (second_press) return abort("再次按键取消身法");
+            const auto current = sources.weapon();
+            if (is_health_dropped(initial.player_health, current.player_health)) return abort("受击掉血或死亡");
+            const auto now = Clock::now();
+            if (!live_player(current, now) || current.player_id != initial.player_id)
+                return abort("玩家身份或状态已失效");
+            knife_ready = is_holding_knife_snapshot(current, now);
+            if (!switching && !knife_ready) return abort("执行期间已切换武器");
+            return true;
+        };
+        cb.cancel_reason = [&] { return abort_reason; };
+        cb.latest_position = sources.position;
+        cb.request_yaw = sources.yaw;
+        CycleConfig ccfg;
+        ccfg.yaw_wait_after_move_ms = std::clamp(
+            static_cast<int>(std::lround(cfg.aim.control_delay_ms)) + 85, 70, 200);
+        ccfg.yaw_frame_timeout_ms = std::clamp(cfg.radar.coarse_frame_timeout_ms, 250, 650);
+        const auto in_range = [&] {
+            const auto current = sources.position();
+            return current && current->valid && current->refined && current->age_ms >= 0 &&
+                current->age_ms <= ccfg.position_max_age_ms && std::isfinite(current->yaw_game_deg) &&
+                radar::normalize_map_name(current->map) == anchor.map &&
+                std::hypot(anchor.x - current->world_x, anchor.y - current->world_y) <= anchor.walk_radius_u;
+        };
+        // 获取独占通道可能等待，不能用等待前的快照越过许可和位置检查。
+        if (!in_range() || !cb.active()) {
+            result.message = abort_reason.empty() ? "启动前位置失效或超出范围" : abort_reason;
+            record_trigger(false, anchor.id, result.message);
+            return result;
+        }
+
+        record_trigger(true, anchor.id, "启动检查通过", "switching", false);
+        const auto attempt = trigger_sequence;
+        const char* knife = "failed";
+        bool down_ack = false, up_ack = false, release_pending = false;
+        try {
+            cb.on_state(State::SWITCHING_KNIFE, "正在按 3 切刀", dist, dyaw);
+            // 在尝试按下前承担释放责任。即使 ACK 丢失或中途急停，也必须发送抬起。
+            release_pending = true;
+            guard.cleanup_known = false;
+            down_ack = ack(dev->set_digit3_key(true));
+            const bool uninterrupted = down_ack && sleep_while_active(30, cb.active);
+            up_ack = ack(dev->set_digit3_key(false));
+            release_pending = false;
+            guard.cleanup_known = up_ack;
+            if (!down_ack || !up_ack) {
+                knife = !down_ack ? "down_unconfirmed" : "up_unconfirmed";
+                result.message = !down_ack ? "主键盘 3 按下未确认" : "主键盘 3 抬起未确认";
+            } else {
+                // GSI 可能仍停留在上一件武器。原身法以刀速标定，因此仅在看到持刀后接续。
+                const auto deadline = Clock::now() + std::chrono::milliseconds(1500);
+                while (uninterrupted && cb.active() && !knife_ready && Clock::now() < deadline)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                if (!abort_reason.empty()) {
+                    knife = "canceled";
+                    result.canceled = true;
+                    result.final_state = State::IDLE;
+                    result.message = abort_reason;
+                } else if (!knife_ready) {
+                    knife = "timeout";
+                    result.message = "未确认切刀，已停止身法";
+                } else if (!in_range()) {
+                    knife = "confirmed";
+                    result.message = "切刀后位置失效或超出范围";
+                } else {
+                    knife = "confirmed";
+                    switching = false;
+                    guard.cleanup_known = false;
+                    result = run_assist_cycle(*dev, anchor, plan, cfg.movement, ccfg, cb);
+                    guard.cleanup_known = result.cleanup_known;
+                }
+            }
+        } catch (...) {
+            if (release_pending) {
+                up_ack = ack(dev->set_digit3_key(false));
+                guard.cleanup_known = up_ack;
+            }
+            knife = "exception";
+            result.message = "切刀或身法执行异常";
+        }
+        // 原身法可能同时承担鼠标按钮责任，不能用键盘清理 ACK 覆盖它的未知状态。
+        if (!guard.cleanup_known && switching) guard.cleanup_known = ack(dev->cleanup_wasd_keyboard());
+        result.cleanup_known = guard.cleanup_known;
+        if (!result.cleanup_known) {
+            unconfirmed_device = dev;
+            result.message += "，输入释放未确认";
+        }
+        last_trigger["knife"] = knife;
+        last_trigger["digit3_down_ack"] = down_ack;
+        last_trigger["digit3_up_ack"] = up_ack;
+        last_trigger["cleanup_known"] = result.cleanup_known;
+        last_trigger["result"] = result.message;
+        LOG_INFO("movement", "身法结束 seq={} anchor={} knife={} digit3_down_ack={} digit3_up_ack={} state={} walk={} yaw={} dist={:.1f}u dyaw={:.2f}deg cleanup={} msg={}",
+                 attempt, anchor.id, knife, down_ack, up_ack, state_name(result.final_state), result.walk_steps, result.yaw_steps,
+                 result.final_distance_u, result.final_yaw_delta_deg, result.cleanup_known, result.message);
+        if (second_press) record_trigger(false, anchor.id, "再次按键取消身法", "not_attempted", result.cleanup_known);
+        return result;
     }
 
     void loop() {
@@ -1454,33 +1638,22 @@ struct Service::Impl {
             const bool enabled = cfg.keyboard.movement_assist_enabled &&
                 !cfg.keyboard.movement_assist_virtual_keys.empty();
 
-            // 检查触发键上升沿、急停状态与物理手动干预（左/右键或 WASD）
-            bool trigger_held = false;
-            bool emergency_held = false;
-            bool manual_override = false;
-            bool device_ready = false;
-            if (dev && dev->status() == MouseStatus::READY && dev->output_owner_exclusive()) {
-                InputSnapshot snap;
-                if (dev->poll_input(snap) && snap.state_valid) {
-                    device_ready = true;
-                    manual_override = has_manual_override_input(snap);
-                    for (int vk : cfg.keyboard.movement_assist_virtual_keys)
-                        if (vk > 0 && vk < 256 && snap.virtual_keys[static_cast<std::size_t>(vk)])
-                            trigger_held = true;
-                    for (int vk : cfg.keyboard.emergency_virtual_keys)
-                        if (vk > 0 && vk < 256 && snap.virtual_keys[static_cast<std::size_t>(vk)])
-                            emergency_held = true;
-                }
-            }
+            // 只有真实抬起才能重新武装。监听闪断或取消后按住不松都不能制造第二个按下沿。
+            InputSnapshot input;
+            const bool observed = dev && dev->poll_input(input) && input.state_valid;
+            const bool trigger_held = observed && any_held(input, cfg.keyboard.movement_assist_virtual_keys);
             const bool trigger_pressed_edge = trigger_held && !prev_trigger_held;
-            prev_trigger_held = trigger_held;
+            if (observed) prev_trigger_held = trigger_held;
 
-            const auto pos = radar ? radar->latest(Clock::now()) : std::nullopt;
-            const auto anchors = radar ? radar->movement_anchors() : std::vector<radar::MovementAnchor>{};
-            const auto weapon_snap = gsi ? gsi->snapshot() : weapon::WeaponSnapshot{};
+            const auto pos = sources.position();
+            const auto anchors = sources.anchors();
+            const auto weapon_snap = sources.weapon();
             const bool holding_knife = is_holding_knife_snapshot(weapon_snap, Clock::now());
 
-            if (!enabled || !pos || !pos->valid || !pos->refined || pos->age_ms > 1500 || anchors.empty()) {
+            if (!enabled || !pos || !pos->valid || !pos->refined || pos->age_ms < 0 || pos->age_ms > 1500 ||
+                !std::isfinite(pos->yaw_game_deg) || anchors.empty()) {
+                if (trigger_pressed_edge)
+                    record_trigger(false, {}, !enabled ? "雷达身法已关闭" : anchors.empty() ? "无可用锚点" : "雷达位置无效");
                 candidate_count.store(0, std::memory_order_relaxed);
                 pinned_anchor_id.clear();
                 publish_hud({{"matched", false}, {"state", "idle"}, {"enabled", enabled}});
@@ -1491,6 +1664,7 @@ struct Service::Impl {
             const auto candidates = radar::select_movement_anchors(anchors, pos->map, pos->world_x, pos->world_y);
             candidate_count.store(static_cast<int>(candidates.size()), std::memory_order_relaxed);
             if (candidates.empty()) {
+                if (trigger_pressed_edge) record_trigger(false, {}, "不在锚点范围内");
                 pinned_anchor_id.clear();
                 publish_hud({{"matched", false}, {"state", "idle"}, {"enabled", enabled}});
                 std::this_thread::sleep_for(std::chrono::milliseconds(15));
@@ -1533,13 +1707,9 @@ struct Service::Impl {
             const int cand_cnt = static_cast<int>(candidates.size());
             const double dyaw = wrap_signed_deg(anchor.yaw - pos->yaw_game_deg);
             const bool in_walk_range = anchor.allow_auto_walk && dist <= anchor.walk_radius_u;
-            const bool need_knife = anchor.required_weapon == "knife" && !holding_knife;
-
             const auto now = Clock::now();
-            State view_state = need_knife ? State::NEED_KNIFE : State::NEARBY;
-            std::string view_msg = need_knife
-                ? "请切刀后再按 E 触发"
-                : (in_walk_range ? "持刀轻按 E 丝滑走位并起跳（再按/操作/掉血即停）" : "靠近点位后持刀轻按 E");
+            State view_state = State::NEARBY;
+            std::string view_msg = in_walk_range ? "按 E 自动切刀并起跳，再按取消" : "靠近点位后按 E 自动切刀";
             if (now < sticky_until) {
                 view_state = sticky_state;
                 view_msg = sticky_msg;
@@ -1569,166 +1739,43 @@ struct Service::Impl {
 
             publish_hud(make_hud(view_state, view_msg, dist, dyaw));
 
-            // 单击触发（上升沿）：若此刻手指正按着 WASD 或左右键，先提示松开避免抢输入。
-            if (trigger_pressed_edge && !blocked_now && !emergency_held &&
-                device_ready && !need_knife && in_walk_range && cfg.mouse.allow_send_input) {
-                if (manual_override) {
+            if (trigger_pressed_edge) {
+                movement::timeline::Plan plan;
+                std::string reason;
+                if (any_held(input, cfg.keyboard.emergency_virtual_keys)) reason = "已急停";
+                else if (blocked_now) reason = "输入被其他操作阻塞";
+                else if (!cfg.mouse.allow_send_input) reason = "未允许设备输出";
+                else if (dev == unconfirmed_device.lock()) reason = "上次输入释放未确认，请重连设备";
+                else if (dev->status() != MouseStatus::READY || !dev->output_owner_exclusive() ||
+                         input.status != InputMonitorStatus::READY) reason = "设备或监听不可用";
+                else if (!in_walk_range) reason = "不在可启动范围";
+                else if (has_manual_override_input(input)) reason = "请先松开方向键或鼠标键";
+                else if (!live_player(weapon_snap, now)) reason = "玩家状态无效或已过期";
+                else if (!dev->supports_digit3_key() || !dev->supports_left_shift_key())
+                    reason = "设备不支持切刀或身法按键";
+                else if (!load_plan(anchor.plan_file, plan, reason) ||
+                         !movement::timeline::validate_output(*dev, plan, cfg.movement, reason)) {
+                    if (reason.empty()) reason = "身法方案或输出配置无效";
+                }
+
+                if (!reason.empty()) {
+                    record_trigger(false, anchor.id, reason);
                     sticky_state = State::NEARBY;
-                    sticky_msg = "请先松开方向键/鼠标键后再触发";
+                    sticky_msg = reason;
                     sticky_until = Clock::now() + std::chrono::milliseconds(1200);
                     publish_hud(make_hud(sticky_state, sticky_msg, dist, dyaw));
-                    std::this_thread::sleep_for(std::chrono::milliseconds(15));
-                    continue;
-                }
-                movement::timeline::Plan plan;
-                std::string plan_err;
-                if (!load_plan(anchor.plan_file, plan, plan_err)) {
-                    LOG_WARN("movement", "身法方案加载失败: {}", plan_err);
-                    sticky_state = State::FAILED;
-                    sticky_msg = plan_err;
+                } else {
+                    CycleCallbacks cb;
+                    cb.on_state = [&](State st, const std::string& msg, double d, double dy) {
+                        publish_hud(make_hud(st, msg, d, dy));
+                    };
+                    const auto res = execute(cfg, dev, anchor, weapon_snap, plan, std::move(cb),
+                                             prev_trigger_held, dist, dyaw);
+                    sticky_state = res.final_state;
+                    sticky_msg = res.message;
                     sticky_until = Clock::now() + std::chrono::seconds(2);
-                    publish_hud(make_hud(State::FAILED, plan_err, dist, dyaw));
-                    std::this_thread::sleep_for(std::chrono::milliseconds(15));
-                    continue;
+                    publish_hud(make_hud(res.final_state, res.message, res.final_distance_u, res.final_yaw_delta_deg));
                 }
-
-                const std::optional<int> start_health = weapon_snap.player_health;
-                std::atomic<bool> trigger_released_since_start{false};
-                std::mutex reason_mutex;
-                std::string abort_reason;
-                const auto set_abort_reason = [&](const char* msg) {
-                    std::lock_guard lock(reason_mutex);
-                    if (abort_reason.empty()) abort_reason = msg;
-                };
-
-                OutputLeaseAcquirer acquirer;
-                {
-                    std::lock_guard lock(ctx_mutex);
-                    acquirer = output_lease_acquirer;
-                }
-                std::shared_ptr<void> output_lease;
-                if (acquirer) {
-                    std::atomic_bool lease_canceled{false};
-                    std::string lease_reason;
-                    output_lease = acquirer(lease_canceled, lease_reason);
-                    if (!output_lease) {
-                        const std::string msg = lease_reason.empty()
-                            ? "输出通道正忙，请稍后再按 E" : lease_reason;
-                        LOG_WARN("movement", "身法无法借用独占输出通道: {}", msg);
-                        sticky_state = State::NEARBY;
-                        sticky_msg = msg;
-                        sticky_until = Clock::now() + std::chrono::milliseconds(1200);
-                        publish_hud(make_hud(sticky_state, sticky_msg, dist, dyaw));
-                        std::this_thread::sleep_for(std::chrono::milliseconds(15));
-                        continue;
-                    }
-                }
-
-                output_active.store(true, std::memory_order_release);
-                CycleCallbacks cb;
-                cb.active = [&]() -> bool {
-                    if (!running.load(std::memory_order_relaxed)) return false;
-                    AppConfig cur_cfg;
-                    std::shared_ptr<IMouseController> cur_dev;
-                    bool cur_blocked = true;
-                    {
-                        std::lock_guard lock(ctx_mutex);
-                        cur_cfg = config;
-                        cur_dev = device;
-                        cur_blocked = blocked;
-                    }
-                    if (cur_blocked || !cur_cfg.keyboard.movement_assist_enabled ||
-                        !cur_cfg.mouse.allow_send_input || !cur_dev || cur_dev != dev ||
-                        cur_dev->status() != MouseStatus::READY || !cur_dev->output_owner_exclusive()) {
-                        set_abort_reason("运行许可撤销或被其他模块抢占，已停止");
-                        return false;
-                    }
-                    InputSnapshot snap;
-                    if (!cur_dev->poll_input(snap) || !snap.state_valid) {
-                        set_abort_reason("键鼠监听状态无效，已停止");
-                        return false;
-                    }
-                    for (int vk : cur_cfg.keyboard.emergency_virtual_keys)
-                        if (vk > 0 && vk < 256 && snap.virtual_keys[static_cast<std::size_t>(vk)]) {
-                            set_abort_reason("触发安全急停，已中止");
-                            return false;
-                        }
-                    // ② 物理左/右键或 WASD 主动让权
-                    if (has_manual_override_input(snap)) {
-                        set_abort_reason("检测到手动操作（左/右键或 WASD），已让权停止");
-                        return false;
-                    }
-                    // 单击启停：首次抬起触发键后，再次按下触发键即手动取消
-                    bool still_held = false;
-                    for (int vk : cur_cfg.keyboard.movement_assist_virtual_keys)
-                        if (vk > 0 && vk < 256 && snap.virtual_keys[static_cast<std::size_t>(vk)])
-                            still_held = true;
-                    if (!still_held) {
-                        trigger_released_since_start.store(true, std::memory_order_relaxed);
-                    } else if (trigger_released_since_start.load(std::memory_order_relaxed)) {
-                        set_abort_reason("已手动取消身法并释放");
-                        return false;
-                    }
-                    if (gsi) {
-                        const auto w = gsi->snapshot();
-                        // ① 受击掉血即停
-                        if (is_health_dropped(start_health, w.player_health)) {
-                            set_abort_reason("受击掉血，已自动中止并交还控制权");
-                            return false;
-                        }
-                        if (anchor.required_weapon == "knife" &&
-                            !is_holding_knife_snapshot(w, Clock::now())) {
-                            set_abort_reason("已切枪或死亡，停止身法");
-                            return false;
-                        }
-                    }
-                    return true;
-                };
-                cb.cancel_reason = [&]() -> std::string {
-                    std::lock_guard lock(reason_mutex);
-                    return abort_reason;
-                };
-                cb.latest_position = [&]() {
-                    return radar ? radar->latest(Clock::now()) : std::nullopt;
-                };
-                cb.request_yaw = [&](std::chrono::milliseconds timeout) {
-                    return radar ? radar->request_yaw(timeout) : std::nullopt;
-                };
-                cb.on_state = [&](State st, const std::string& msg, double d, double dy) {
-                    publish_hud(make_hud(st, msg, d, dy));
-                };
-
-                CycleConfig ccfg;
-                // 水平转向使用独立平滑速度曲线（38 counts / 3ms），不复用自瞄慢速限幅。
-                ccfg.yaw_wait_after_move_ms = std::clamp(
-                    static_cast<int>(std::lround(cfg.aim.control_delay_ms)) + 85, 70, 200);
-                ccfg.yaw_frame_timeout_ms = std::clamp(cfg.radar.coarse_frame_timeout_ms, 250, 650);
-
-                LOG_INFO("movement", "启动身法雷达闭环 anchor={} dist={:.1f}u dyaw={:.1f}deg hp={}",
-                         anchor.id, dist, dyaw, start_health ? *start_health : -1);
-                const auto res = run_assist_cycle(*dev, anchor, plan, cfg.movement, ccfg, cb);
-                output_lease.reset();
-                output_active.store(false, std::memory_order_release);
-                // 刷新触发键基线，防止刚按取消键的那次按下立即在下一轮重新触发。
-                {
-                    InputSnapshot post_snap;
-                    bool post_held = false;
-                    if (dev->poll_input(post_snap) && post_snap.state_valid) {
-                        for (int vk : cfg.keyboard.movement_assist_virtual_keys)
-                            if (vk > 0 && vk < 256 && post_snap.virtual_keys[static_cast<std::size_t>(vk)])
-                                post_held = true;
-                    }
-                    prev_trigger_held = post_held;
-                }
-
-                LOG_INFO("movement", "身法雷达闭环结束 anchor={} state={} walk={} yaw={} dist={:.1f}u dyaw={:.2f}deg cleanup={} msg={}",
-                         anchor.id, state_name(res.final_state), res.walk_steps, res.yaw_steps,
-                         res.final_distance_u, res.final_yaw_delta_deg, res.cleanup_known, res.message);
-
-                sticky_state = res.final_state;
-                sticky_msg = res.message;
-                sticky_until = Clock::now() + std::chrono::seconds(2);
-                publish_hud(make_hud(res.final_state, res.message, res.final_distance_u, res.final_yaw_delta_deg));
             }
 
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -1743,13 +1790,40 @@ bool Service::start(std::shared_ptr<radar::Service> radar,
                     std::shared_ptr<weapon::GsiReceiver> gsi,
                     std::filesystem::path plans_root) noexcept {
     if (!impl_ || !radar || !gsi) return false;
+    try {
+        return start({
+            [radar] { return radar->latest(Clock::now()); },
+            [radar] { return radar->movement_anchors(); },
+            [radar](std::chrono::milliseconds timeout) { return radar->request_yaw(timeout); },
+            [gsi] { return gsi->snapshot(); }
+        }, std::move(plans_root));
+    } catch (...) { return false; }
+}
+
+bool Service::start(Sources sources, std::filesystem::path plans_root) noexcept {
+    if (!impl_ || !sources.position || !sources.anchors || !sources.yaw || !sources.weapon)
+        return false;
     stop();
-    impl_->radar = std::move(radar);
-    impl_->gsi = std::move(gsi);
-    impl_->plans_root = std::move(plans_root);
-    impl_->running.store(true, std::memory_order_release);
-    impl_->worker = std::thread([this]() { impl_->loop(); });
-    return true;
+    try {
+        impl_->sources = std::move(sources);
+        impl_->plans_root = std::move(plans_root);
+        impl_->plan_cache.clear();
+        impl_->last_trigger = nullptr;
+        impl_->publish_hud({{"matched", false}, {"state", "idle"}});
+        impl_->running.store(true, std::memory_order_release);
+        impl_->worker = std::thread([this]() {
+            try {
+                impl_->loop();
+            } catch (...) {
+                impl_->running.store(false, std::memory_order_release);
+                LOG_ERROR("movement", "雷达身法服务异常退出");
+            }
+        });
+        return true;
+    } catch (...) {
+        impl_->running.store(false, std::memory_order_release);
+        return false;
+    }
 }
 
 void Service::stop() noexcept {

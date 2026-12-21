@@ -1,4 +1,5 @@
 #include "debug/session_archive.h"
+#include "auto_stop/auto_stop_worker.h"
 #include "debug/session_archive_internal.h"
 #include <nlohmann/json.hpp>
 #include <filesystem>
@@ -428,7 +429,124 @@ void pending_failure_transition_test(const std::filesystem::path& root,
           "D20 preserves sample accounting, duplicate suppression and completed drain");
 }
 
+void check_stop_producer_and_readers() {
+    // 未启动的 Worker 通过生产 request 记录拒绝事件，不操作任何设备。
+    AutoStopWorker worker(nullptr, std::make_shared<AutoStopOutputArbiter>(), [] { return false; });
+    worker.set_diagnostics_enabled(true);
+    constexpr auto count = kAutoStopExecutionCapacity - 2;
+    for (std::size_t id = 1; id <= count / 2; ++id) worker.request(id);
+    std::atomic<bool> reading{false}, done{false}, invalid{false};
+    std::thread reader([&] {
+        do {
+            const auto log = worker.execution_log();
+            if (log.first_sequence != 1 || log.last_sequence != log.events.size() || log.dropped_count)
+                invalid.store(true);
+            reading.store(true);
+        } while (!done.load());
+    });
+    while (!reading.load()) std::this_thread::yield();
+    for (std::size_t id = count / 2 + 1; id <= count; ++id) {
+        worker.request(id);
+        if (id % 16 == 0) std::this_thread::yield();
+    }
+    done.store(true);
+    reader.join();
+    worker.set_diagnostics_enabled(false);
+    const auto final = worker.execution_log();
+    std::cout << "并发读取时实际记录 " << final.events.size() << "/" << final.last_sequence
+              << "，覆盖计数 " << final.dropped_count << '\n';
+    check(!invalid.load() && final.last_sequence == count + 2 && final.events.size() == count + 2 &&
+          !final.dropped_count, "读取竞争不得占用序号并丢失尚未覆盖的急停事件");
+    check(final.events.front().kind == AutoStopExecutionKind::RECORDING_STARTED &&
+          final.events.back().kind == AutoStopExecutionKind::RECORDING_STOPPED, "启停边界保留");
+    for (std::size_t id = 1; id <= count; ++id) {
+        const auto& event = final.events[id];
+        check(event.kind == AutoStopExecutionKind::REQUEST_REJECTED && event.sequence == id + 1 &&
+              event.request_id == id, "生产事件与序号保持一一对应");
+    }
+}
+
+void check_stop_segment_drain(const std::filesystem::path& root) {
+    AutoStopWorker worker(nullptr, std::make_shared<AutoStopOutputArbiter>(), [] { return false; });
+    worker.set_diagnostics_enabled(true);
+    for (unsigned id = 1; id <= 5; ++id) worker.request(id);
+    SessionArchiveConfig config;
+    config.directory = (root / "trace-boundaries").string();
+    config.auto_stop_sequence_baseline = worker.execution_log().last_sequence;
+    config.report_config.auto_stop_config = AutoStopConfig{};
+    config.segment_samples = 1;
+    SessionArchive archive;
+    std::string error;
+    check(archive.start(config, error), "急停跨段测试启动");
+    auto cursor = config.auto_stop_sequence_baseline;
+    RuntimeSnapshot snapshot;
+    snapshot.state = RuntimeState::RUNNING;
+    RuntimePipelineSample sample;
+    for (unsigned batch = 0; batch < 3; ++batch) {
+        for (unsigned i = 0; i < 850; ++i) worker.request(batch * 850 + i + 6);
+        // 跨段重读最后一个事件，游标仅在成功提交后推进。
+        snapshot.auto_stop_execution_log = worker.execution_log(cursor - 1);
+        sample.sequence = batch + 1;
+        send(archive, std::span(&sample, 1), snapshot);
+        cursor = snapshot.auto_stop_execution_log.events.back().sequence;
+    }
+    worker.set_diagnostics_enabled(false);
+    snapshot.state = RuntimeState::STOPPED;
+    snapshot.auto_stop_execution_log = worker.execution_log(cursor);
+    send(archive, {}, snapshot);
+    send(archive, {}, snapshot);
+    archive.stop();
+    const auto directory = std::filesystem::path(config.directory);
+    const auto manifest = read(directory / "manifest.json");
+    std::uint64_t next = config.auto_stop_sequence_baseline + 1;
+    std::uint64_t segments = manifest.at("written_segments");
+    check(segments >= 3 && manifest["written_samples"] == 3 && manifest["complete"] == true &&
+          manifest["auto_stop_events_written"] == 2551 && archive.status().auto_stop_events_written == 2551 &&
+          manifest["auto_stop_events_dropped"] == 0, "无真实缺口时整局应完整");
+    for (std::uint64_t i = 1; i <= segments; ++i) {
+        const auto file = "segment-" + std::to_string(i);
+        const auto meta = read(directory / (file + ".meta.json"));
+        const auto report = read(directory / (file + ".json"));
+        const auto& events = report.at("auto_stop_execution").at("events");
+        check(meta["auto_stop_event_count"] == events.size(), "段事件写入数量与索引一致");
+        if (!events.empty()) {
+            check(meta["first_auto_stop_sequence"] == events.front()["sequence"] &&
+                  meta["last_auto_stop_sequence"] == events.back()["sequence"], "分段首尾事件序号与正文一致");
+        }
+        for (const auto& event : events)
+            check(event["sequence"] == std::to_string(next++), "跨段与最终排空不得重记漏记");
+    }
+    check(next == config.auto_stop_sequence_baseline + 2552 &&
+          next == snapshot.auto_stop_execution_log.last_sequence + 1,
+          "实际记录 2550 个事件及一次停止，完整覆盖终止水位");
+}
+
 int trace_sync_tests(const std::filesystem::path& root) {
+    check_stop_segment_drain(root);
+    check_stop_producer_and_readers();
+    {
+        // 不推进读取游标，让真实生产环越过四个未归档事件。
+        AutoStopWorker worker(nullptr, std::make_shared<AutoStopOutputArbiter>(), [] { return false; });
+        worker.set_diagnostics_enabled(true);
+        SessionArchiveConfig overflow;
+        overflow.directory = (root / "trace-overflow").string();
+        overflow.auto_stop_sequence_baseline = worker.execution_log().last_sequence;
+        overflow.report_config.auto_stop_config = AutoStopConfig{};
+        SessionArchive archive;
+        std::string error;
+        check(archive.start(overflow, error), "真实环覆盖验证启动");
+        for (std::size_t id = 1; id <= kAutoStopExecutionCapacity + 3; ++id) worker.request(id);
+        worker.set_diagnostics_enabled(false);
+        RuntimeSnapshot final;
+        final.auto_stop_execution_log = worker.execution_log(overflow.auto_stop_sequence_baseline);
+        send(archive, {}, final);
+        archive.stop();
+        const auto manifest = read(root / "trace-overflow/manifest.json");
+        check(final.auto_stop_execution_log.dropped_count == 5 &&
+              manifest["auto_stop_events_written"] == kAutoStopExecutionCapacity &&
+              manifest["auto_stop_events_dropped"] == 4 && manifest["complete"] == false,
+              "真实环覆盖应只计入段内漏掉的四个事件，不含开段前基线");
+    }
     SessionArchiveConfig config; config.directory = (root / "trace-complete").string();
     config.auto_stop_sequence_baseline = 40; config.report_config.auto_stop_config = AutoStopConfig{};
     config.segment_samples = 1;
@@ -476,6 +594,20 @@ int trace_sync_tests(const std::filesystem::path& root) {
     send(archive,{},snapshot); archive.stop();
     check(read(root / "trace-tail-gap/manifest.json")["auto_stop_events_dropped"] == 3 &&
           read(root / "trace-tail-gap/manifest.json")["complete"] == false, "没有下一事件的尾部缺口仍须保留");
+    config.directory = (root / "trace-four-gaps").string();
+    check(archive.start(config,error), "急停真实缺口回归启动");
+    snapshot.auto_stop_execution_log.events[0].sequence = 41;
+    snapshot.auto_stop_execution_log.last_sequence = 41;
+    send(archive, std::span(&ordinary_sample, 1), snapshot);
+    snapshot.auto_stop_execution_log.events[0].sequence = 44;
+    snapshot.auto_stop_execution_log.last_sequence = 46;
+    send(archive, {}, snapshot);
+    snapshot.auto_stop_execution_log.last_sequence = 44;
+    send(archive, {}, snapshot);
+    archive.stop();
+    const auto incomplete = read(root / "trace-four-gaps/manifest.json");
+    check(incomplete["auto_stop_events_written"] == 2 && incomplete["auto_stop_events_dropped"] == 4 &&
+          incomplete["complete"] == false, "中间与尾部各缺两条，重读不得多算或让尾水位回退");
     std::cout << "急停事件与视频同步归档专项通过\n";
     return 0;
 }

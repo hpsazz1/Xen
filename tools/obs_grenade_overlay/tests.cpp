@@ -279,194 +279,32 @@ int main() {
     choice["state"] = "pending"; menu.open(choice); choice["state"] = "selected";
     check(!menu.should_close(choice), "打开之前已经存在的pending完成不能误关闭");
     {
-        // 新目标初始稳定：5~8u 不启动，必须 >8u；进入 <=5u 后停止，7u 不重启，>8u 才重新武装。
-        bool settled = xen_obs::auto_walk_settled(false, true, false, 0.0);
-        check(settled, "新目标初始 walk_settled 必须为 true");
-        settled = xen_obs::auto_walk_settled(settled, false, true, 7.0);
-        check(settled, "新目标在 7u 不能被 5u 启动阈值触发");
-        settled = xen_obs::auto_walk_settled(settled, false, true, 8.01);
-        check(!settled, "新目标超过 8u 才解除稳定并允许自动走位");
-        settled = xen_obs::auto_walk_settled(settled, false, true, 7.0);
-        check(!settled, "已启动后 7u 继续走位直到 <=5u");
-        settled = xen_obs::auto_walk_settled(settled, false, true, 5.0);
-        check(settled, "距离 <=5u 停止自动走位");
-        settled = xen_obs::auto_walk_settled(settled, false, true, 7.0);
-        check(settled, "停止后 7u 不能重新启动（8u 滞回）");
-        settled = xen_obs::auto_walk_settled(settled, false, true, 8.01);
-        check(!settled, "只有 >8u 才重新武装");
-        check(xen_obs::auto_walk_max_distance()==200.0, "自动走位范围与页面自动推荐一致到 200u");
-        check(xen_obs::auto_walk_pulse_ms(7.0)==30 && xen_obs::auto_walk_pulse_ms(20.0)==30 &&
-            xen_obs::auto_walk_pulse_ms(20.01)==80, "近场缩短脉冲，远场保留 80ms");
-        check(xen_obs::auto_walk_interval_ms()==120, "走位脉冲间隔缩短为 120ms");
-        check(xen_obs::grenade_utility_label("smoke")=="烟雾弹" &&
-            xen_obs::grenade_utility_label("flash")=="闪光弹" &&
-            xen_obs::grenade_utility_label("molotov")=="燃烧弹" &&
-            xen_obs::grenade_utility_label("he")=="高爆手雷" &&
-            xen_obs::grenade_utility_label("decoy")=="诱饵弹" &&
-            xen_obs::grenade_utility_label("").empty(),
-            "自动走位标签按当前手持道具匹配目标点位道具");
+        // 实录的到位、投后离位、同点返回和连续距离刷新只能影响显示。
+        for (const double distance : {200., 34., 8.01, 7., 5., 4., 0., 0., 20., 5., 0.}) {
+            check(xen_obs::hud_position_excess(distance)==std::max(0.,distance-5.),
+                  "普通站位按 5u 容限提示剩余距离");
+        }
         check(xen_obs::hud_position_excess(4.4)==0.0 &&
             std::abs(xen_obs::hud_position_excess(12.3)-7.3)<1e-9,
             "HUD 显示超出 5u 匹配门禁的剩余距离");
 
         // 道具 HUD/站位图与身法文字严格互斥，绝不能出现“身法文字盖在道具站位图上”
         {
-            const auto g_near = xen_obs::resolve_hud_visibility(true, true, true, true, true, false);
+            const auto g_near = xen_obs::resolve_hud_visibility(true, true, true, true, false);
             check(g_near.show_grenade_hud && g_near.show_grenade_card && !g_near.show_movement_hud,
                   "有道具方案时必须同步显示道具文字与站位图，不显示身法文字");
-            const auto g_stale = xen_obs::resolve_hud_visibility(false, false, true, false, true, false);
+            const auto g_stale = xen_obs::resolve_hud_visibility(false, false, true, true, false);
             check(!g_stale.show_grenade_hud && !g_stale.show_grenade_card && g_stale.show_movement_hud,
-                  "离开旧道具站位(display_has_plan=false)即使旧引导态未清也不得残留孤立图卡，应恢复身法文字");
-            const auto g_stale_nomove = xen_obs::resolve_hud_visibility(false, false, true, false, false, false);
+                  "离开旧道具站位即使旧引导态未清也不得残留孤立图卡");
+            const auto g_stale_nomove = xen_obs::resolve_hud_visibility(false, false, true, false, false);
             check(!g_stale_nomove.show_grenade_hud && !g_stale_nomove.show_grenade_card && !g_stale_nomove.show_movement_hud,
-                  "离开道具站位且无身法点位时文字与图卡必须一起隐藏，不得出现只有图卡无文字");
-            const auto g_held = xen_obs::resolve_hud_visibility(false, false, false, true, true, false);
-            check(!g_held.show_movement_hud && !g_held.show_grenade_card,
-                  "手持道具时不得弹出未持刀身法文字");
-            const auto m_idle = xen_obs::resolve_hud_visibility(false, false, false, false, true, false);
+                  "离开道具站位且无身法点位时文字与图卡必须一起隐藏");
+            const auto m_idle = xen_obs::resolve_hud_visibility(false, false, false, true, false);
             check(m_idle.show_movement_hud && !m_idle.show_grenade_hud && !m_idle.show_grenade_card,
-                  "仅身法匹配时只显示身法文字，必须隐藏下方道具站位/瞄点图卡");
-            const auto m_run = xen_obs::resolve_hud_visibility(true, true, false, false, true, true);
+                  "任意手持状态均可显示身法提示，不残留道具图卡");
+            const auto m_run = xen_obs::resolve_hud_visibility(true, true, false, true, true);
             check(m_run.show_movement_hud && !m_run.show_grenade_hud && !m_run.show_grenade_card,
                   "身法主动执行期间切为身法文字并同步隐藏道具图卡");
-        }
-
-        // 人工速度标定钟形转向曲线（Flash & Hogan 最小加加速度）：验证单调性、峰均比与水平/垂直速度匹配
-        {
-            const auto py40 = xen_obs::human_turn_profile(40.0, true);
-            const auto yw40 = xen_obs::human_turn_profile(40.0, false);
-            const auto yw90 = xen_obs::human_turn_profile(90.0, false);
-            check(py40.duration_s > yw40.duration_s && py40.duration_s > 1.20 && py40.duration_s < 1.50,
-                  "40° 垂直抬头应温和且明显慢于水平转头，落在人工平静抬头 1.20–1.50s 区间");
-            check(yw90.duration_s > 0.42 && yw90.duration_s < 0.58,
-                  "90° 水平转头时长应落在人工 0.42–0.58s 区间");
-            check(xen_obs::human_turn_progress(0.0, py40) == 0.0 &&
-                  xen_obs::human_turn_progress(py40.duration_s, py40) == 1.0,
-                  "钟形曲线首尾端点必须精确为 0 与 1");
-            double prev = 0.0, max_v_pitch = 0.0, peak_t = 0.0;
-            const int total = 1293; // ~39.8° at 32.4675 counts/deg
-            int sent_counts = 0;
-            for (int ms = 4; ms <= 1600; ms += 4) {
-                const double t = ms * 0.001;
-                const double p = xen_obs::human_turn_progress(t, py40);
-                check(p >= prev - 1e-12, "钟形曲线进度必须单调不减");
-                const double v_dps = (p - prev) * 40.0 / 0.004;
-                if (v_dps > max_v_pitch) { max_v_pitch = v_dps; peak_t = t; }
-                prev = p;
-                const int target_sent = (t >= py40.duration_s) ? total
-                    : static_cast<int>(std::lround(total * p));
-                sent_counts += std::clamp(target_sent - sent_counts, 0, total - sent_counts);
-            }
-            const double mean_v_pitch = 40.0 / py40.duration_s;
-            const double ratio = max_v_pitch / mean_v_pitch;
-            const double peak_frac = peak_t / py40.duration_s;
-            check(sent_counts == total, "4ms 离散步进必须精确守恒总 counts");
-            check(max_v_pitch >= 45.0 && max_v_pitch <= 68.0,
-                  "40° 垂直抬头峰值速度应落在实测人工平静抬头区间 (45–68°/s)");
-            check(ratio >= 1.72 && ratio <= 2.05 && peak_frac >= 0.35 && peak_frac <= 0.48,
-                  "垂直抬头峰均比与快起缓落峰值位置应符合实测与最小加加速度曲线");
-        }
-
-        // 8 方向斜走与 ±6° 滞回 + 反向急停映射 + 连续滑行刹车闭环仿真
-        check(xen_obs::auto_walk_wasd_mask(0.0, 0) == 1 &&
-              xen_obs::auto_walk_wasd_mask(45.0, 0) == 3 &&
-              xen_obs::auto_walk_wasd_mask(-45.0, 0) == 9 &&
-              xen_obs::auto_walk_wasd_mask(135.0, 0) == 6 &&
-              xen_obs::auto_walk_wasd_mask(-135.0, 0) == 12,
-              "8 方向 WASD 位掩码映射正确");
-        check(xen_obs::auto_walk_wasd_mask(26.0, 1) == 1 &&
-              xen_obs::auto_walk_wasd_mask(30.0, 1) == 3,
-              "扇区边界 ±6° 滞回应避免方向抖动");
-        check(xen_obs::auto_walk_opposite_mask(1) == 4 &&
-              xen_obs::auto_walk_opposite_mask(3) == 12 &&
-              xen_obs::auto_walk_opposite_mask(9) == 6,
-              "反方向急停刹车键映射正确");
-        check(xen_obs::auto_walk_micro_pulse_ms(5.5) >= 25 &&
-              xen_obs::auto_walk_micro_pulse_ms(14.0) <= 85 &&
-              xen_obs::auto_walk_micro_pulse_ms(14.0) > xen_obs::auto_walk_micro_pulse_ms(5.5),
-              "近距比例脉宽随剩余距离单调递增并有界");
-
-        // 端到端 120u 斜向滑行 → Shift 减速 → 反向刹车 → <=5u 停稳仿真
-        {
-            xen_obs::AutoWalkController ctrl;
-            double sx = 0.0, sy = 0.0, vx = 0.0, vy = 0.0;
-            const double tx = 85.0, ty = 85.0; // 120.2u 斜向 45°
-            bool saw_diag = false, saw_shift = false, saw_brake = false, saw_fast = false;
-            std::int64_t t = 1000;
-            std::uint64_t seq = 1;
-            for (int step = 0; step < 300; ++step, t += 10) {
-                xen_obs::AutoWalkInput in;
-                in.now_ms = t;
-                in.eligible = true;
-                in.new_target = (step == 0);
-                in.radar_valid = (step != 15); // 注入单帧瞬断验证容错
-                if (step % 3 == 0 && in.radar_valid) ++seq;
-                in.radar_seq = seq;
-                in.radar_x = sx;
-                in.radar_y = sy;
-                in.yaw_game_deg = 0.0;
-                in.radar_age_ms = 12.0;
-                in.target_x = tx;
-                in.target_y = ty;
-                in.max_range_u = 200.0;
-                const auto out = ctrl.step(in);
-                if (out.wasd_mask == 3) saw_diag = true;
-                if (out.shift && out.phase == xen_obs::AutoWalkPhase::GLIDING) saw_shift = true;
-                if (out.phase == xen_obs::AutoWalkPhase::BRAKING && out.wasd_mask == 12) saw_brake = true;
-                if (out.fast_radar) saw_fast = true;
-                // CS2 持雷物理积分（245 u/s 跑 / 127 u/s 静步）
-                double wx = 0.0, wy = 0.0;
-                if (out.wasd_mask & 1U) wx += 1.0;
-                if (out.wasd_mask & 4U) wx -= 1.0;
-                if (out.wasd_mask & 2U) wy += 1.0;
-                if (out.wasd_mask & 8U) wy -= 1.0;
-                const double wn = std::hypot(wx, wy);
-                const double spd = out.shift ? 127.0 : 245.0;
-                const double tvx = wn > 1e-6 ? (wx / wn) * spd : 0.0;
-                const double tvy = wn > 1e-6 ? (wy / wn) * spd : 0.0;
-                const double alpha = 1.0 - std::exp(-0.010 / (wn > 1e-6 ? 0.125 : 0.145));
-                vx += (tvx - vx) * alpha;
-                vy += (tvy - vy) * alpha;
-                sx += vx * 0.010;
-                sy += vy * 0.010;
-                if (step > 10 && out.settled && out.phase == xen_obs::AutoWalkPhase::IDLE) break;
-            }
-            const double end_dist = std::hypot(tx - sx, ty - sy);
-            check(saw_diag && saw_shift && saw_brake && saw_fast,
-                  "连续滑行应覆盖 8 方向斜跑、近场 Shift、反向急停与 30ms 动态提速");
-            check(ctrl.settled() && end_dist <= 5.0,
-                  "丝滑走位闭环应在 <=5u 内干脆停稳");
-
-            // 手动干预（eligible=false）必须零延迟释放按键并退出高速抓帧
-            xen_obs::AutoWalkInput cancel_in;
-            cancel_in.now_ms = t + 10;
-            cancel_in.eligible = false;
-            cancel_in.target_x = tx + 60.0;
-            cancel_in.target_y = ty;
-            const auto cancel_out = ctrl.step(cancel_in);
-            check(cancel_out.wasd_mask == 0 && !cancel_out.shift && !cancel_out.fast_radar,
-                  "手动操作或切走道具必须立即释放全部按键并关闭高速抓帧");
-        }
-
-        // 顶墙无进展保护：900ms 未拉近 3u 必须进入 STUCK_COOLDOWN 并松键
-        {
-            xen_obs::AutoWalkController stuck_ctrl;
-            xen_obs::AutoWalkOutput last{};
-            for (int step = 0; step < 120; ++step) {
-                xen_obs::AutoWalkInput in;
-                in.now_ms = 2000 + step * 10;
-                in.eligible = true;
-                in.new_target = (step == 0);
-                in.radar_valid = true;
-                in.radar_seq = static_cast<std::uint64_t>(step + 1);
-                in.radar_x = 0.0; in.radar_y = 0.0;
-                in.target_x = 80.0; in.target_y = 0.0;
-                last = stuck_ctrl.step(in);
-                if (last.phase == xen_obs::AutoWalkPhase::STUCK_COOLDOWN) break;
-            }
-            check(last.phase == xen_obs::AutoWalkPhase::STUCK_COOLDOWN &&
-                  last.wasd_mask == 0 && !last.shift && !last.fast_radar,
-                  "顶墙卡死 900ms 必须松键进入冷却");
         }
     }
     {
@@ -480,26 +318,20 @@ int main() {
         check(source.find("L\"自动瞄点\"") != std::string::npos &&
             source.find("L\" · 还差 \"") != std::string::npos,
             "HUD 自动瞄点块同时显示位置匹配/距离/还差");
-        check(source.find("SetTimer(window, 2, 10, nullptr)") != std::string::npos &&
-            source.find("message == WM_TIMER && wp == 2") != std::string::npos,
-            "自动走位使用 10ms 专用定时器按真实脉冲时长释放按键");
+        check(!source.empty() && source.find("SetTimer(window, 2, 10, nullptr)") == std::string::npos &&
+            source.find("message == WM_TIMER && wp == 2") == std::string::npos,
+            "到位计时器不得因 HUD 重绘重新启动");
         check(source.find("const int itemTop = positionTop + 24;") != std::string::npos &&
             source.find("const int timeTop = itemTop + 24;") != std::string::npos &&
             source.find("measuredPlanHeight") != std::string::npos,
             "HUD 按实测瞄点文本高度紧凑排列位置/道具/投掷时间");
-        check(source.find("walk_controller_.step(input)") != std::string::npos &&
-            source.find("grenade_walk_fast_mode_.store(out.fast_radar") != std::string::npos &&
-            source.find("VK_LBUTTON") != std::string::npos &&
-            source.find("/align-grenade.json") != std::string::npos &&
-            source.find("smooth_obs_mouse_move_2d") != std::string::npos,
-            "自动走位接入连续滑行/反向急停控制器、30ms 动态抓帧、左右键让权及到位自动视觉精对/OBS鼠标兜底");
-        check(source.find("holdingTargetItem") != std::string::npos &&
-            source.find("last_auto_plan_") == std::string::npos,
-            "错手持/投掷后不保留旧自动瞄点，自动走位按目标道具标签再次校验");
-        check(source.find("autoWalkRange") != std::string::npos &&
-            source.find("spawnTarget") != std::string::npos &&
-            source.find("!spawnTarget") != std::string::npos,
-            "自动走位读取页面自定义范围并跳过出生点方案");
+        for (const char* retired : {"walk_controller_", "send_walk_keys", "grenade_walk_fast_mode_",
+                 "/align-grenade.json", "AlignJob", "smooth_obs_mouse_move_2d", "MOUSEEVENTF_MOVE",
+                 "autoWalkRange", "last_auto_plan_", "未持刀（请切刀）"}) {
+            check(source.find(retired)==std::string::npos, "道具提示不再控制走位、转向或到位自动找点");
+        }
+        check(source.find("switching_knife")!=std::string::npos &&
+              source.find("主键盘 3")!=std::string::npos,"HUD 必须显示切刀过程和触发提示");
     }
     {
         std::ifstream page(std::filesystem::path(__FILE__).parent_path() / "reference.html", std::ios::binary);

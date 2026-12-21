@@ -138,7 +138,7 @@ double subpixel(const cv::Mat& scores, const cv::Point& at, bool horizontal) {
     return std::clamp(0.5 * (a - c) / denominator, -0.5, 0.5);
 }
 Match combine_matches(const std::vector<PatchMatch>& matches, int side) {
-    if (matches.size() < 2) return {false,{},0,0,"共同纹理不足或匹配存在歧义，请靠近参考瞄点"};
+    if (matches.size() < 2) return {false,{},0,0,"共同纹理不足或匹配存在歧义，请手动靠近参考瞄点"};
     std::vector<double> xs, ys;
     for (const auto& value : matches) { xs.push_back(value.shift.x); ys.push_back(value.shift.y); }
     std::sort(xs.begin(),xs.end()); std::sort(ys.begin(),ys.end());
@@ -159,7 +159,7 @@ Match combine_matches(const std::vector<PatchMatch>& matches, int side) {
         return {false,{},0,0,"不同区域的匹配位移不一致，请确认仍在站位点、画面未被烟雾遮挡"};
     result.shift *= 1.0/result.patches;
     result.valid = std::abs(result.shift.x) < side*kSearchRatio && std::abs(result.shift.y) < side*kSearchRatio;
-    if (!result.valid) result.error = "瞄点偏移超过本次局部对齐范围";
+    if (!result.valid) result.error = "瞄点偏移超过本次局部对齐范围，请手动靠近参考瞄点";
     result.centers=std::move(centers);
     return result;
 }
@@ -283,7 +283,7 @@ Match combine_consensus(const std::vector<PatchMatch>& matches, int side) {
     Match failure;
     failure.patch_count = static_cast<int>(matches.size());
     if (matches.size() < 2) {
-        failure.error = "共同纹理不足或匹配存在歧义，请靠近参考瞄点"; return failure;
+        failure.error = "共同纹理不足或匹配存在歧义，请手动靠近参考瞄点"; return failure;
     }
     const double tau = std::max(1.5, side * 0.005);
     struct Cluster { std::vector<std::size_t> inliers; cv::Point2d mean; double residual = 0, score = 0; };
@@ -305,7 +305,7 @@ Match combine_consensus(const std::vector<PatchMatch>& matches, int side) {
         clusters.push_back(std::move(cluster));
     }
     if (clusters.empty()) {
-        failure.error = "共同纹理不足或匹配存在歧义，请靠近参考瞄点"; return failure;
+        failure.error = "共同纹理不足或匹配存在歧义，请手动靠近参考瞄点"; return failure;
     }
     std::sort(clusters.begin(),clusters.end(),[](const auto& a, const auto& b) {
         if (a.inliers.size() != b.inliers.size()) return a.inliers.size() > b.inliers.size();
@@ -349,7 +349,7 @@ Match combine_consensus(const std::vector<PatchMatch>& matches, int side) {
     }
     result.shift *= 1.0 / result.patches;
     result.valid = std::abs(result.shift.x) < side*kSearchRatio && std::abs(result.shift.y) < side*kSearchRatio;
-    if (!result.valid) result.error = "瞄点偏移超过本次局部对齐范围";
+    if (!result.valid) result.error = "瞄点偏移超过本次局部对齐范围，请手动靠近参考瞄点";
     result.patch_mode = "hf_consensus";
     return result;
 }
@@ -547,7 +547,7 @@ Match match(const cv::Mat& reference, const cv::Mat& current_bgr, cv::Point2d ce
             Match pure_sky;
             pure_sky.patch_mode = "pure_sky";
             pure_sky.hf_mean = maximum_hf;
-            pure_sky.error = "画面缺少稳定硬边缘，请靠近参考点";
+            pure_sky.error = "画面缺少稳定硬边缘，请手动靠近参考瞄点";
             return pure_sky;
         }
         auto fallback = match_legacy(reference,current,center,target_offset,"fallback_texture");
@@ -1018,7 +1018,7 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
                 std::chrono::duration<double,std::milli>(config.aim.control_delay_ms));
             dependencies.sleep(2ms);
         }
-        if (!result.aligned) result.error="本次对齐超时，请靠近参考点后重试";
+        if (!result.aligned) result.error="本次对齐超时，请手动靠近参考瞄点后重试";
     } catch (const cv::Exception&) { result.error="道具图像匹配失败，未继续输出"; }
       catch (const std::exception& error) { result.error=error.what(); }
       catch (...) { result.error="道具对齐发生未知错误，已停止"; }
@@ -1255,7 +1255,7 @@ ImageProbe probe_image(const Reference& reference,const AppConfig& config,
             center.x < 0 || center.y < 0 || center.x >= 320 || center.y >= 320)
             return result;
         // 先丢弃调用时已存在的旧帧，再等一帧新的：用户/姿态刚改变画面时，
-        // 不能拿上一帧的位移决定是否跳过雷达粗转。
+        // 不能拿上一帧的位移判断当前画面是否有可用纹理。
         { CapturedFrame ignored; (void)stream.grab(ignored); }
         const auto wait_until=Clock::now()+kFrameAge;
         CapturedFrame frame;

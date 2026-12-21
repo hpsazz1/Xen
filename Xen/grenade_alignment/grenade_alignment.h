@@ -58,7 +58,7 @@ struct SharedStream {
 };
 
 // 只读预匹配：借用一次现有画面尝试局部/宽范围定位，不输出鼠标。
-// 用于在雷达粗转前判断图像是否已经能直接建立两轴偏差，避免先X后Y。
+// 可用性只作纹理诊断，精对须独立取得新帧并验证。
 struct ImageProbe {
     bool valid = false;
     cv::Point2d shift{};

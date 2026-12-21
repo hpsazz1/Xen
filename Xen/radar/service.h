@@ -7,6 +7,7 @@
 #include "radar/movement_anchors.h"
 #include "radar/position.h"
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -16,6 +17,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -77,7 +79,10 @@ public:
                      std::chrono::steady_clock::time_point now,
                      bool local_alive = true, bool carries_c4 = false,
                      std::optional<int> round_number = std::nullopt);
-    // 手动重置当前局内自身颜色锁（换图时也会自动重置）。
+    // 辅机菜单服务保存设置，OBS 重连时读取。相同值幂等，未知值拒绝且不改变已有选择。
+    bool set_self_color(std::string_view color);
+    std::string self_color() const;
+    // 重置自动学习结果，手选颜色在换图和换局后仍有效。
     void reset_self_color_lock();
     // 插件轮询 `/context.json` 时取当前请求；过期请求自动作废。
     std::optional<Request> active_request(std::chrono::steady_clock::time_point now);
@@ -130,6 +135,8 @@ public:
     bool reload_movement_anchors(std::string& error);
 
 private:
+    UploadReply process_frame(const std::vector<std::uint8_t>& jpeg, const FrameMetadata& metadata,
+                              std::chrono::steady_clock::time_point now, std::uint64_t revision);
     void clear_pending_locked();
     bool expired_locked(std::chrono::steady_clock::time_point now) const;
     void save_calibrations_locked() const;
@@ -141,9 +148,11 @@ private:
     void update_background_sample_locked(const std::string& map_key, const cv::Mat& gray,
                                          std::chrono::steady_clock::time_point now);
     void record_self_color_vote_locked(int b, int g, int r);
+    void observe_alternate_color_locked(int b, int g, int r);
     void observe_freeze_spawn_locked(const cv::Mat& frame, const Position& position,
-                                     std::chrono::steady_clock::time_point now);
+                                     std::chrono::steady_clock::time_point now, int cone_slot);
     std::optional<Position> latest_locked(std::chrono::steady_clock::time_point now) const;
+    bool spawn_available_locked(std::chrono::steady_clock::time_point now) const;
 
     Config config_;
     mutable std::mutex mutex_;
@@ -190,6 +199,9 @@ private:
     cv::Mat bg_gray_;
     bool bg_saved_to_disk_ = false;
     std::chrono::steady_clock::time_point last_bg_sample_time_{};
+    std::string self_color_mode_ = "auto";
+    // 在 JPEG 入队时绑定选择，防止切色前正在排队或检测的旧帧回写。
+    std::atomic<std::uint64_t> color_revision_{0};
     bool self_color_locked_ = false;
     double self_color_b_ = 0, self_color_g_ = 0, self_color_r_ = 0;
     std::vector<ColorVoteCluster> color_votes_;
@@ -210,6 +222,7 @@ private:
         std::vector<std::uint8_t> jpeg;
         FrameMetadata metadata;
         std::chrono::steady_clock::time_point received_at{};
+        std::uint64_t revision = 0;
     };
     void async_worker_loop() noexcept;
     mutable std::mutex async_mutex_;

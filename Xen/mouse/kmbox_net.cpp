@@ -399,6 +399,7 @@ private:
 
 public:
     bool supports_wasd_keyboard() const noexcept override { return true; }
+    bool supports_digit3_key() const noexcept override { return true; }
     bool supports_left_ctrl_key() const noexcept override { return true; }
     bool supports_left_shift_key() const noexcept override { return true; }
     bool supports_left_button() const noexcept override { return true; }
@@ -406,17 +407,21 @@ public:
         std::lock_guard<std::mutex> lock(io_mutex_);
         return button_locked(down, 2);
     }
+    KeyboardReceipt set_digit3_key(bool down) noexcept override {
+        std::lock_guard<std::mutex> lock(io_mutex_);
+        return keyboard_locked(software_wasd_, software_space_, software_left_ctrl_, software_left_shift_, down);
+    }
     KeyboardReceipt set_space_key(bool down) noexcept override {
         std::lock_guard<std::mutex> lock(io_mutex_);
-        return keyboard_locked(software_wasd_, down, software_left_ctrl_, software_left_shift_);
+        return keyboard_locked(software_wasd_, down, software_left_ctrl_, software_left_shift_, software_digit3_);
     }
     KeyboardReceipt set_left_ctrl_key(bool down) noexcept override {
         std::lock_guard<std::mutex> lock(io_mutex_);
-        return keyboard_locked(software_wasd_, software_space_, down, software_left_shift_);
+        return keyboard_locked(software_wasd_, software_space_, down, software_left_shift_, software_digit3_);
     }
     KeyboardReceipt set_left_shift_key(bool down) noexcept override {
         std::lock_guard<std::mutex> lock(io_mutex_);
-        return keyboard_locked(software_wasd_, software_space_, software_left_ctrl_, down);
+        return keyboard_locked(software_wasd_, software_space_, software_left_ctrl_, down, software_digit3_);
     }
     bool left_button_faulted() const noexcept override {
         std::lock_guard<std::mutex> lock(io_mutex_);
@@ -433,7 +438,7 @@ public:
 
     KeyboardReceipt set_wasd_keyboard(std::uint8_t mask) noexcept override {
         std::lock_guard<std::mutex> lock(io_mutex_);
-        return keyboard_locked(mask, software_space_, software_left_ctrl_, software_left_shift_);
+        return keyboard_locked(mask, software_space_, software_left_ctrl_, software_left_shift_, software_digit3_);
     }
     KeyboardReceipt set_wasd_mask(std::uint8_t key, bool masked) noexcept override {
         std::lock_guard<std::mutex> lock(io_mutex_);
@@ -510,7 +515,7 @@ public:
         if ((device_status != MouseStatus::READY && device_status != MouseStatus::DISABLED) ||
             monitor_stop_.load(std::memory_order_acquire) || monitor_failed_ ||
             keyboard_dirty_ || owned_masks_ || software_wasd_ || software_space_ ||
-            software_left_ctrl_ || software_left_shift_ || button_dirty_) return false;
+            software_left_ctrl_ || software_left_shift_ || software_digit3_ || button_dirty_) return false;
         if (!movement_trace_.begin()) return false;
         if (monitor_received_ && latest_trace_input_.state_valid) {
             MovementTraceEvent trace;
@@ -667,7 +672,8 @@ private:
         return result;
     }
     KeyboardReceipt keyboard_locked(std::uint8_t mask, bool space = false,
-                                    bool left_ctrl = false, bool left_shift = false) noexcept {
+                                    bool left_ctrl = false, bool left_shift = false,
+                                    bool digit3 = false) noexcept {
         MovementTraceEvent trace;
         trace.kind = MovementTraceEvent::Kind::KEYBOARD;
         trace.wasd = mask;
@@ -687,6 +693,7 @@ private:
             for (std::uint8_t bit = 1; bit <= 8; bit <<= 1)
                 if (mask & bit) packet[index++] = wasd_usage(bit);
             if (space) packet[index++] = 0x2c; // USB HID Keyboard Spacebar；不是滚轮。
+            if (digit3) packet[index++] = 0x20; // USB HID 主键盘 3，小键盘 3 的 usage 为 0x5b。
             // 先登记潜在责任；分配失败时拒绝发送，不能让新 owner 遗忘已发出的报告。
             if (!save_keyboard_debt_locked({true, owned_masks_}))
                 return {KeyboardDisposition::REJECTED};
@@ -697,9 +704,10 @@ private:
                 software_space_ = space;
                 software_left_ctrl_ = left_ctrl;
                 software_left_shift_ = left_shift;
+                software_digit3_ = digit3;
             }
             if (result.disposition == KeyboardDisposition::ACKNOWLEDGED && mask == 0 &&
-                !space && !left_ctrl && !left_shift)
+                !space && !left_ctrl && !left_shift && !digit3)
                 keyboard_dirty_ = false;
             // 已有条目的更新不分配；若记账失败，发送前的保守责任仍保留在端点表中。
             save_keyboard_debt_locked({keyboard_dirty_, owned_masks_});
@@ -1147,6 +1155,7 @@ private:
     bool software_space_ = false;
     bool software_left_ctrl_ = false;
     bool software_left_shift_ = false;
+    bool software_digit3_ = false;
     bool button_dirty_ = false;
     bool button_faulted_ = false;
     SOCKET socket_ = INVALID_SOCKET;

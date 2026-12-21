@@ -11,7 +11,6 @@
 #include "debug_session/grenade_posture_internal.h"
 #include "source_context/source_context.h"
 #include "grenade_alignment/grenade_alignment.h"
-#include "radar/yaw_assist.h"
 #include "radar/radar.h"
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -36,38 +35,7 @@ namespace {
 using namespace auto_stop_probe_detail;
 using namespace std::chrono_literals;
 constexpr std::size_t kDocumentLimit = 1024 * 1024;
-// 240Hz 采集下相邻帧约 4.17ms；粗转输出按约 5ms 节拍分片，避免单包瞬移。
-// 这里只做运动平滑，不参与停止、切档或验收判据。
-constexpr auto kCoarseChunkInterval = 5ms;
 std::atomic_uint64_t next_id{0};
-
-// 高精度单次等待；系统不支持高精度等待计时器时退回标准 sleep。
-class CoarsePacer final {
-public:
-    CoarsePacer() {
-        timer_ = CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-            TIMER_ALL_ACCESS);
-    }
-    ~CoarsePacer() { if (timer_) CloseHandle(timer_); }
-    CoarsePacer(const CoarsePacer&) = delete;
-    CoarsePacer& operator=(const CoarsePacer&) = delete;
-    void wait(std::chrono::microseconds duration) const {
-        if (duration <= std::chrono::microseconds::zero()) return;
-        if (!timer_) {
-            std::this_thread::sleep_for(duration);
-            return;
-        }
-        LARGE_INTEGER due{};
-        due.QuadPart = -static_cast<LONGLONG>(duration.count() * 10);
-        if (!SetWaitableTimer(timer_,&due,0,nullptr,nullptr,FALSE)) {
-            std::this_thread::sleep_for(duration);
-            return;
-        }
-        WaitForSingleObject(timer_,INFINITE);
-    }
-private:
-    HANDLE timer_ = nullptr;
-};
 
 Json parse_document(const std::string& text, std::size_t limit = kDocumentLimit) {
     if (text.size() > limit) throw std::runtime_error("文档超过大小限制");
@@ -84,36 +52,6 @@ Json parse_document(const std::string& text, std::size_t limit = kDocumentLimit)
 }
 Json code_identity() {
     return {{"commit",XEN_DEBUG_BUILD_COMMIT},{"dirty",XEN_DEBUG_BUILD_DIRTY},{"runtime",XEN_DEBUG_RUNTIME_ID}};
-}
-// 方案notes里的“setpos ...; setang pitch yaw roll”是现役唯一结构化锚点；
-// CS2/Source 的 setang 顺序是 pitch yaw roll；粗转必须读第二个数（yaw），
-// 不能把 pitch 当 yaw，否则会凭空产生约 130° 的错误目标差。
-std::optional<double> plan_setang_yaw(const Json& plan) {
-    const auto notes = plan.find("notes");
-    if (notes == plan.end() || !notes->is_string()) return std::nullopt;
-    const auto& text = notes->get_ref<const std::string&>();
-    const auto at = text.find("setang");
-    if (at == std::string::npos) return std::nullopt;
-    const char* cursor = text.c_str() + at + 6;
-    char* end = nullptr;
-    const double pitch = std::strtod(cursor,&end);
-    if (end == cursor || !std::isfinite(pitch)) return std::nullopt;
-    cursor = end;
-    const double yaw = std::strtod(cursor,&end);
-    if (end == cursor || !std::isfinite(yaw)) return std::nullopt;
-    return yaw;
-}
-std::optional<double> plan_setang_pitch(const Json& plan) {
-    const auto notes = plan.find("notes");
-    if (notes == plan.end() || !notes->is_string()) return std::nullopt;
-    const auto& text = notes->get_ref<const std::string&>();
-    const auto at = text.find("setang");
-    if (at == std::string::npos) return std::nullopt;
-    const char* cursor = text.c_str() + at + 6;
-    char* end = nullptr;
-    const double pitch = std::strtod(cursor,&end);
-    if (end == cursor || !std::isfinite(pitch)) return std::nullopt;
-    return std::clamp(pitch, -89.0, 89.0);
 }
 // 投掷动作是否包含会改变站位的移动键；用于完成后提示重新回到站位点。
 bool plan_moves_player(const Json& plan) {
@@ -959,7 +897,7 @@ bool Session::select_grenade(const Request& request, const Context& context) noe
         admit(context,Mode::GRENADE_TEST);
         const auto prior=snapshot();
         if (prior->grenade_current!=prior->grenade_baseline) return false;
-        impl_->invalidate_repeat("手机正在选择道具方案");
+        impl_->invalidate_repeat("OBS 菜单正在选择道具方案");
         impl_->movement_binding=context;
         impl_->update([](Snapshot& s){s.movement_test_enabled=true;s.movement_test_mode=Mode::GRENADE_TEST;});
         return select_voice(request,context);
@@ -994,7 +932,8 @@ std::optional<bool> Session::finish_voice(const Context& context, bool still_cur
             next.movement_voice_selected = true; next.movement_voice_epoch = context.map.context_epoch;
             next.message = "语音方案已载入，下一次测试使用当前方案";
         });
-        if (mode == Mode::GRENADE_TEST) impl_->guidance("selected","请按站位图定位，拿出道具后对齐",request.load_path);
+        if (mode == Mode::GRENADE_TEST)
+            impl_->guidance("selected","请按图自行站位、转向，拿出道具后按 ↑ 视觉精对",request.load_path);
         return true;
     } catch (...) { return false; }
 }
@@ -1042,7 +981,7 @@ void Session::maintain_grenade(const Context& context, bool input_healthy) noexc
         }
         // 只在等待下键时响应人工移动；执行中的W/SPACE由同一时间线管理，不能误判冲突。
         // 站姿或蹲姿对齐完成后，一旦玩家主动移动(WASD/Space)或离开点位 >10u，必须立即清掉残留的 aligned 状态，
-        // 避免 OBS 侧 assist_hold_ 永久锁死下一次道具自动走位，以及旧道具图卡压掉身法 HUD。
+        // 让玩家回到站位后重新按上键，避免用旧对齐身份投掷。
         if (ready && !impl_->grenade_operation.load()) {
             if (ready->posture) {
                 InputSnapshot input;
@@ -1132,267 +1071,19 @@ bool Session::align_grenade(const Context& context) noexcept {
                 impl_->update([&](Snapshot& next){next.report_directory=directory.string();});
                 auto stream = shared_stream(control);
                 stream.settle_before_alignment = crouch;
-                Json yaw_evidence = {{"state","unavailable"},{"reason","雷达未启用或没有标定"}};
-                Json pitch_evidence = {{"state","skipped"},{"reason","未触发垂直预抬头"}};
-                // 仅当 Runtime NDI 共享流就绪时才做图像预匹配；未开 Runtime 时直接走雷达单次同步斜向粗转再交 ECC。
-                const auto image_probe = static_cast<bool>(stream.grab)
-                    ? grenade_alignment::probe_image(reference,context.config,stream)
-                    : grenade_alignment::ImageProbe{};
-                // 100px内按现有ECC速度可在96步/5秒窗口内一起收尾；超出保留雷达粗转。
-                constexpr double kImageProbeDiagonalLimit=100.0;
-                const bool image_probe_usable=image_probe.valid &&
-                    std::max(std::abs(image_probe.error.x),std::abs(image_probe.error.y))<=
-                    kImageProbeDiagonalLimit;
+                // 预匹配只观测共同纹理。蹲姿过渡或首帧不可用时，精对仍逐帧复核。
+                const auto image_probe = grenade_alignment::probe_image(reference,context.config,stream);
                 const Json image_probe_evidence={{"valid",image_probe.valid},
                     {"shift_x",image_probe.shift.x},{"shift_y",image_probe.shift.y},
                     {"error_x",image_probe.error.x},{"error_y",image_probe.error.y},
                     {"patch_mode",image_probe.patch_mode},{"score",image_probe.score}};
-                LOG_INFO("grenade_alignment",
-                    "图像预匹配 valid={} mode={} error=({},{}) score={}；{}",
-                    image_probe.valid,image_probe.patch_mode,image_probe.error.x,image_probe.error.y,
-                    image_probe.score,
-                    image_probe_usable?"ECC同时修正X/Y并跳过雷达粗转":
-                    (image_probe.valid?"偏移超过对角交接门限，保留雷达粗转":"图像无法直接定位，使用雷达粗转"));
-                if (image_probe_usable) {
-                    yaw_evidence={{"state","skipped"},
-                        {"reason","图像预匹配有效，ECC同时修正X/Y，跳过雷达粗转"},
-                        {"steps",0},{"image_probe",image_probe_evidence}};
-                } else if (context.radar) {
-                    if (const auto target_yaw = plan_setang_yaw(source->plan)) {
-                        radar::YawAssistConfig yaw_config;
-                        double counts_per_degree = context.config.radar.counts_per_degree;
-                        if (!(counts_per_degree > 0) &&
-                            std::isfinite(context.config.movement.sensitivity) &&
-                            context.config.movement.sensitivity > 0 &&
-                            std::isfinite(context.config.movement.yaw_degrees_per_count) &&
-                            context.config.movement.yaw_degrees_per_count > 0) {
-                            const double degrees_per_count =
-                                context.config.movement.sensitivity *
-                                context.config.movement.yaw_degrees_per_count;
-                            if (std::isfinite(degrees_per_count) && degrees_per_count > 0)
-                                counts_per_degree = 1.0 / degrees_per_count;
-                        }
-                        if (!(counts_per_degree > 0))
-                            counts_per_degree = context.config.aim.counts_per_pixel_x * (2560.0 / 90.0);
-                        yaw_config.counts_per_degree = counts_per_degree;
-                        yaw_config.maximum_counts_per_step = std::clamp(
-                            counts_per_degree * 135.0,
-                            static_cast<double>(context.config.aim.max_counts_per_frame), 4500.0);
-                        yaw_config.maximum_steps = context.config.radar.coarse_max_steps;
-                        yaw_config.tolerance_deg = context.config.radar.coarse_tolerance_deg;
-                        // 现役亚像素白尖雷达朝向均值误差 ~0.25°，收紧死区至 1.2° 让图像 ECC 一眼捕获。
-                        yaw_config.handoff_deadband_deg = 1.2;
-                        yaw_config.output_gain = 0.88;
-                        yaw_config.large_delta_deg = 20.0;
-                        yaw_config.large_delta_gain = 0.92;
-                        InputReportCursor yaw_cursor;
-                        InputReportBatch yaw_baseline;
-                        const bool yaw_reports = context.device->read_movement_reports(yaw_cursor,yaw_baseline) &&
-                            yaw_baseline.subscribed;
-                        if (yaw_reports) yaw_cursor = {yaw_baseline.epoch,yaw_baseline.final_sequence};
-                        const auto yaw_permitted = [&] {
-                            if (impl_->canceled.load() || !permitted()) return false;
-                            InputSnapshot input;
-                            if (!context.device->poll_input(input) || !input.state_valid ||
-                                !context.device->output_owner_exclusive() ||
-                                context.device->status() != MouseStatus::READY) return false;
-                            for (int key : context.config.keyboard.emergency_virtual_keys)
-                                if (key > 0 && key < 256 && input.virtual_keys[static_cast<std::size_t>(key)])
-                                    return false;
-                            if (context.config.keyboard.grenade_assist_enabled)
-                                for (int key : context.config.keyboard.grenade_cancel_virtual_keys)
-                                    if (key > 0 && key < 256 && input.virtual_keys[static_cast<std::size_t>(key)])
-                                        return false;
-                            for (int key : {0x57,0x41,0x53,0x44,0x20,0x01,0x02})
-                                if (input.virtual_keys[static_cast<std::size_t>(key)]) return false;
-                            if (yaw_reports) {
-                                InputReportBatch events;
-                                if (!context.device->read_movement_reports(yaw_cursor,events) ||
-                                    !events.subscribed || events.gap || events.dropped_count) return false;
-                                for (std::size_t index=0;index<events.count;++index) {
-                                    const auto& event=events.events[index];
-                                    if (event.physical_source_verified &&
-                                        event.motion_semantics==InputMotionSemantics::RELATIVE_COUNTS &&
-                                        (event.raw_x||event.raw_y||event.raw_wheel||event.wasd_mask||event.mouse_buttons))
-                                        return false;
-                                }
-                            }
-                            return true;
-                        };
-                        // 基于用户 240fps 实局录像标定的双轴同步斜向平滑转向（Flash & Hogan 最小加加速度钟形曲线）：
-                        // 水平与垂直同时起步、沿自然斜向弧线一次到位；垂直平静速度（40°≈1.35s，峰~54°/s），不出现 L 形折线与多次垂直跳动。
-                        const auto smooth_2d_move = [&](int dx_counts, int dy_counts) -> bool {
-                            if (dx_counts == 0 && dy_counts == 0) return true;
-                            const int sx = dx_counts >= 0 ? 1 : -1;
-                            const int sy = dy_counts >= 0 ? 1 : -1;
-                            const int ax = std::abs(dx_counts);
-                            const int ay = std::abs(dy_counts);
-                            const double cpd = std::max(1.0, counts_per_degree);
-                            const double deg_x = static_cast<double>(ax) / cpd;
-                            const double deg_y = static_cast<double>(ay) / cpd;
-                            const double base_dur_x = ax > 0 ? std::clamp(0.11 + 0.015 * std::pow(deg_x, 0.72), 0.12, 0.78) : 0.0;
-                            const double base_dur_y = ay > 0 ? std::clamp(0.24 + 0.058 * std::pow(deg_y, 0.80), 0.28, 1.55) : 0.0;
-                            const double total_dur = std::max(base_dur_x, base_dur_y);
-                            const double dur_x = (ax > 0 && ay > 0) ? std::max(base_dur_x, total_dur * 0.72) : base_dur_x;
-                            const double dur_y = (ax > 0 && ay > 0) ? total_dur : base_dur_y;
-                            constexpr double kGammaX = 0.88;
-                            constexpr double kGammaY = 0.84;
-                            const auto eval_mj = [](double elapsed, double dur, double gamma) -> double {
-                                if (dur <= 1e-4 || elapsed >= dur) return 1.0;
-                                if (elapsed <= 0.0) return 0.0;
-                                const double u = std::clamp(elapsed / dur, 0.0, 1.0);
-                                const double tau = std::pow(u, gamma);
-                                return std::clamp(tau * tau * tau * (10.0 + tau * (-15.0 + 6.0 * tau)), 0.0, 1.0);
-                            };
-                            const auto started = std::chrono::steady_clock::now();
-                            int sent_x = 0, sent_y = 0;
-                            CoarsePacer pacer;
-                            while (sent_x < ax || sent_y < ay) {
-                                if (!yaw_permitted()) return false;
-                                const double elapsed_s = std::chrono::duration<double>(
-                                    std::chrono::steady_clock::now() - started).count();
-                                int step_x = 0, step_y = 0;
-                                if (sent_x < ax) {
-                                    const int target_x = (elapsed_s >= dur_x) ? ax
-                                        : static_cast<int>(std::lround(static_cast<double>(ax) * eval_mj(elapsed_s, dur_x, kGammaX)));
-                                    step_x = std::clamp(target_x - sent_x, 0, ax - sent_x);
-                                }
-                                if (sent_y < ay) {
-                                    const int target_y = (elapsed_s >= dur_y) ? ay
-                                        : static_cast<int>(std::lround(static_cast<double>(ay) * eval_mj(elapsed_s, dur_y, kGammaY)));
-                                    step_y = std::clamp(target_y - sent_y, 0, ay - sent_y);
-                                }
-                                if (step_x > 0 || step_y > 0) {
-                                    if (!context.device->move({sx * step_x, sy * step_y}).succeeded) return false;
-                                    sent_x += step_x;
-                                    sent_y += step_y;
-                                }
-                                if (sent_x < ax || sent_y < ay) pacer.wait(std::chrono::milliseconds(4));
-                            }
-                            return true;
-                        };
-                        const auto plan_pitch = plan_setang_pitch(source->plan);
-                        int pending_pre_dy = 0;
-                        if (plan_pitch && std::abs(*plan_pitch) >= 5.0) {
-                            const double clamped_pitch = std::clamp(*plan_pitch, -80.0, 80.0);
-                            pending_pre_dy = static_cast<int>(std::lround(clamped_pitch * counts_per_degree));
-                        }
-                        bool pitch_applied = false;
-                        radar::YawAssistCallbacks yaw_callbacks;
-                        Json yaw_steps = Json::array();
-                        yaw_callbacks.measure = [&]() -> std::optional<radar::YawReading> {
-                            return context.radar->request_yaw(std::chrono::milliseconds(
-                                context.config.radar.coarse_frame_timeout_ms));
-                        };
-                        yaw_callbacks.permitted = yaw_permitted;
-                        yaw_callbacks.move = [&](int counts) {
-                            const auto started = std::chrono::steady_clock::now();
-                            const int dy_now = (!pitch_applied && pending_pre_dy != 0) ? pending_pre_dy : 0;
-                            if (dy_now != 0) pitch_applied = true;
-                            const bool ok = smooth_2d_move(counts, dy_now);
-                            const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                std::chrono::steady_clock::now()-started).count();
-                            LOG_INFO("grenade_alignment",
-                                "雷达粗转同步斜向输出 dx={} dy={} ok={} elapsed_ms={}",
-                                counts,dy_now,ok,elapsed_ms);
-                            return ok;
-                        };
-                        yaw_callbacks.wait_after_move = [&] {
-                            std::this_thread::sleep_for(std::chrono::milliseconds(
-                                static_cast<int>(std::lround(context.config.aim.control_delay_ms)) + 45));
-                        };
-                        yaw_callbacks.on_step = [&](const radar::YawAssistStep& step) {
-                            if (yaw_steps.size() < 64) yaw_steps.push_back({
-                                {"index",step.index},
-                                {"delta_before_deg",step.delta_before_deg},
-                                {"counts",step.counts},
-                                {"delta_after_deg",step.delta_after_deg},
-                                {"sign_flip",step.sign_flip},
-                                {"in_tolerance",step.in_tolerance},
-                                {"gain_scale",step.gain_scale},
-                                {"gain_scale_after",step.gain_scale_after},
-                                {"stopped",step.stopped},
-                                {"stop_reason",step.stop_reason}});
-                            LOG_INFO("grenade_alignment",
-                                "雷达粗转步骤 index={} delta_before={} counts={} delta_after={} sign_flip={} in_tolerance={} gain_scale={} gain_after={} stop_reason={}",
-                                step.index,step.delta_before_deg,step.counts,step.delta_after_deg,
-                                step.sign_flip,step.in_tolerance,step.gain_scale,step.gain_scale_after,
-                                step.stop_reason);
-                        };
-                        const auto yaw_result = radar::assist_yaw(*target_yaw,yaw_config,yaw_callbacks);
-                        yaw_evidence = {{"state",yaw_result.aligned ? "aligned" :
-                                yaw_result.available ? "attempted" : "unavailable"},
-                            {"reason",yaw_result.reason},{"attempted",yaw_result.attempted},
-                            {"available",yaw_result.available},{"canceled",yaw_result.canceled},
-                            {"aligned",yaw_result.aligned},{"steps",yaw_result.steps},
-                            {"total_counts",yaw_result.total_counts},
-                            {"initial_delta_deg",yaw_result.initial_delta_deg},
-                            {"final_delta_deg",yaw_result.final_delta_deg},
-                            {"counts_per_degree",yaw_config.counts_per_degree},
-                            {"max_counts_per_step",yaw_config.maximum_counts_per_step},
-                            {"tolerance_deg",yaw_config.tolerance_deg},
-                            {"handoff_deadband_deg",yaw_config.handoff_deadband_deg},
-                            {"output_gain",yaw_config.output_gain},
-                            {"large_delta_deg",yaw_config.large_delta_deg},
-                            {"large_delta_gain",yaw_config.large_delta_gain},
-                            {"sign_flips",yaw_result.sign_flips},
-                            {"gain_scale",yaw_result.gain_scale},
-                            {"steps_log",yaw_steps},
-                            {"target_game_yaw",*target_yaw}};
-                        LOG_INFO("grenade_alignment",
-                            "雷达粗转 state={} steps={} counts={} initial_deg={} final_deg={} counts_per_degree={} max_step={} handoff_deadband={} sign_flips={} gain_scale={} reason={}",
-                            yaw_result.aligned ? "aligned" : (yaw_result.available ? "attempted" : "unavailable"),
-                            yaw_result.steps,yaw_result.total_counts,yaw_result.initial_delta_deg,
-                            yaw_result.final_delta_deg,yaw_config.counts_per_degree,
-                            yaw_config.maximum_counts_per_step,yaw_config.handoff_deadband_deg,yaw_result.sign_flips,
-                            yaw_result.gain_scale,yaw_result.reason);
-
-                        // 若水平已在死区内（assist_yaw 未触发移动）而方案需要抬头，则只做一次温和垂直预抬头，
-                        // 绝不做来回 ±12° 盲扫；垂直移动已并入首步斜向弧线时直接交给 ECC 精对。
-                        if (!yaw_result.canceled && yaw_permitted()) {
-                            if (pitch_applied) {
-                                pitch_evidence = {
-                                    {"state", "combined_diagonal"},
-                                    {"target_pitch_deg", *plan_pitch},
-                                    {"pre_dy_counts", pending_pre_dy},
-                                };
-                                LOG_INFO("grenade_alignment",
-                                    "垂直预抬头已并入首步斜向转向 target_pitch={:.2f} pre_dy={}",
-                                    *plan_pitch, pending_pre_dy);
-                            } else if (pending_pre_dy != 0) {
-                                const bool post_visible = static_cast<bool>(stream.grab) &&
-                                    grenade_alignment::probe_image(reference, context.config, stream).valid;
-                                if (post_visible) {
-                                    pitch_evidence = {{"state","skipped"},{"reason","目标已在中心画面内，跳过预抬头"}};
-                                } else {
-                                    const bool moved = smooth_2d_move(0, pending_pre_dy);
-                                    if (moved) std::this_thread::sleep_for(std::chrono::milliseconds(60));
-                                    pitch_evidence = {
-                                        {"state", moved ? "applied" : "canceled"},
-                                        {"target_pitch_deg", *plan_pitch},
-                                        {"pre_dy_counts", pending_pre_dy},
-                                    };
-                                    LOG_INFO("grenade_alignment",
-                                        "单次垂直预抬头 target_pitch={:.2f} pre_dy={} ok={}",
-                                        *plan_pitch, pending_pre_dy, moved);
-                                }
-                            } else if (plan_pitch) {
-                                pitch_evidence = {{"state","skipped"},{"reason","目标仰角接近平视，跳过预抬头"},{"target_pitch_deg",*plan_pitch}};
-                            } else {
-                                pitch_evidence = {{"state","unavailable"},{"reason","方案没有 setang pitch"}};
-                            }
-                        }
-                    } else {
-                        yaw_evidence = {{"state","unavailable"},{"reason","方案没有setang yaw，跳过粗转"}};
-                    }
-                }
-                if (!image_probe_usable) yaw_evidence["image_probe"]=image_probe_evidence;
+                LOG_INFO("grenade_alignment","图像预匹配 valid={} mode={} error=({},{}) score={}",
+                    image_probe.valid,image_probe.patch_mode,image_probe.error.x,image_probe.error.y,image_probe.score);
                 const auto result = grenade_alignment::run(reference,context.config,context.device,impl_->canceled,false,permitted,std::move(stream));
                 if (result.emergency_stop) cancel("急停键已取消对齐并撤销测试许可");
                 auto evidence = result.evidence;
                 if (spawn_generation) evidence["spawn_generation"]=spawn_generation;
-                evidence["yaw_assist"] = yaw_evidence;
-                evidence["pitch_assist"] = pitch_evidence;
+                evidence["image_probe"] = image_probe_evidence;
                 evidence["code_identity"] = code_identity(); evidence["plan"] = source->plan;
                 evidence["reference_revision"] = reference.revision;
                 evidence["aligned"] = result.aligned; evidence["canceled"] = result.canceled;
@@ -1411,11 +1102,11 @@ bool Session::align_grenade(const Context& context) noexcept {
                     }
                 }
                 impl_->guidance(aligned?"aligned":result.canceled?"hidden":"failed",
-                aligned?"对齐完成，按住下键拉环，松开投掷":result.error,{},epoch);
+                    aligned?"对齐完成，按住下键拉环，松开投掷":result.error,{},epoch);
                 impl_->update([&](Snapshot& next) {
                     if (impl_->grenade_epoch.load() != epoch) return;
                     next.state = result.canceled ? State::CANCELED : aligned ? State::COMPLETED : State::FAILED;
-                next.message = aligned ? "对齐完成，等待按住下键拉环；未执行投掷" : result.error;
+                    next.message = aligned ? "对齐完成，等待按住下键拉环，松开投掷" : result.error;
                     next.result = std::make_shared<const Json>(evidence);
                 });
             } catch (const std::exception& error) {

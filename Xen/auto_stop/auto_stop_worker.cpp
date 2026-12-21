@@ -196,32 +196,31 @@ public:
     WasdEventCursor trigger_idle_cursor;
     std::uint64_t trigger_idle_generation = 0;
     AutoStopTargetEvidence target_evidence, tracking_target_evidence;
-    // 独立诊断锁；生产者遇到读取竞争直接记缺口，绝不等待消费者复制或分配。
-    mutable std::mutex execution_mutex;
-    std::array<AutoStopExecutionEvent, kAutoStopExecutionCapacity> execution_events{};
-    std::size_t execution_begin = 0, execution_count = 0;
+    // 写侧始终只追加一个定长事件或交换页指针。读侧在独立锁下更新最近 2048 条的
+    // 只读历史，不能在生产锁内分配、复制整环，也不能因读取竞争而丢弃事件。
+    using ExecutionPage = std::array<AutoStopExecutionEvent, kAutoStopExecutionCapacity>;
+    struct ExecutionReader {
+        std::unique_ptr<ExecutionPage> staged = std::make_unique<ExecutionPage>();
+        ExecutionPage history{};
+        std::uint64_t copied = 0;
+    };
+    std::mutex execution_mutex;
+    std::unique_ptr<ExecutionPage> execution_page = std::make_unique<ExecutionPage>();
+    std::uint64_t execution_sequence = 0;
+    std::mutex reader_mutex;
+    std::unique_ptr<ExecutionReader> reader;
     std::atomic<bool> diagnostics_enabled{false};
-    std::atomic<std::uint64_t> execution_sequence{0}, execution_dropped{0}, execution_generation{0};
+    std::atomic<std::uint64_t> execution_generation{0};
     std::atomic<std::uint64_t> backend_call_sequence{0};
     void append_execution_locked(AutoStopExecutionEvent event) noexcept {
-        event.sequence = execution_sequence.fetch_add(1, std::memory_order_relaxed) + 1;
+        event.sequence = ++execution_sequence;
         event.generation = execution_generation.load(std::memory_order_relaxed);
         if (event.observed_at_ns == 0) event.observed_at_ns = now_ns();
-        if (execution_count == execution_events.size()) {
-            execution_begin = (execution_begin + 1) % execution_events.size();
-            --execution_count; execution_dropped.fetch_add(1, std::memory_order_relaxed);
-        }
-        execution_events[(execution_begin + execution_count++) % execution_events.size()] = event;
+        (*execution_page)[(event.sequence - 1) % kAutoStopExecutionCapacity] = event;
     }
     void record(AutoStopExecutionEvent event) noexcept {
         if (!diagnostics_enabled.load(std::memory_order_acquire)) return;
-        std::unique_lock lock(execution_mutex, std::try_to_lock);
-        if (!lock) {
-            // 丢失事件仍占序号，后续消费者可准确识别覆盖范围内的缺口。
-            execution_sequence.fetch_add(1, std::memory_order_relaxed);
-            execution_dropped.fetch_add(1, std::memory_order_relaxed);
-            return;
-        }
+        std::lock_guard lock(execution_mutex);
         if (diagnostics_enabled.load(std::memory_order_relaxed)) append_execution_locked(event);
     }
     // 调用者持有业务mutex；仅复制已存在的事实，不追加控制检查或改变状态。
@@ -1795,18 +1794,31 @@ void AutoStopWorker::set_diagnostics_enabled(bool enabled) noexcept {
 AutoStopExecutionLog AutoStopWorker::execution_log(std::uint64_t after_sequence) const {
     AutoStopExecutionLog result;
     if (!impl_) return result;
-    // 内存分配在诊断锁外；生产者遇到本次固定复制仍不等待。
-    result.events.reserve(kAutoStopExecutionCapacity);
-    std::lock_guard lock(impl_->execution_mutex);
-    result.enabled = impl_->diagnostics_enabled.load(std::memory_order_relaxed);
-    result.generation = impl_->execution_generation.load(std::memory_order_relaxed);
-    result.dropped_count = impl_->execution_dropped.load(std::memory_order_relaxed);
-    result.last_sequence = impl_->execution_sequence.load(std::memory_order_relaxed);
-    result.first_sequence = impl_->execution_count ? impl_->execution_events[impl_->execution_begin].sequence : 0;
-    for (std::size_t i = 0; i < impl_->execution_count; ++i) {
-        const auto& event = impl_->execution_events[(impl_->execution_begin + i) % impl_->execution_events.size()];
-        if (event.sequence > after_sequence) result.events.push_back(event);
+    std::lock_guard reader_lock(impl_->reader_mutex);
+    if (!impl_->reader) impl_->reader = std::make_unique<Impl::ExecutionReader>();
+    auto& reader = *impl_->reader;
+    {
+        std::lock_guard lock(impl_->execution_mutex);
+        result.enabled = impl_->diagnostics_enabled.load(std::memory_order_relaxed);
+        result.generation = impl_->execution_generation.load(std::memory_order_relaxed);
+        result.last_sequence = impl_->execution_sequence;
+        if (reader.copied != result.last_sequence) reader.staged.swap(impl_->execution_page);
     }
+    // 三个页都按 (序号 - 1) 对容量取模。只合入尚未读过且仍在容量内的事件；
+    // 生产者复用的空闲页无需清零，任何消费者的游标都不改变其他人的可读范围。
+    const auto end = result.last_sequence;
+    const auto first = end > kAutoStopExecutionCapacity ? end - kAutoStopExecutionCapacity : 0;
+    result.first_sequence = end ? first + 1 : 0;
+    result.dropped_count = first;
+    for (auto offset = std::max(first, reader.copied); offset < end; ++offset) {
+        const auto index = offset % kAutoStopExecutionCapacity;
+        reader.history[index] = (*reader.staged)[index];
+    }
+    reader.copied = end;
+    const auto begin = std::max(first, after_sequence);
+    if (begin < end) result.events.reserve(static_cast<std::size_t>(end - begin));
+    for (auto offset = begin; offset < end; ++offset)
+        result.events.push_back(reader.history[offset % kAutoStopExecutionCapacity]);
     return result;
 }
 

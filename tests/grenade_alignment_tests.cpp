@@ -843,7 +843,7 @@ void pure_sky_rejected() {
     scene.observed=translated(cloud,26,-19);
     const auto result=run(scene);
     const auto match=result.evidence.contains("match")?result.evidence["match"]:Json::object();
-    expect(!result.aligned&&scene.moves==0&&result.error=="画面缺少稳定硬边缘，请靠近参考点"&&
+    expect(!result.aligned&&scene.moves==0&&result.error=="画面缺少稳定硬边缘，请手动靠近参考瞄点"&&
         match.value("patch_mode",std::string{})=="pure_sky",
         "纯天空/纯云彩画面必须明确失败且零鼠标输出："+result.error+
         " mode="+match.value("patch_mode",std::string{})+

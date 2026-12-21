@@ -59,6 +59,9 @@ void test_win32_input_stays_unverified_without_owned_source() {
     auto mouse = create_test_mouse(config);
     expect(mouse && mouse->open(),
            "Win32 输出 adapter 必须能在物理输出禁用态打开");
+    expect(!mouse->supports_digit3_key() &&
+        mouse->set_digit3_key(true).disposition == KeyboardDisposition::UNSUPPORTED,
+        "其他后端不得把主键盘数字 3 替换为虚拟按键");
     expect(!mouse->supports_left_ctrl_key() &&
         mouse->set_left_ctrl_key(true).disposition == KeyboardDisposition::UNSUPPORTED,
         "不支持Ctrl的后端不得换键或假成功");
@@ -317,6 +320,44 @@ MouseConfig config_for(int port) {
     config.kmbox_command_timeout_ms = 40;
     return config;
 }
+void test_digit3_keyboard_report_and_unknown_release() {
+    std::vector<AckMode> responses(9, AckMode::VALID);
+    responses[6] = AckMode::NONE;
+    FakeKmboxDevice device(std::move(responses));
+    auto mouse = create_test_mouse(config_for(device.port()));
+    expect(mouse && !mouse->supports_digit3_key() &&
+        mouse->set_digit3_key(true).disposition == KeyboardDisposition::REJECTED,
+        "未取得独占时数字 3 不可发送");
+    if (!mouse || !mouse->open() || !mouse->supports_digit3_key()) {
+        expect(false, "KMBOX 必须支持主键盘 3");
+        if (mouse) mouse->close();
+        return;
+    }
+    expect(mouse->set_digit3_key(true).disposition == KeyboardDisposition::ACKNOWLEDGED &&
+        mouse->set_wasd_keyboard(1).disposition == KeyboardDisposition::ACKNOWLEDGED &&
+        mouse->set_left_shift_key(true).disposition == KeyboardDisposition::ACKNOWLEDGED &&
+        mouse->set_digit3_key(false).disposition == KeyboardDisposition::ACKNOWLEDGED,
+        "数字 3 与方向键、Shift 复用同一软件键盘报告");
+    expect(mouse->set_digit3_key(true).disposition == KeyboardDisposition::APPLICATION_UNKNOWN &&
+        !mouse->begin_movement_trace(), "丢失按键回执仍需清理");
+    expect(mouse->cleanup_wasd_keyboard().disposition == KeyboardDisposition::ACKNOWLEDGED,
+        "未确认的数字 3 按下必须能通过零报告清理");
+    mouse->close();
+    device.finish();
+    const auto packets = device.packets();
+    expect(packets.size() == 9, "数字 3 不新增设备命令");
+    if (packets.size() != 9) return;
+    const auto report = [&](size_t i, unsigned modifiers, unsigned first, unsigned second) {
+        const auto& bytes = packets[i];
+        return bytes.size() == 28 && read_u32_le(bytes.data() + 12) == 0x123c2c2fU &&
+            bytes[16] == modifiers && bytes[17] == 0 && bytes[18] == first && bytes[19] == second &&
+            std::all_of(bytes.begin() + 20, bytes.end(), [](auto byte) { return byte == 0; });
+    };
+    expect(report(2, 0, 0x20, 0) && report(3, 0, 0x1a, 0x20) && report(4, 2, 0x1a, 0x20) &&
+        report(5, 2, 0x1a, 0) && report(6, 2, 0x1a, 0x20) && report(7, 0, 0, 0),
+        "主键盘数字 3 的 HID usage 必须为 0x20，抬起保留其他软件键，清理释放全部");
+}
+
 void test_left_shift_composes_and_traces_without_replacing_other_keys() {
     FakeKmboxDevice device(std::vector<AckMode>(13, AckMode::VALID));
     auto mouse = create_test_mouse(config_for(device.port()));
@@ -946,6 +987,7 @@ void test_event_journal() {
 int main() {
     WSADATA data{};
     if (WSAStartup(MAKEWORD(2,2), &data) != 0) return 2;
+    test_digit3_keyboard_report_and_unknown_release();
     test_left_shift_composes_and_traces_without_replacing_other_keys();
     test_left_shift_unknown_release_survives_owner_recreation();
     test_left_ctrl_composes_and_preserves_physical_state();

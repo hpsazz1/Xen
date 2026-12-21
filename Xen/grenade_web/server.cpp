@@ -318,7 +318,6 @@ int request_target(std::string_view request, std::string& method, std::string& t
     const bool marks = path == "/marks.json";
     const bool name_fixes = path == "/name-corrections.json";
     const bool auto_hud = path == "/auto-hud.json";
-    const bool align_grenade = path == "/align-grenade.json";
     const bool cycle_station = path == "/cycle-station.json";
     bool length_seen = false;
     std::size_t length = 0;
@@ -353,10 +352,10 @@ int request_target(std::string_view request, std::string& method, std::string& t
         begin = next + 2;
     }
     target = path;
-    if (method == "POST" && target != "/select.json" && target != "/sync-marker.json" &&
+    if (method == "POST" && target != "/select.json" && target != "/sync-marker.json" && target != "/radar/self-color.json" &&
         !radar_frame && !radar_calibration && !radar_verify && !teleport &&
         !teleport_ack && !capture_note && !batch_start && !batch_stop && !marks && !name_fixes &&
-        !auto_hud && !align_grenade && !cycle_station && !radar_frame_export) return 405;
+        !auto_hud && !cycle_station && !radar_frame_export) return 405;
     if (method == "GET" && length != 0) return 400;
     const auto expected_type = radar_frame ? std::string("image/jpeg") : std::string("application/json");
     if (method == "POST" && (!length_seen || length == 0 || content_type != expected_type ||
@@ -432,8 +431,7 @@ struct Server::Impl {
     std::uint64_t hud_spawn_generation = 0;
     Json auto_hud = Json{{"schema_version",1},{"matched",false},{"auto_selected",false},
         {"position_matched",false},{"position_distance",0.0},{"selected",false},
-        {"auto_walk_range",200.0},{"spawn",false},
-        {"has_target_angles",false},{"target_yaw",0.0},{"target_pitch",0.0},
+        {"spawn",false},
         {"station_plan_index",0},{"station_plan_count",0},
         {"station",""},{"coordinate",""},{"held",""},{"target_item",""},{"plan",""},{"plan_id",""},{"reason",""}};
     Snapshot state;
@@ -444,12 +442,13 @@ struct Server::Impl {
     // 游戏内“切换自动推荐”与“同站位多点位循环切换”按键代际；页面消费变化，不直接控制设备。
     std::atomic<std::uint64_t> auto_switch_generation{0};
     std::atomic<std::uint64_t> cycle_station_generation{0};
-    std::optional<std::string> pending_align_plan_id;
+    std::atomic_bool color_changed{false};
     std::thread worker;
     SOCKET listener = INVALID_SOCKET;
     bool winsock = false;
     std::string prefix;
     std::uint64_t generation = 0;
+    std::uint64_t color_revision = 0;
     std::optional<std::tuple<bool, std::string, weapon::Team, std::uint64_t>> identity;
     weapon::MapSnapshot current;
     std::string catalog;
@@ -648,6 +647,62 @@ struct Server::Impl {
         capture_available = available; capture_reason = reason;
     }
 
+    std::string selection_key() const {
+        return prefix + "-" + std::to_string(generation) + "-" + std::to_string(color_revision);
+    }
+    // 和菜单的复核标记保存在同一目录，OBS 重启、清理浏览器缓存或地图切换不重置选择。
+    std::filesystem::path radar_color_path() const {
+        return std::filesystem::u8path(config.plans_root).parent_path() / "radar-self-color.json";
+    }
+    void restore_radar_color() {
+        std::string color="auto";
+        const auto path=radar_color_path();
+        std::error_code ec;
+        if (std::filesystem::file_size(path,ec)<=128 && !ec) {
+            std::ifstream input(path,std::ios::binary);
+            const auto saved=Json::parse(input,nullptr,false);
+            if (saved.is_object() && saved.contains("color") && saved["color"].is_string())
+                color=saved["color"].get<std::string>();
+        }
+        if (!radar->set_self_color(color)) radar->set_self_color("auto");
+    }
+    void set_radar_color(const Json& body) {
+        if (!radar) throw std::runtime_error("雷达未启用");
+        if (!body.is_object() || !body.contains("color") || !body["color"].is_string())
+            throw std::runtime_error("请选择我的雷达颜色");
+        const auto color=body["color"].get<std::string>();
+        if (color!="auto" && color!="yellow" && color!="blue" && color!="green" &&
+            color!="orange" && color!="purple") throw std::runtime_error("不支持的雷达颜色");
+        update_context();
+        {
+            std::lock_guard lock(mutex);
+            if (!body.contains("generation") || body["generation"]!=selection_context)
+                throw std::runtime_error("菜单已更新，请重新选择颜色");
+        }
+        if (radar->self_color()==color) return;
+        const auto path=std::filesystem::absolute(radar_color_path());
+        std::filesystem::create_directories(path.parent_path());
+        wchar_t temporary[MAX_PATH]{};
+        if (!GetTempFileNameW(path.parent_path().c_str(),L"xrc",0,temporary))
+            throw std::runtime_error("无法创建雷达颜色设置文件");
+        std::ofstream output(temporary,std::ios::binary|std::ios::trunc);
+        output << Json{{"color",color}}.dump() << '\n';
+        output.close();
+        if (!output || !MoveFileExW(temporary,path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
+            DeleteFileW(temporary);
+            throw std::runtime_error("雷达颜色保存失败，保留原设置");
+        }
+        if (!radar->set_self_color(color)) throw std::runtime_error("雷达未接受所选颜色");
+        // 旧页面的选择和 HUD 可能在改色后才到达，即使两个颜色对应同一出生号也须换代。
+        std::scoped_lock lock(mutex,auto_hud_mutex);
+        ++color_revision;
+        selection_context=selection_key();
+        selection_request.reset();
+        selection_state="idle"; selection_reason.clear();
+        capture_selection.reset();
+        color_changed.store(true);
+        clear_auto_hud_locked();
+    }
     void update_context() {
         current = gsi->map_snapshot();
         const auto now = Clock::now();
@@ -676,8 +731,9 @@ struct Server::Impl {
         if (!identity || next != *identity) {
             if (generation == std::numeric_limits<std::uint64_t>::max()) throw std::runtime_error("网页状态代际已耗尽");
             ++generation; identity = next;
-            std::lock_guard lock(mutex);
-            selection_context = prefix + "-" + std::to_string(generation);
+            std::scoped_lock lock(mutex,auto_hud_mutex);
+            selection_context = selection_key();
+            clear_auto_hud_locked();
             if (selection_request) {
                 selection_state = "failed";
                 selection_reason = "地图或阵营已改变，请重新选择";
@@ -697,7 +753,7 @@ struct Server::Impl {
             {"generation",selection_request ? selection_request->generation : selection_context},
             {"actual_plan_id",""},{"guidance",{{"state","hidden"},{"plan_id",""},{"message",""}}}};
         const auto& selected = capture_selection;
-        if (selected && current.valid && Clock::now() < capture_received + kCaptureHeartbeat &&
+        if (!color_changed.load() && selected && current.valid && Clock::now() < capture_received + kCaptureHeartbeat &&
             selected->movement_test_enabled && selected->movement_test_mode == debug_session::Mode::GRENADE_TEST &&
             selected->grenade_current.is_object() && selected->grenade_current.contains("map") &&
             selected->grenade_current.at("map").is_string() &&
@@ -826,6 +882,9 @@ struct Server::Impl {
         if (!radar || fixed.empty()) return;
         if (spawn && spawn->generation == hud_spawn_generation &&
             spawn->team + std::to_string(spawn->slot) == fixed) return;
+        clear_auto_hud_locked();
+    }
+    void clear_auto_hud_locked() {
         auto_hud = Json{{"schema_version",1},{"matched",false},{"auto_selected",false},
             {"auto_recommended",false},{"spawn",false},{"confirmed_spawn",""},
             {"position_matched",false},{"position_pending",false},{"position_distance",0.0},
@@ -848,20 +907,7 @@ struct Server::Impl {
                 throw std::runtime_error("自动点位 HUD 字段非法");
             return value;
         };
-        // 用户已确认恢复 OBS 自动走位：新目标的初次触发仍需距离 >8u（插件
-        // walk_settled_ 初始 true），<=5u 停止；出生点范围内由插件继续禁止走位。
         const bool auto_recommendation = body.value("auto_recommended", body.value("auto_selected", false));
-        double auto_walk_range = body.value("auto_walk_range", 200.0);
-        if (!std::isfinite(auto_walk_range)) auto_walk_range = 200.0;
-        auto_walk_range = std::clamp(auto_walk_range, 8.0, 200.0);
-        const bool has_target_angles = body.value("has_target_angles", false) &&
-            body.contains("target_yaw") && body["target_yaw"].is_number() &&
-            body.contains("target_pitch") && body["target_pitch"].is_number() &&
-            std::isfinite(body["target_yaw"].get<double>()) &&
-            std::isfinite(body["target_pitch"].get<double>());
-        const double target_yaw = has_target_angles ? body["target_yaw"].get<double>() : 0.0;
-        const double target_pitch = has_target_angles
-            ? std::clamp(body["target_pitch"].get<double>(), -89.0, 89.0) : 0.0;
         const int station_plan_index = std::clamp(body.value("station_plan_index", 0), 0, 99);
         const int station_plan_count = std::clamp(body.value("station_plan_count", 0), 0, 99);
         // HUD 只描述页面状态。找点和投掷独立读取服务确认，不信任客户端字段。
@@ -873,11 +919,7 @@ struct Server::Impl {
             {"matched",body.value("matched",false)},
             {"auto_selected",auto_recommendation},
             {"auto_recommended",auto_recommendation},
-            {"auto_walk_range",auto_walk_range},
             {"spawn",body.value("spawn",false)},
-            {"has_target_angles",has_target_angles},
-            {"target_yaw",target_yaw},
-            {"target_pitch",target_pitch},
             {"station_plan_index",station_plan_index},
             {"station_plan_count",station_plan_count},
             {"confirmed_spawn",fixed},
@@ -895,7 +937,9 @@ struct Server::Impl {
             {"updated_at",utc_timestamp()}};
         const auto spawn = radar && !fixed.empty() ? radar->confirmed_spawn() : std::nullopt;
         const auto generation_text = text("spawn_generation",20);
-        std::lock_guard lock(auto_hud_mutex);
+        std::scoped_lock lock(mutex,auto_hud_mutex);
+        if (radar && (!body.contains("generation") || body["generation"]!=selection_context))
+            throw std::runtime_error("当前雷达状态已更新，忽略旧推荐");
         auto_hud = std::move(document);
         hud_spawn_generation = spawn && generation_text == std::to_string(spawn->generation)
             ? spawn->generation : 0;
@@ -1038,8 +1082,7 @@ struct Server::Impl {
             return reject("方案标识无效");
         if (!refresh_catalog(deadline)) return reject("道具清单暂不可用");
         update_context();
-        if (!current.valid || current.local_team == weapon::Team::UNKNOWN ||
-            document["generation"] != prefix + "-" + std::to_string(generation))
+        if (!current.valid || current.local_team == weapon::Team::UNKNOWN)
             return reject("地图或阵营已改变，请重新选择");
         const auto entries = Json::parse(catalog);
         const auto found = std::find_if(entries.begin(),entries.end(),[&](const auto& item) {
@@ -1050,6 +1093,8 @@ struct Server::Impl {
         const auto path = catalog_path(plan_id,deadline).u8string();
         std::lock_guard lock(mutex);
         if (selection_state == "pending") return reject("正在载入方案，请稍候");
+        if (document["generation"]!=selection_context)
+            return reject("地图、阵营或雷达颜色已改变，请重新选择");
         if (selection_sequence == std::numeric_limits<std::uint64_t>::max()) return reject("方案选择序号已耗尽");
         selection_request = SelectionRequest{++selection_sequence,current.context_epoch,plan_id,
             std::string(path.begin(),path.end()),current.map_name,weapon::team_name(current.local_team),selection_context};
@@ -1245,14 +1290,17 @@ struct Server::Impl {
         const bool valid = current.valid && remaining > 0;
         auto result = Json{{"valid",valid},{"map",valid ? current.map_name : std::string{}},
             {"team",valid && current.local_team != weapon::Team::UNKNOWN ? weapon::team_name(current.local_team) : ""},
-            {"epoch",std::to_string(current.context_epoch)},{"generation",prefix + "-" + std::to_string(generation)},
+            {"epoch",std::to_string(current.context_epoch)},
             {"remaining_ms",valid ? std::min<std::int64_t>(remaining,10000) : 0},
             {"auto_switch_generation",auto_switch_generation.load(std::memory_order_relaxed)},
             {"cycle_station_generation",cycle_station_generation.load(std::memory_order_relaxed)}};
+        { std::lock_guard lock(mutex); result["generation"]=selection_context; }
         if (radar) {
             try {
                 const auto extra = Json::parse(radar->context_json(Clock::now()),nullptr,false);
                 if (extra.is_object()) {
+                    result["radar_self_color"]=extra.at("self_color");
+                    result["radar_color_generation"]=extra.at("self_color_generation");
                     result["round_phase"] = extra.value("round_phase",std::string("unknown"));
                     result["radar_request"] = extra.contains("radar_request") ? extra["radar_request"] : Json(nullptr);
                     result["radar"] = extra.contains("radar") ? extra["radar"] : Json::object();
@@ -1588,6 +1636,16 @@ struct Server::Impl {
                     }
                     return false;
                 }
+                if (target == "/radar/self-color.json") {
+                    try {
+                        set_radar_color(Json::parse(body,nullptr,false));
+                        respond(client,200,"application/json; charset=utf-8",context_json(),deadline);
+                    } catch (const std::exception& error) {
+                        respond(client,409,"application/json; charset=utf-8",
+                            Json{{"ok",false},{"reason",error.what()}}.dump(),deadline);
+                    }
+                    return false;
+                }
                 if (target == "/marks.json") {
                     try {
                         const auto document = Json::parse(body,nullptr,false);
@@ -1622,59 +1680,6 @@ struct Server::Impl {
                     const auto gen = cycle_station_generation.fetch_add(1,std::memory_order_relaxed) + 1;
                     respond(client,200,"application/json; charset=utf-8",
                         Json{{"ok",true},{"cycle_station_generation",gen}}.dump(),deadline);
-                    return false;
-                }
-                if (target == "/align-grenade.json") {
-                    try {
-                        const auto document = Json::parse(body,nullptr,false);
-                        const std::string plan_id = (document.is_object() && document.contains("plan_id") &&
-                            document["plan_id"].is_string()) ? document["plan_id"].get<std::string>() : std::string{};
-                        const bool valid_id = !plan_id.empty() && plan_id.size() <= 200 &&
-                            plan_id.ends_with(".json") &&
-                            plan_id.find_first_of("/\\\r\n") == std::string::npos &&
-                            plan_id.find("..") == std::string::npos;
-                        if (!valid_id) {
-                            respond(client,200,"application/json; charset=utf-8",
-                                Json{{"ok",false},{"queued",false},{"fallback_obs_mouse",true},
-                                    {"reason","方案ID无效"}}.dump(),deadline);
-                            return false;
-                        }
-                        bool can_visual_align = false;
-                        std::string reason = "辅机未就绪或缺少瞄点图";
-                        {
-                            std::lock_guard lock(mutex);
-                            const bool fresh_hb = capture_received != Clock::time_point{} &&
-                                (Clock::now() - capture_received) < std::chrono::seconds(2);
-                            const bool plan_loaded = capture_selection &&
-                                !capture_selection->grenade_selected_path.empty() &&
-                                std::filesystem::u8path(capture_selection->grenade_selected_path).filename().u8string() ==
-                                    std::filesystem::u8path(plan_id).u8string();
-                            if (fresh_hb && capture_available && plan_loaded) {
-                                const auto plan_path = std::filesystem::u8path(capture_selection->grenade_selected_path);
-                                const auto aim_png = plan_path.parent_path().parent_path() / "references" /
-                                    plan_path.stem() / "aim.png";
-                                std::error_code ec;
-                                if (std::filesystem::is_regular_file(aim_png, ec)) {
-                                    pending_align_plan_id = plan_id;
-                                    can_visual_align = true;
-                                    reason.clear();
-                                } else {
-                                    reason = "该方案未采集 aim.png，转由 OBS 粗转视角";
-                                }
-                            } else if (!fresh_hb || !capture_available) {
-                                reason = capture_reason.empty() ? "辅机道具视觉对齐当前不可用" : capture_reason;
-                            } else {
-                                reason = "方案尚未加载完成";
-                            }
-                        }
-                        respond(client,200,"application/json; charset=utf-8",
-                            Json{{"ok",can_visual_align},{"queued",can_visual_align},
-                                {"fallback_obs_mouse",!can_visual_align},{"reason",reason}}.dump(),deadline);
-                    } catch (const std::exception& error) {
-                        respond(client,200,"application/json; charset=utf-8",
-                            Json{{"ok",false},{"queued",false},{"fallback_obs_mouse",true},
-                                {"reason",error.what()}}.dump(),deadline);
-                    }
                     return false;
                 }
                 if (teleport || teleport_ack || capture_note) {
@@ -2152,13 +2157,18 @@ bool Server::start(const Config& config, std::shared_ptr<weapon::GsiReceiver> gs
         int size = sizeof(address);
         if (getsockname(impl_->listener,reinterpret_cast<sockaddr*>(&address),&size) != 0) throw std::runtime_error("网页端口读取失败");
         impl_->config = config; impl_->gsi = std::move(gsi); impl_->radar = std::move(radar);
-        if (impl_->radar) impl_->radar->start_async_worker();
+        impl_->color_revision=0;
+        impl_->color_changed.store(false);
+        impl_->clear_auto_hud_locked();
+        if (impl_->radar) {
+            impl_->restore_radar_color();
+            impl_->radar->start_async_worker();
+        }
         impl_->prefix = std::to_string(GetCurrentProcessId()) + "-" + std::to_string(++service_sequence) + "-" +
             std::to_string(Clock::now().time_since_epoch().count());
         impl_->identity.reset(); impl_->generation = 0; impl_->catalog.clear(); impl_->next_catalog = {};
         impl_->auto_switch_generation.store(0,std::memory_order_relaxed);
-    impl_->cycle_station_generation.store(0,std::memory_order_relaxed);
-    impl_->pending_align_plan_id.reset();
+        impl_->cycle_station_generation.store(0,std::memory_order_relaxed);
         impl_->reference_cache.clear();
         impl_->preview_cache.clear();
         impl_->capture_identity.reset(); impl_->capture_generation = 0;
@@ -2223,15 +2233,6 @@ void Server::request_auto_select() noexcept {
 void Server::request_cycle_station() noexcept {
     try { impl_->cycle_station_generation.fetch_add(1,std::memory_order_relaxed); } catch (...) {}
 }
-std::optional<std::string> Server::poll_align_request() noexcept {
-    try {
-        std::lock_guard lock(impl_->mutex);
-        if (!impl_->pending_align_plan_id) return {};
-        auto result = std::move(*impl_->pending_align_plan_id);
-        impl_->pending_align_plan_id.reset();
-        return result;
-    } catch (...) { return {}; }
-}
 std::optional<std::string> Server::poll_video_sync() noexcept {
     try {
         std::lock_guard lock(impl_->mutex);
@@ -2241,10 +2242,13 @@ std::optional<std::string> Server::poll_video_sync() noexcept {
         return result;
     } catch (...) { return {}; }
 }
+bool Server::poll_radar_color_change() noexcept {
+    return impl_->color_changed.exchange(false);
+}
 std::optional<SelectionRequest> Server::poll_selection() noexcept {
     try {
         std::lock_guard lock(impl_->mutex);
-        if (impl_->selection_state != "pending" || impl_->selection_delivered ||
+        if (impl_->color_changed.load() || impl_->selection_state != "pending" || impl_->selection_delivered ||
             Clock::now() >= impl_->selection_deadline) return {};
         impl_->selection_delivered = true;
         return impl_->selection_request;

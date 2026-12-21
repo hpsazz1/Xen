@@ -16,13 +16,14 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace movement::radar_assist {
 
 enum class State {
     IDLE,
     NEARBY,
-    NEED_KNIFE,
+    SWITCHING_KNIFE,
     WALKING,
     ALIGNING_YAW,
     RUNNING,
@@ -141,7 +142,7 @@ CycleResult run_assist_cycle(IMouseController& device,
                              const CycleConfig& cycle_config,
                              const CycleCallbacks& callbacks) noexcept;
 
-// 后台托管服务：由 Xen 主程序持有；10ms 周期发布身法 HUD 快照，按住触发键且持刀时串行执行。
+// 后台托管服务：触发键按下沿通过启动检查后先点按主键盘 3，确认切刀再执行身法。
 class Service final {
 public:
     Service();
@@ -152,6 +153,14 @@ public:
     bool start(std::shared_ptr<radar::Service> radar,
                std::shared_ptr<weapon::GsiReceiver> gsi,
                std::filesystem::path plans_root = "cache/movement/plans") noexcept;
+    // 所有读操作均在同一工作线程调用。回放与实机共用触发、租约和动作入口。
+    struct Sources {
+        std::function<std::optional<radar::Position>()> position;
+        std::function<std::vector<radar::MovementAnchor>()> anchors;
+        std::function<std::optional<radar::YawReading>(std::chrono::milliseconds)> yaw;
+        std::function<weapon::WeaponSnapshot()> weapon;
+    };
+    bool start(Sources sources, std::filesystem::path plans_root) noexcept;
     void stop() noexcept;
 
     // 主线程每轮更新最新运行态上下文（设备、配置、是否被急停/道具/调试阻塞）。
@@ -161,7 +170,11 @@ public:
 
     // 当 Runtime 运行时，在驱动 KMBOX 输出前借用独占输出租约（暂停 AutoStop/Aim/Trigger/Recoil），
     // 并在身法结束后通过 RAII 自动归还，彻底消除双模块抢 KMBOX 通道。
-    using OutputLeaseAcquirer = std::function<std::shared_ptr<void>(std::atomic_bool&, std::string&)>;
+    struct OutputLease {
+        std::function<bool()> valid;
+        std::function<void(bool cleanup_known)> finish;
+    };
+    using OutputLeaseAcquirer = std::function<OutputLease(std::atomic_bool&, std::string&)>;
     void set_output_lease_acquirer(OutputLeaseAcquirer acquirer) noexcept;
 
     // true 表示身法助手正在驱动 KMBOX 输出（走位/水平转/执行身法），主循环应与 Runtime 互斥。

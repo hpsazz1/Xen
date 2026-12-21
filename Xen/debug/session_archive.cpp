@@ -97,6 +97,7 @@ struct SessionArchive::Impl {
             {"coalesced_batches",s.coalesced_batches}, {"queue_capacity_rejections",s.queue_capacity_rejections},
             {"sample_capacity_rejections",s.sample_capacity_rejections},
             {"trigger_events_dropped",s.trigger_events_dropped}, {"marker_count",s.marker_count},
+            {"auto_stop_events_written",s.auto_stop_events_written},
             {"auto_stop_events_dropped",s.auto_stop_events_dropped},
             {"runtime_samples_dropped",latest.debug_samples_dropped},
             {"last_error",s.last_error}, {"complete",closed && !s.dropped_batches && !s.dropped_samples && !s.trigger_events_dropped && !s.auto_stop_events_dropped && !latest.debug_samples_dropped && s.last_error.empty()},
@@ -142,10 +143,13 @@ struct SessionArchive::Impl {
                 {"first_trigger_steady_ns",std::to_string(events.empty()?0:std::chrono::duration_cast<std::chrono::nanoseconds>(events.front().observed_at.time_since_epoch()).count())},
                 {"last_trigger_steady_ns",std::to_string(events.empty()?0:std::chrono::duration_cast<std::chrono::nanoseconds>(events.back().observed_at.time_since_epoch()).count())},
                 {"trigger_event_count",events.size()}, {"auto_stop_event_count",stop_events.size()},
+                {"first_auto_stop_sequence",std::to_string(stop_events.empty() ? 0 : stop_events.front().sequence)},
+                {"last_auto_stop_sequence",std::to_string(stop_events.empty() ? 0 : stop_events.back().sequence)},
                 {"first_auto_stop_steady_ns",std::to_string(stop_events.empty() ? 0 : stop_events.front().observed_at_ns)},
                 {"last_auto_stop_steady_ns",std::to_string(stop_events.empty() ? 0 : stop_events.back().observed_at_ns)},
                 {"published",true}});
             std::lock_guard lock(mutex); ++state.written_segments; state.written_samples += pending.size();
+            state.auto_stop_events_written += stop_events.size();
         } catch (const std::exception& ex) {
             std::lock_guard lock(mutex); state.last_error = ex.what();
             state.dropped_samples += pending.size(); state.trigger_events_dropped += events.size();
@@ -318,9 +322,10 @@ bool SessionArchive::submit(std::span<const RuntimePipelineSample> samples, cons
             auto combined_stops=tail.snapshot.auto_stop_execution_log.events;
             combined_stops.insert(combined_stops.end(),snapshot.auto_stop_execution_log.events.begin(),snapshot.auto_stop_execution_log.events.end());
             auto& incoming_stop_log = batch.snapshot.auto_stop_execution_log;
-            if (!incoming_stop_log.generation && !incoming_stop_log.last_sequence && !incoming_stop_log.enabled) {
-                // 合批也可能覆盖尚未到达消费者的事件头，必须在移交前保留。
-                const auto& previous = tail.snapshot.auto_stop_execution_log;
+            const auto& previous = tail.snapshot.auto_stop_execution_log;
+            if ((!incoming_stop_log.generation && !incoming_stop_log.last_sequence && !incoming_stop_log.enabled) ||
+                incoming_stop_log.last_sequence < previous.last_sequence) {
+                // 普通批和重复旧快照不能让队尾已知的生产水位倒退，否则停止时会漏算尾部缺口。
                 incoming_stop_log.enabled = previous.enabled;
                 incoming_stop_log.generation = previous.generation;
                 incoming_stop_log.dropped_count = previous.dropped_count;

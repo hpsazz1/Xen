@@ -4087,11 +4087,11 @@ struct Overlay::Impl {
                 "由当前键鼠后端监听源端按键，默认F9；每次按下标记归档前后各30秒，不改变武装或发送输入。不能与其他功能键共用；Esc清空，保存后生效。",
                 HotkeyBindingTarget::ANOMALY_MARK,
                 app_config.keyboard.anomaly_mark_virtual_keys, key_active);
-            form_row("启用雷达身法辅助", "靠近已采集身法点位时在 OBS 左侧显示提示；持刀轻按触发键自动走位、仅水平对角并起跳。受击掉血、切枪、按物理左/右键或 WASD、再按触发键均立即中止并释放。");
+            form_row("启用雷达身法辅助", "靠近启用的身法点位时查看 OBS 提示。任意手持均可启动，许可通过后先点按一次主键盘 3 切刀，再执行身法。按 End 急停。");
             toggle_switch("##movement_assist_enabled", &app_config.keyboard.movement_assist_enabled);
             render_hotkey_row(
                 "身法辅助（单击启停）", "##movement_assist_virtual_keys",
-                "推荐绑定键盘键（默认 E，仅持刀时生效，非持刀按 E 拆包/捡枪不受影响），脱离鼠标避免按侧键手抖带偏水平视角；不能与自瞄/扳机/WASD/左键共用，Esc清空，保存后生效。",
+                "默认 E。点位内持枪、持道具或持刀都能触发，注意与拾取、拆包共用按键的影响。不能与自瞄、扳机、WASD、左键共用，Esc 清空，保存后生效。",
                 HotkeyBindingTarget::MOVEMENT_ASSIST,
                 app_config.keyboard.movement_assist_virtual_keys, key_active);
             ImGui::EndTable();

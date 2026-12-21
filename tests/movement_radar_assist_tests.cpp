@@ -10,7 +10,9 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <string_view>
 #include <vector>
+#include <thread>
 
 namespace {
 
@@ -39,6 +41,21 @@ public:
     std::uint8_t current_wasd = 0;
     bool current_shift = false;
     bool current_space = false;
+    bool digit_down = false;
+    int digit_downs = 0, digit_ups = 0;
+    bool digit_supported = true, fail_down = false, fail_up = false, fail_cleanup = false;
+    bool prior_motion = false;
+    std::function<void(InputSnapshot&)> physical_input;
+
+    bool supports_digit3_key() const noexcept override { return digit_supported; }
+    KeyboardReceipt set_digit3_key(bool down) noexcept override {
+        digit_down = down;
+        if (down) ++digit_downs;
+        else ++digit_ups;
+        if (current_wasd || current_shift || current_space || total_move_dx || space_downs) prior_motion = true;
+        return {(down ? fail_down : fail_up) ? KeyboardDisposition::APPLICATION_UNKNOWN
+                                             : KeyboardDisposition::ACKNOWLEDGED, true};
+    }
 
     bool open() noexcept override { return true; }
     void close() noexcept override {}
@@ -55,6 +72,7 @@ public:
         snap.status = InputMonitorStatus::READY;
         snap.state_valid = true;
         snap.sequence = 1;
+        if (physical_input) physical_input(snap);
         return true;
     }
 
@@ -132,6 +150,8 @@ public:
         current_shift = false;
         current_space = false;
         ++cleanup_calls;
+        if (fail_cleanup) return {KeyboardDisposition::APPLICATION_UNKNOWN};
+        digit_down = false;
         KeyboardReceipt r;
         r.disposition = KeyboardDisposition::ACKNOWLEDGED;
         r.datagram_sent = true;
@@ -561,7 +581,7 @@ void test_flying_start_cycle_and_anchor_fields() {
     }
 
     // 2. 端到端行进间起跳闭环仿真（水平预转 + 连续 W/W+D 合流 + 不停顿过门触发 plan）
-    {
+    for (const bool cancel_at_handoff : {false, true}) {
         FakeMouseDevice dev;
         dev.step_on_set_wasd = false;
         dev.sim_x = -565.0;
@@ -607,7 +627,14 @@ void test_flying_start_cycle_and_anchor_fields() {
         auto last_sim = std::chrono::steady_clock::now();
         double vx_sim = 0.0, vy_sim = 0.0;
         CycleCallbacks cb;
-        cb.active = []() { return true; };
+        bool active = true, carried_w = false;
+        cb.active = [&] { return active; };
+        cb.on_state = [&](State state, const std::string&, double, double) {
+            if (cancel_at_handoff && state == State::RUNNING) {
+                carried_w = dev.current_wasd == 1;
+                active = false;
+            }
+        };
         cb.latest_position = [&]() {
             const auto now = std::chrono::steady_clock::now();
             const double dt = std::clamp(std::chrono::duration<double>(now - last_sim).count(), 0.0, 0.05);
@@ -650,6 +677,11 @@ void test_flying_start_cycle_and_anchor_fields() {
         };
 
         const auto res = run_assist_cycle(dev, anchor, plan, mcfg, ccfg, cb);
+        if (cancel_at_handoff) {
+            expect(carried_w && res.canceled && res.cleanup_known && dev.current_wasd == 0 &&
+                   dev.space_downs == 0, "行进间起跳交接时取消必须释放助跑 W，不能跳跃或误报已释放");
+            continue;
+        }
         expect(res.completed && res.final_state == State::COMPLETED,
                "行进间起跳完整闭环应成功: " + res.message);
         expect(res.cleanup_known, "行进间起跳后清理必须确认");
@@ -999,9 +1031,156 @@ void test_multi_anchor_selection_and_group_dedup() {
            "默认推荐仍应优先返回最近锚点");
 }
 
+void test_service_trigger() {
+    using namespace movement::radar_assist;
+    using namespace std::chrono_literals;
+    const auto root = std::filesystem::temp_directory_path() /
+        ("xen_radar_assist_trigger_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(root);
+    movement::timeline::Plan plan;
+    movement::timeline::Action jump;
+    jump.key = movement::timeline::Key::SPACE;
+    jump.duration_ms = 30;
+    plan.actions = {jump};
+    plan.mask.enabled = false;
+    std::ofstream(root / "sample.json") << movement::timeline::plan_json(plan).dump();
+
+    struct Case {
+        const char* id;
+        const char* knife;
+        const char* weapon = "weapon_ak47";
+    };
+    const Case cases[] = {
+        {"gun", "confirmed"}, {"grenade", "confirmed", "weapon_smokegrenade"},
+        {"knife", "confirmed", "weapon_knife_t"}, {"reload", "confirmed"},
+        {"disabled", "not_attempted"}, {"outside", "not_attempted"}, {"too_far", "not_attempted"},
+        {"blocked", "not_attempted"}, {"no_permission", "not_attempted"}, {"manual", "not_attempted"},
+        {"unavailable", "not_attempted"}, {"stale", "not_attempted"}, {"busy", "not_attempted"},
+        {"missing_plan", "not_attempted"}, {"lost_position", "not_attempted"}, {"revoked", "not_attempted"},
+        {"invalid_scale", "not_attempted"}, {"lease_error", "not_attempted"},
+        {"down_failed", "down_unconfirmed"}, {"up_failed", "up_unconfirmed"},
+        {"unknown", "up_unconfirmed"}, {"timeout", "timeout"}, {"emergency", "canceled"},
+        {"hurt", "canceled"}, {"exception", "exception"}, {"cancel", "canceled"},
+        {"stop", "canceled"}, {"flash", "confirmed"}, {"late_switch", "confirmed"}
+    };
+    for (const auto& test : cases) {
+        const std::string id = test.id;
+        const bool accepted = std::string_view(test.knife) != "not_attempted";
+        const bool jump_expected = std::string_view(test.knife) == "confirmed" && id != "late_switch";
+        auto dev = std::make_shared<FakeMouseDevice>();
+        int polls = 0, after_up = 0, hold_samples = 0, leases = 0, finished = 0;
+        bool released = true, motion_before_confirmation = false;
+        std::atomic<bool> holding_digit{false};
+        dev->digit_supported = id != "unavailable";
+        dev->fail_down = id == "down_failed";
+        dev->fail_up = id == "up_failed" || id == "unknown";
+        dev->fail_cleanup = id == "unknown";
+        dev->physical_input = [&](InputSnapshot& snap) {
+            snap.virtual_keys['E'] = ++polls >= 2;
+            if (id == "manual") snap.virtual_keys['W'] = true;
+            if (dev->digit_down) {
+                holding_digit.store(true);
+                if (id == "emergency") snap.virtual_keys[0x23] = true;
+                if (id == "cancel" && ++hold_samples == 1) snap.virtual_keys['E'] = false;
+            }
+            if (id == "flash" && finished && ++hold_samples == 1)
+                snap.state_valid = false;
+        };
+        radar::MovementAnchor anchor;
+        anchor.id = "test-anchor"; anchor.map = "de_mirage"; anchor.valid = true;
+        anchor.required_weapon = id == "grenade" ? "any" : "knife";
+        anchor.plan_file = id == "missing_plan" ? "missing.json" : "sample.json";
+        Service::Sources sources;
+        sources.anchors = [&] { return std::vector{anchor}; };
+        sources.position = [&] {
+            radar::Position position;
+            position.map = "de_mirage"; position.valid = position.refined = true;
+            if (id == "outside") position.world_x = 500;
+            if (id == "too_far") position.world_x = 190;
+            if (id == "lost_position" && leases) position.valid = false;
+            return position;
+        };
+        sources.yaw = [](std::chrono::milliseconds) {
+            radar::YawReading reading;
+            reading.map = "de_mirage"; reading.yaw_game_deg = 0; reading.yaw_screen_deg = 90;
+            return reading;
+        };
+        sources.weapon = [&] {
+            if (id == "exception" && dev->digit_down) throw std::runtime_error("模拟 GSI 回调异常");
+            weapon::WeaponSnapshot w;
+            w.status = weapon::Status::NON_FIREARM;
+            w.state = weapon::WeaponState::ACTIVE;
+            w.identity_match = w.player_playing = true;
+            w.player_health = id == "hurt" && dev->digit_down ? 90 : 100;
+            w.valid_until = std::chrono::steady_clock::now() + (id == "stale" ? -1s : 2s);
+            w.raw_name = test.weapon;
+            if (dev->digit_ups && ++after_up > 4 && id != "timeout" && id != "stop" &&
+                (id != "late_switch" || after_up <= 7)) w.raw_name = "weapon_knife";
+            if (w.raw_name == "weapon_ak47") {
+                w.status = id == "reload" ? weapon::Status::RELOADING : weapon::Status::READY;
+                w.state = id == "reload" ? weapon::WeaponState::RELOADING : weapon::WeaponState::ACTIVE;
+                w.valid = id != "reload";
+                if (dev->space_downs || dev->current_wasd || dev->total_move_dx) motion_before_confirmation = true;
+            }
+            return w;
+        };
+        Service service;
+        AppConfig cfg;
+        cfg.keyboard.movement_assist_enabled = id != "disabled";
+        cfg.keyboard.emergency_virtual_keys = {0x23};
+        cfg.mouse.allow_send_input = id != "no_permission";
+        cfg.movement.enabled = false;
+        if (id == "invalid_scale") cfg.movement.sensitivity = 0;
+        service.update_context(cfg, dev, id == "blocked");
+        service.set_output_lease_acquirer([&](std::atomic_bool&, std::string& error) -> Service::OutputLease {
+            if (id == "busy") { error = "通道忙"; return {}; }
+            if (id == "lease_error") throw std::runtime_error("模拟租约异常");
+            ++leases;
+            return {[&] { return id != "revoked"; }, [&](bool known) { ++finished; released = known; }};
+        });
+        expect(service.start(std::move(sources), root), id + " 启动生产身法服务");
+        const auto deadline = std::chrono::steady_clock::now() + 3s;
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (id == "stop" && holding_digit.load()) break;
+            const auto hud = nlohmann::json::parse(service.hud_json());
+            if (hud.contains("last_trigger") && hud["last_trigger"]["knife"] != "switching") break;
+            std::this_thread::sleep_for(2ms);
+        }
+        if (id == "flash") std::this_thread::sleep_for(80ms);
+        service.stop();
+        const auto hud = nlohmann::json::parse(service.hud_json());
+        expect(hud.contains("last_trigger"), id + " 每次按下都应记录诊断");
+        if (!hud.contains("last_trigger")) continue;
+        const auto& event = hud["last_trigger"];
+        const auto anchor_id = (id == "disabled" || id == "outside") ? "" : "test-anchor";
+        expect(event["anchor_id"] == anchor_id && event["reason"].is_string() &&
+               !event["reason"].get<std::string>().empty(), id + " 判定原因和实际所选锚点必须可查");
+        if (id == "cancel") {
+            expect(event["sequence"] == 2 && event["accepted"] == false &&
+                   event["reason"] == "再次按键取消身法", "二次按下独立记录且只取消");
+        } else {
+            expect(event["sequence"] == 1 && event["accepted"] == accepted && event["knife"] == test.knife,
+                   id + " 触发与切刀结果错误 " + event.dump());
+            if (accepted) expect(event["digit3_down_ack"] == !dev->fail_down &&
+                                 event["digit3_up_ack"] == !dev->fail_up, id + " 按下与释放回执分别记录");
+        }
+        expect(dev->digit_downs == int(accepted) && dev->digit_ups == int(accepted) && !dev->digit_down &&
+               !dev->prior_motion && !motion_before_confirmation && dev->space_downs == int(jump_expected),
+               id + " 有效 E 应完整点按一次 3，确认后才执行，拒绝必须零输出");
+        expect(!dev->current_wasd && !dev->current_shift && !dev->current_space &&
+               leases == finished && released == (id != "unknown") && event["cleanup_known"] == released,
+               id + " 退出时上报真实清理结果，归还租约");
+        if (jump_expected) expect(hud["state"] == "completed", id + " 确认切刀后应完整执行身法");
+        if (dev->fail_up) expect(dev->cleanup_calls > 0, id + " 抬起未确认应走键盘清理");
+    }
+    std::filesystem::remove(root / "sample.json");
+    std::filesystem::remove(root);
+}
+
 } // namespace
 
 int main() {
+    test_service_trigger();
     test_anchors_loading_and_selection();
     test_walk_command_and_knife_check();
     test_full_cycle_walk_yaw_and_run_plan();
@@ -1015,6 +1194,6 @@ int main() {
         std::cerr << "movement_radar_assist_tests failed: " << g_failures << "\n";
         return 1;
     }
-    std::cout << "movement_radar_assist_tests passed (9/9)\n";
+    std::cout << "movement_radar_assist_tests passed (10/10)\n";
     return 0;
 }

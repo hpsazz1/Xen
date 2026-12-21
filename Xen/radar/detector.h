@@ -67,6 +67,11 @@ struct Detection {
 // bgr 支持 CV_8UC3 / CV_8UC4；返回像素坐标均相对输入图像左上角。
 Detection detect_self(const cv::Mat& bgr);
 Detection detect_self(const cv::Mat& bgr, const DetectOptions& options);
+
+namespace detail {
+// 只用于密集出生冷启动的身份消歧，不生成实测坐标或朝向。
+double spawn_cone_score(const cv::Mat& frame, const cv::Mat& background, cv::Point2d center);
+}
 }
 
 #endif

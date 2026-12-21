@@ -260,6 +260,10 @@ public:
     virtual MouseStatus status() const noexcept = 0;
     virtual std::string last_error() const = 0;
 
+    // 追加到既有虚函数之后，避免改变原有调用顺序。主键盘 3 参与统一报告、独占和清理。
+    virtual bool supports_digit3_key() const noexcept { return false; }
+    virtual KeyboardReceipt set_digit3_key(bool) noexcept { return {}; }
+
 protected:
     IMouseController() = default;
 };

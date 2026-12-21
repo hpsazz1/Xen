@@ -66,6 +66,8 @@ struct Result {
     double elapsed_ms = 0; // 包含设备确认和最终清理的实际墙钟耗时。
     std::string error;
 };
+// 启动动作或前置切刀前共用的方案、灵敏度及设备能力检查，不发送输入。
+bool validate_output(const IMouseController&, const Plan&, const movement::Config&, std::string& error) noexcept;
 // 不创建线程、不订阅物理输入；每次发送前重查许可，任何键盘尝试之后都承担清理责任。
 Result run_plan(IMouseController&, const Plan&, const movement::Config&, const Callbacks&) noexcept;
 }

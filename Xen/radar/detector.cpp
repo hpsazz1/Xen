@@ -820,6 +820,51 @@ LocalColorMatch extract_local_color_circle(const cv::Mat& frame, const Blob& tip
 }
 }
 
+double detail::spawn_cone_score(const cv::Mat& frame, const cv::Mat& background, cv::Point2d center) {
+    if (background.empty() || background.size()!=frame.size() || background.type()!=CV_8U ||
+        frame.type()!=CV_8UC3 || !(center.x>=0 && center.x<frame.cols && center.y>=0 && center.y<frame.rows))
+        return 0;
+    // 不从可能属于邻居的白尖推朝向。在每个投影点上寻找两条同时经过这里的
+    // 明暗分界。两局 479px 面板的两边夹角约 102°，每 2° 采一条射线。
+    static const auto directions = [] {
+        std::array<cv::Point2d,180> result{};
+        for (std::size_t i=0; i<result.size(); ++i) {
+            const double angle = 2.0*i/kDegreesPerRadian;
+            result[i]={std::cos(angle),std::sin(angle)};
+        }
+        return result;
+    }();
+    const auto light = [&](cv::Point2d point, double& value) {
+        const int x=cvRound(point.x), y=cvRound(point.y);
+        if (x<0 || y<0 || x>=frame.cols || y>=frame.rows) return false;
+        const auto& px=frame.at<cv::Vec3b>(y,x);
+        if (std::max({px[0],px[1],px[2]})-std::min({px[0],px[1],px[2]})>45) return false;
+        const double delta=(px[0]+px[1]+px[2])/3.0-background.at<uchar>(y,x);
+        if (delta>=85) return false; // 白尖、背包和环线不充当锥边。
+        value=std::clamp(delta,-5.0,45.0);
+        return true;
+    };
+    std::array<double,180> edges{};
+    for (std::size_t i=0; i<directions.size(); ++i) {
+        const auto dir=directions[i];
+        const cv::Point2d normal(2*dir.y,-2*dir.x);
+        // 越过圆盘、白尖和贴身标记，对比射线两侧，缺失的样本不增加置信度。
+        for (int r=25; r<=64; r+=3) {
+            const auto p=center+dir*r;
+            double a=0,b=0;
+            if (light(p-normal,a) && light(p+normal,b))
+                edges[i]+=std::clamp(a-b,-35.0,35.0)/14;
+        }
+    }
+    double best=0;
+    for (std::size_t i=0; i<edges.size(); ++i) {
+        const double left=edges[i], right=-edges[(i+51)%edges.size()];
+        // 单条高亮墙边不足以定位，弱边占主要权重。
+        best=std::max(best,0.65*std::min(left,right)+0.175*(left+right));
+    }
+    return best;
+}
+
 Detection detect_self(const cv::Mat& bgr) {
     return detect_self(bgr, DetectOptions{});
 }

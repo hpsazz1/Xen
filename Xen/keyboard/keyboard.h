@@ -40,7 +40,7 @@ struct KeyboardConfig {
     std::vector<int> grenade_throw_virtual_keys{0x28}; // VK_DOWN，按下后投掷一次。
     std::vector<int> grenade_cancel_virtual_keys{0x25,0x64}; // VK_LEFT/VK_NUMPAD4，对齐/投掷中取消，空闲切回自动推荐。
     bool movement_assist_enabled = false;
-    std::vector<int> movement_assist_virtual_keys{0x45}; // 'E'，仅持刀时单击启停，非持刀不影响拆包/捡枪；脱离鼠标防抖偏。
+    std::vector<int> movement_assist_virtual_keys{0x45}; // 默认 E，按下沿启停，获准后点按主键盘 3。
 };
 
 // 空集合表示该功能未绑定；集合内任意键均可生效。所有已启用的全局语义

@@ -49,13 +49,13 @@ public:
     void request_auto_select() noexcept;
     // 游戏内“切换同站位点位”按键递增代际；由页面在当前站位多点位间循环切换。
     void request_cycle_station() noexcept;
-    // 消费来自 OBS 自动走位到位后的自动视觉精对请求（返回待对齐的 plan_id）。
-    std::optional<std::string> poll_align_request() noexcept;
     // 发布身法雷达助手只读状态快照，供主机 OBS 插件在 /movement-hud.json 展示。
     void publish_movement_hud(std::string payload) noexcept;
     // 每个paint/receipt只交付一次；JSON保留原始时钟及映射误差，由App后台归档。
     std::optional<std::string> poll_video_sync() noexcept;
     std::optional<SelectionRequest> poll_selection() noexcept;
+    // 主线程在处理按键前撤销上一次菜单推荐，已接收的旧选择不能再次提交。
+    bool poll_radar_color_change() noexcept;
     bool selection_current(const SelectionRequest& request) const noexcept;
     // 成功快照与选择回执一并发布；空快照表示载入失败，不能先回执成功再等待下一帧补图。
     void finish_selection(const SelectionRequest& request,

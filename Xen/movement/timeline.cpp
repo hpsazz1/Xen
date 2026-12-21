@@ -323,22 +323,16 @@ nlohmann::json plan_json(const Plan& p) {
     return result;
 }
 
-Result run_plan(IMouseController& device, const Plan& p, const movement::Config& scale, const Callbacks& callbacks) noexcept {
-    Result result;
-    bool debt = false;
-    std::array<bool, 2> button_debt{};
-    const auto run_begin = std::chrono::steady_clock::now();
+bool validate_output(const IMouseController& device, const Plan& p,
+                     const movement::Config& scale, std::string& error) noexcept {
     try {
-        if (!validate_plan(p, result.error)) return result;
+        if (!validate_plan(p, error)) return false;
         const double degrees_per_count = scale.sensitivity * scale.yaw_degrees_per_count;
         if (!std::isfinite(degrees_per_count) || degrees_per_count <= 0 ||
             !std::isfinite(scale.sensitivity) || scale.sensitivity <= 0 || scale.yaw_degrees_per_count <= 0)
             throw std::runtime_error("灵敏度和每count角度必须为有限正数");
         if (!device.supports_wasd_keyboard()) throw std::runtime_error("设备不支持身法键盘输出");
         if (p.crouch && !device.supports_left_ctrl_key()) throw std::runtime_error("设备不支持Left Ctrl");
-        std::vector<int> sent(p.actions.size(), 0);
-        std::vector<int> sent_y(p.actions.size(), 0);
-        std::vector<bool> seen(p.actions.size(), false);
         for (const auto& a : p.actions) {
             if (a.kind == ActionKind::TURN && std::abs(a.angle_degrees / degrees_per_count) > 1000000)
                 throw std::runtime_error("单次旋转超过1000000 counts，请检查灵敏度");
@@ -349,6 +343,23 @@ Result run_plan(IMouseController& device, const Plan& p, const movement::Config&
             if (a.kind == ActionKind::BUTTON && !device.supports_left_button())
                 throw std::runtime_error("设备不支持鼠标按钮输出");
         }
+        return true;
+    } catch (const std::exception& e) { error = e.what(); }
+      catch (...) { error = "身法方案或输出能力校验异常"; }
+    return false;
+}
+
+Result run_plan(IMouseController& device, const Plan& p, const movement::Config& scale, const Callbacks& callbacks) noexcept {
+    Result result;
+    bool debt = false;
+    std::array<bool, 2> button_debt{};
+    const auto run_begin = std::chrono::steady_clock::now();
+    try {
+        if (!validate_output(device, p, scale, result.error)) return result;
+        const double degrees_per_count = scale.sensitivity * scale.yaw_degrees_per_count;
+        std::vector<int> sent(p.actions.size(), 0);
+        std::vector<int> sent_y(p.actions.size(), 0);
+        std::vector<bool> seen(p.actions.size(), false);
         const auto allowed = [&] {
             return callbacks.permitted && callbacks.permitted() && (!callbacks.canceled || !callbacks.canceled());
         };
