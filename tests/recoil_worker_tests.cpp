@@ -754,24 +754,35 @@ int main() {
             check(load_recoil_profile(json, *profile, error), "零抵消曲线通过Loader");
             check(confirm_recoil_profile(*profile, error), "零抵消曲线显式确认");
             ledger->reset(14, 16, RecoilClock::now());
+            std::atomic<RecoilTime> firing_at{RecoilTime{}};
+            bool injected = false;
             RecoilWorker worker(mouse, arbiter, ledger, [&] {
                 RecoilInput input;
                 input.permission = true; input.focused = true; input.profile = profile;
                 input.weapon_block = RecoilWeaponBlock::NONE; input.profile_conditions_match = true;
                 input.device_epoch = 1; input.weapon_generation = 1; input.weapon_trust_generation = 1;
                 return input;
-            }, [] { return TriggerFiringSignal{}; });
+            }, [&] {
+                TriggerFiringSignal signal{};
+                signal.started_at = firing_at.load();
+                signal.confirmed_down = signal.started_at != RecoilTime{};
+                signal.id = signal.confirmed_down ? 1 : 0;
+                return signal;
+            });
+            // 两个离散事件均已到期，每轮只消费一步。首轮处理 5ms 零步并发布 FIRING，
+            // 下一轮在同一工作线程采样时注入 X，确保与 20ms 子步融合。
+            mouse->on_poll = [&] {
+                if (!injected && worker.snapshot().phase == RecoilPhase::FIRING) {
+                    worker.submit_tracking_x(1);
+                    injected = true;
+                }
+            };
             RecoilConfig config; config.enabled = true; config.mixed_aim = true;
             check(worker.start(config), "零抵消Worker启动");
             check(until([&]{ return worker.snapshot().phase == RecoilPhase::READY; }), "零抵消Worker就绪");
-            // 先进入 FIRING 启动弹序计时，再持仲裁锁等到 (-1, 0) 到期后注入 tracking_x=+1 并放锁，
-            // 确保二者在同一子步合并为 (0, 0)，避免被空闲期的独立 X 路径提前消费。
-            mouse->held = true;
-            check(until([&]{ return worker.snapshot().phase == RecoilPhase::FIRING; }), "零抵消Worker进入FIRING");
             std::unique_lock<std::timed_mutex> owner;
             check(until([&]{ owner = arbiter->try_enter_aim(); return owner.owns_lock(); }), "测试取得Aim仲裁锁");
-            std::this_thread::sleep_for(30ms);
-            worker.submit_tracking_x(1);
+            firing_at = RecoilClock::now() - 30ms;
             owner.unlock();
             check(until([&]{
                 const auto st = worker.snapshot();
@@ -781,8 +792,9 @@ int main() {
             worker.stop();
             check(!arbiter->output_faulted(), "混合瞄准零抵消不得锁存共享输出故障");
             check(ledger->healthy(), "混合瞄准零抵消不得污染MotionLedger");
+            check(injected, "零抵消Worker进入FIRING并在下一轮注入追踪量");
             check(mouse->moves.load() == 0, "零位移合并命令不得下发后端move(0,0)");
-            check(log.records.size() == 1 &&
+            check(log.records.size() == 1 && !log.records[0].backend_called &&
                   log.records[0].intent.dx_counts == -1 && log.records[0].intent.dy_counts == 0 &&
                   log.records[0].receipt.status == RecoilReceiptStatus::ACKNOWLEDGED,
                   "零抵消子步须以ACKNOWLEDGED完成并记入账本");
