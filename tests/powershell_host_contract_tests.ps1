@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory = $true)]
     [string]$PowerShell7Executable,
     [string]$WorkflowScript = (Join-Path $PSScriptRoot `
@@ -7,6 +7,37 @@ param(
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
+
+# Windows PowerShell 5.1 按系统代码页读取无签名脚本，可能只损坏中文而不报语法错误。
+$repository = Split-Path -Parent $PSScriptRoot
+$entryPoints = @(
+    'scripts/build_obs_grenade_overlay.ps1',
+    'scripts/deploy_model.ps1',
+    'scripts/path_safety.psm1',
+    'scripts/publish_worker_delta.ps1',
+    'scripts/publish_worker_update.ps1',
+    'scripts/test_publish_worker_update.ps1',
+    'tests/mouse_effect_probe_script_contract_tests.ps1',
+    'tests/mouse_output_owner_lease_tests.ps1',
+    'tests/test_root_owner_cli_tests.ps1',
+    'tools/smoke_plans/migrate_library.ps1'
+)
+$invalidScripts = foreach ($relative in $entryPoints) {
+    $path = Join-Path $repository $relative
+    $bytes = [IO.File]::ReadAllBytes($path)
+    $text = [Text.UTF8Encoding]::new($false, $true).GetString($bytes)
+    if ($text -cmatch '[^\x00-\x7F]' -and $text[0] -ne [char]0xFEFF) {
+        $relative
+        continue
+    }
+    $parseErrors = $null
+    $null = [System.Management.Automation.Language.Parser]::ParseFile(
+        $path, [ref]$null, [ref]$parseErrors)
+    if ($parseErrors.Count -gt 0) { $relative }
+}
+if ($invalidScripts) {
+    throw "脚本含非 ASCII 字符却缺少 UTF-8 BOM，或宿主解析失败。$($invalidScripts -join ', ')"
+}
 
 function Invoke-HostProbe(
         [string]$PowerShellPath,

@@ -1,4 +1,4 @@
-param([string]$TestRoot = (Join-Path $PSScriptRoot '..\cache\worker-update-tests'), [string]$ManifestValidator = '', [string]$GitExecutable = 'git')
+﻿param([string]$TestRoot = (Join-Path $PSScriptRoot '..\cache\worker-update-tests'), [string]$ManifestValidator = '', [string]$GitExecutable = 'git')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 Import-Module (Join-Path $PSScriptRoot 'path_safety.psm1') -Force

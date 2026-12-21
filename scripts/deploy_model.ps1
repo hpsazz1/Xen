@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory = $true)][string]$SourceModel,
     [string]$TargetFileName = '',
     [string]$HostPackageRoot = (Join-Path (Split-Path -Parent $PSScriptRoot) 'cache\releases\Xen-current'),

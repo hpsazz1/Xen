@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory = $true)][string]$ObsRoot,
     [Parameter(Mandatory = $true)][string]$SdkRoot,
     [string]$RepositoryRoot = (Split-Path -Parent $PSScriptRoot),

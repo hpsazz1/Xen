@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory = $true)][string]$LeaseExecutable,
     [Parameter(Mandatory = $true)][string]$TestRoot
 )

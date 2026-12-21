@@ -41,6 +41,9 @@ SDK 后沿用旧构建目录。
 解析和部署规则见 [ORT 解析器](../../scripts/resolve_onnxruntime.cmake) 与
 [运行库元数据生成器](../../scripts/runtime_metadata.cmake)。后端归属按选定 SDK 判定，不能只通过修改构建目录名切换。
 
+Windows PowerShell 5.1 默认用系统代码页读取无签名脚本。含中文的发布、维护和测试入口及导入模块请保留 UTF-8 BOM。
+[宿主专项](../../tests/powershell_host_contract_tests.ps1)检查受影响入口的编码和语法。纯 ASCII 脚本可省略签名。
+
 测试配置会先解析解释器，再用同一个 Python 实际导入 NumPy/`cv2`；缺失或加载失败会明确终止配置。
 需要指定解释器时传入 `-DXEN_PYTHON_EXECUTABLE="C:\path\to\python.exe"`，测试使用该绝对路径。
 

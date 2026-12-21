@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory = $true)][string]$PythonExecutable,
     [Parameter(Mandatory = $true)][string]$PowerShellExecutable,
     [Parameter(Mandatory = $true)][string]$ProducerExecutable,
