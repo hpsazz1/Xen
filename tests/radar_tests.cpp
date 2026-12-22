@@ -1044,6 +1044,42 @@ void real_cache_evidence(const std::filesystem::path& root) {
             {"confidence",ct_reply.confidence}}}};
     write_json(temp / "mirage-verification.json",evidence);
 }
+void competing_circle_regression() {
+    // 地图色块比真正的圆盘更靠近白尖，但位于尖端前方。旋转后也应识别底边后方的圆盘。
+    radar::DetectOptions options;
+    options.allow_multi_candidate = true;
+    for (const int sign : {-1,1}) {
+        cv::Mat panel(240,240,CV_8UC3,cv::Scalar(44,44,44));
+        const cv::Point center(120,120);
+        const auto point = [&](int x,int y) { return center + cv::Point(sign*x,sign*y); };
+        cv::circle(panel,center,10,cv::Scalar(245,204,32),cv::FILLED,cv::LINE_AA);
+        const std::vector<cv::Point> arrow{point(10,-6),point(10,6),point(18,0)};
+        cv::fillConvexPoly(panel,arrow,cv::Scalar(255,255,255),cv::LINE_8);
+        const auto baseline = radar::detect_self(panel,options);
+        expect(baseline.valid && baseline.refined,"单圆对照必须可用且精修");
+        cv::circle(panel,point(23,-4),6,cv::Scalar(108,163,199),cv::FILLED,cv::LINE_8);
+        const auto conflict = radar::detect_self(panel,options);
+        expect(conflict.circle_count==2 && conflict.white_count==1,"冲突夹具必须保留两圆与同一个白尖");
+        expect(conflict.valid && conflict.refined && conflict.marker_b>200 &&
+               std::hypot(conflict.circle_x-baseline.circle_x,conflict.circle_y-baseline.circle_y)<1.0,
+               "白尖前方更近的地图色块不得替代后方圆盘");
+        expect(!radar::detect_self(panel).valid,"严格单人路径仍须拒绝多配对");
+        auto locked = options;
+        locked.has_self_color = true;
+        locked.self_color_b = 108;
+        locked.self_color_g = 163;
+        locked.self_color_r = 199;
+        const auto wrong = radar::detect_self(panel,locked);
+        expect(!wrong.valid,"误选地图色块的颜色时不得借用其他圆盘的白尖");
+        locked.self_color_b = 245;
+        locked.self_color_g = 204;
+        locked.self_color_r = 32;
+        const auto correct = radar::detect_self(panel,locked);
+        expect(correct.valid && correct.refined && correct.self_color_matched && correct.marker_b>200,
+               "颜色与几何一致时仍须识别真实圆盘");
+    }
+}
+
 void multi_player_fov_self_lock_unit(const std::filesystem::path& root) {
     // 合成 5v5 固定雷达底图（含明暗墙体与黑边）+ 4 名不同颜色玩家（含浅青蓝自身 + 橙/紫/绿队友），
     // 验证：1. 单帧静态底图差分 FOV 光锥精准锁定自身；2. Service 多帧自动锁色后隔离贴身队友与背 C4；
@@ -1281,6 +1317,7 @@ void multi_player_fov_self_lock_unit(const std::filesystem::path& root) {
     dense.submit_frame(recovered_jpg,meta,time+=40ms);
     expect(!dense.confirmed_spawn(),"手选断流后首帧不能复活旧确认");
     dense.submit_frame(recovered_jpg,meta,time+=40ms);
+    expect(!dense.confirmed_spawn(),"手选断流后第二帧仍须等待第三票");
     dense.submit_frame(recovered_jpg,meta,time+=40ms);
     const auto after_stall=dense.confirmed_spawn();
     expect(before_stall && after_stall && before_stall->generation!=after_stall->generation,
@@ -1670,6 +1707,7 @@ int main(int argc,char** argv) {
         marker_yaw_reference_unit(root);
         nuke_edge_regression(root);
         color_fallback_unit();
+        competing_circle_regression();
         multi_player_fov_self_lock_unit(root);
         color_drift_and_cone_edge_regression();
         color_recolor_regression(root);

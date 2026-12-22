@@ -592,6 +592,7 @@ cv::Point2d farthest_point(const cv::Mat& labels, int label, const cv::Point2d& 
 
 struct TipGeometry {
     bool valid = false;
+    cv::Point sample_center{};
     cv::Vec3d marker_seed{};
 };
 
@@ -650,6 +651,7 @@ TipGeometry tip_geometry(const cv::Mat& frame, const cv::Mat& white_labels,
     std::vector<cv::Vec3d> samples;
     const int cx = std::clamp(static_cast<int>(std::lround(predicted.x)), 0, frame.cols - 1);
     const int cy = std::clamp(static_cast<int>(std::lround(predicted.y)), 0, frame.rows - 1);
+    result.sample_center = {cx,cy};
     for (int dy = -5; dy <= 5; ++dy) {
         const int y = cy + dy;
         if (y < 0 || y >= frame.rows) continue;
@@ -1014,16 +1016,48 @@ Detection detect_self(const cv::Mat& bgr, const DetectOptions& options) {
             options.background_gray->size() == frame.size();
         const cv::Vec3d locked_bgr(options.self_color_b, options.self_color_g, options.self_color_r);
 
+        // 锁色补检允许圆盘残缺，但不能借用另一枚完整图标的白尖。
+        // 反推取色若与锁色冲突，还须确认采样点属于一个独立、完整的异色圆盘。
+        const auto locked_circle = [&](const Blob& tip) {
+            auto local = extract_local_color_circle(frame, tip, locked_bgr, 62.0, true, denoise);
+            if (local.valid) {
+                const auto geometry = tip_geometry(frame, white_labels, tip, kAdaptiveMarkerBaseDistance);
+                if (geometry.valid && bgr_distance(geometry.marker_seed, locked_bgr) > kAdaptiveMarkerColorThreshold) {
+                    const auto other = extract_local_color_circle(
+                        frame, tip, geometry.marker_seed, 62.0, false, denoise);
+                    if (other.valid && other.labels.at<int>(geometry.sample_center) == other.circle.label)
+                        return LocalColorMatch{};
+                }
+            }
+            return local;
+        };
+
         // 1. 构建 1-to-1 全部玩家候选（每个白尖至多匹配一个独立彩色圆盘）。
         std::vector<PlayerCandidate> candidates;
         candidates.reserve(tips.size());
         for (const auto& tip : tips) {
-            // 先在通用圆盘里找最近配对（7.5..18.5px）
+            // 同一白尖也可能靠近地图色块。只有多个合格圆盘争用时才反推圆心，
+            // 不用最近质心代替图标身份。无法消歧时不把冲突圆盘交给后续精修。
             const Blob* best_c = nullptr;
-            double best_d = 1e9;
+            double best_d = 0;
+            int matches = 0;
             for (const auto& c : circles) {
                 const double d = cv::norm(c.center - tip.center);
-                if (d >= 7.5 && d <= 18.5 && d < best_d) { best_d = d; best_c = &c; }
+                if (d < 7.5 || d > 18.5) continue;
+                best_c = &c;
+                best_d = d;
+                ++matches;
+            }
+            if (matches > 1) {
+                const auto geometry = tip_geometry(frame, white_labels, tip, kAdaptiveMarkerBaseDistance);
+                if (!geometry.valid) continue;
+                const int label = color_labels.at<int>(geometry.sample_center);
+                const auto chosen = std::find_if(circles.begin(), circles.end(),
+                    [label](const Blob& circle) { return circle.label == label; });
+                if (chosen == circles.end()) continue;
+                best_c = &*chosen;
+                best_d = cv::norm(best_c->center - tip.center);
+                if (best_d < 7.5 || best_d > 18.5) continue;
             }
             PlayerCandidate cand;
             bool found_cand = false;
@@ -1042,7 +1076,7 @@ Detection detect_self(const cv::Mat& bgr, const DetectOptions& options) {
             // 若通用色块未命中（例如淡青蓝饱和度擦边、背 C4 残缺或与队友贴身粘连成大片），
             // 则先尝试已锁自身色局部切分，再走白尖反向几何采样通用局部切分。
             if (!found_cand && options.has_self_color) {
-                auto loc = extract_local_color_circle(frame, tip, locked_bgr, 62.0, true, denoise);
+                auto loc = locked_circle(tip);
                 if (loc.valid) {
                     cand.circle = loc.circle;
                     cand.tip = tip;
@@ -1090,7 +1124,7 @@ Detection detect_self(const cv::Mat& bgr, const DetectOptions& options) {
             }
             if (!has_self_in_cands) {
                 for (const auto& tip : tips) {
-                    auto loc = extract_local_color_circle(frame, tip, locked_bgr, 62.0, true, denoise);
+                    auto loc = locked_circle(tip);
                     if (!loc.valid) continue;
                     PlayerCandidate cand;
                     cand.circle = loc.circle;
