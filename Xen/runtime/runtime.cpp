@@ -18,6 +18,7 @@
 #include <unordered_map>
 #include <cstdlib>
 #include "data_collection/data_collection.h"
+#include "model_workspace/loaded_model_schema.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1684,6 +1685,7 @@ bool Runtime::start_data_collection(const data_collection::Config& config,
             return false;
         }
         auto bound_config = config;
+        std::string loaded_names;
         {
             std::lock_guard snapshot_lock(impl_->snapshot_mutex);
             const auto& current = impl_->current_snapshot;
@@ -1705,10 +1707,17 @@ bool Runtime::start_data_collection(const data_collection::Config& config,
                 return false;
             }
             bound_config.expected_model_sha256 = impl_->active_model_sha256;
+            loaded_names = current.active_model_class_names;
             if (current.d3d11_cuda_interop || current.d3d11_directml_interop) {
                 error = "当前GPU纹理路径不支持图片采集，请停止后选择CPU图像路径";
                 return false;
             }
+        }
+        // 只信当前代的模型元数据。旧模型无法解析 names 时仍允许工作区手工核对。
+        const auto names = model_workspace::parse_model_class_names(loaded_names);
+        if (names && *names != bound_config.class_names) {
+            error = "类别名称/顺序与已加载模型不同，请先同步已加载模型类别";
+            return false;
         }
         if (!impl_->data_collector) { error = "图片采集模块未接入"; return false; }
         // 模型哈希和会话创建可能访问磁盘，不持snapshot锁；生命周期锁阻止stop或新重载穿过提交。

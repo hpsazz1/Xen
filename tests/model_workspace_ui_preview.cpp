@@ -610,7 +610,34 @@ int wmain(int argc, wchar_t** argv) {
             settings.class_schema_confirmed = true;
             select_page(4);
             content = first_screen();
+            settings.schema_model_path = runtime.active_model_path = "test.onnx";
+            settings.schema_model_sha256 = runtime.active_model_sha256 = std::string(64, 'a');
+            runtime.active_model_class_names = "{1: 'head', 0: 'body'}";
+            settings.class_names = "body,head";
+            frame(); frame();
             const auto start_rect = first_screen_button(content, "开始采集");
+            settings.class_names = "head,body";
+            frame(); frame();
+            require(capture.text.find("类别名称/顺序") != std::string::npos, "已确认的错序仍须提示冲突");
+            save_window(capture, output / "usability-collection-mismatch.png");
+            click_rect(start_rect);
+            const auto sync_rect = first_screen_button(content, "同步已加载模型类别");
+            click_rect(sync_rect, Action::SYNC_LOADED_MODEL_SCHEMA);
+            // 这里只检验生产页面的动作，实际同步与落盘由生命周期回归覆盖。
+            settings.class_names = "body,head";
+            frame(); frame();
+            require(capture.text.find("一致并已确认") != std::string::npos, "恢复后必须显示类别一致");
+            click_rect(sync_rect);
+            click_rect(start_rect, Action::START_COLLECTION);
+            runtime.active_model_class_names.clear();
+            settings.class_schema_confirmed = false;
+            frame(); frame();
+            click_rect(start_rect);
+            click_rect(sync_rect);
+            settings.class_schema_confirmed = true;
+            frame(); frame();
+            click_rect(start_rect, Action::START_COLLECTION);
+            const auto before_draining = observed_workspace_actions.size();
             workspace.collection.active = true;
             frame(); frame();
             const auto stop_rect = first_screen_button(content, "结束采集");
@@ -622,7 +649,7 @@ int wmain(int argc, wchar_t** argv) {
                 "后台排空必须与未采集状态明确区分");
             click_rect(start_rect);
             click_rect(stop_rect);
-            require(observed_workspace_actions.size() == 6,
+            require(observed_workspace_actions.size() == before_draining,
                 "排空期开始与结束按钮必须禁用，不能产生重复生命周期动作");
             save_window(capture, output / "usability-collection-draining.png");
             select_page(5);
@@ -644,7 +671,7 @@ int wmain(int argc, wchar_t** argv) {
             { std::ofstream report(output / "usability-audit.txt", std::ios::binary);
               report << "PASS 日志返回、侧栏 Tab/Shift+Tab/Space/Enter、开关键盘操作及禁用约束、"
                   "训练/采集首屏作业入口、折叠与重复取消、完成态禁用、采集排空和写盘失败状态、丢失停输出说明。\n"
-                  "合成工作区动作：取消4次，打开目录2次；全部只核对意图，不执行。\n"
+                  "合成工作区动作：取消4次，打开目录2次，同步1次，开始采集2次。全部只核对意图，不执行。\n"
                   "Runtime/真实设备输入/系统键鼠注入：0。截图仅包含本进程渲染目标。\n";
               require(report.good(), "可用性验收报告写入失败"); }
             ImGui::RemoveContextHook(context, capture_hook_id);
@@ -653,7 +680,7 @@ int wmain(int argc, wchar_t** argv) {
             overlay.shutdown(); Log::shutdown();
             require(std::filesystem::remove(fixture_path), "可用性UI临时曲线夹具清理失败");
             require(std::filesystem::remove(fixture_directory), "可用性UI临时夹具目录清理失败");
-            std::cout << "PASS 可用性专项；6次合成工作区意图均未执行，真实设备输入：0。\n";
+            std::cout << "PASS 可用性专项，" << observed_workspace_actions.size() << " 次合成工作区意图均未执行，真实设备输入为零。\n";
             return 0;
         }
         if (hotkey_audit) {

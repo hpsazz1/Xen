@@ -5,6 +5,7 @@
 #include "detector/model_file_snapshot_internal.h"
 #include "runtime/startup_internal.h"
 #include "model_workspace/actions_internal.h"
+#include "model_workspace/loaded_model_schema.h"
 #include "log/log.h"
 #include <nlohmann/json.hpp>
 #include <opencv2/imgcodecs.hpp>
@@ -180,6 +181,12 @@ public:
 private:
     std::atomic<unsigned>& requested_;
 };
+// 无可解析 names 的旧模型仍走原有人工核对路径。
+std::vector<std::string> collection_classes(const RuntimeSnapshot& snapshot) {
+    return model_workspace::parse_model_class_names(snapshot.active_model_class_names)
+        .value_or(std::vector<std::string>{"person"});
+}
+
 void collection_frame_identity(const char* model, const char* reload_model) {
     const auto root = std::filesystem::temp_directory_path() /
         ("xen-collection-frame-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -220,7 +227,7 @@ void collection_frame_identity(const char* model, const char* reload_model) {
     expect(current.detector_generation > first.detector_generation, "重载提交必须产生新模型代次");
     data_collection::Config collection;
     collection.root_directory = root; collection.model_path = current.active_model_path;
-    collection.class_names = {"person"};
+    collection.class_names = collection_classes(current);
     std::string error;
     if (!await([&] { return runtime->start_data_collection(collection, current, error); }))
         throw std::runtime_error("重载后真实Runtime采集准入失败：" + error);
@@ -313,7 +320,7 @@ void collection_model_identity(const char* source_model) {
     const auto loaded_a = runtime->snapshot();
     data_collection::Config collection;
     collection.root_directory = root / "raw"; collection.model_path = model.string();
-    collection.class_names = {"person"};
+    collection.class_names = collection_classes(loaded_a);
     std::string error;
     if (!runtime->start_data_collection(collection, loaded_a, error)) throw std::runtime_error(error);
     collector->request_sample(); requested = 1;
@@ -355,7 +362,8 @@ void collection_model_identity(const char* source_model) {
     if (!workspace.initialize(root, settings, error)) throw std::runtime_error(error);
     settings.schema_model_path = model.string();
     settings.schema_model_sha256 = manifest_b.at("model_sha256").get<std::string>();
-    settings.class_names = "person"; settings.class_schema_confirmed = true;
+    settings.class_names = model_workspace::join_class_names(collection.class_names);
+    settings.class_schema_confirmed = true;
     std::string message;
     const auto start = [&] {
         return app::detail::route_workspace_action(workspace, model_workspace::Action::START_COLLECTION,
@@ -385,6 +393,45 @@ void collection_model_identity(const char* source_model) {
     if (!await([&] { return runtime->snapshot().detector_reload_state == DetectorReloadState::SUCCEEDED; }))
         throw std::runtime_error("B模型真实CPU重载失败");
     expect(runtime->snapshot().detector_generation > loaded_a.detector_generation, "重载B产生新代次");
+    const auto loaded_b = runtime->snapshot();
+    settings.class_schema_confirmed = false;
+    expect(!start() && !collector->snapshot().active &&
+               workspace.poll().message.find("核对并确认") != std::string::npos,
+           "未确认的类别不能开始采集");
+    settings.class_schema_confirmed = true;
+    const auto parsed = model_workspace::parse_model_class_names(loaded_b.active_model_class_names);
+    if (parsed) {
+        auto wrong = *parsed;
+        if (wrong.size() > 1) std::swap(wrong[0], wrong[1]);
+        else wrong.front() += "-wrong";
+        settings.class_names = model_workspace::join_class_names(wrong);
+        const auto previous = collector->snapshot().session_directory;
+        const bool started = start();
+        std::cout << "CLASS_ORDER names=" << parsed->size() << " accepted=" << started << '\n';
+        expect(!started && !collector->snapshot().active &&
+                   collector->snapshot().session_directory == previous &&
+                   workspace.poll().message.find("类别名称/顺序") != std::string::npos,
+               "路径和摘要一致且已勾选确认，错序仍须拒绝并提示，不能创建会话");
+        if (started) collector->stop();
+        expect(app::detail::route_workspace_action(workspace, model_workspace::Action::SYNC_LOADED_MODEL_SCHEMA,
+                   settings, *runtime, loaded_b, config.detector, [](DetectorConfig&) { return true; }, message) &&
+                   settings.class_schema_confirmed && settings.class_names == model_workspace::join_class_names(*parsed),
+               "同步应恢复实际已加载模型的类别顺序和确认状态");
+        auto stale = loaded_b;
+        stale.active_model_class_names.clear();
+        auto direct = collection;
+        direct.class_names = wrong;
+        direct.expected_model_sha256 = loaded_b.active_model_sha256;
+        expect(!runtime->start_data_collection(direct, stale, error) &&
+                   error.find("类别名称/顺序") != std::string::npos && !collector->snapshot().active,
+               "直接提交也必须以当前已加载类别为准，不能相信调用方传入的元数据");
+    } else {
+        expect(!app::detail::route_workspace_action(workspace, model_workspace::Action::SYNC_LOADED_MODEL_SCHEMA,
+                   settings, *runtime, loaded_b, config.detector, [](DetectorConfig&) { return true; }, message) &&
+                   settings.class_schema_confirmed && settings.class_names == "person",
+               "无可解析类别时拒绝一键同步且保留人工核对结果");
+        std::cout << "CLASS_ORDER manual=1" << '\n';
+    }
     expect(start(), "明确重载B后相同类别确认应恢复采集");
     collector->request_sample(); requested = 3;
     if (!await([&] { return collector->snapshot().saved == 1; }))
@@ -392,6 +439,7 @@ void collection_model_identity(const char* source_model) {
     nlohmann::json recovered;
     { std::ifstream input(collector->snapshot().session_directory / "session.json"); input >> recovered; }
     expect(recovered.at("model_sha256") == manifest_b.at("model_sha256"), "恢复会话记录B实际字节身份");
+    expect(recovered.at("class_names") == collection.class_names, "恢复后的采集会话类别顺序必须与加载模型一致");
     collector->stop();
     bool replace_after_schema = true;
     model_workspace::detail::ActionAdapter boundary;
@@ -513,7 +561,7 @@ void collection_admission(Fixture& f, const std::string& scenario) {
     if (!f.workspace->initialize(f.root, f.settings, error)) throw std::runtime_error(error);
     f.settings.schema_model_path = f.config.detector.model_path;
     f.settings.schema_model_sha256 = manifest.at("model_sha256").get<std::string>();
-    f.settings.class_names = "person";
+    f.settings.class_names = model_workspace::join_class_names(collection_classes(f.runtime->snapshot()));
     f.settings.class_schema_confirmed = true;
     const auto requested = f.runtime->snapshot();
     auto ui = std::async(std::launch::async, [&] {

@@ -4274,11 +4274,11 @@ struct Overlay::Impl {
             ImGui::EndTable();
         }
         ImGui::EndDisabled();
+        const auto schema_state = model_workspace::loaded_schema_state(
+            settings.schema_model_path, settings.schema_model_sha256, settings.class_names,
+            settings.class_schema_confirmed, runtime.active_model_path,
+            runtime.active_model_sha256, runtime.active_model_class_names);
         {
-            const auto schema_state = model_workspace::loaded_schema_state(
-                settings.schema_model_path, settings.schema_model_sha256, settings.class_names,
-                settings.class_schema_confirmed, runtime.active_model_path,
-                runtime.active_model_sha256, runtime.active_model_class_names);
             const bool schema_ok = schema_state == model_workspace::LoadedSchemaState::MATCHED;
             ImGui::TextColored(rgba(schema_ok ? kAccentStrong : kDanger), "模型身份：%s",
                 model_workspace::loaded_schema_state_text(schema_state));
@@ -4297,8 +4297,9 @@ struct Overlay::Impl {
         ImGui::TextWrapped("先启动 CPU 画面 Runtime 并核对类别。空检测不等于负样本。");
         show_help_tooltip("只在需要时保存原图。先在检测页配置 CPU 画面来源并启动 Runtime，再核对类别语义。未检测到人物的图片仍需审核，不能直接作为负样本。");
         ImGui::Spacing();
-        workspace_button("开始采集", "开始新的素材会话。必须已运行 CPU 画面 Runtime、模型未在重载、核对类别且没有后台作业；不会启动 Runtime。采集期间保持类别与模型代一致。", Action::START_COLLECTION,
-            idle && cpu_running && settings.class_schema_confirmed, actions);
+        workspace_button("开始采集", "开始新的素材会话。必须已运行 CPU 画面 Runtime、模型未在重载、类别已确认且与可读取的模型类别顺序一致，后台作业已结束。若顺序冲突，请先同步已加载模型类别。", Action::START_COLLECTION,
+            idle && cpu_running && settings.class_schema_confirmed &&
+                schema_state != model_workspace::LoadedSchemaState::NAMES_MISMATCH, actions);
         ImGui::SameLine();
         workspace_button(collection.paused ? "继续采集" : "暂停采集", "暂停时不接收新素材；继续使用当前会话。", collection.paused ? Action::RESUME_COLLECTION : Action::PAUSE_COLLECTION,
             collection.active && !workspace.job_running && (collection.paused ? cpu_running : true), actions);

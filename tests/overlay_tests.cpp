@@ -696,6 +696,12 @@ void test_loaded_model_schema_state_for_collection_page() {
                LoadedSchemaState::NAMES_MISMATCH, "类别顺序不同必须提示");
     expect(model_workspace::loaded_schema_state(v14, sha, joined, false, v14, sha, names) ==
                LoadedSchemaState::NOT_CONFIRMED, "一致但未确认仍需确认");
+    expect(model_workspace::loaded_schema_state(v14, sha, " CT-boby, CT-head,T-boby, T-head ", true,
+               v14, sha, names) == LoadedSchemaState::MATCHED, "逗号两侧空白与采集提交一致");
+    for (const auto* invalid : {"CT-head,CT-boby,T-boby,T-head", "CT-boby,CT-head,T-boby,T-head,",
+                               "CT-boby,,T-boby,T-head", "CT-boby,CT-head,T-boby,T-Head"})
+        expect(model_workspace::loaded_schema_state(v14, sha, invalid, true, v14, sha, names) ==
+                   LoadedSchemaState::NAMES_MISMATCH, "确认不能覆盖错序、空项或名称差异");
 }
 
 } // namespace

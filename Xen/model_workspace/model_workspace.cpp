@@ -114,19 +114,14 @@ void write_json(const fs::path& path, const Json& value) {
 
 std::vector<std::string> names_from(const Settings& settings) {
     check(settings.class_schema_confirmed, "请先核对并确认类别顺序与原模型一致");
-    std::istringstream input(settings.class_names);
-    std::vector<std::string> names;
-    std::set<std::string> unique;
-    for (std::string name; std::getline(input, name, ',');) {
-        const auto begin = name.find_first_not_of(" \t\r\n");
-        const auto end = name.find_last_not_of(" \t\r\n");
-        check(begin != std::string::npos, "类别名称不能为空");
-        name = name.substr(begin, end - begin + 1);
-        check(unique.insert(name).second, "类别名称不能重复");
-        names.push_back(std::move(name));
-    }
-    check(!names.empty() && names.size() <= 256 &&
+    auto names = split_class_names(settings.class_names);
+    check(!settings.class_names.empty() && names.size() <= 256 &&
               !settings.class_names.ends_with(','), "类别清单无效");
+    std::set<std::string> unique;
+    for (const auto& name : names) {
+        check(!name.empty(), "类别名称不能为空");
+        check(unique.insert(name).second, "类别名称不能重复");
+    }
     return names;
 }
 

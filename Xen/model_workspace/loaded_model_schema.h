@@ -123,6 +123,21 @@ inline std::optional<std::vector<std::string>> parse_model_class_names(std::stri
     }
 }
 
+// 页面和采集提交统一去除逗号两侧空白，保留空字段供工作区拒绝。
+inline std::vector<std::string> split_class_names(std::string_view text) {
+    std::vector<std::string> names;
+    for (;;) {
+        const auto comma = text.find(',');
+        const auto field = text.substr(0, comma);
+        const auto first = field.find_first_not_of(" \t\r\n");
+        const auto last = field.find_last_not_of(" \t\r\n");
+        names.emplace_back(first == std::string_view::npos ? std::string_view{} :
+            field.substr(first, last - first + 1));
+        if (comma == std::string_view::npos) return names;
+        text.remove_prefix(comma + 1);
+    }
+}
+
 inline std::string join_class_names(const std::vector<std::string>& names) {
     std::string joined;
     for (const auto& name : names) {
@@ -175,7 +190,7 @@ inline LoadedSchemaState loaded_schema_state(
     if (!names) return LoadedSchemaState::NAMES_INVALID;
     if (!same_model_path(schema_path, loaded_path)) return LoadedSchemaState::PATH_MISMATCH;
     if (lower_ascii_copy(schema_sha256) != lower_ascii_copy(loaded_sha256)) return LoadedSchemaState::HASH_MISMATCH;
-    if (class_names != join_class_names(*names)) return LoadedSchemaState::NAMES_MISMATCH;
+    if (split_class_names(class_names) != *names) return LoadedSchemaState::NAMES_MISMATCH;
     return confirmed ? LoadedSchemaState::MATCHED : LoadedSchemaState::NOT_CONFIRMED;
 }
 
