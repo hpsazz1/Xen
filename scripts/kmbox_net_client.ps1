@@ -1,0 +1,289 @@
+﻿[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$ConfigPath,
+    [Parameter(Mandatory)][string]$OutputPath,
+    [Parameter(Mandatory)][ValidateSet('tap','strafe_fire','spray')][string]$Mode,
+    [int]$Shots = 8,
+    [int]$IntervalMs = 300,
+    [int]$HoldMs = 35,
+    [ValidateSet('A','D')][string]$Direction = 'D',
+    [int]$MoveMs = 300,
+    [int]$CounterHoldMs = 0,
+    [int]$ShotDelayMs = 0,
+    [switch]$ReleaseBeforeShot,
+    [int]$DurationMs = 3000,
+    [string]$EventsJson = '',
+    [switch]$AllowPhysicalOutput,
+    [Parameter(Mandatory)][string]$GuardFile
+)
+
+$ErrorActionPreference = 'Stop'
+if (-not $AllowPhysicalOutput) { throw '需要显式传入 -AllowPhysicalOutput' }
+
+if ($Shots -lt 1 -or $Shots -gt 32 -or $IntervalMs -lt 50 -or $IntervalMs -gt 2000 -or
+    $HoldMs -lt 5 -or $HoldMs -gt 120 -or $HoldMs -ge $IntervalMs -or
+    $MoveMs -lt 0 -or $MoveMs -gt 800 -or $CounterHoldMs -lt 0 -or $CounterHoldMs -gt 250 -or
+    $ShotDelayMs -lt 0 -or $ShotDelayMs -gt 400 -or $DurationMs -lt 10 -or $DurationMs -gt 4500 -or
+    ($Mode -ne 'spray' -and (($Shots-1)*$IntervalMs + $HoldMs + $MoveMs + $CounterHoldMs + $ShotDelayMs) -gt 8500)) {
+    throw '超出训练批次上限'
+}
+if ((Test-Path -LiteralPath $OutputPath) -or (Get-Process -Name Xen -ErrorAction SilentlyContinue)) {
+    throw '批次已存在或 Xen 正在占用设备'
+}
+$guard = [IO.Path]::GetFullPath($GuardFile)
+$deadline = [DateTime]::UtcNow.AddSeconds(10)
+$script:cleanupMode = $false
+$script:lastBeat = 0
+$script:heartbeat = [Diagnostics.Stopwatch]::StartNew()
+function Assert-Guard {
+    if ($script:cleanupMode) { return }
+    $now = [DateTime]::UtcNow
+    $beat = [IO.File]::GetLastWriteTimeUtc($guard).Ticks
+    if ($beat -ne $script:lastBeat) { $script:lastBeat = $beat; $script:heartbeat.Restart() }
+    if ($now -gt $deadline -or -not [IO.File]::Exists($guard) -or
+        $script:heartbeat.ElapsedMilliseconds -gt 180 -or
+        ($env:XEN_AUXILIARY_STOP_FILE -and [IO.File]::Exists($env:XEN_AUXILIARY_STOP_FILE))) {
+        throw '训练场监护中断或超时'
+    }
+}
+Assert-Guard
+$firstBeat = $script:lastBeat
+while ($script:lastBeat -eq $firstBeat) { [Threading.Thread]::Sleep(8); Assert-Guard }
+$lockFile = 'C:\XenLab\temp\kmbox-practice.lock'
+$lock = [IO.File]::Open($lockFile, 'OpenOrCreate', 'ReadWrite', 'None')
+try {
+# 读取 [mouse] kmbox_ip / kmbox_port / kmbox_uuid，绝不输出 UUID
+$inMouse = $false
+$kmIp = ''; $kmPort = 0; $kmUuidHex = ''
+foreach ($rawLine in [IO.File]::ReadAllLines($ConfigPath, [Text.Encoding]::UTF8)) {
+    $line = $rawLine.Trim().TrimStart([char]0xFEFF)
+    if ($line -eq '' -or $line.StartsWith('#') -or $line.StartsWith(';')) { continue }
+    if ($line.StartsWith('[')) { $inMouse = ($line -eq '[mouse]'); continue }
+    if (-not $inMouse) { continue }
+    $idx = $line.IndexOf('=')
+    if ($idx -lt 0) { continue }
+    $k = $line.Substring(0, $idx).Trim()
+    $v = $line.Substring($idx + 1).Trim()
+    if ($k -eq 'kmbox_ip') { $kmIp = $v }
+    elseif ($k -eq 'kmbox_port') { $kmPort = [int]$v }
+    elseif ($k -eq 'kmbox_uuid') { $kmUuidHex = $v }
+}
+if (-not $kmIp -or $kmPort -le 0 -or $kmUuidHex.Length -ne 8) {
+    throw 'config.ini 缺少有效 kmbox 配置'
+}
+[uint32]$script:Uuid = [Convert]::ToUInt32($kmUuidHex, 16)
+[uint32]$script:Seq = 0
+$script:Rng = New-Object Random
+[uint32]$script:Buttons = 0
+
+$CMD_CONNECT      = [Convert]::ToUInt32('AF3C2828', 16)
+$CMD_MOUSE_MOVE   = [Convert]::ToUInt32('AEDE7345', 16)
+$CMD_MOUSE_LEFT   = [Convert]::ToUInt32('9823AE8D', 16)
+$CMD_KEYBOARD_ALL = [Convert]::ToUInt32('123C2C2F', 16)
+
+$WASD_HID = @{ 1 = [byte]0x1A; 2 = [byte]0x04; 4 = [byte]0x16; 8 = [byte]0x07 }
+
+$sw = [Diagnostics.Stopwatch]::StartNew()
+$tickToNs = 1000000000.0 / [Diagnostics.Stopwatch]::Frequency
+function Get-NowNs { return [int64]([Math]::Round($sw.ElapsedTicks * $tickToNs)) }
+function Wait-UntilNs([int64]$TargetNs) {
+    while ($true) {
+        Assert-Guard
+        $rem = $TargetNs - (Get-NowNs)
+        if ($rem -le 0) { return }
+        if ($rem -gt 2500000) {
+            [Threading.Thread]::Sleep([Math]::Min(8, [int](($rem - 1500000) / 1000000)))
+        }
+    }
+}
+function Next-Rand {
+    return [uint32]$script:Rng.Next(1, [int]::MaxValue)
+}
+function Write-U32LE([byte[]]$Buf, [int]$Offset, [uint32]$Val) {
+    $b = [BitConverter]::GetBytes($Val)
+    [Buffer]::BlockCopy($b, 0, $Buf, $Offset, 4)
+}
+function Write-I32LE([byte[]]$Buf, [int]$Offset, [int32]$Val) {
+    $b = [BitConverter]::GetBytes($Val)
+    [Buffer]::BlockCopy($b, 0, $Buf, $Offset, 4)
+}
+function Write-Header([byte[]]$Buf, [uint32]$Cmd) {
+    $script:Seq = [uint32](($script:Seq + 1) -band 0xFFFFFFFF)
+    Write-U32LE $Buf 0 $script:Uuid
+    Write-U32LE $Buf 4 (Next-Rand)
+    Write-U32LE $Buf 8 $script:Seq
+    Write-U32LE $Buf 12 $Cmd
+}
+
+$udp = New-Object Net.Sockets.UdpClient
+$udp.Client.ReceiveTimeout = 250
+$udp.Connect($kmIp, $kmPort)
+$remoteEp = New-Object Net.IPEndPoint([Net.IPAddress]::Any, 0)
+
+function Send-WaitAck([byte[]]$Pkt, [uint32]$Cmd, [uint32]$Seq) {
+    Assert-Guard
+    $subNs = Get-NowNs
+    $null = $udp.Send($Pkt, $Pkt.Length)
+    $ok = $false
+    $ackNs = $subNs
+    $deadlineNs = $subNs + 250000000
+    while ((Get-NowNs) -lt $deadlineNs) {
+        try {
+            $resp = $udp.Receive([ref]$remoteEp)
+            if ($resp.Length -ge 16) {
+                $rSeq = [BitConverter]::ToUInt32($resp, 8)
+                $rCmd = [BitConverter]::ToUInt32($resp, 12)
+                if ($rCmd -eq $Cmd -and $rSeq -eq $Seq) {
+                    $ackNs = Get-NowNs
+                    $ok = $true
+                    break
+                }
+            }
+        } catch [Net.Sockets.SocketException] {
+            break
+        }
+    }
+    if (-not $ok -and -not $script:cleanupMode) { throw 'KMBOX_ACK_UNKNOWN' }
+    $retNs = Get-NowNs
+    return @{ ack_ok=$ok; submit_ns=$subNs; ack_received_ns=$ackNs; returned_ns=$retNs }
+}
+
+function Set-Left([bool]$Down) {
+    if ($Down) { $script:Buttons = $script:Buttons -bor 1 }
+    else { $script:Buttons = $script:Buttons -band (-bnot 1) }
+    $pkt = New-Object byte[] 72
+    Write-Header $pkt $CMD_MOUSE_LEFT
+    Write-U32LE $pkt 16 $script:Buttons
+    $r = Send-WaitAck $pkt $CMD_MOUSE_LEFT $script:Seq
+    return [ordered]@{ kind='left_button'; value=$(if ($Down) {1} else {0}); ack_ok=$r.ack_ok; submit_ns=$r.submit_ns; ack_received_ns=$r.ack_received_ns; returned_ns=$r.returned_ns }
+}
+function Set-Wasd([int]$Mask) {
+    $pkt = New-Object byte[] 28
+    Write-Header $pkt $CMD_KEYBOARD_ALL
+    $idx = 18
+    foreach ($bit in @(1,2,4,8)) {
+        if ($Mask -band $bit) { $pkt[$idx] = $WASD_HID[$bit]; $idx++ }
+    }
+    $r = Send-WaitAck $pkt $CMD_KEYBOARD_ALL $script:Seq
+    return [ordered]@{ kind='wasd'; value=$Mask; ack_ok=$r.ack_ok; submit_ns=$r.submit_ns; ack_received_ns=$r.ack_received_ns; returned_ns=$r.returned_ns }
+}
+function Move-Rel([int]$Dx, [int]$Dy) {
+    $pkt = New-Object byte[] 72
+    Write-Header $pkt $CMD_MOUSE_MOVE
+    Write-U32LE $pkt 16 $script:Buttons
+    Write-I32LE $pkt 20 $Dx
+    Write-I32LE $pkt 24 $Dy
+    $r = Send-WaitAck $pkt $CMD_MOUSE_MOVE $script:Seq
+    return [ordered]@{ kind='mouse_move'; dx=$Dx; dy=$Dy; ack_ok=$r.ack_ok; submit_ns=$r.submit_ns; ack_received_ns=$r.ack_received_ns; returned_ns=$r.returned_ns }
+}
+
+$report = [ordered]@{ success=$false; mode=$Mode; commands=@(); cleanup=$null }
+try {
+    $conn = New-Object byte[] 16
+    Write-Header $conn $CMD_CONNECT
+    $cr = Send-WaitAck $conn $CMD_CONNECT $script:Seq
+    if (-not $cr.ack_ok) { throw 'KMBOX_CONNECT_FAILED' }
+    $cmds = New-Object Collections.ArrayList
+
+    $report.commands = $cmds
+    if ($Mode -eq 'tap') {
+        # 第 1 发直接触发并以其 submit_ns 作为时间基准，消除首轮 PowerShell JIT/UDP 冷启动导致的首间隔缩水 (~18ms)
+        $d0 = Set-Left $true
+        $d0.shot_index = 1
+        $null = $cmds.Add($d0)
+        $t0 = $d0.submit_ns
+        Wait-UntilNs ($t0 + ([int64]$HoldMs * 1000000))
+        $u0 = Set-Left $false
+        $u0.shot_index = 1
+        $null = $cmds.Add($u0)
+        for ($i = 1; $i -lt $Shots; $i++) {
+            Wait-UntilNs ($t0 + ([int64]$i * $IntervalMs * 1000000))
+            $d = Set-Left $true
+            $d.shot_index = $i + 1
+            $null = $cmds.Add($d)
+            Wait-UntilNs ($d.submit_ns + ([int64]$HoldMs * 1000000))
+            $u = Set-Left $false
+            $u.shot_index = $i + 1
+            $null = $cmds.Add($u)
+        }
+    } elseif ($Mode -eq 'strafe_fire') {
+        $dirMask = if ($Direction -eq 'A') { 2 } else { 8 }
+        $oppMask = if ($Direction -eq 'A') { 8 } else { 2 }
+        $t0 = Get-NowNs
+        $null = $cmds.Add((Set-Wasd $dirMask))
+        if ($MoveMs -gt 0) { Wait-UntilNs ($t0 + ([int64]$MoveMs * 1000000)) }
+        if ($CounterHoldMs -gt 0) {
+            $cd = Set-Wasd $oppMask
+            $null = $cmds.Add($cd)
+            Wait-UntilNs ($cd.submit_ns + ([int64]$CounterHoldMs * 1000000))
+            $null = $cmds.Add((Set-Wasd 0))
+        } elseif ($ReleaseBeforeShot) {
+            $null = $cmds.Add((Set-Wasd 0))
+        }
+        if ($ShotDelayMs -gt 0) { Wait-UntilNs ((Get-NowNs) + ([int64]$ShotDelayMs * 1000000)) }
+        $st0 = Get-NowNs
+        for ($i = 0; $i -lt $Shots; $i++) {
+            Wait-UntilNs ($st0 + ([int64]$i * $IntervalMs * 1000000))
+            $d = Set-Left $true
+            $d.shot_index = $i + 1
+            $null = $cmds.Add($d)
+            Wait-UntilNs ($d.submit_ns + ([int64]$HoldMs * 1000000))
+            $u = Set-Left $false
+            $u.shot_index = $i + 1
+            $null = $cmds.Add($u)
+        }
+        $null = $cmds.Add((Set-Wasd 0))
+    } elseif ($Mode -eq 'spray') {
+        $events = @()
+        if ($EventsJson) {
+            $doc = Get-Content -LiteralPath $EventsJson -Raw -Encoding UTF8 | ConvertFrom-Json
+            $events = @($doc.events)
+            if ($events.Count -lt 1 -or $events.Count -gt 128) { throw '无效位移条数' }
+            $prev = -1.0
+            foreach ($ev in $events) {
+                $at = [double]$ev.at_ms
+                if ($null -eq $ev.at_ms -or $null -eq $ev.dx -or $null -eq $ev.dy -or
+                    -not ($at -ge 0 -and $at -ge $prev -and $at -lt $DurationMs) -or
+                    -not ([Math]::Abs([double]$ev.dx) -le 180 -and [Math]::Abs([double]$ev.dy) -le 180)) {
+                    throw '位移或时序越界'
+                }
+                $prev = $at
+            }
+        }
+        $td = Set-Left $true
+        $null = $cmds.Add($td)
+        $t0 = $td.submit_ns
+        foreach ($ev in $events) {
+            $atMs = [double]$ev.at_ms
+            $dx = [int][Math]::Round([double]$ev.dx)
+            $dy = [int][Math]::Round([double]$ev.dy)
+            Wait-UntilNs ($t0 + [int64]($atMs * 1000000))
+            if ($dx -ne 0 -or $dy -ne 0) { $null = $cmds.Add((Move-Rel $dx $dy)) }
+        }
+        Wait-UntilNs ($t0 + ([int64]$DurationMs * 1000000))
+        $null = $cmds.Add((Set-Left $false))
+    }
+    $report.commands = $cmds
+    $report.success = $true
+} catch {
+    $report.error = '批次停止或命令回执未知'
+} finally {
+    try {
+        $script:cleanupMode = $true
+        $cl = $ck = $null
+        try { $cl = Set-Left $false } catch {}
+        try { $ck = Set-Wasd 0 } catch {}
+        $report.cleanup_unknown = -not ($cl.ack_ok -and $ck.ack_ok)
+        if ($report.cleanup_unknown) { $report.success = $false }
+        $report.cleanup = [ordered]@{ left=$cl; wasd=$ck }
+    } finally {
+        $udp.Close()
+    }
+}
+
+$outDir = Split-Path -Parent $OutputPath
+if ($outDir) { New-Item -ItemType Directory -Force -Path $outDir | Out-Null }
+[IO.File]::WriteAllText($OutputPath, ($report | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding($false)))
+Write-Output ("{`"success`":$($report.success.ToString().ToLower()),`"mode`":`"$Mode`",`"commands`":$($report.commands.Count)}")
+if (-not $report.success) { exit 2 }
+} finally { $lock.Dispose() }

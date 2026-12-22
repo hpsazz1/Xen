@@ -627,6 +627,7 @@ add_custom_target(model_workspace_tools
         "${XEN_MODEL_TOOLS_OUTPUT}/assets/recoil"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${PROJECT_SOURCE_DIR}/assets/weapon_catalog.inc"
+        "${PROJECT_SOURCE_DIR}/assets/weapon_fire_intervals.json"
         "${XEN_MODEL_TOOLS_OUTPUT}/assets"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${PROJECT_SOURCE_DIR}/scripts/start_source_context_session.ps1"
@@ -804,6 +805,7 @@ if(BUILD_TESTING)
     set_tests_properties(gsi_transport_lifecycle_tests PROPERTIES TIMEOUT 30)
     add_executable(weapon_timing_tests tests/weapon_timing_tests.cpp)
     target_link_libraries(weapon_timing_tests PRIVATE weapon)
+    target_compile_definitions(weapon_timing_tests PRIVATE XEN_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
     add_test(NAME weapon_timing_tests COMMAND weapon_timing_tests)
     add_executable(weapon_stop_integration_tests tests/weapon_stop_integration_tests.cpp)
     target_link_libraries(weapon_stop_integration_tests PRIVATE weapon trigger_worker auto_stop_worker aim)

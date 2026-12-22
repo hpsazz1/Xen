@@ -132,6 +132,53 @@ int main() {
     std::filesystem::remove(nested.parent_path());
     std::filesystem::remove(nested.parent_path().parent_path());
     std::filesystem::remove(path);
+
+    // 实测发弹周期表（XEN-WEAPON-INTERVAL-20261222-001）校验
+    const auto fire_defaults = default_fire_interval_catalog();
+    expect(valid_fire_interval_catalog(fire_defaults) && fire_defaults.profiles.size() == 33, "默认发弹周期表有效且完整");
+    expect(find_fire_interval(fire_defaults, "weapon_m4a1_silencer")->min_cycle_ms == 100 &&
+        find_fire_interval(fire_defaults, "weapon_m4a1")->min_cycle_ms == 90 &&
+        find_fire_interval(fire_defaults, "ak47")->min_cycle_ms == 100 &&
+        find_fire_interval(fire_defaults, "famas")->min_cycle_ms == 90 &&
+        find_fire_interval(fire_defaults, "galil")->min_cycle_ms == 95 &&
+        find_fire_interval(fire_defaults, "deagle")->min_cycle_ms == 225 &&
+        find_fire_interval(fire_defaults, "tec9")->min_cycle_ms == 115 &&
+        find_fire_interval(fire_defaults, "usp_s")->min_cycle_ms == 170 &&
+        find_fire_interval(fire_defaults, "glock")->min_cycle_ms == 150,
+        "9把实测武器默认min_cycle_ms精确匹配");
+    expect(!find_fire_interval(fire_defaults, "awp")->measured &&
+        find_fire_interval(fire_defaults, "awp")->min_cycle_ms == 0, "未测武器保持measured=false");
+    FireIntervalCatalog file_intervals = default_fire_interval_catalog();
+#ifdef XEN_SOURCE_DIR
+    const auto real_intervals_path = std::filesystem::path(XEN_SOURCE_DIR) / "assets" / "weapon_fire_intervals.json";
+    expect(load_fire_interval_catalog(real_intervals_path, file_intervals, error), "加载真实assets/weapon_fire_intervals.json");
+    for (const char* w : {"weapon_m4a1_silencer", "weapon_m4a1", "weapon_ak47", "weapon_famas",
+                          "weapon_galilar", "weapon_deagle", "weapon_tec9", "weapon_usp_silencer", "weapon_glock"}) {
+        const auto* a = find_fire_interval(fire_defaults, w);
+        const auto* b = find_fire_interval(file_intervals, w);
+        expect(a && b && b->measured && a->min_cycle_ms == b->min_cycle_ms &&
+            a->accurate_tap_interval_ms == b->accurate_tap_interval_ms, "JSON实测值与内嵌默认值一致");
+    }
+    expect(!find_fire_interval(file_intervals, "awp")->measured, "JSON加载后未测武器仍保持measured=false");
+    const auto data = nlohmann::json::parse(read_text(real_intervals_path));
+    for (int scenario = 0; scenario < 5; ++scenario) {
+        auto invalid = data;
+        auto& row = invalid.at("weapons").at("weapon_m4a1_silencer");
+        if (scenario == 0) invalid.at("weapon_count") = 8;
+        if (scenario == 1) row.at("retest_sample_count") = 11;
+        if (scenario == 2) row.at("retest_swallow_rate") = 0.1;
+        if (scenario == 3) row.at("canonical_id") = "ak47";
+        if (scenario == 4) row.at("retest_sample_count") = row.at("retest_shots_commanded") = 6;
+        write_text(path, invalid.dump());
+        file_intervals.revision = 42;
+        expect(!load_fire_interval_catalog(path, file_intervals, error) && file_intervals.revision == 42,
+            "不一致实测表必须拒绝且保留旧快照");
+    }
+#endif
+    write_text(path, "{\"schema_version\":2,\"weapons\":{}}");
+    expect(!load_fire_interval_catalog(path, file_intervals, error), "拒绝未知schema_version的周期表");
+    std::filesystem::remove(path);
+
     std::cout << (failures ? "武器点射资料测试失败\n" : "武器点射资料测试通过\n");
     return failures ? 1 : 0;
 }

@@ -1,0 +1,1098 @@
+{
+  "schema_version": 1,
+  "task_id": "XEN-WEAPON-INTERVAL-20261222-001",
+  "source": "cs2-dust2-kmbox-120fps-sweep-20261222",
+  "evidence_dir": "E:\\Xen\\docs\\evidence\\XEN-WEAPON-INTERVAL-20261222-001",
+  "weapon_count": 9,
+  "weapons": {
+    "weapon_m4a1_silencer": {
+      "weapon_id": "weapon_m4a1_silencer",
+      "canonical_id": "m4a1_s",
+      "category": "rifle",
+      "min_cycle_ms": 100,
+      "min_cycle_measured_p50_ms": 100.0,
+      "min_cycle_measured_p95_ms": 113.333,
+      "min_cycle_sample_count": 6,
+      "min_cycle_swallow_rate": 0.0,
+      "min_cycle_video_sha256": "43285FF3833DB00FEB22443130EC01935036FD66BC58A8AC1D1D33394BB78BC9",
+      "retest_shots_commanded": 12,
+      "retest_sample_count": 12,
+      "retest_swallow_rate": 0.0,
+      "retest_measured_p50_ms": 100.0,
+      "retest_measured_p95_ms": 104.167,
+      "retest_video_sha256": "C0D6570F11E4A2737BC85A45AC9C53E63E4311CF09650A8DEDBAC1DA099227A5",
+      "accurate_tap_interval_ms": 260,
+      "accurate_tap_measured_p50_ms": 258.333,
+      "accurate_tap_measured_p95_ms": 265.0,
+      "accurate_tap_sample_count": 6,
+      "accurate_tap_swallow_rate": 0.0,
+      "accurate_tap_video_sha256": "76ADD15408A927FA802064D1F931E7F04FE4FFC38EDF76D066E5822C737EF9D8",
+      "sweep_steps": [
+        {
+          "commanded_interval_ms": 85,
+          "shots_commanded": 6,
+          "ammo_events_detected": 4,
+          "swallow_rate": 0.3333,
+          "ammo_p50_ms": 125.0,
+          "ammo_p95_ms": 140.0,
+          "video_sha256": "EDFFE3DD6599380C4BE6EEA9F4B3C4F1B88995AAAE74DC23337811B7E644C94F"
+        },
+        {
+          "commanded_interval_ms": 95,
+          "shots_commanded": 6,
+          "ammo_events_detected": 5,
+          "swallow_rate": 0.1667,
+          "ammo_p50_ms": 100.0,
+          "ammo_p95_ms": 100.0,
+          "video_sha256": "8DE5CB8F31ADFC636218B654F6AEB8F2E3329433A27A77AC99145906CA337B53"
+        },
+        {
+          "commanded_interval_ms": 100,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 100.0,
+          "ammo_p95_ms": 113.333,
+          "video_sha256": "43285FF3833DB00FEB22443130EC01935036FD66BC58A8AC1D1D33394BB78BC9"
+        },
+        {
+          "commanded_interval_ms": 105,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 108.333,
+          "ammo_p95_ms": 115.0,
+          "video_sha256": "6CFE3B29A9A5DA85FD1ABF17DB50C9477FDECD1242E10D19B54CC42CAB9E39F3"
+        },
+        {
+          "commanded_interval_ms": 115,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 116.667,
+          "ammo_p95_ms": 130.0,
+          "video_sha256": "37F19AAEDAC144ABB0EBD287743D07363E0112EB686E10C24D3F8A71C367C9E6"
+        },
+        {
+          "commanded_interval_ms": 135,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 133.333,
+          "ammo_p95_ms": 141.667,
+          "video_sha256": "865197C878C0B57D76C8E0B3585EB981546698E7D5AC22B3327FDD03D3B11914"
+        },
+        {
+          "commanded_interval_ms": 180,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 183.334,
+          "ammo_p95_ms": 191.667,
+          "video_sha256": "011AC9DDF86B32FC5DFA0D1C9F62F54CCEAE75AFABC2684312D9FFD6400CB6C5"
+        },
+        {
+          "commanded_interval_ms": 260,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 258.333,
+          "ammo_p95_ms": 265.0,
+          "video_sha256": "76ADD15408A927FA802064D1F931E7F04FE4FFC38EDF76D066E5822C737EF9D8"
+        },
+        {
+          "commanded_interval_ms": 340,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 333.334,
+          "ammo_p95_ms": 348.333,
+          "video_sha256": "FF2159D8732C971B7CB8D0678E02553BADEB1AD8FD61934EC80AFE2925FADD5F"
+        }
+      ],
+      "retest_steps": [
+        {
+          "commanded_interval_ms": 100,
+          "shots_commanded": 12,
+          "ammo_events_detected": 12,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 100.0,
+          "ammo_p95_ms": 104.167,
+          "video_sha256": "C0D6570F11E4A2737BC85A45AC9C53E63E4311CF09650A8DEDBAC1DA099227A5"
+        }
+      ]
+    },
+    "weapon_m4a1": {
+      "weapon_id": "weapon_m4a1",
+      "canonical_id": "m4a4",
+      "category": "rifle",
+      "min_cycle_ms": 90,
+      "min_cycle_measured_p50_ms": 91.667,
+      "min_cycle_measured_p95_ms": 98.333,
+      "min_cycle_sample_count": 6,
+      "min_cycle_swallow_rate": 0.0,
+      "min_cycle_video_sha256": "2AA1FCB8507742B0FF447942E6C66F8A2ADC19E6546865A554076FB5A15FD930",
+      "retest_shots_commanded": 12,
+      "retest_sample_count": 12,
+      "retest_swallow_rate": 0.0,
+      "retest_measured_p50_ms": 91.666,
+      "retest_measured_p95_ms": 100.0,
+      "retest_video_sha256": "093C3EE0844D315FD3848C76966F44697105C745ACE55EB15839DDE1B670C3DE",
+      "accurate_tap_interval_ms": 260,
+      "accurate_tap_measured_p50_ms": 258.333,
+      "accurate_tap_measured_p95_ms": 273.333,
+      "accurate_tap_sample_count": 6,
+      "accurate_tap_swallow_rate": 0.0,
+      "accurate_tap_video_sha256": "3CD7A857072D06CC15E93DDA8E15F81D0C6E94F1F126F4937497F33BFA6D5EFF",
+      "sweep_steps": [
+        {
+          "commanded_interval_ms": 75,
+          "shots_commanded": 6,
+          "ammo_events_detected": 4,
+          "swallow_rate": 0.3333,
+          "ammo_p50_ms": 100.0,
+          "ammo_p95_ms": 122.5,
+          "video_sha256": "1D0CB9E0B11D953F82BC76F70D8446D1B407FAB74ADC0F4815774D3441962BED"
+        },
+        {
+          "commanded_interval_ms": 85,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 91.667,
+          "ammo_p95_ms": 91.667,
+          "video_sha256": "75B3413ABAAB8400B2B044AD50334CE223ECB566E8AFEC6C158B3BDF846C9CFF"
+        },
+        {
+          "commanded_interval_ms": 90,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 91.667,
+          "ammo_p95_ms": 98.333,
+          "video_sha256": "2AA1FCB8507742B0FF447942E6C66F8A2ADC19E6546865A554076FB5A15FD930"
+        },
+        {
+          "commanded_interval_ms": 95,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 91.667,
+          "ammo_p95_ms": 100.0,
+          "video_sha256": "DA8FE59E96B0CBD4B2840A2847E5A9B37CFB797C038EFC979DCC383FFCF6CD53"
+        },
+        {
+          "commanded_interval_ms": 105,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 108.333,
+          "ammo_p95_ms": 121.667,
+          "video_sha256": "4729B05D3E7290CD89B2283458E05A2E78EC368F65628F4B8E8FDACF6D477FD8"
+        },
+        {
+          "commanded_interval_ms": 125,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 125.0,
+          "ammo_p95_ms": 131.667,
+          "video_sha256": "AA875A235F22FE7672DFB64B0A86505344E1ED9514A51E05A47F1F7E524D8D31"
+        },
+        {
+          "commanded_interval_ms": 180,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 183.333,
+          "ammo_p95_ms": 183.334,
+          "video_sha256": "2108CDDEAE47AA27B1653C9414D21B8EE84D7BE0044E2897B53984898547AF5C"
+        },
+        {
+          "commanded_interval_ms": 260,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 258.333,
+          "ammo_p95_ms": 273.333,
+          "video_sha256": "3CD7A857072D06CC15E93DDA8E15F81D0C6E94F1F126F4937497F33BFA6D5EFF"
+        },
+        {
+          "commanded_interval_ms": 340,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 333.334,
+          "ammo_p95_ms": 355.0,
+          "video_sha256": "5CC62EE287A1BB6217D143EE01F393B4A0A08B5F8CBDBD5EAE20EA4B43EDD020"
+        }
+      ],
+      "retest_steps": [
+        {
+          "commanded_interval_ms": 85,
+          "shots_commanded": 12,
+          "ammo_events_detected": 11,
+          "swallow_rate": 0.0833,
+          "ammo_p50_ms": 91.667,
+          "ammo_p95_ms": 122.916,
+          "video_sha256": "750CDBFB5A1AD8725CC8255CB83FE1E7E3F8810B38BCFA24B7472FC2A3CA146A"
+        },
+        {
+          "commanded_interval_ms": 90,
+          "shots_commanded": 12,
+          "ammo_events_detected": 12,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 91.666,
+          "ammo_p95_ms": 100.0,
+          "video_sha256": "093C3EE0844D315FD3848C76966F44697105C745ACE55EB15839DDE1B670C3DE"
+        }
+      ]
+    },
+    "weapon_ak47": {
+      "weapon_id": "weapon_ak47",
+      "canonical_id": "ak47",
+      "category": "rifle",
+      "min_cycle_ms": 100,
+      "min_cycle_measured_p50_ms": 100.0,
+      "min_cycle_measured_p95_ms": 113.334,
+      "min_cycle_sample_count": 6,
+      "min_cycle_swallow_rate": 0.0,
+      "min_cycle_video_sha256": "83B591EE153BD14C53FEED1202FA282B865D84B8618812650F79AEBEB89EBC7E",
+      "retest_shots_commanded": 12,
+      "retest_sample_count": 12,
+      "retest_swallow_rate": 0.0,
+      "retest_measured_p50_ms": 100.0,
+      "retest_measured_p95_ms": 112.5,
+      "retest_video_sha256": "E08DD4C52570DA3B83042C2FD50E1F647D839B884F824D295B5D2627EB484682",
+      "accurate_tap_interval_ms": 300,
+      "accurate_tap_measured_p50_ms": 300.0,
+      "accurate_tap_measured_p95_ms": 300.0,
+      "accurate_tap_sample_count": 6,
+      "accurate_tap_swallow_rate": 0.0,
+      "accurate_tap_video_sha256": "8CF7216F00613662D30C26A42C90936CD1D0EE622B3D6C1469D027AA7145068F",
+      "sweep_steps": [
+        {
+          "commanded_interval_ms": 85,
+          "shots_commanded": 6,
+          "ammo_events_detected": 5,
+          "swallow_rate": 0.1667,
+          "ammo_p50_ms": 95.834,
+          "ammo_p95_ms": 107.083,
+          "video_sha256": "692EAA54C0A44EFC1D8FA71307E49E8E2728720D6DB11B92B5D5936E98CAA902"
+        },
+        {
+          "commanded_interval_ms": 95,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 100.0,
+          "ammo_p95_ms": 106.666,
+          "video_sha256": "6FD0B2A79535F55E45BE81CC78D13FC0EC9EA41065F4A623563ECA536042ED5F"
+        },
+        {
+          "commanded_interval_ms": 100,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 100.0,
+          "ammo_p95_ms": 113.334,
+          "video_sha256": "83B591EE153BD14C53FEED1202FA282B865D84B8618812650F79AEBEB89EBC7E"
+        },
+        {
+          "commanded_interval_ms": 105,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 100.0,
+          "ammo_p95_ms": 108.334,
+          "video_sha256": "6B31BC5AA0AA92DFBD10E3C46A6A9C528B1ACFCC486B2F16550A99BABC12BD8C"
+        },
+        {
+          "commanded_interval_ms": 115,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 116.667,
+          "ammo_p95_ms": 123.333,
+          "video_sha256": "C58B604C8DACAECE86BDB650FCA431334659BC34BA0680DB616978AECE58F7E6"
+        },
+        {
+          "commanded_interval_ms": 135,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 133.333,
+          "ammo_p95_ms": 150.0,
+          "video_sha256": "3205E597652CBD96B96C33F46C354D800B41F0A9E46D82C5AF9CC0DAAEB2CE6F"
+        },
+        {
+          "commanded_interval_ms": 200,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 200.0,
+          "ammo_p95_ms": 200.0,
+          "video_sha256": "6AF3952A5F1E05B83550AC21F333F97C71FF709364709F301407F26A91548177"
+        },
+        {
+          "commanded_interval_ms": 300,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 300.0,
+          "ammo_p95_ms": 300.0,
+          "video_sha256": "8CF7216F00613662D30C26A42C90936CD1D0EE622B3D6C1469D027AA7145068F"
+        },
+        {
+          "commanded_interval_ms": 380,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 375.0,
+          "ammo_p95_ms": 390.0,
+          "video_sha256": "6B862843721090F5E1A965A4BC2611D68B43A214DE136A58A606D8375EFC0E9C"
+        }
+      ],
+      "retest_steps": [
+        {
+          "commanded_interval_ms": 95,
+          "shots_commanded": 12,
+          "ammo_events_detected": 11,
+          "swallow_rate": 0.0833,
+          "ammo_p50_ms": 100.0,
+          "ammo_p95_ms": 149.583,
+          "video_sha256": "1DC60DC59D11882DD7B7712A302C3042BD5266EDA574D5778C47D4BE0BD21E0E"
+        },
+        {
+          "commanded_interval_ms": 100,
+          "shots_commanded": 12,
+          "ammo_events_detected": 12,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 100.0,
+          "ammo_p95_ms": 112.5,
+          "video_sha256": "E08DD4C52570DA3B83042C2FD50E1F647D839B884F824D295B5D2627EB484682"
+        }
+      ]
+    },
+    "weapon_famas": {
+      "weapon_id": "weapon_famas",
+      "canonical_id": "famas",
+      "category": "rifle",
+      "min_cycle_ms": 90,
+      "min_cycle_measured_p50_ms": 91.666,
+      "min_cycle_measured_p95_ms": 91.667,
+      "min_cycle_sample_count": 6,
+      "min_cycle_swallow_rate": 0.0,
+      "min_cycle_video_sha256": "5C79409D92501DCA585E9AD55D2DA6416EBF00E24C678EAD4F86BC46F4016C82",
+      "retest_shots_commanded": 12,
+      "retest_sample_count": 12,
+      "retest_swallow_rate": 0.0,
+      "retest_measured_p50_ms": 91.667,
+      "retest_measured_p95_ms": 95.834,
+      "retest_video_sha256": "EB246F6FCE12C06C7E6BEC328E6CBA42B43CEE5A2BEDDECA517E05ACD19EAD11",
+      "accurate_tap_interval_ms": 260,
+      "accurate_tap_measured_p50_ms": 258.333,
+      "accurate_tap_measured_p95_ms": 265.0,
+      "accurate_tap_sample_count": 6,
+      "accurate_tap_swallow_rate": 0.0,
+      "accurate_tap_video_sha256": "F810ABCB11FC2554FFC4490015C467532B339FA450C754CCC581C251EF48B3A5",
+      "sweep_steps": [
+        {
+          "commanded_interval_ms": 75,
+          "shots_commanded": 6,
+          "ammo_events_detected": 4,
+          "swallow_rate": 0.3333,
+          "ammo_p50_ms": 91.667,
+          "ammo_p95_ms": 129.166,
+          "video_sha256": "447CEB9EEA007537867965D54F5C985349CF6BDBD2EA039520AB5D2FA1E5C0D5"
+        },
+        {
+          "commanded_interval_ms": 85,
+          "shots_commanded": 6,
+          "ammo_events_detected": 5,
+          "swallow_rate": 0.1667,
+          "ammo_p50_ms": 91.666,
+          "ammo_p95_ms": 91.667,
+          "video_sha256": "0E17164F1EA3EF17943B5C4EA4F080979ACB4F0D205A718780C55122217130B6"
+        },
+        {
+          "commanded_interval_ms": 90,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 91.666,
+          "ammo_p95_ms": 91.667,
+          "video_sha256": "5C79409D92501DCA585E9AD55D2DA6416EBF00E24C678EAD4F86BC46F4016C82"
+        },
+        {
+          "commanded_interval_ms": 95,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 91.667,
+          "ammo_p95_ms": 100.0,
+          "video_sha256": "E23C319629B54D5795F0DF1F9DA82F6CB1E807642DE8C9DD3E0C3B4147E7685D"
+        },
+        {
+          "commanded_interval_ms": 105,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 100.0,
+          "ammo_p95_ms": 116.667,
+          "video_sha256": "AC8B7FB7295C20319306442D6176845333DA0C2210D581F6D0AFB9604F6F51CF"
+        },
+        {
+          "commanded_interval_ms": 125,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 125.0,
+          "ammo_p95_ms": 138.334,
+          "video_sha256": "D0E2BF5A4D6D145A7B7697BA00E85CCA3D7B93082807E712F0C727254948D2CA"
+        },
+        {
+          "commanded_interval_ms": 180,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 175.0,
+          "ammo_p95_ms": 191.667,
+          "video_sha256": "CFDE22308E07FA36220B3E996700E40CEE8A5B6E82BBD85F28D22ED62060AFFA"
+        },
+        {
+          "commanded_interval_ms": 260,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 258.333,
+          "ammo_p95_ms": 265.0,
+          "video_sha256": "F810ABCB11FC2554FFC4490015C467532B339FA450C754CCC581C251EF48B3A5"
+        },
+        {
+          "commanded_interval_ms": 340,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 341.667,
+          "ammo_p95_ms": 348.333,
+          "video_sha256": "3590575797D6EC65857E26A60248E9FB33BEA44DD48A10BC46C595076212992C"
+        }
+      ],
+      "retest_steps": [
+        {
+          "commanded_interval_ms": 90,
+          "shots_commanded": 12,
+          "ammo_events_detected": 12,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 91.667,
+          "ammo_p95_ms": 95.834,
+          "video_sha256": "EB246F6FCE12C06C7E6BEC328E6CBA42B43CEE5A2BEDDECA517E05ACD19EAD11"
+        }
+      ]
+    },
+    "weapon_galilar": {
+      "weapon_id": "weapon_galilar",
+      "canonical_id": "galil",
+      "category": "rifle",
+      "min_cycle_ms": 95,
+      "min_cycle_measured_p50_ms": 91.667,
+      "min_cycle_measured_p95_ms": 106.666,
+      "min_cycle_sample_count": 6,
+      "min_cycle_swallow_rate": 0.0,
+      "min_cycle_video_sha256": "8400B9A0F65DD532692D222EA5B40EA4DBDA36CE32B7FED221C50CAD6FCD2887",
+      "retest_shots_commanded": 12,
+      "retest_sample_count": 12,
+      "retest_swallow_rate": 0.0,
+      "retest_measured_p50_ms": 91.667,
+      "retest_measured_p95_ms": 104.166,
+      "retest_video_sha256": "9B851C44FD7FAAA5134F35855DB223D74D430E8AFDD5B88770CCCED1E1253C24",
+      "accurate_tap_interval_ms": 280,
+      "accurate_tap_measured_p50_ms": 283.333,
+      "accurate_tap_measured_p95_ms": 283.334,
+      "accurate_tap_sample_count": 6,
+      "accurate_tap_swallow_rate": 0.0,
+      "accurate_tap_video_sha256": "0E2FCE493C854A92206ADA9A4D54810FEA692EEF0A6156355AE288CFDA707F41",
+      "sweep_steps": [
+        {
+          "commanded_interval_ms": 75,
+          "shots_commanded": 6,
+          "ammo_events_detected": 4,
+          "swallow_rate": 0.3333,
+          "ammo_p50_ms": 91.667,
+          "ammo_p95_ms": 129.166,
+          "video_sha256": "9975A9E2E810F5E42221B25AB259FDFA172B563E0EEBB96D31FDA341ECB57074"
+        },
+        {
+          "commanded_interval_ms": 85,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 91.666,
+          "ammo_p95_ms": 98.333,
+          "video_sha256": "7F37AD9F530FFDB95F48628412F76B925763FBE0F2D46757E929DF7532F6E619"
+        },
+        {
+          "commanded_interval_ms": 90,
+          "shots_commanded": 6,
+          "ammo_events_detected": 5,
+          "swallow_rate": 0.1667,
+          "ammo_p50_ms": 91.667,
+          "ammo_p95_ms": 98.75,
+          "video_sha256": "01C3C2AE89C9B1570FF8A8DE8A6DB729D7E3ABB860BE3F834727FA4AFA795F46"
+        },
+        {
+          "commanded_interval_ms": 95,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 91.667,
+          "ammo_p95_ms": 106.666,
+          "video_sha256": "8400B9A0F65DD532692D222EA5B40EA4DBDA36CE32B7FED221C50CAD6FCD2887"
+        },
+        {
+          "commanded_interval_ms": 105,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 100.0,
+          "ammo_p95_ms": 108.334,
+          "video_sha256": "5693452E9BD91DF2257857EC973DCA0D1061F4E1E75700883C499BC32E697E79"
+        },
+        {
+          "commanded_interval_ms": 125,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 116.666,
+          "ammo_p95_ms": 141.667,
+          "video_sha256": "3BAC89731995B4B0078E7D8B49A8F969606DF2740C9B4415AD97C77063D00485"
+        },
+        {
+          "commanded_interval_ms": 200,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 200.0,
+          "ammo_p95_ms": 215.0,
+          "video_sha256": "4CFFACFB4E067F309BC8A08007B8B24CE1681793BA0010DFF669AA735ADB7ECC"
+        },
+        {
+          "commanded_interval_ms": 280,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 283.333,
+          "ammo_p95_ms": 283.334,
+          "video_sha256": "0E2FCE493C854A92206ADA9A4D54810FEA692EEF0A6156355AE288CFDA707F41"
+        },
+        {
+          "commanded_interval_ms": 360,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 358.334,
+          "ammo_p95_ms": 375.0,
+          "video_sha256": "C761EED9A6D9A969B15B51F0919F9D09CD9D3D32304721D6D7DF02B0A657A357"
+        }
+      ],
+      "retest_steps": [
+        {
+          "commanded_interval_ms": 90,
+          "shots_commanded": 12,
+          "ammo_events_detected": 12,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 91.666,
+          "ammo_p95_ms": 95.834,
+          "video_sha256": "B688B7ADBCF19A27AB6E44B4E0F61F5B5289D654A6F914D9642BCAD2CD597759"
+        },
+        {
+          "commanded_interval_ms": 95,
+          "shots_commanded": 12,
+          "ammo_events_detected": 12,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 91.667,
+          "ammo_p95_ms": 104.166,
+          "video_sha256": "9B851C44FD7FAAA5134F35855DB223D74D430E8AFDD5B88770CCCED1E1253C24"
+        }
+      ]
+    },
+    "weapon_deagle": {
+      "weapon_id": "weapon_deagle",
+      "canonical_id": "deagle",
+      "category": "pistol",
+      "min_cycle_ms": 225,
+      "min_cycle_measured_p50_ms": 225.0,
+      "min_cycle_measured_p95_ms": 238.334,
+      "min_cycle_sample_count": 6,
+      "min_cycle_swallow_rate": 0.0,
+      "min_cycle_video_sha256": "3CAD55F564F988C4CBAA2583C0FEF186CFB11D92C8B3601A0CB41D13315D42F5",
+      "retest_shots_commanded": 7,
+      "retest_sample_count": 7,
+      "retest_swallow_rate": 0.0,
+      "retest_measured_p50_ms": 225.0,
+      "retest_measured_p95_ms": 233.334,
+      "retest_video_sha256": "39EF82B4D6E5B0B6624A5EC55E379EBB4F4B8CFDBCECDB29EFDA81D678D4D573",
+      "accurate_tap_interval_ms": 600,
+      "accurate_tap_measured_p50_ms": 600.0,
+      "accurate_tap_measured_p95_ms": 606.666,
+      "accurate_tap_sample_count": 6,
+      "accurate_tap_swallow_rate": 0.0,
+      "accurate_tap_video_sha256": "E634744DEFF0B7AFC6FDE0AD173A10FE6730A4AED0A8FE0954B836A1EA9D6D2A",
+      "sweep_steps": [
+        {
+          "commanded_interval_ms": 190,
+          "shots_commanded": 6,
+          "ammo_events_detected": 4,
+          "swallow_rate": 0.3333,
+          "ammo_p50_ms": 341.667,
+          "ammo_p95_ms": 371.667,
+          "video_sha256": "DF59B1F99EC76745BA0F2E9A879070B3C5F3355D51D61FB069AF6E5C0A6D5EBA"
+        },
+        {
+          "commanded_interval_ms": 200,
+          "shots_commanded": 6,
+          "ammo_events_detected": 4,
+          "swallow_rate": 0.3333,
+          "ammo_p50_ms": 241.667,
+          "ammo_p95_ms": 361.667,
+          "video_sha256": "2F05487F493F553D2EDB33AC382D97696673074A45E308D510E43FF29927D1DF"
+        },
+        {
+          "commanded_interval_ms": 215,
+          "shots_commanded": 6,
+          "ammo_events_detected": 5,
+          "swallow_rate": 0.1667,
+          "ammo_p50_ms": 233.333,
+          "ammo_p95_ms": 233.334,
+          "video_sha256": "E8297F3053C05EEB1DF56E64F90B26183993ACA3B9B3D0F96239C3BF19A7298A"
+        },
+        {
+          "commanded_interval_ms": 225,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 225.0,
+          "ammo_p95_ms": 238.334,
+          "video_sha256": "3CAD55F564F988C4CBAA2583C0FEF186CFB11D92C8B3601A0CB41D13315D42F5"
+        },
+        {
+          "commanded_interval_ms": 235,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 233.334,
+          "ammo_p95_ms": 248.333,
+          "video_sha256": "9502D1EDEAD7048D60E3BCF79F23E4C166CA09B913F255BC7A4319A888117762"
+        },
+        {
+          "commanded_interval_ms": 250,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 250.0,
+          "ammo_p95_ms": 250.0,
+          "video_sha256": "183A228E57C704EBC9F2C93218056E846FAADB716D6EC2148663A79BFC5997D9"
+        },
+        {
+          "commanded_interval_ms": 280,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 283.333,
+          "ammo_p95_ms": 283.334,
+          "video_sha256": "60AECE4E920E9ECD7D6D7D4054F441B7EA309AA343FC2509789E2C35BDFF5542"
+        },
+        {
+          "commanded_interval_ms": 360,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 358.334,
+          "ammo_p95_ms": 373.333,
+          "video_sha256": "12D8DC28866697FDDFD0C8A187BB41DE612D21765B0783DD298D161FC1B58814"
+        },
+        {
+          "commanded_interval_ms": 480,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 475.0,
+          "ammo_p95_ms": 491.667,
+          "video_sha256": "BB4D212B5C92CADBF23136EF3CE6399E90F377FF17DB86F6B16191E4CA9EA9D7"
+        },
+        {
+          "commanded_interval_ms": 600,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 600.0,
+          "ammo_p95_ms": 606.666,
+          "video_sha256": "E634744DEFF0B7AFC6FDE0AD173A10FE6730A4AED0A8FE0954B836A1EA9D6D2A"
+        }
+      ],
+      "retest_steps": [
+        {
+          "commanded_interval_ms": 225,
+          "shots_commanded": 7,
+          "ammo_events_detected": 7,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 225.0,
+          "ammo_p95_ms": 233.334,
+          "video_sha256": "39EF82B4D6E5B0B6624A5EC55E379EBB4F4B8CFDBCECDB29EFDA81D678D4D573"
+        }
+      ]
+    },
+    "weapon_tec9": {
+      "weapon_id": "weapon_tec9",
+      "canonical_id": "tec9",
+      "category": "pistol",
+      "min_cycle_ms": 115,
+      "min_cycle_measured_p50_ms": 116.667,
+      "min_cycle_measured_p95_ms": 125.0,
+      "min_cycle_sample_count": 6,
+      "min_cycle_swallow_rate": 0.0,
+      "min_cycle_video_sha256": "93B546953F2BA6502ACB81E4EAFADAF1227100A02806C959A08564E972A7EB7B",
+      "retest_shots_commanded": 12,
+      "retest_sample_count": 12,
+      "retest_swallow_rate": 0.0,
+      "retest_measured_p50_ms": 116.667,
+      "retest_measured_p95_ms": 129.166,
+      "retest_video_sha256": "63A79E1816A91215A141748C2AE71571A798D293D3EC318879512A505BD873DB",
+      "accurate_tap_interval_ms": 320,
+      "accurate_tap_measured_p50_ms": 325.0,
+      "accurate_tap_measured_p95_ms": 325.0,
+      "accurate_tap_sample_count": 6,
+      "accurate_tap_swallow_rate": 0.0,
+      "accurate_tap_video_sha256": "128319D5EF7FD9F670AFA047E0155C0021E596B4FD8ED1636D723BC7F7995F58",
+      "sweep_steps": [
+        {
+          "commanded_interval_ms": 100,
+          "shots_commanded": 6,
+          "ammo_events_detected": 4,
+          "swallow_rate": 0.3333,
+          "ammo_p50_ms": 141.667,
+          "ammo_p95_ms": 156.666,
+          "video_sha256": "8C8256995CDAC73180C399721B4273175261CAF1678882DE5682D32AF72E129B"
+        },
+        {
+          "commanded_interval_ms": 115,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 116.667,
+          "ammo_p95_ms": 125.0,
+          "video_sha256": "93B546953F2BA6502ACB81E4EAFADAF1227100A02806C959A08564E972A7EB7B"
+        },
+        {
+          "commanded_interval_ms": 120,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 125.0,
+          "ammo_p95_ms": 131.666,
+          "video_sha256": "A94B49388115804F16F19E306D61EDF34E2EC9A47456FC4042433AC4B8D38776"
+        },
+        {
+          "commanded_interval_ms": 130,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 133.333,
+          "ammo_p95_ms": 133.334,
+          "video_sha256": "DC70D0BB1613F1F4C43C768DAB19020C2F0958F5AA97E9D78D4884780ACD9537"
+        },
+        {
+          "commanded_interval_ms": 145,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 141.667,
+          "ammo_p95_ms": 156.666,
+          "video_sha256": "80997B18C9D85DEBC5865EE55AEFC705F9404FD24BFFD710256FEC6F829B04E5"
+        },
+        {
+          "commanded_interval_ms": 175,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 175.0,
+          "ammo_p95_ms": 175.0,
+          "video_sha256": "8AA302C1D5A48CC21F14398D3BFA00514AD0D619B18AE519FDDF0E6AB6500F33"
+        },
+        {
+          "commanded_interval_ms": 240,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 241.667,
+          "ammo_p95_ms": 255.001,
+          "video_sha256": "C9C6D9ACC81EFBB219041C08B4679CCB90BC29B383C246278733D8FEB44269CA"
+        },
+        {
+          "commanded_interval_ms": 320,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 325.0,
+          "ammo_p95_ms": 325.0,
+          "video_sha256": "128319D5EF7FD9F670AFA047E0155C0021E596B4FD8ED1636D723BC7F7995F58"
+        }
+      ],
+      "retest_steps": [
+        {
+          "commanded_interval_ms": 115,
+          "shots_commanded": 12,
+          "ammo_events_detected": 12,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 116.667,
+          "ammo_p95_ms": 129.166,
+          "video_sha256": "63A79E1816A91215A141748C2AE71571A798D293D3EC318879512A505BD873DB"
+        },
+        {
+          "commanded_interval_ms": 120,
+          "shots_commanded": 12,
+          "ammo_events_detected": 12,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 125.0,
+          "ammo_p95_ms": 129.166,
+          "video_sha256": "FF52F97628AFDFDAA6595F44FD777DB37447CF7DB495F53D5087B3AAC1EBBABE"
+        }
+      ]
+    },
+    "weapon_usp_silencer": {
+      "weapon_id": "weapon_usp_silencer",
+      "canonical_id": "usp_s",
+      "category": "pistol",
+      "min_cycle_ms": 170,
+      "min_cycle_measured_p50_ms": 175.0,
+      "min_cycle_measured_p95_ms": 175.0,
+      "min_cycle_sample_count": 6,
+      "min_cycle_swallow_rate": 0.0,
+      "min_cycle_video_sha256": "E3F31496993B268CAE56BB9CE4140B94E54A151FB423103371DF4122551C5323",
+      "retest_shots_commanded": 12,
+      "retest_sample_count": 12,
+      "retest_swallow_rate": 0.0,
+      "retest_measured_p50_ms": 166.667,
+      "retest_measured_p95_ms": 179.167,
+      "retest_video_sha256": "681FAF9D99858D7FFF6C0A5079C7D91587BDE42E09787AFB5C5192DEB8AE994B",
+      "accurate_tap_interval_ms": 420,
+      "accurate_tap_measured_p50_ms": 416.667,
+      "accurate_tap_measured_p95_ms": 436.667,
+      "accurate_tap_sample_count": 6,
+      "accurate_tap_swallow_rate": 0.0,
+      "accurate_tap_video_sha256": "A82B3C7315251E3350B7825E5CC224F1BD54229ECA7827B6DB65764599B02F49",
+      "sweep_steps": [
+        {
+          "commanded_interval_ms": 150,
+          "shots_commanded": 6,
+          "ammo_events_detected": 5,
+          "swallow_rate": 0.1667,
+          "ammo_p50_ms": 175.0,
+          "ammo_p95_ms": 245.833,
+          "video_sha256": "8E0E44F77223B523FE592075BBC6BD9444F43437C6E8771DB9721A353EF0AACD"
+        },
+        {
+          "commanded_interval_ms": 165,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 166.667,
+          "ammo_p95_ms": 175.0,
+          "video_sha256": "5763E556B0CBB15E5DCDB55717C5A3FFAA4F162743D4E29BF332739A39DE20DB"
+        },
+        {
+          "commanded_interval_ms": 170,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 175.0,
+          "ammo_p95_ms": 175.0,
+          "video_sha256": "E3F31496993B268CAE56BB9CE4140B94E54A151FB423103371DF4122551C5323"
+        },
+        {
+          "commanded_interval_ms": 180,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 175.0,
+          "ammo_p95_ms": 196.667,
+          "video_sha256": "D80D48D3439FACA45E08DC0E01BFA2135779AD2B5E45A053871A929F528C7461"
+        },
+        {
+          "commanded_interval_ms": 200,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 200.0,
+          "ammo_p95_ms": 206.667,
+          "video_sha256": "D71C42EB10A1830FF6BC454F1444BD24A98B24F8603C8C1DF1C4D1EC9C8373E8"
+        },
+        {
+          "commanded_interval_ms": 240,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 241.666,
+          "ammo_p95_ms": 255.001,
+          "video_sha256": "2171A7A2E9DC81788133A7CCDBB30F2B87697DBBB158B63960B42DD91E7974F0"
+        },
+        {
+          "commanded_interval_ms": 320,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 316.667,
+          "ammo_p95_ms": 338.334,
+          "video_sha256": "8D70518D673ED7F20AA08B36CEC49D1969E1020290F33F1C5E9A382188D39BE3"
+        },
+        {
+          "commanded_interval_ms": 420,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 416.667,
+          "ammo_p95_ms": 436.667,
+          "video_sha256": "A82B3C7315251E3350B7825E5CC224F1BD54229ECA7827B6DB65764599B02F49"
+        }
+      ],
+      "retest_steps": [
+        {
+          "commanded_interval_ms": 165,
+          "shots_commanded": 12,
+          "ammo_events_detected": 11,
+          "swallow_rate": 0.0833,
+          "ammo_p50_ms": 175.0,
+          "ammo_p95_ms": 242.917,
+          "video_sha256": "CB89CD77597130FF674CA6111520E9D7E45933029B12BFFC82588A1D477CC08D"
+        },
+        {
+          "commanded_interval_ms": 170,
+          "shots_commanded": 12,
+          "ammo_events_detected": 12,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 166.667,
+          "ammo_p95_ms": 179.167,
+          "video_sha256": "681FAF9D99858D7FFF6C0A5079C7D91587BDE42E09787AFB5C5192DEB8AE994B"
+        }
+      ]
+    },
+    "weapon_glock": {
+      "weapon_id": "weapon_glock",
+      "canonical_id": "glock",
+      "category": "pistol",
+      "min_cycle_ms": 150,
+      "min_cycle_measured_p50_ms": 150.0,
+      "min_cycle_measured_p95_ms": 165.0,
+      "min_cycle_sample_count": 6,
+      "min_cycle_swallow_rate": 0.0,
+      "min_cycle_video_sha256": "A18728706589762EAF9569F9E69863108058ACDA38BFD0FD944D89A74194A2CC",
+      "retest_shots_commanded": 12,
+      "retest_sample_count": 12,
+      "retest_swallow_rate": 0.0,
+      "retest_measured_p50_ms": 150.0,
+      "retest_measured_p95_ms": 158.334,
+      "retest_video_sha256": "517E586B038662BFA1A83C1E437E45FC7C62F97F7CD02979F65DB8BC4B6A97DE",
+      "accurate_tap_interval_ms": 400,
+      "accurate_tap_measured_p50_ms": 400.0,
+      "accurate_tap_measured_p95_ms": 415.0,
+      "accurate_tap_sample_count": 6,
+      "accurate_tap_swallow_rate": 0.0,
+      "accurate_tap_video_sha256": "684EA3F0605EC66053DE0818055EEE9E5E6B43D58D003B84B5C22586ED505E60",
+      "sweep_steps": [
+        {
+          "commanded_interval_ms": 130,
+          "shots_commanded": 6,
+          "ammo_events_detected": 4,
+          "swallow_rate": 0.3333,
+          "ammo_p50_ms": 158.333,
+          "ammo_p95_ms": 225.834,
+          "video_sha256": "2CD87AADD25D51E6A45F23682A3F7DFD66F913F3E15A45F1A34784D3ABFF8B50"
+        },
+        {
+          "commanded_interval_ms": 145,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 150.0,
+          "ammo_p95_ms": 156.666,
+          "video_sha256": "C69CE055CF29023A98B21F026C2EA90054E50381D524A3D6773E96CC9D94138D"
+        },
+        {
+          "commanded_interval_ms": 150,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 150.0,
+          "ammo_p95_ms": 165.0,
+          "video_sha256": "A18728706589762EAF9569F9E69863108058ACDA38BFD0FD944D89A74194A2CC"
+        },
+        {
+          "commanded_interval_ms": 160,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 158.333,
+          "ammo_p95_ms": 165.0,
+          "video_sha256": "3CA80701B7FDB56F6675F07D28A39572A0BD4EBDAF8F2FAF3FA44F57FB9D6BEF"
+        },
+        {
+          "commanded_interval_ms": 180,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 183.333,
+          "ammo_p95_ms": 190.0,
+          "video_sha256": "1CF9B4ED167BFA1FC2615DE191B139E1230B08E38938E290CDEAAA23112A8D9F"
+        },
+        {
+          "commanded_interval_ms": 220,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 216.667,
+          "ammo_p95_ms": 236.667,
+          "video_sha256": "A6A8B3D0F107E771625E047215C6C08EF21099DB3204C1A763D65D8041B540B2"
+        },
+        {
+          "commanded_interval_ms": 300,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 300.0,
+          "ammo_p95_ms": 315.0,
+          "video_sha256": "7852BD08AF3A3309F1F92E43DC38720BD390774DACB9D1B145A61A00185BA2BC"
+        },
+        {
+          "commanded_interval_ms": 400,
+          "shots_commanded": 6,
+          "ammo_events_detected": 6,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 400.0,
+          "ammo_p95_ms": 415.0,
+          "video_sha256": "684EA3F0605EC66053DE0818055EEE9E5E6B43D58D003B84B5C22586ED505E60"
+        }
+      ],
+      "retest_steps": [
+        {
+          "commanded_interval_ms": 145,
+          "shots_commanded": 12,
+          "ammo_events_detected": 11,
+          "swallow_rate": 0.0833,
+          "ammo_p50_ms": 150.0,
+          "ammo_p95_ms": 209.584,
+          "video_sha256": "C1C060446177CD7CA3CF272294468983B3096B9F7182AB53FCE33A8330C9128C"
+        },
+        {
+          "commanded_interval_ms": 150,
+          "shots_commanded": 12,
+          "ammo_events_detected": 12,
+          "swallow_rate": 0.0,
+          "ammo_p50_ms": 150.0,
+          "ammo_p95_ms": 158.334,
+          "video_sha256": "517E586B038662BFA1A83C1E437E45FC7C62F97F7CD02979F65DB8BC4B6A97DE"
+        }
+      ]
+    }
+  }
+}

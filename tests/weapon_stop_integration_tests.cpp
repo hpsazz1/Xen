@@ -306,6 +306,8 @@ void gsi_session_recovery(const char* transition, bool hud_reference = false, bo
     require(stop.start(sc) && trigger.start(tc), "GSI组合worker启动");
     until([&] { return mouse->drained() && trigger.snapshot().reason == TriggerReason::RELEASED; });
     mouse->physical(2, true);
+    // HUD保留历史积分；给最新A实际加速时间越过kBrakeStopMargin(0.08)，避免<14.5ms抢跑退入mask_only。
+    if (hud_reference) std::this_thread::sleep_for(60ms);
     std::uint64_t sequence = 0;
     AimTargetPublisher aim_target;
     auto publish = [&] {
@@ -322,14 +324,14 @@ void gsi_session_recovery(const char* transition, bool hud_reference = false, bo
             !current.button_may_be_down || current.estimated_stop_request_id == 0) return false;
         initial_down = current;
         return true;
-    });
+    }, 1200ms);
     const auto old_stop = initial_down.estimated_stop_request_id;
     const auto old_keys = mouse->keyboard_commands().size();
     const auto before = mouse->downs.load();
     if (std::string_view(transition).starts_with("weapon_")) ingest(transition, "active", 0);
     else if (std::string_view(transition) == "switch") ingest("weapon_deagle", "active", 7);
     else ingest("weapon_ak47", transition, 0);
-    until([&] { return !trigger.snapshot().button_may_be_down && stop.estimated_completion_id() == 0; });
+    until([&] { return !trigger.snapshot().button_may_be_down && stop.estimated_completion_id() == 0; }, 1200ms);
     if (std::string_view(transition) != "switch") {
         const auto end = Clock::now() + 25ms;
         while (Clock::now() < end) { publish(); std::this_thread::sleep_for(1ms); }
@@ -458,7 +460,7 @@ void run_weapon(const char* weapon_id, bool cycle = false, bool lose_candidate =
             stop.publish_tracking_target(Clock::now() + 300ms); stop.publish_target(Clock::now() + 300ms);
             trigger.publish(fresh_observation(++sequence));
             return mouse->downs == 1 && trigger.firing_signal().confirmed_down;
-        });
+        }, 1200ms);
         until([&] {
             auto moved = fresh_observation(++sequence);
             // 原身体仍唯一连续匹配，但准星已离开缩小后的触发范围。
@@ -467,7 +469,7 @@ void run_weapon(const char* weapon_id, bool cycle = false, bool lose_candidate =
             stop.publish_tracking_target(Clock::now() + 300ms); stop.publish_target(Clock::now() + 300ms);
             trigger.publish(moved);
             return mouse->ups == 1 && !trigger.snapshot().button_may_be_down;
-        });
+        }, 1200ms);
         require(stop.snapshot().cycle_count <= 1, "短点射未结束前不得提前启动下一轮急停");
     }
     const bool burst_retain = cycle && profile->fire_interval_ms > 0 && profile->fire_interval_ms <= 400;
@@ -479,7 +481,7 @@ void run_weapon(const char* weapon_id, bool cycle = false, bool lose_candidate =
             stop.publish_tracking_target(Clock::now() + 300ms); stop.publish_target(Clock::now() + 300ms);
             trigger.publish(fresh_observation(++sequence));
             return mouse->downs == 1 && trigger.firing_signal().confirmed_down;
-        });
+        }, 1200ms);
         auto missing = fresh_observation(++sequence);
         missing->detections.clear();
         trigger.publish(missing);
@@ -572,6 +574,8 @@ void target_loss_lifecycle(bool already_down, bool hud_reference = false) {
     require(stop.start(sc) && trigger.start(tc), "目标生命周期组合worker启动");
     until([&] { return mouse->drained() && trigger.snapshot().reason == TriggerReason::RELEASED; });
     mouse->physical(2, true);
+    // HUD保留历史积分；给最新A实际加速时间越过kBrakeStopMargin(0.08)，避免<14.5ms抢跑退入mask_only。
+    if (hud_reference) std::this_thread::sleep_for(60ms);
     std::uint64_t sequence = 0;
     auto publish_visible = [&](bool inside) {
         stop.publish_tracking_target(Clock::now() + 300ms);
@@ -587,7 +591,7 @@ void target_loss_lifecycle(bool already_down, bool hud_reference = false) {
         publish_visible(already_down);
         return already_down ? trigger.firing_signal().confirmed_down :
             stop.estimated_completion_id() != 0 && trigger.snapshot().reason == TriggerReason::NO_CANDIDATE;
-    });
+    }, 1200ms);
     const auto previous_stop = stop.estimated_completion_id();
     require(previous_stop != 0, "人物消失前必须已拥有本轮完成资格");
     if (!already_down) {
@@ -609,7 +613,7 @@ void target_loss_lifecycle(bool already_down, bool hud_reference = false) {
     stop.publish_target({}, AutoStopBlockReason::NO_TARGET);
     stop.publish_tracking_target({});
     until([&] { return mouse->released() && !trigger.snapshot().button_may_be_down &&
-        stop.estimated_completion_id() == 0; });
+        stop.estimated_completion_id() == 0 && !stop.snapshot().recovery_pending; }, 1200ms);
     require(!stop.snapshot().recovery_pending, "真实人物消失只撤销本轮急停，不要求松许可键");
     require(!mouse->cleanup_during_shot.load(), "已DOWN后人物消失必须先LEFT UP ACK再归还键盘");
     const auto requests_after_loss = stop.snapshot().requests;
@@ -664,7 +668,7 @@ void held_direction_after_overlap_requires_completed_brake(bool hud_reference = 
         stop.publish_target(Clock::now() + 300ms);
         trigger.publish(fresh_observation(++sequence));
         return trigger.firing_signal().confirmed_down;
-    });
+    }, 1200ms);
     const auto keys = mouse->keyboard_commands();
     const auto log = trigger.execution_log();
     const auto down = std::find_if(log.events.begin(), log.events.end(), [](const auto& event) {
@@ -729,6 +733,8 @@ void target_change_returns_before_next_brake(bool hud_reference = false, bool ai
     require(stop.start(sc) && trigger.start(tc), "换目标归还组合worker启动");
     until([&] { return mouse->drained() && trigger.snapshot().reason == TriggerReason::RELEASED; });
     mouse->physical(2, true);
+    // HUD保留历史积分；给最新A实际加速时间越过kBrakeStopMargin(0.08)，避免<14.5ms抢跑退入mask_only。
+    if (hud_reference) std::this_thread::sleep_for(60ms);
     std::uint64_t sequence = 0;
     AimTargetPublisher aim_target;
     auto publish = [&](bool changed) {
@@ -749,7 +755,7 @@ void target_change_returns_before_next_brake(bool hud_reference = false, bool ai
         const auto current = trigger.snapshot();
         if (!firing.confirmed_down || current.command_id != firing.id || !current.estimated_stop_request_id) return false;
         first = current; return true;
-    });
+    }, 1200ms);
     const auto cleanups_before = mouse->cleanups.load();
     mouse->hold_up_ack = true;
     until([&] { publish(true); return mouse->up_waiting.load(); });
@@ -1068,12 +1074,12 @@ void source_change_during_up(bool new_session, bool unknown_receipt) {
         if (changed) observation->detections[0] = {40, 40, 60, 60, .9f, 0};
         trigger.publish(std::move(observation));
     };
-    until([&] { publish(false); return trigger.firing_signal().confirmed_down; });
+    until([&] { publish(false); return trigger.firing_signal().confirmed_down; }, 1200ms);
     const auto old_id = stop.estimated_completion_id();
     require(old_id != 0, "首次DOWN须有本轮急停资格");
     const auto cleanups = mouse->cleanups.load();
     mouse->hold_up_ack = true;
-    until([&] { publish(true); return mouse->up_waiting.load(); });
+    until([&] { publish(true); return mouse->up_waiting.load(); }, 1200ms);
     source_epoch = 1;
     if (new_session) session = 2;
     require(stop.estimated_completion_id() == 0, "UP在途来源换代须立即撤销旧资格");
@@ -1084,7 +1090,7 @@ void source_change_during_up(bool new_session, bool unknown_receipt) {
     until([&] {
         return unknown_receipt ? trigger.snapshot().faulted && mouse->ups >= 3
             : mouse->released() && !trigger.snapshot().button_may_be_down;
-    });
+    }, 1200ms);
     require(!mouse->up_wait_expired, "屏障超时释放不能作为组合通过证据");
     const auto events = trigger.execution_log();
     const auto up = std::find_if(events.events.begin(), events.events.end(), [](const auto& e) {
@@ -1115,7 +1121,7 @@ void source_change_during_up(bool new_session, bool unknown_receipt) {
         mouse->physical(0, false);
         until([&] { return !stop.snapshot().recovery_pending && trigger.snapshot().reason == TriggerReason::RELEASED; });
         mouse->physical(2, true);
-        until([&] { publish(false); return mouse->downs == 2 && trigger.firing_signal().confirmed_down; });
+        until([&] { publish(false); return mouse->downs == 2 && trigger.firing_signal().confirmed_down; }, 1200ms);
         const auto new_id = stop.estimated_completion_id();
         require(new_id != 0 && new_id != old_id, "新松按须使用新的非零急停编号");
         mouse->allow(false); trigger.stop(); stop.stop();
