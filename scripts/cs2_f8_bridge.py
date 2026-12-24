@@ -10,10 +10,11 @@
 from __future__ import annotations
 
 import argparse
-import json
-import subprocess
 import ctypes
+import json
+import os
 import re
+import subprocess
 import sys
 import time
 from ctypes import wintypes
@@ -104,7 +105,8 @@ def exec_cmds(commands: list[str], timeout_s: float = 4.0) -> tuple[bool, str]:
     try:
         time.sleep(0.04)
         press_scancode(SC_F8)
-        return wait_receipt(offset, timeout_s)
+        want_end = any(cmd.strip().split()[0].lower() == "status" for cmd in commands if cmd.strip())
+        return wait_receipt(offset, timeout_s, wait_for_status_end=want_end)
     finally:
         if CFG_PATH.exists() and CFG_PATH.read_bytes() == payload:
             if previous is None:
@@ -113,7 +115,7 @@ def exec_cmds(commands: list[str], timeout_s: float = 4.0) -> tuple[bool, str]:
                 CFG_PATH.write_bytes(previous)
 
 
-def wait_receipt(offset: int, timeout_s: float) -> tuple[bool, str]:
+def wait_receipt(offset: int, timeout_s: float, *, wait_for_status_end: bool = False) -> tuple[bool, str]:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         if LOG_PATH.exists() and LOG_PATH.stat().st_size > offset:
@@ -121,10 +123,14 @@ def wait_receipt(offset: int, timeout_s: float) -> tuple[bool, str]:
                 f.seek(offset)
                 chunk = f.read().decode("utf-8", errors="replace")
             if "[InputService] execing xen_cmd" in chunk or "execing xen_cmd" in chunk:
-                time.sleep(0.05)
-                with LOG_PATH.open("rb") as f:
-                    f.seek(offset)
-                    chunk = f.read().decode("utf-8", errors="replace")
+                tail_deadline = min(deadline, time.monotonic() + (0.8 if wait_for_status_end else 0.06))
+                while True:
+                    time.sleep(0.04)
+                    with LOG_PATH.open("rb") as f:
+                        f.seek(offset)
+                        chunk = f.read().decode("utf-8", errors="replace")
+                    if not wait_for_status_end or "[Client] #end" in chunk or time.monotonic() >= tail_deadline:
+                        break
                 return True, chunk
         time.sleep(0.04)
     return False, "EXEC_ACK_TIMEOUT"
@@ -152,14 +158,33 @@ def get_pos(timeout_s: float = 3.0) -> dict | None:
     }
 
 
-def private_status() -> bool:
+def private_status(*, allow_training_bot: bool = False) -> bool:
+    """默认要求空场。带靶检查只接受同一次完整回执中的单人回环和至多一个 BOT。"""
     ok, reply = exec_cmds(["status"])
-    return bool(ok and re.search(r"Client:\s+Connected \[loopback:\d+\]", reply)
-                and re.search(r"players\s*:\s*1 humans?, 0 bots?\b", reply))
+    if not ok:
+        return False
+    if not allow_training_bot:
+        return bool(re.search(r"Client:\s+Connected \[loopback:\d+\]", reply)
+                    and re.search(r"players\s*:\s*1 humans?, 0 bots?\b", reply))
+
+    # 不跨回执拼接连接类型和人数，也不接收已经转场的状态。
+    if re.search(r"Loading map|Disconnected|Disconnecting|Changelevel|Connected to|Client connected", reply, re.I):
+        return False
+    prefix = r"^(?:\d{1,2}/\d{1,2} \d{2}:\d{2}:\d{2} )?"
+    events = re.findall(prefix + r"(\[InputService\] execing xen_cmd\b.*|Client:.*|"
+                        r"\[Client\] (?:players[ \t]*:.*|#end\b.*))", reply, re.M)
+    if len(events) != 4:
+        return False
+    ack, connection, players, end = events
+    return bool(ack.startswith("[InputService] execing xen_cmd")
+                and re.match(r"Client:[ \t]+Connected \[loopback:\d+\](?:\s|$)", connection)
+                and re.match(r"\[Client\] players[ \t]*:[ \t]*1 humans?,[ \t]*[01] bots?(?:\s|$)", players)
+                and end.strip() == "[Client] #end")
 
 
 def watch_probe(root, local, run_id, params, aux="xen-aux",
-                config=r"C:\XenLab\releases\Xen-current\config.ini", timeout=16):
+                config=r"C:\XenLab\releases\Xen-current\config.ini", timeout=16,
+                *, allow_training_bot: bool = False):
     """由主机更新监护文件，辅助端负责在心跳丢失时独立清理。"""
     if (aux.startswith("-") or not re.fullmatch(r"[a-zA-Z0-9_-]+", run_id) or not re.fullmatch(r"[\w.-]+", aux)
             or not re.fullmatch(r"C:\\XenLab\\temp\\[A-Za-z0-9_-]+", local)
@@ -168,10 +193,13 @@ def watch_probe(root, local, run_id, params, aux="xen-aux",
         raise ValueError("探针参数非法")
     guard = root / (run_id + ".live")
     output = root / ("run_" + run_id + ".json")
-    if output.exists() or guard.exists():
+    existing = set(os.listdir(root)) if root.exists() else set()
+    if output.name in existing or guard.name in existing:
         raise ValueError("拒绝重放同一批次")
     hwnd = find_cs2_hwnd()
-    if not hwnd or hwnd != user32.GetForegroundWindow() or not private_status() or user32.GetAsyncKeyState(0x23) & 0x8000:
+    if (not hwnd or hwnd != user32.GetForegroundWindow()
+            or not private_status(allow_training_bot=allow_training_bot)
+            or user32.GetAsyncKeyState(0x23) & 0x8000):
         raise RuntimeError("未确认本地单人训练场")
     offset = LOG_PATH.stat().st_size
     cmd = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=4",
@@ -181,9 +209,11 @@ def watch_probe(root, local, run_id, params, aux="xen-aux",
            "-GuardFile", local + "\\" + guard.name, "-AllowPhysicalOutput", *map(str, params)]
     deadline = time.monotonic() + timeout
     stopped = False
+    out_text = ""
+    err_text = ""
     guard.touch(exist_ok=False)
     try:
-        with subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
+        with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
             while proc.poll() is None:
                 if (user32.GetForegroundWindow() != hwnd or user32.GetAsyncKeyState(0x23) & 0x8000
                         or time.monotonic() >= deadline or LOG_PATH.stat().st_size < offset):
@@ -199,12 +229,32 @@ def watch_probe(root, local, run_id, params, aux="xen-aux",
                 guard.touch()
                 time.sleep(.012)
             guard.unlink(missing_ok=True)
-            code = proc.wait(timeout=12)
+            out_bytes, err_bytes = proc.communicate(timeout=12)
+            code = proc.returncode
+            if out_bytes:
+                out_text = out_bytes.decode("utf-8", errors="replace").strip().splitlines()[-1][:120]
+            if err_bytes:
+                err_text = err_bytes.decode("gbk", errors="replace").strip().splitlines()[0][:120]
     finally:
         guard.unlink(missing_ok=True)
-    if not output.exists():
-        raise RuntimeError("未回收原批次报告，停止后续动作")
-    report = json.loads(output.read_text(encoding="utf-8-sig"))
+    raw_report = None
+    wait_until = time.monotonic() + 6.5
+    while True:
+        try:
+            raw_report = output.read_text(encoding="utf-8-sig")
+            break
+        except FileNotFoundError:
+            if time.monotonic() >= wait_until:
+                break
+            try:
+                os.listdir(root)
+            except OSError:
+                pass
+            time.sleep(0.08)
+    if raw_report is None:
+        detail = f" (code={code}, stopped={stopped}, out={out_text}, err={err_text})"
+        raise RuntimeError("未回收原批次报告，停止后续动作" + detail)
+    report = json.loads(raw_report)
     if any((report.get("cleanup") or {}).get(k, {}).get("ack_ok") is not True
            or report["cleanup"][k]["value"] != 0 for k in ("left", "wasd")):
         raise RuntimeError("cleanup_unknown")
@@ -220,6 +270,8 @@ def main() -> int:
     ap.add_argument("--getpos", action="store_true")
     ap.add_argument("--focus-only", action="store_true")
     ap.add_argument("--check-private", action="store_true")
+    ap.add_argument("--allow-training-bot", action="store_true",
+                    help="只与 --check-private 配合，允许私人单人回环中有一个训练 BOT")
     ap.add_argument("--guard-root", type=Path)
     ap.add_argument("--aux-host")
     ap.add_argument("--aux-directory")
@@ -229,8 +281,11 @@ def main() -> int:
     ap.add_argument("--tap", nargs=3, type=int)
     ap.add_argument("--allow-physical-output", action="store_true")
     args = ap.parse_args()
+    if args.allow_training_bot and (not args.check_private or args.tap or args.cmd
+                                    or args.focus_only or args.getpos or args.allow_physical_output):
+        ap.error("--allow-training-bot 只能用于独立的 --check-private 查询")
     if args.check_private:
-        return 0 if private_status() else 2
+        return 0 if private_status(allow_training_bot=args.allow_training_bot) else 2
     if args.tap:
         if not args.allow_physical_output or not args.guard_weapon or not args.guard_root:
             ap.error("需要监护路径、武器和设备授权开关")

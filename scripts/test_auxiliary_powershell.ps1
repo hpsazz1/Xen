@@ -20,8 +20,9 @@ function New-ScheduledTaskPrincipal { param($UserId, $LogonType, $RunLevel) [psc
 function New-ScheduledTaskSettingsSet { param($ExecutionTimeLimit, $MultipleInstances, [switch]$AllowStartIfOnBatteries, [switch]$DontStopIfGoingOnBatteries)
     [pscustomobject]@{ ExecutionTimeLimit=$ExecutionTimeLimit; MultipleInstances=$MultipleInstances }
 }
+$script:expectedRunLevel = 'Limited'
 function Register-ScheduledTask { param($TaskName, $Action, $Principal, $Settings)
-    Assert-True ($Principal.LogonType -eq 'Interactive' -and $Principal.RunLevel -eq 'Limited') '应使用已有桌面身份且不提权'
+    Assert-True ($Principal.LogonType -eq 'Interactive' -and $Principal.RunLevel -eq $script:expectedRunLevel) "应使用已有桌面身份且 RunLevel=$($script:expectedRunLevel)"
     Assert-True ($Settings.ExecutionTimeLimit.TotalSeconds -eq 25 -and $Settings.MultipleInstances -eq 'IgnoreNew') '应登记配置期限并防止重复实例'
     $script:registered = [pscustomobject]@{ TaskName=$TaskName; Actions=$Action; State='Ready' }
 }
@@ -180,6 +181,19 @@ exit $LASTEXITCODE
     $request.mode = 'Recover'
     $legacy = Invoke-XenAuxiliaryTask $request
     Assert-True ($script:removals -eq $beforeRemovals -and ($legacy -join "`n") -match 'interrupted_cleanup_unconfirmed') '旧 ended_utc 不足以自动注销任务'
+    # 显式传入 require_administrator=$true 时，计划任务使用 RunLevel Highest 以穿透 UIPI 管理提权窗口。
+    $elevatedRun = Join-Path $root ('contract-admin-' + [guid]::NewGuid().ToString('N'))
+    $null = [IO.Directory]::CreateDirectory($elevatedRun)
+    $script:expectedRunLevel = 'Highest'
+    try {
+        $adminReq = [pscustomobject]@{ mode='Start'; run_directory=$elevatedRun; interactive_user=''; timeout_seconds=10;
+            require_administrator=$true; source='[Console]::WriteLine("admin ok")' }
+        $adminStarted = Invoke-XenAuxiliaryTask $adminReq | ConvertFrom-Json
+        Assert-True ($adminStarted.status -eq 'running') '提权交互任务启动应返回 running'
+    } finally {
+        $script:expectedRunLevel = 'Limited'
+        if (Test-Path -LiteralPath $elevatedRun) { Remove-Item -LiteralPath $elevatedRun -Recurse -Force }
+    }
     Write-Output 'PASS: 一次性交互调度、固定超时、重连不重发、子脚本回传/抛错/退出码、停止、回收、启动前取消及监督异常退出确认。'
 } finally {
     $resolved = [IO.Path]::GetFullPath($run)

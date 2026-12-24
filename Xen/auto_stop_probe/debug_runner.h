@@ -29,6 +29,7 @@ struct DebugRunRequest {
     // 调用方持有唯一设备职责，核心不创建、不打开或关闭该设备。
     std::shared_ptr<IMouseController> device;
     bool allow_physical_output = false;
+    bool allow_software_only_monitor_waiting = false;
     std::string confirmation;
     std::size_t candidate_index = 0;
     int recording_duration_ms = 120000;

@@ -98,9 +98,55 @@ void accepted_source_discontinuity() {
             require(gate.update(recovered, input, true, false, 600000000)["ready"], "新epoch重新累计300ms后允许就绪");
     }
 }
+void software_waiting_dual_path_contracts() {
+    const auto focus = focus_ready();
+    InputSnapshot waiting{};
+    waiting.status = InputMonitorStatus::WAITING;
+    waiting.state_valid = false;
+    waiting.sequence = 0;
+    const auto strict = evaluate_counterpulse_readiness(focus, waiting, true, false, false);
+    require(!strict["ready"].get<bool>() && strict["reason"] == "MONITOR_WAITING" &&
+        strict["key_state_path"] == "PHYSICAL_MONITOR_REQUIRED" &&
+        !strict["flags"]["software_key_state_fallback"].get<bool>(),
+        "默认实体路径仍须拒绝未见首包的WAITING");
+    const auto dual = evaluate_counterpulse_readiness(focus, waiting, true, false, true);
+    require(dual["ready"].get<bool>() && dual["reason"] == "READY" &&
+        dual["key_state_path"] == "SOFTWARE_ONLY_MONITOR_WAITING" &&
+        dual["flags"]["monitor_waiting"].get<bool>() &&
+        !dual["flags"]["monitor_invalid"].get<bool>() &&
+        dual["flags"]["software_key_state_fallback"].get<bool>() &&
+        dual["monitor"]["code"] == "WAITING" &&
+        !dual["monitor"]["state_valid"].get<bool>() &&
+        dual["monitor"]["sequence"] == 0,
+        "显式软件键态路径允许WAITING准入且严禁伪造monitor遥测字段");
+    for (const auto bad_status : {InputMonitorStatus::CLOSED, InputMonitorStatus::UNVERIFIED,
+        InputMonitorStatus::STALE, InputMonitorStatus::FAILURE}) {
+        auto bad = waiting;
+        bad.status = bad_status;
+        require(!evaluate_counterpulse_readiness(focus, bad, true, false, true)["ready"].get<bool>(),
+            "软件回退仅限健康WAITING，其余异常状态仍须拒绝");
+    }
+    CounterpulseReadinessAccumulator gate(true);
+    require(!gate.update(focus, waiting, true, false, 0)["ready"].get<bool>(), "软件路径仍须遵守300ms连续稳定窗口");
+    const auto ready_waiting = gate.update(focus, waiting, true, false, 300000000);
+    require(ready_waiting["ready"].get<bool>() && ready_waiting["key_state_path"] == "SOFTWARE_ONLY_MONITOR_WAITING" &&
+        !ready_waiting["flags"]["monitor_ever_ready"].get<bool>(),
+        "软件路径满300ms后放行并如实标记未见实体首帧");
+    auto physical = input_ready();
+    const auto promoted = gate.update(focus, physical, true, false, 310000000);
+    require(!promoted["ready"].get<bool>() && promoted["key_state_path"] == "PHYSICAL_MONITOR_VERIFIED" &&
+        promoted["flags"]["monitor_ever_ready"].get<bool>(),
+        "收到实体首帧后立即提升为物理路径并重新确认稳定窗口");
+    require(gate.update(focus, physical, true, false, 610000000)["ready"].get<bool>(),
+        "提升为物理路径后满300ms正常放行");
+    const auto regressed_to_waiting = gate.update(focus, waiting, true, false, 620000000);
+    require(!regressed_to_waiting["ready"].get<bool>() && regressed_to_waiting["reason"] == "MONITOR_WAITING" &&
+        regressed_to_waiting["flags"]["monitor_invalid"].get<bool>(),
+        "曾收到实体首帧后退回WAITING必须拒绝放行");
+}
 }
 int main() {
-    try { gate_matrix(); stability_matrix(); accepted_source_discontinuity(); }
+    try { gate_matrix(); stability_matrix(); accepted_source_discontinuity(); software_waiting_dual_path_contracts(); }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
     std::cout << "就绪纯状态专项通过：首包、焦点、全松、取消、连续许可及诊断白名单\n";
 }

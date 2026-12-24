@@ -157,14 +157,16 @@ private:
 
 inline Json execute_counterpulse(IMouseController& mouse, const CounterpulsePlan& proposed,
     const std::function<std::string()>& external_cancel = {}, CounterpulseClock clock = {}, bool require_event_history = false,
-    const std::function<void(const Json&)>& command_observer = {}) {
+    const std::function<void(const Json&)>& command_observer = {}, bool allow_monitor_waiting = false) {
     const auto p = parse_counterpulse_plan(counterpulse_plan_json(proposed));
     Json report{{"schema_version", 2}, {"input_source", "TEST_SCRIPT"}, {"plan", counterpulse_plan_json(p)},
         {"timing_model", p.overlap_fire_interval ? "DYNAMIC_MOVE_WITHIN_FIRE_INTERVAL" : p.baseline == "stationary" ? (p.schema_version == 2 ? "STATIONARY_UP_ACK_DELAY" : "STATIONARY_INTERVAL") :
             (p.fire_delay_ms > 0 ? (p.move_during_fire_delay ? "HOLD_MOVE_DURING_FIRE_DELAY" : "WAIT_FIRE_DELAY_THEN_MOVE") :
                 (p.uses_release_timing() ? "DIRECTION_UP_ACK_DELAY" : "MOVE_UP_ACK_FIXED_WINDOW"))}, {"cycles", Json::array()},
         {"commands", Json::array()}, {"success", false}, {"settled", nullptr},
-        {"physical_effect_observed", false}, {"shot_down_attempts", 0}, {"observer_failures", 0}};
+        {"physical_effect_observed", false}, {"shot_down_attempts", 0}, {"observer_failures", 0},
+        {"key_state_path", allow_monitor_waiting ? "SOFTWARE_ONLY_MONITOR_WAITING" : "PHYSICAL_MONITOR_REQUIRED"},
+        {"monitor_initial_state_known", false}, {"monitor_ever_ready", false}};
     if (!mouse.output_owner_exclusive() || !mouse.supports_wasd_keyboard() || !mouse.supports_left_button()) {
         report["failure"] = "CAPABILITY_OR_OWNER_REQUIRED"; return report;
     }
@@ -172,6 +174,7 @@ inline Json execute_counterpulse(IMouseController& mouse, const CounterpulsePlan
     std::string failure;
     WasdEventCursor cursor;
     std::uint64_t epoch = 0, last_sequence = 0;
+    bool monitor_ever_ready = false, monitor_waiting_observed = false, first_monitor_poll = true;
     auto last_clock = clock.now();
     const auto run_deadline = last_clock + std::chrono::milliseconds(
         std::max(3000, (p.shots - 1) * p.cycle_budget_ms() + (p.schema_version == 2 ? p.shot_hold_ms : 0) + 300));
@@ -187,13 +190,27 @@ inline Json execute_counterpulse(IMouseController& mouse, const CounterpulsePlan
             failure = "OUTPUT_NOT_READY"; return false;
         }
         InputSnapshot snapshot;
-        if (!mouse.poll_input(snapshot) || snapshot.status != InputMonitorStatus::READY || !snapshot.state_valid)
+        const bool polled = mouse.poll_input(snapshot);
+        if (first_monitor_poll) {
+            report["monitor_initial_state_known"] = polled &&
+                snapshot.status == InputMonitorStatus::READY && snapshot.state_valid && snapshot.sequence != 0;
+            first_monitor_poll = false;
+        }
+        if (!polled) {
             failure = "MONITOR_INVALID";
-        else if (snapshot.sequence < last_sequence) failure = "INPUT_SEQUENCE_REGRESSION";
-        else {
-            last_sequence = snapshot.sequence;
-            for (const int key : {0x01, 0x02, 0x04, 0x05, 0x06, 0x23, 0x57, 0x41, 0x53, 0x44})
-                if (snapshot.virtual_keys[key]) failure = "PHYSICAL_INPUT_CANCELED";
+        } else if (allow_monitor_waiting && !monitor_ever_ready &&
+                   snapshot.status == InputMonitorStatus::WAITING && !snapshot.state_valid && snapshot.sequence == 0) {
+            monitor_waiting_observed = true;
+        } else if (snapshot.status != InputMonitorStatus::READY || !snapshot.state_valid) {
+            failure = "MONITOR_INVALID";
+        } else {
+            monitor_ever_ready = true;
+            if (snapshot.sequence < last_sequence) failure = "INPUT_SEQUENCE_REGRESSION";
+            else {
+                last_sequence = snapshot.sequence;
+                for (const int key : {0x01, 0x02, 0x04, 0x05, 0x06, 0x23, 0x57, 0x41, 0x53, 0x44})
+                    if (snapshot.virtual_keys[key]) failure = "PHYSICAL_INPUT_CANCELED";
+            }
         }
         WasdEventBatch batch;
         if (mouse.read_wasd_events(cursor, batch)) {
@@ -207,6 +224,10 @@ inline Json execute_counterpulse(IMouseController& mouse, const CounterpulsePlan
         } else if (require_event_history) failure = "INPUT_HISTORY_UNAVAILABLE";
         report["last_input_sequence"] = last_sequence;
         report["last_input_epoch"] = epoch;
+        report["monitor_ever_ready"] = monitor_ever_ready;
+        report["key_state_path"] = monitor_ever_ready
+            ? (monitor_waiting_observed ? "SOFTWARE_START_PROMOTED_TO_PHYSICAL_MONITOR" : "PHYSICAL_MONITOR_VERIFIED")
+            : (monitor_waiting_observed ? "SOFTWARE_ONLY_MONITOR_WAITING" : "PHYSICAL_MONITOR_REQUIRED");
         return failure.empty();
     };
     auto wait = [&](Clock::time_point deadline) -> bool {

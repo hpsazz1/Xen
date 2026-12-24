@@ -151,7 +151,8 @@ exit $result.exit_code
         $engine = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
         $action = New-ScheduledTaskAction -Execute $engine -Argument (
             '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $runnerPath + '"') -WorkingDirectory $run
-        $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+        $runLevel = if ($Request.PSObject.Properties['require_administrator'] -and [bool]$Request.require_administrator) { 'Highest' } else { 'Limited' }
+        $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel $runLevel
         $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([timespan]::FromSeconds($binding.timeout_seconds + 15)) `
             -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
         $null = Register-ScheduledTask -TaskName $binding.task_name -Action $action -Principal $principal -Settings $settings
@@ -215,7 +216,8 @@ if ($Mode -in @('Execute', 'Start')) {
 if ($Mode -ne 'Execute') {
     if (-not $RunDirectory) { throw '交互任务需要 RunDirectory。' }
     $request = @{ mode=$Mode; run_directory=$RunDirectory; source=$source;
-        interactive_user=$InteractiveUser; timeout_seconds=$TimeoutSeconds } | ConvertTo-Json -Compress
+        interactive_user=$InteractiveUser; timeout_seconds=$TimeoutSeconds;
+        require_administrator=[bool]$RequireAdministrator } | ConvertTo-Json -Compress
     $requestEncoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($request))
     $source = 'function Invoke-XenAuxiliaryTask {' + ${function:Invoke-XenAuxiliaryTask}.ToString() + "`n}`n" +
         '$request = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(''' + $requestEncoded + ''')) | ConvertFrom-Json' +

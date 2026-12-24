@@ -684,9 +684,125 @@ void invalid_plans() {
         require(rejected, "非法计划应拒绝");
     }
 }
+void dual_path_monitor_waiting_contracts() {
+    class WaitingMouse final : public IMouseController {
+    public:
+        Clock::time_point time{std::chrono::seconds(20)};
+        InputMonitorStatus monitor_status = InputMonitorStatus::WAITING;
+        bool monitor_valid = false;
+        std::uint64_t monitor_seq = 0;
+        int promote_at_ms = -1;
+        int regress_at_ms = -1;
+        bool hold_a_on_promote = false;
+        int downs = 0, cleanup_calls = 0;
+        bool left = false;
+        std::uint8_t held = 0;
+        bool open() noexcept override { return true; }
+        void close() noexcept override {}
+        MouseMoveReceipt move(const MouseMoveCommand&) noexcept override { return {}; }
+        bool output_owner_exclusive() const noexcept override { return true; }
+        bool supports_wasd_keyboard() const noexcept override { return true; }
+        bool supports_left_button() const noexcept override { return true; }
+        MouseStatus status() const noexcept override { return MouseStatus::READY; }
+        std::string last_error() const override { return {}; }
+        bool poll_input(InputSnapshot& input) noexcept override {
+            input = {};
+            const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                time - Clock::time_point(std::chrono::seconds(20))).count();
+            if (regress_at_ms >= 0 && elapsed_ms >= regress_at_ms) {
+                input.status = InputMonitorStatus::WAITING;
+                input.state_valid = false;
+                input.sequence = 0;
+                return true;
+            }
+            if (promote_at_ms >= 0 && elapsed_ms >= promote_at_ms) {
+                input.status = InputMonitorStatus::READY;
+                input.state_valid = true;
+                input.sequence = 1;
+                if (hold_a_on_promote) input.virtual_keys['A'] = true;
+                return true;
+            }
+            input.status = monitor_status;
+            input.state_valid = monitor_valid;
+            input.sequence = monitor_seq;
+            return true;
+        }
+        bool read_wasd_events(WasdEventCursor& cursor, WasdEventBatch& batch) noexcept override {
+            batch = {};
+            batch.subscribed = true;
+            cursor.epoch = 1;
+            return true;
+        }
+        ButtonReceipt set_left_button(bool value) noexcept override {
+            left = value;
+            if (value) ++downs;
+            time += std::chrono::milliseconds(1);
+            ButtonReceipt r;
+            r.disposition = ButtonDisposition::ACKNOWLEDGED;
+            r.datagram_sent = true;
+            r.backend_completed_at = r.protocol_ack_received_at = time;
+            return r;
+        }
+        KeyboardReceipt set_wasd_keyboard(std::uint8_t value) noexcept override {
+            held = value;
+            time += std::chrono::milliseconds(1);
+            KeyboardReceipt r;
+            r.disposition = KeyboardDisposition::ACKNOWLEDGED;
+            r.datagram_sent = true;
+            r.backend_completed_at = r.protocol_ack_received_at = time;
+            return r;
+        }
+        KeyboardReceipt cleanup_wasd_keyboard() noexcept override {
+            ++cleanup_calls;
+            return set_wasd_keyboard(0);
+        }
+        CounterpulseClock clock() {
+            return {[this] { return time; }, [this](auto deadline) { time = std::max(time, deadline); }};
+        }
+    };
+    const auto plan = parse_counterpulse_plan(Json{{"schema_version", 2}, {"baseline", "stationary"},
+        {"shots", 3}, {"fire_delay_ms", 100}, {"shot_hold_ms", 10}});
+    {
+        WaitingMouse m;
+        const auto strict = execute_counterpulse(m, plan, {}, m.clock(), true, {}, false);
+        require(!strict["success"].get<bool>() && strict["failure"] == "MONITOR_INVALID" && m.downs == 0,
+            "未显式开启软件键态回退时，WAITING首帧仍须拒绝发射");
+    }
+    {
+        WaitingMouse m;
+        const auto allowed = execute_counterpulse(m, plan, {}, m.clock(), true, {}, true);
+        require(allowed["success"].get<bool>() && m.downs == 3 && !m.left && m.held == 0 && m.cleanup_calls == 1,
+            "显式开启软件键态回退时，健康WAITING可执行有界计划并完整归零");
+        require(allowed["key_state_path"] == "SOFTWARE_ONLY_MONITOR_WAITING" &&
+            !allowed["monitor_initial_state_known"].get<bool>() &&
+            !allowed["monitor_ever_ready"].get<bool>() &&
+            allowed["last_input_sequence"] == 0,
+            "软件键态报告必须如实标记WAITING未验证，严禁伪造input_sequence或monitor_ever_ready");
+    }
+    {
+        WaitingMouse m;
+        m.promote_at_ms = 30;
+        m.hold_a_on_promote = true;
+        const auto promoted_cancel = execute_counterpulse(m, plan, {}, m.clock(), true, {}, true);
+        require(!promoted_cancel["success"].get<bool>() && promoted_cancel["failure"] == "PHYSICAL_INPUT_CANCELED" &&
+            promoted_cancel["key_state_path"] == "SOFTWARE_START_PROMOTED_TO_PHYSICAL_MONITOR" &&
+            promoted_cancel["monitor_ever_ready"].get<bool>() &&
+            m.downs == 1 && !m.left && m.held == 0 && m.cleanup_calls == 1,
+            "运行中途收到真实物理按键首帧必须立即提升为物理路径并触发取消清理");
+    }
+    {
+        WaitingMouse m;
+        m.promote_at_ms = 20;
+        m.regress_at_ms = 60;
+        const auto regressed = execute_counterpulse(m, plan, {}, m.clock(), true, {}, true);
+        require(!regressed["success"].get<bool>() && regressed["failure"] == "MONITOR_INVALID" &&
+            regressed["monitor_ever_ready"].get<bool>() && !m.left && m.held == 0 && m.cleanup_calls == 1,
+            "运行中途收到物理首帧后再退回WAITING必须按MONITOR_INVALID中止并归零");
+    }
+}
 }
 int main() {
-    try { command_observer_failure_keeps_cleanup(); wait_deadline_reached_during_check(); wait_transient_equal_clock_ticks(); schema2_weapon_hold_and_interval(); schema2_release_timing(); fire_delay_before_moving(); delayed_reverse_tap_then_fire(); fire_delay_while_moving(); immediate_movement_cycles(); shot_after_direction_release(); matched_brake_window(); successful_and_baselines(); configurable_stationary_intervals(); failures_stop_and_cleanup(); invalid_plans(); }
+    try { dual_path_monitor_waiting_contracts(); command_observer_failure_keeps_cleanup(); wait_deadline_reached_during_check(); wait_transient_equal_clock_ticks(); schema2_weapon_hold_and_interval(); schema2_release_timing(); fire_delay_before_moving(); delayed_reverse_tap_then_fire(); fire_delay_while_moving(); immediate_movement_cycles(); shot_after_direction_release(); matched_brake_window(); successful_and_baselines(); configurable_stationary_intervals(); failures_stop_and_cleanup(); invalid_plans(); }
     catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
     std::cout << "反冲纯fake专项通过：时序、基线、预算、取消、未知ACK、清理及参数拒绝\n";
 }

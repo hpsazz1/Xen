@@ -20,6 +20,7 @@ param(
     [ValidateRange(1, 2000)][int]$ShotHoldMs = 5,
     [ValidateRange(0, 10)][int]$LateToleranceMs = 5,
     [switch]$AllowPhysicalOutput,
+    [switch]$AllowMonitorWaiting,
     [string]$Confirm,
     [string]$CredentialDirectory,
     [ValidateSet('CurrentUser', 'LocalMachine')][string]$Scope = 'CurrentUser'
@@ -270,7 +271,7 @@ try {
     Assert-PlainPath $runPath
     if ($Mode -eq 'Launch' -and ($ReuseRunDirectory -or $Repeatable)) { throw '复用模式仅适用于Prepare。' }
     if ($Mode -eq 'Prepare') {
-        if ($PSBoundParameters.ContainsKey('AllowPhysicalOutput') -or $PSBoundParameters.ContainsKey('Confirm')) { throw 'Prepare禁止混入物理授权参数。' }
+        if ($PSBoundParameters.ContainsKey('AllowPhysicalOutput') -or $PSBoundParameters.ContainsKey('AllowMonitorWaiting') -or $PSBoundParameters.ContainsKey('Confirm')) { throw 'Prepare禁止混入物理授权参数。' }
         if (-not $Executable -or -not $ConfigPath) { throw 'Prepare需要Executable和ConfigPath。' }
         $exists = Test-Path -LiteralPath $runPath
         if ($exists -and -not $ReuseRunDirectory) { throw 'Run目录已存在，拒绝覆盖。' }
@@ -705,8 +706,10 @@ try {
         $marker.Dispose()
         [Console]::WriteLine('请将游戏切到前台并松开移动键和鼠标按钮；等待首个键态报告时可单独轻按松开Shift，不按方向键或鼠标；人物须事先静止并固定瞄准。下方实时显示就绪阶段。')
         try {
-            Invoke-Probe $task.executable @('--config', $task.config, '--plan', $executionPlan, '--output', $output,
-                '--allow-physical-output', '--confirm', 'AUTO_STOP_COUNTERPULSE', '--require-current-plan', '--sampling-settings', $executionSettings) $true
+            $launchArgs = @('--config', $task.config, '--plan', $executionPlan, '--output', $output,
+                '--allow-physical-output', '--confirm', 'AUTO_STOP_COUNTERPULSE', '--require-current-plan', '--sampling-settings', $executionSettings)
+            if ($AllowMonitorWaiting) { $launchArgs += '--allow-monitor-waiting' }
+            Invoke-Probe $task.executable $launchArgs $true
         } finally {
             try { Invoke-ReportHud $task.executable (Join-Path $output 'sampling-analysis.json') }
             catch { [Console]::WriteLine('采样HUD未打开，可由show-hud.bat重新查看已有报告。') }

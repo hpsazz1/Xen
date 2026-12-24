@@ -115,7 +115,8 @@ Json run_debug(const DebugRunRequest& request, const DebugRunCallbacks& callback
         if (!request.sampling_settings.empty()) sampling_settings = parse_sampling_settings(request.sampling_settings);
         if (is_canceled()) throw std::runtime_error("任务已取消");
         if (request.mode != DebugRunMode::Counterpulse) {
-            if (request.allow_physical_output || !request.confirmation.empty()) throw std::runtime_error("离线及录制拒绝物理授权");
+            if (request.allow_physical_output || request.allow_software_only_monitor_waiting || !request.confirmation.empty())
+                throw std::runtime_error("离线及录制拒绝物理授权");
             const auto create_output = [&] {
                 if (is_canceled()) throw std::runtime_error("任务已取消");
                 if (!std::filesystem::create_directory(output)) throw std::runtime_error("需要新输出目录");
@@ -230,7 +231,7 @@ Json run_debug(const DebugRunRequest& request, const DebugRunCallbacks& callback
         const auto ready_deadline = Clock::now() + std::chrono::seconds(15);
         std::uint64_t focus_session = 0;
         std::uint64_t focus_epoch = 0;
-        CounterpulseReadinessAccumulator readiness_gate;
+        CounterpulseReadinessAccumulator readiness_gate(request.allow_software_only_monitor_waiting);
         auto next_status = Clock::now();
         progress("READINESS");
         std::cout << (source_required
@@ -259,6 +260,7 @@ Json run_debug(const DebugRunRequest& request, const DebugRunCallbacks& callback
             progress("READINESS");
             throw std::runtime_error("未就绪或已取消");
         }
+        bool monitor_ever_ready = readiness.value("flags", Json::object()).value("monitor_ever_ready", false);
         subscription_entered = true;
         progress("EVENT_SUBSCRIPTION");
         DebugWasdSubscription wasd_subscription(*resources.mouse);
@@ -280,7 +282,13 @@ Json run_debug(const DebugRunRequest& request, const DebugRunCallbacks& callback
             if (!cleanup_finished) {
                 InputSnapshot physical;
                 const bool polled = resources.mouse->poll_input(physical);
-                const auto permission = evaluate_counterpulse_readiness(focus, physical, polled, false);
+                if (polled && physical.status == InputMonitorStatus::READY &&
+                    physical.state_valid && physical.sequence != 0) {
+                    monitor_ever_ready = true;
+                }
+                const auto permission = evaluate_counterpulse_readiness(
+                    focus, physical, polled, false,
+                    request.allow_software_only_monitor_waiting && !monitor_ever_ready);
                 if (permission["flags"]["cancelled"].get<bool>()) { local_canceled = true; return "USER_STOP"; }
                 if (permission["flags"]["monitor_invalid"].get<bool>()) return "MONITOR_INVALID";
                 if (permission["flags"]["physical_keys_held"].get<bool>()) return "PHYSICAL_INPUT";
@@ -322,7 +330,9 @@ Json run_debug(const DebugRunRequest& request, const DebugRunCallbacks& callback
         execution_entered = true;
 
         auto report = execute_counterpulse(*resources.mouse, plan, cancel, {}, true,
-            [&](const Json& command) { if (hud) hud->observe(command); });
+            [&](const Json& command) { if (hud) hud->observe(command); },
+            request.allow_software_only_monitor_waiting);
+        report["readiness_key_state_path"] = readiness.value("key_state_path", "PHYSICAL_MONITOR_REQUIRED");
         report["sampling_settings"] = sampling_settings_json(sampling_settings);
         if (training) {
             progress("MONITOR_TRAINING_STOP");
@@ -351,6 +361,7 @@ Json run_debug(const DebugRunRequest& request, const DebugRunCallbacks& callback
             const auto command_evaluation = evaluate_counterpulse_training(report, output / "command-training");
             const auto monitor_evaluation = training->report();
             report["monitor_evidence"] = {{"source", "KMBOX_MONITOR"},
+                {"key_state_path", report.value("key_state_path", "PHYSICAL_MONITOR_REQUIRED")},
                 {"received_events", monitor_evaluation.value("received_events", Json(nullptr))},
                 {"samples_present", monitor_evaluation.value("samples_present", Json(nullptr))}};
             write_json(output / "training-evaluation.json", {{"schema_version", 1},

@@ -110,7 +110,7 @@ int main(int argc, char** argv) {
     };
     try {
         std::string config_path, plan_path, confirmation, evaluation_path, migration_path, sampling_path, hud_path, manual_path;
-        bool dry = false, allowed = false, capture_check = false, current_plan = false, manual = false, derive_defaults = false;
+        bool dry = false, allowed = false, allow_monitor_waiting = false, capture_check = false, current_plan = false, manual = false, derive_defaults = false;
         int recording_duration_ms = 120000;
         std::set<std::string> seen;
         if (argc == 2 && std::string(argv[1]) == "--help") {
@@ -133,6 +133,7 @@ int main(int argc, char** argv) {
             else if (option == "--require-current-plan") current_plan = true;
             else if (option == "--capture-check") capture_check = true;
             else if (option == "--allow-physical-output") allowed = true;
+            else if (option == "--allow-monitor-waiting") allow_monitor_waiting = true;
             else if (option == "--record-manual") manual = true;
             else if (option == "--derive-defaults") derive_defaults = true;
             else if (i + 1 < argc && option == "--plan") plan_path = argv[++i];
@@ -170,7 +171,7 @@ int main(int argc, char** argv) {
             return hud.status()["state"] == "FAILED" ? 2 : 0;
         }
         if (!migration_path.empty()) {
-            if (dry || capture_check || allowed || current_plan || !evaluation_path.empty() ||
+            if (dry || capture_check || allowed || allow_monitor_waiting || current_plan || !evaluation_path.empty() ||
                 !confirmation.empty() || !config_path.empty() || !plan_path.empty() || !sampling_path.empty() || output.empty())
                 throw std::runtime_error("计划迁移参数冲突");
             if (std::filesystem::file_size(migration_path) > 16384 || std::filesystem::exists(output))
@@ -194,7 +195,7 @@ int main(int argc, char** argv) {
             sampling_settings = parse_sampling_settings(Json::parse(settings_file, nullptr, true, true));
         }
         if (derive_defaults) {
-            if (dry || allowed || capture_check || current_plan || !confirmation.empty() || !config_path.empty() ||
+            if (dry || allowed || allow_monitor_waiting || capture_check || current_plan || !confirmation.empty() || !config_path.empty() ||
                 !plan_path.empty() || output.empty()) throw std::runtime_error("公式基线仅接受新输出目录和可选采样设置");
             DebugRunRequest request; request.mode = DebugRunMode::DeriveDefaults; request.output = output;
             if (!sampling_path.empty()) request.sampling_settings = sampling_settings_json(sampling_settings);
@@ -202,7 +203,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (manual || !manual_path.empty()) {
-            if (allowed || !confirmation.empty() || capture_check || current_plan || !plan_path.empty())
+            if (allowed || allow_monitor_waiting || !confirmation.empty() || capture_check || current_plan || !plan_path.empty())
                 throw std::runtime_error("人工监听与重评拒绝物理输出参数");
             if (manual) {
                 if (config_path.empty() || (dry ? !output.empty() : output.empty())) throw std::runtime_error("人工录制参数不完整");
@@ -235,7 +236,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (!evaluation_path.empty()) {
-            if (dry || capture_check || allowed || current_plan || !confirmation.empty() || !config_path.empty() ||
+            if (dry || capture_check || allowed || allow_monitor_waiting || current_plan || !confirmation.empty() || !config_path.empty() ||
                 !plan_path.empty() || output.empty()) throw std::runtime_error("离线重评参数冲突");
             DebugRunRequest request; request.mode = DebugRunMode::EvaluateCommands; request.input = evaluation_path; request.output = output;
             if (!sampling_path.empty()) request.sampling_settings = sampling_settings_json(sampling_settings);
@@ -249,11 +250,11 @@ int main(int argc, char** argv) {
         const auto plan = parse_counterpulse_plan(document);
         if (current_plan && plan.schema_version != 2) throw std::runtime_error("正式入口只接受版本2计划");
         if (dry) {
-            if (capture_check || allowed || !confirmation.empty() || !output.empty() || !config_path.empty()) throw std::runtime_error("dry-run不接受输出授权或配置");
+            if (capture_check || allowed || allow_monitor_waiting || !confirmation.empty() || !output.empty() || !config_path.empty()) throw std::runtime_error("dry-run不接受输出授权或配置");
             std::cout << "计划有效；未连接设备或采集，未产生任何输入。\n"; return 0;
         }
         if (capture_check && !plan.capture_enabled) throw std::runtime_error("计划已禁用采集");
-        if (capture_check && (allowed || !confirmation.empty())) throw std::runtime_error("纯采集检查拒绝物理授权");
+        if (capture_check && (allowed || allow_monitor_waiting || !confirmation.empty())) throw std::runtime_error("纯采集检查拒绝物理授权");
         if ((!capture_check && (!allowed || confirmation != "AUTO_STOP_COUNTERPULSE")) || config_path.empty() || output.empty())
             throw std::runtime_error("缺少真实输入双授权");
         AppConfig config;
@@ -312,7 +313,9 @@ int main(int argc, char** argv) {
         DebugRunRequest request;
         request.plan = document; request.sampling_settings = sampling_settings_json(sampling_settings);
         request.output = output; request.config = config; request.device = resources.mouse;
-        request.allow_physical_output = allowed; request.confirmation = confirmation;
+        request.allow_physical_output = allowed;
+        request.allow_software_only_monitor_waiting = allow_monitor_waiting;
+        request.confirmation = confirmation;
         if (sampling_settings.hud_enabled) request.hud = std::make_shared<CounterpulseHud>(sampling_settings);
         auto report = run_debug(request, { [&] { return stopped.load() || std::filesystem::exists(output / "STOP"); }, {} });
         resources.mouse->close(); cleanup_finished.store(true);

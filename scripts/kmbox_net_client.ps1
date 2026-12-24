@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory)][string]$ConfigPath,
     [Parameter(Mandatory)][string]$OutputPath,
-    [Parameter(Mandatory)][ValidateSet('tap','strafe_fire','spray')][string]$Mode,
+    [Parameter(Mandatory)][ValidateSet('tap','strafe_fire','spray','cycle_fire')][string]$Mode,
     [int]$Shots = 8,
     [int]$IntervalMs = 300,
     [int]$HoldMs = 35,
@@ -10,6 +10,10 @@ param(
     [int]$MoveMs = 300,
     [int]$CounterHoldMs = 0,
     [int]$ShotDelayMs = 0,
+    [ValidateRange(0,730)][int]$RecoveryWaitMs = 0,
+    [int]$CycleMoveMs = 30,
+    [int]$FirstCounterHoldMs = -1,
+    [int]$FirstShotDelayMs = -1,
     [switch]$ReleaseBeforeShot,
     [int]$DurationMs = 3000,
     [string]$EventsJson = '',
@@ -35,20 +39,36 @@ $deadline = [DateTime]::UtcNow.AddSeconds(10)
 $script:cleanupMode = $false
 $script:lastBeat = 0
 $script:heartbeat = [Diagnostics.Stopwatch]::StartNew()
-function Assert-Guard {
+$script:guardProbeSw = [Diagnostics.Stopwatch]::StartNew()
+$script:guardProbedOnce = $false
+function Assert-Guard([int]$MaxSilenceMs = 180, [switch]$Force) {
     if ($script:cleanupMode) { return }
     $now = [DateTime]::UtcNow
-    $beat = [IO.File]::GetLastWriteTimeUtc($guard).Ticks
-    if ($beat -ne $script:lastBeat) { $script:lastBeat = $beat; $script:heartbeat.Restart() }
-    if ($now -gt $deadline -or -not [IO.File]::Exists($guard) -or
-        $script:heartbeat.ElapsedMilliseconds -gt 180 -or
+    if ($now -gt $deadline -or
         ($env:XEN_AUXILIARY_STOP_FILE -and [IO.File]::Exists($env:XEN_AUXILIARY_STOP_FILE))) {
         throw '训练场监护中断或超时'
     }
+    $urgentThresholdMs = [Math]::Max(20, ($MaxSilenceMs - 35))
+    if (-not $Force -and $script:guardProbedOnce -and
+        $script:guardProbeSw.ElapsedMilliseconds -lt 30 -and
+        $script:heartbeat.ElapsedMilliseconds -lt $urgentThresholdMs) {
+        return
+    }
+    $exists = [IO.File]::Exists($guard)
+    $script:guardProbeSw.Restart()
+    $script:guardProbedOnce = $true
+    if (-not $exists) {
+        throw '训练场监护中断或超时'
+    }
+    $beat = [IO.File]::GetLastWriteTimeUtc($guard).Ticks
+    if ($beat -ne $script:lastBeat) { $script:lastBeat = $beat; $script:heartbeat.Restart() }
+    if ($script:heartbeat.ElapsedMilliseconds -gt $MaxSilenceMs) {
+        throw '训练场监护中断或超时'
+    }
 }
-Assert-Guard
+Assert-Guard 600 -Force
 $firstBeat = $script:lastBeat
-while ($script:lastBeat -eq $firstBeat) { [Threading.Thread]::Sleep(8); Assert-Guard }
+while ($script:lastBeat -eq $firstBeat) { [Threading.Thread]::Sleep(8); Assert-Guard 600 -Force }
 $lockFile = 'C:\XenLab\temp\kmbox-practice.lock'
 $lock = [IO.File]::Open($lockFile, 'OpenOrCreate', 'ReadWrite', 'None')
 try {
@@ -88,8 +108,14 @@ $tickToNs = 1000000000.0 / [Diagnostics.Stopwatch]::Frequency
 function Get-NowNs { return [int64]([Math]::Round($sw.ElapsedTicks * $tickToNs)) }
 function Wait-UntilNs([int64]$TargetNs) {
     while ($true) {
-        Assert-Guard
         $rem = $TargetNs - (Get-NowNs)
+        if ($rem -ge 22000000 -and $script:guardProbeSw.ElapsedMilliseconds -ge 10) {
+            Assert-Guard -Force
+            $rem = $TargetNs - (Get-NowNs)
+        } else {
+            Assert-Guard
+            $rem = $TargetNs - (Get-NowNs)
+        }
         if ($rem -le 0) { return }
         if ($rem -gt 2500000) {
             [Threading.Thread]::Sleep([Math]::Min(8, [int](($rem - 1500000) / 1000000)))
@@ -148,10 +174,11 @@ function Send-WaitAck([byte[]]$Pkt, [uint32]$Cmd, [uint32]$Seq) {
     return @{ ack_ok=$ok; submit_ns=$subNs; ack_received_ns=$ackNs; returned_ns=$retNs }
 }
 
+$script:LeftPacket = [byte[]]::new(72)
 function Set-Left([bool]$Down) {
     if ($Down) { $script:Buttons = $script:Buttons -bor 1 }
     else { $script:Buttons = $script:Buttons -band (-bnot 1) }
-    $pkt = New-Object byte[] 72
+    $pkt = $script:LeftPacket
     Write-Header $pkt $CMD_MOUSE_LEFT
     Write-U32LE $pkt 16 $script:Buttons
     $r = Send-WaitAck $pkt $CMD_MOUSE_LEFT $script:Seq
@@ -231,6 +258,58 @@ try {
             $u = Set-Left $false
             $u.shot_index = $i + 1
             $null = $cmds.Add($u)
+        }
+        $null = $cmds.Add((Set-Wasd 0))
+    } elseif ($Mode -eq 'cycle_fire') {
+        # 一轮：移动前先站定单发，再按方向持续移动；首次急停与后续按武器间隔急停分别使用各自时长。
+        $dirMask = if ($Direction -eq 'A') { 2 } else { 8 }
+        $oppMask = if ($Direction -eq 'A') { 8 } else { 2 }
+        if ($Shots -lt 2 -or $Shots -gt 8) { throw 'cycle_fire 发数越界' }
+        if ($CycleMoveMs -lt 0 -or $CycleMoveMs -gt 220) { throw 'cycle_fire 移动时长越界' }
+        $firstHold = if ($FirstCounterHoldMs -ge 0) { $FirstCounterHoldMs } else { $CounterHoldMs }
+        $firstDelay = if ($FirstShotDelayMs -ge 0) { $FirstShotDelayMs } else { $ShotDelayMs }
+        if ($firstHold -lt 0 -or $firstHold -gt 250 -or $firstDelay -lt 0 -or $firstDelay -gt 400) { throw '首次急停/延迟越界' }
+        $d0 = Set-Left $true
+        $d0.shot_index = 1
+        $null = $cmds.Add($d0)
+        Wait-UntilNs ($d0.submit_ns + ([int64]$HoldMs * 1000000))
+        $u0 = Set-Left $false
+        $u0.shot_index = 1
+        $null = $cmds.Add($u0)
+        $prevDown = [int64]$d0.submit_ns
+        for ($i = 2; $i -le $Shots; $i++) {
+            if ($RecoveryWaitMs) { Wait-UntilNs ((Get-NowNs) + [int64]$RecoveryWaitMs * 1000000) }
+            $isFirst = ($i -eq 2)
+            $mv = Set-Wasd $dirMask
+            $null = $cmds.Add($mv)
+            $moveNs = if ($isFirst) { [int64]$MoveMs } else { [int64]$CycleMoveMs }
+            Wait-UntilNs ($mv.submit_ns + $moveNs * 1000000)
+            $holdNs = if ($isFirst) { [int64]$firstHold } else { [int64]$CounterHoldMs }
+            $delayNs = if ($isFirst) { [int64]$firstDelay } else { [int64]$ShotDelayMs }
+            if ($holdNs -gt 0) {
+                $opp = Set-Wasd $oppMask
+                $null = $cmds.Add($opp)
+                Wait-UntilNs ($opp.submit_ns + $holdNs * 1000000)
+                $null = $cmds.Add((Set-Wasd 0))
+            } else {
+                $null = $cmds.Add((Set-Wasd 0))
+            }
+            if ($delayNs -gt 0) { Wait-UntilNs ((Get-NowNs) + $delayNs * 1000000) }
+            $target = $prevDown + ([int64]$IntervalMs * 1000000)
+            $entry = Get-NowNs
+            Wait-UntilNs $target
+            $wake = Get-NowNs
+            $d = Set-Left $true
+            $d.shot_index = $i
+            $d.target_ns = $target
+            $d.entry_ns = $entry
+            $d.wake_ns = $wake
+            $null = $cmds.Add($d)
+            Wait-UntilNs ($d.submit_ns + ([int64]$HoldMs * 1000000))
+            $u = Set-Left $false
+            $u.shot_index = $i
+            $null = $cmds.Add($u)
+            $prevDown = [int64]$d.submit_ns
         }
         $null = $cmds.Add((Set-Wasd 0))
     } elseif ($Mode -eq 'spray') {
