@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory)][string]$ConfigPath,
     [Parameter(Mandatory)][string]$OutputPath,
-    [Parameter(Mandatory)][ValidateSet('tap','strafe_fire','spray','cycle_fire')][string]$Mode,
+    [Parameter(Mandatory)][ValidateSet('tap','strafe_fire','spray','cycle_fire','calibrate_move')][string]$Mode,
     [int]$Shots = 8,
     [int]$IntervalMs = 300,
     [int]$HoldMs = 35,
@@ -28,7 +28,7 @@ if ($Shots -lt 1 -or $Shots -gt 32 -or $IntervalMs -lt 50 -or $IntervalMs -gt 20
     $HoldMs -lt 5 -or $HoldMs -gt 120 -or $HoldMs -ge $IntervalMs -or
     $MoveMs -lt 0 -or $MoveMs -gt 800 -or $CounterHoldMs -lt 0 -or $CounterHoldMs -gt 250 -or
     $ShotDelayMs -lt 0 -or $ShotDelayMs -gt 400 -or $DurationMs -lt 10 -or $DurationMs -gt 4500 -or
-    ($Mode -ne 'spray' -and (($Shots-1)*$IntervalMs + $HoldMs + $MoveMs + $CounterHoldMs + $ShotDelayMs) -gt 8500)) {
+    ($Mode -notin @('spray','calibrate_move') -and (($Shots-1)*$IntervalMs + $HoldMs + $MoveMs + $CounterHoldMs + $ShotDelayMs) -gt 8500)) {
     throw '超出训练批次上限'
 }
 if ((Test-Path -LiteralPath $OutputPath) -or (Get-Process -Name Xen -ErrorAction SilentlyContinue)) {
@@ -315,7 +315,11 @@ try {
     } elseif ($Mode -eq 'spray') {
         $events = @()
         if ($EventsJson) {
-            $doc = Get-Content -LiteralPath $EventsJson -Raw -Encoding UTF8 | ConvertFrom-Json
+            $eventsPath = if ([IO.Path]::IsPathRooted($EventsJson)) { $EventsJson } else {
+                if ([IO.Path]::GetFileName($EventsJson) -ne $EventsJson) { throw 'EventsJson 相对文件名非法' }
+                Join-Path (Split-Path -Parent $OutputPath) $EventsJson
+            }
+            $doc = Get-Content -LiteralPath $eventsPath -Raw -Encoding UTF8 | ConvertFrom-Json
             $events = @($doc.events)
             if ($events.Count -lt 1 -or $events.Count -gt 128) { throw '无效位移条数' }
             $prev = -1.0
@@ -337,10 +341,48 @@ try {
             $dx = [int][Math]::Round([double]$ev.dx)
             $dy = [int][Math]::Round([double]$ev.dy)
             Wait-UntilNs ($t0 + [int64]($atMs * 1000000))
-            if ($dx -ne 0 -or $dy -ne 0) { $null = $cmds.Add((Move-Rel $dx $dy)) }
+            if ($dx -ne 0 -and $dy -ne 0) {
+                # 拆分为纯单轴包，规避 KMBOX NET 固件同包斜向位移时 dy 延迟到下一包的问题
+                $null = $cmds.Add((Move-Rel $dx 0))
+                $null = $cmds.Add((Move-Rel 0 $dy))
+            } elseif ($dx -ne 0 -or $dy -ne 0) {
+                $null = $cmds.Add((Move-Rel $dx $dy))
+            }
         }
         Wait-UntilNs ($t0 + ([int64]$DurationMs * 1000000))
         $null = $cmds.Add((Set-Left $false))
+    } elseif ($Mode -eq 'calibrate_move') {
+        if (-not $EventsJson) { throw 'calibrate_move 需要 EventsJson' }
+        $eventsPath = if ([IO.Path]::IsPathRooted($EventsJson)) { $EventsJson } else {
+            if ([IO.Path]::GetFileName($EventsJson) -ne $EventsJson) { throw 'EventsJson 相对文件名非法' }
+            Join-Path (Split-Path -Parent $OutputPath) $EventsJson
+        }
+        $doc = Get-Content -LiteralPath $eventsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $events = @($doc.events)
+        if ($events.Count -lt 1 -or $events.Count -gt 128) { throw '无效位移条数' }
+        $prev = -1.0
+        foreach ($ev in $events) {
+            $at = [double]$ev.at_ms
+            if ($null -eq $ev.at_ms -or $null -eq $ev.dx -or $null -eq $ev.dy -or
+                -not ($at -ge 0 -and $at -ge $prev -and $at -lt $DurationMs) -or
+                -not ([Math]::Abs([double]$ev.dx) -le 500 -and [Math]::Abs([double]$ev.dy) -le 500)) {
+                throw '标定位移或时序越界'
+            }
+            $prev = $at
+        }
+        $t0 = Get-NowNs
+        $evIdx = 0
+        foreach ($ev in $events) {
+            $evIdx++
+            $atMs = [double]$ev.at_ms
+            $dx = [int][Math]::Round([double]$ev.dx)
+            $dy = [int][Math]::Round([double]$ev.dy)
+            Wait-UntilNs ($t0 + [int64]($atMs * 1000000))
+            $mv = Move-Rel $dx $dy
+            $mv.event_index = $evIdx
+            $null = $cmds.Add($mv)
+        }
+        Wait-UntilNs ($t0 + ([int64]$DurationMs * 1000000))
     }
     $report.commands = $cmds
     $report.success = $true
