@@ -1,6 +1,6 @@
 ﻿param(
     [string]$ScriptPath = (Join-Path $PSScriptRoot 'invoke_auxiliary_powershell.ps1'),
-    [string]$TemporaryRoot = (Join-Path $PSScriptRoot '../temp/XEN-DEEP-FIX-20261010-001'),
+    [string]$TemporaryRoot = (Join-Path ([System.IO.Path]::GetTempPath()) 'xen-auxiliary-powershell-tests'),
     [string]$PowerShellExecutable = (Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe')
 )
 $ErrorActionPreference = 'Stop'
