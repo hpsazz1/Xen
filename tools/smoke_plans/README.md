@@ -3,8 +3,10 @@
 把已经核对来源的 `data-smokes.json` 转成 schema 3 动作方案，供“调试 → 道具测试”逐条载入调试。道具正式库为 `cache/grenade/plans`，与身法库 `cache/movement/plans` 分离。生成器只使用 Python 标准库，不连接设备、不操作游戏、不自动安装或绑定全局快捷键。
 
 ```powershell
-py -3 -X utf8 -B tools/smoke_plans/generate.py --input docs/evidence/XEN-SMOKE-MANUAL-20261026-001/data-smokes.json --output docs/evidence/XEN-SMOKE-MANUAL-20261026-001/plans
+py -3 -X utf8 -B tools/smoke_plans/generate.py --input <已核对的data-smokes.json> --output <新建方案输出目录>
 ```
+
+（原始核对清单仅保存在维护者本地忽略目录 `docs/evidence/XEN-SMOKE-MANUAL-20261026-001/`，外部克隆需传入自有输入文件。）
 
 输出文件名由地图和来源 ID 组成；`manifest.json` 保存全部条目、源配方和方案映射。未生成动作的条目为 `pending`，仍保留精确定位命令与说明。同名文件内容不同时报错，保留用户修改；相同输入重复运行不重写文件。需重新生成时使用新的库外目录，不覆盖已经调过的方案。
 

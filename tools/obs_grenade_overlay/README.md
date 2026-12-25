@@ -6,7 +6,7 @@ OBS 原有中央 320×320 画布继续专门通过 NDI 传给辅机。插件私�
 
 ## 操作
 
-1. 保持辅机 Xen 的 Runtime 运行。在 OBS“工具 → Xen 道具提示”启用道具菜单、参考图和 PgUp/PgDn 采集，填写辅机接口地址；本机交付默认 `http://192.168.3.20:5015`。
+1. 保持辅机 Xen 的 Runtime 运行。在 OBS“工具 → Xen 道具提示”启用道具菜单、参考图和 PgUp/PgDn 采集，填写辅机接口地址（例如 `http://192.168.3.20:5015`）。
 2. 用小键盘右键呼出菜单（NumLock 开启时用小键盘 6），按站位点选方案。菜单最大 1280×800，启用雷达时尽量避开雷达区域。按同一键或 Esc 收起。
 3. 在菜单顶部“我的雷达颜色”选择自动、黄、蓝、绿、橙、紫之一。旧配置默认自动。改色或恢复自动后立即重新判定，原出生确认和待用推荐失效。颜色在辅机保存到方案目录同级的 `radar-self-color.json`，跨局、换图、OBS 重开和辅机重连保留。保存失败时以回读结果为准。
 4. 参考卡在雷达下方显示瞄点与站位。自行站位、转向，拿出对应道具后按 ↑ 视觉精对。纹理不足时请手动靠近参考瞄点再按 ↑。按住 ↓ 拉环，松开执行。按 ← 取消，End 急停。投后、取消或换点不会自动开始下一次精对。跑投、跳投和独立身法的原有移动仍保留。
@@ -64,7 +64,7 @@ PgDn仍应在人工试投成功、恢复原站位与正确瞄角后触发；PgUp
 ## 构建和安装
 
 ```powershell
-pwsh -NoProfile -File scripts/build_obs_grenade_overlay.ps1 -ObsRoot 'D:\SteamLibrary\steamapps\common\OBS Studio Beta' -SdkRoot 'E:\Xen-deps\obs-studio-32.1.0-rc4-sdk'
+pwsh -NoProfile -File scripts/build_obs_grenade_overlay.ps1 -ObsRoot 'C:\path\to\OBS Studio' -SdkRoot 'C:\path\to\obs-studio-32.1.0-rc4-sdk'
 ```
 
 安装时关闭目标 OBS，再给同一命令追加 `-Install`。可用 `-CapturePython`、`-CaptureRoot`、`-CaptureDestination` 提供首次安装的采集路径；已有设置不覆盖，后续在 OBS 设置修改。脚本不停止进程，也不修改原场景或 NDI 配置；替换插件旧文件时保留 `.previous` 副本。

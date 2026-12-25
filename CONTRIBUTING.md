@@ -25,8 +25,8 @@
 
 在 PR 中写明实际命令、结果与未执行的验证。不要为了得到通过结果删除、跳过或弱化已有测试。构建与测试、离线回放、真实设备体验是不同证据，不能相互替代。
 
-文档改动运行 `py -3 -X utf8 scripts/check_public_docs.py` 和 `git diff --check`；检查器的覆盖范围见
-[开发指南](assets/guide/development.md#源码与验证)。模型与 Provider 测试按 CMake 实际登记范围报告，
+文档改动运行 `py -3 -X utf8 scripts/check_public_docs.py`、`py -3 -X utf8 scripts/check_docs_hygiene.py` 和 `git diff --check`；检查器的覆盖范围见
+[开发指南](assets/guide/development.md#源码与验证)。本地测试或实机验证产生的 `temp/`、录像与暂存目录可用 `scripts/clean_test_artifacts.ps1` 清理，切勿提交入库。模型与 Provider 测试按 CMake 实际登记范围报告，
 不要把未配置的模型或设备写成已通过。文档提交无需重建或部署原有包。
 
 真实设备输出须由用户明确授权，并限定范围、对象和结束条件。用户可手动启动，也可授权代理通过正式入口完成有界启动、停止、输入释放与结果回收；已有授权覆盖时无需重复要求手动 Launch。保留入口要求的物理确认参数、武装、急停和异常清理，释放结果未知时如实记录。普通 CI、未获授权的代理或审阅者不得自行触发物理验收。没有设备条件时，明确记录未执行即可；相关操作见 [控制指南](assets/guide/controls.md)。

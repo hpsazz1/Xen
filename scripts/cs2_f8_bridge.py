@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CS2 私人训练场 F8 + exec xen_cmd + -condebug 无损调试桥。
 
-复用 docs/agents/cs2-practice-debug.md 已验证机制：
+复用 docs/agents/aim-physical-acceptance.md 已验证机制：
 - 写 cfg/xen_cmd.cfg
 - 前台聚焦 CS2 窗口
 - 发送硬件扫描码 F8 (sc=0x42, KEYEVENTF_SCANCODE)

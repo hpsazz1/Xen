@@ -1,6 +1,6 @@
 # 构建、发布与开发诊断
 
-[返回 README](../../README.md) · [采集与训练](training.md) · [控制与弹道](controls.md) · [身法](movement.md) · [工具与输入评估](tools.md)
+[返回 README](../../README.md) · [采集与训练](training.md) · [控制与弹道](controls.md) · [身法](movement.md) · [道具](grenades.md) · [工具与输入评估](tools.md) · [开发与诊断](development.md)
 
 本文中的命令均在仓库根目录执行；正式包路径另有说明。界面参数以当前配置校验为准。
 
@@ -146,6 +146,7 @@ Xen-unified-<版本>/
 | `xen_sender` | `XenSender.exe` | DXGI → XUDP 发送端 |
 | `xen_clock_source` | `XenClockSource.exe` | NDI 源机四时间戳旁路；不接触图像或输入设备 |
 | `xen_capture_evidence` | `XenCaptureEvidence.exe` | 不可武装的 Capture/NDI 像素证据录制入口 |
+| `xen_video_collect` | `xen_video_collect.exe` | 将已录制视频按中心 ROI 离线送检，导出与 `data_collection` 同构的采集会话 |
 | `xen_auto_stop_capture` | `XenAutoStopCapture.exe` | 本机 DXGI/HUD 画面取证，不发送输入 |
 | `xen_recoil_calibration` | `xen_recoil_calibration.exe` | 弹道校准准备、校验与有界执行；实际输出须明确授权 |
 | `xen_recoil_tuner` | `xen_recoil_tuner.exe` | 弹道离线优化与评价 |
@@ -189,13 +190,19 @@ Xen-unified-<版本>/
 | [scripts/test_tensorrt.ps1](../../scripts/test_tensorrt.ps1) | TensorRT 专项正确性与变化输入验证 |
 | [scripts/test_directml.ps1](../../scripts/test_directml.ps1) | DirectML 独立构建与专项验证 |
 | [scripts/test_openvino.ps1](../../scripts/test_openvino.ps1) | OpenVINO 独立构建与专项验证 |
+| [scripts/clean_test_artifacts.ps1](../../scripts/clean_test_artifacts.ps1) | 主辅机测试临时产物、录像与日志统计/清理（支持 `-DryRun`、`-LocalOnly`、`-AuxOnly`、`-Force`） |
+| [scripts/check_docs_hygiene.py](../../scripts/check_docs_hygiene.py) | 公开与本地文档断链、活文档行数上限与防堆积卫生校验 |
+| [scripts/cs2_practice_session.py](../../scripts/cs2_practice_session.py) | 主机 CS2 私人训练场幂等启停、切图、`F8` 指令与靶场初始化 |
+| [scripts/auxiliary_worker_ctl.py](../../scripts/auxiliary_worker_ctl.py) | 辅机 `Xen` 优雅 `WM_CLOSE` 启停、差量部署与回滚 |
+| [scripts/auto_stop_kmbox_harness.py](../../scripts/auto_stop_kmbox_harness.py) | 双机有界 KMBOX 急停/循环点射实机验证与 SIFT/HUD 审计 |
+| [scripts/recoil_schema3_harness.py](../../scripts/recoil_schema3_harness.py) | 五把全自动步枪 schema3 实机全弹匣采集编排与标定（配合 `recoil_capture_schema3.py` 生成/采用/回退） |
 
 [模型部署](../../scripts/deploy_model.ps1)遇到同名模型时，先在各端备份目录保存并核验旧权重。
 按同一时间戳和唯一编号匹配模型、配置和工作台备份。备份冲突或校验失败时停止替换。
 恢复前先停用目标包，核对各端的实际文件与本次备份，恢复后检查模型路径、摘要和类别顺序。
 使用新文件名时保留原模型。单个文件的原子替换不保证双机同时成功。
 
-其余专项入口位于 [scripts/](../../scripts/)。脚本是参数和证据格式的事实源；不要长期维护一次性脚本。
+其余专项入口位于 [scripts/](../../scripts/)。已退役的 11 个早期诊断与单模型测试封装归档在 `scripts/archive/`，仅作历史追溯，不作为现行测试或验证入口。
 
 差量发布要求显式指定 `PackageRoot`、`DestinationRoot`、`RemotePackageRoot` 和 `Runtime`。
 脚本内置主辅映射约束，使用前核对本机 SSH/SMB 环境和目标路径；不是任意服务器的通用同步命令。
@@ -367,6 +374,7 @@ Runtime 停止使用无设备适配；此测试不启动完整窗口、实际 Pr
 ### 工具与测试的位置
 
 - `benchmark/`、`mouse_benchmark/`：运行链与设备后端基准。
+- `video_collect/`：离线视频转采集会话工具。
 - `auto_stop_capture/`、`auto_stop_probe/`：急停画面取证与独立设备探针。
 - `mouse_effect_probe/` 及同名前缀目录：鼠标效果取证、序列生成与结果封存。
 - `recoil_calibration_cli/`、`recoil_tuner_cli/`：校准与优化命令行入口。
@@ -387,11 +395,11 @@ Runtime 停止使用无设备适配；此测试不启动完整窗口、实际 Pr
 
 ```powershell
 py -3 -X utf8 scripts/check_public_docs.py
+py -3 -X utf8 scripts/check_docs_hygiene.py
 git diff --check
 ```
 
-检查器只核对 Git 已跟踪的根文档、`assets/` 与 `.github/` Markdown 本地链接及锚点。
-新文档需先纳入 Git 索引；命令语义、外部链接和 `tests/` 内历史证据仍需按实际来源核对。
+`check_public_docs.py` 核对 Git 已跟踪的根文档、`assets/` 与 `.github/` Markdown 本地链接及锚点；`check_docs_hygiene.py` 进一步覆盖 `tests/README.md`、`tools/*/README.md` 及本地活文档行数上限与防堆积约束。新文档需先纳入 Git 索引。
 
 `app_file_dialog_shutdown_tests` 在独立数据目录调用生产 `wWinMain`，通过真实界面打开文件选择器或
 “文件不存在”提示，再请求主窗退出；关闭前核对实际 picker 线程退出，返回后核对无遗留窗口。
@@ -440,7 +448,7 @@ git diff --check
 
 ```powershell
 $auxiliaryHost = 'your-auxiliary-host' # 替换为已配置的 SSH 别名
-$run = 'C:\path\to\runs\my-debug-run' # 替换为辅机本地的新 Run 目录
+$run = 'C:\path\to\debug-runs\my-debug-run' # 替换为辅机本地的新 Run 目录
 .\scripts\invoke_auxiliary_powershell.ps1 -SshHost $auxiliaryHost -Mode Start -ScriptPath .\temp\my-task\run.ps1 -RunDirectory $run -TimeoutSeconds 120
 .\scripts\invoke_auxiliary_powershell.ps1 -SshHost $auxiliaryHost -Mode Status -RunDirectory $run
 .\scripts\invoke_auxiliary_powershell.ps1 -SshHost $auxiliaryHost -Mode Stop -RunDirectory $run
@@ -522,48 +530,4 @@ Keyboard 监听器和生产界面，不在面板或捕获分支另写一套占�
 `invoke_live_game_acceptance.ps1` 的 Launch 自动传入冻结 Run 根，并在进程结束或启动失败后恢复调用方环境；
 观察阶段禁用输出的冻结配置因此与采集报告使用同一数据根。单独指定工作目录不能替代此契约。
 
-### 故障证据与状态边界
-
-归档在首帧前或完整分段后的空 FAILED 快照也保存终态，零样本终态段不代表额外帧。输入训练遇到空 gap 时仍按原节流发布活动轨迹结束和丢失数。日志在 Windows 使用宽文件名与原生路径，支持中文和 emoji 目录。错误 HID usage 1–3 不能续为健康输入，也不能制造松键/重新按键边沿；异常模型类别和掩码坐标在整数转换前检查范围。旧配置中身法占用 F9 时不自动抢占该键作为异常标记。
-
-Overlay 在 ResizeBuffers 或 RTV 重建失败后锁存 HRESULT，阻止后续绘制与 Present，重建 Overlay 后才恢复。报告 verifier 同时检查签名和事件字段类型/数量；签名有效不能代替 schema 有效。
-
-采集停止分为封口、后台排空与最终回收；`request_stop()` 用于 UI，`poll_stop()` 只尝试回收已完成的
-线程，同步 `stop()` 则等待全部完成。线程句柄只在生命周期锁下访问，不能在快照锁内等待写盘。
-排空仍属于忙碌状态，数据作业和模型切换门禁不能仅检查 `active`。
-配置 `XEN_TEST_MODEL` 后，`collection_lifecycle_*` 使用真实 App 动作/输入路由、Workspace、Collector、
-ReportLifecycle 与 Runtime，在合成采集和写盘屏障上验证交错；`runtime_start_failure_tests` 在每实例
-线程工厂注入首/次顶层线程构造失败，检查返回前模块回收、订阅解除和换配置直接重启。
-这两组只使用 CPU 推理与禁输出设备夹具，不验证真实硬件释放或游戏闭环。
-
-### 离线调参窗口查询
-
-相位检查在已验证的长曲线上复用有序极值索引，窗口仍为闭区间；插值、浮点累计、相等值的先后和轨迹身份不变。短曲线保留扫描且不分配索引。性能比较使用 `recoil_tuner_phase_benchmark` 的完整 optimize 报告与原实现逐位对照，不能只比汇总。合成基准记录完整分位数与内存取舍，不外推为真实闭环性能。
-
-[2026-10-10 合成热点验证快照](../../tests/reports/hotspot_performance_20261010.md)记录当时的基准、完整分位数及内存取舍。运动账本固定预留原型没有足够收益，未进入生产实现。
-
-### 离线工具的 Windows 长路径
-
-Output-off Producer 和 Mouse Effect Probe Sequence 在文件 API 边界使用宽字符扩展绝对路径；
-对外路径、相对证据字段和 UTF-8 配置接口保持原约定。发布仍拒绝既有目标，失败只清理本次取得
-所有权的临时目录。该转换不替代调用方的路径授权、目录归属和 reparse 检查。
-
-A2 S1、B holdout 和 B command-magnitude Prepare 通过共享 `probe_native_process.psm1`
-同步运行已冻结的离线 Sequence 副本，显式传入程序路径并返回真实退出码。启动失败、超时或
-非零退出会保留错误；清理错误不会覆盖原业务错误。Prepare 仍只生成任务，不启动设备或 Launch。
-Physical B 工具包包含此模块，固定清单由 24 项更新为 25 项；Git 长路径选项仅用于当前发布检查
-命令，不修改用户或仓库配置。
-
-`windows_long_path_cli_tests`、`probe_native_process_tests` 以及原 Prepare/owner 回归覆盖深路径、
-Unicode/空格、参数引用、目标冲突和失败清理。
-
-运行库组件元数据由 `resolve_onnxruntime.cmake` 和 `runtime_metadata.cmake` 与真实工程共用。
-`runtime_component_producer_tests` 在原 owned 深根用 Ninja Multi-Config / `LANGUAGES NONE`
-验证白名单、缺件拒绝、真实 TensorRT Provider 导入关系、CRT、身份和发布分组；另外检查更深
-Unicode 输出的内容一致性。Ninja 缺失只使该测试明确失败，不影响真实根工程配置。
-夹具不编译合成 DLL，也不运行部署目标。
-
-真实根工程仍启用 CXX/CUDA 并检查 MSVC/NVCC，CRT 来源仍由实际工具链发现。
-此前完整嵌套工程在 VS 18/MSVC 14.51/CUDA 13.2 深根的 FileTracker/CL/NVCC 失败继续作为
-工具链边界保留；同根 Ninja 完整配置也在深 PDB 失败。元数据回归通过不代表任意深路径工程
-可编译，没有缩短用户路径、伪造编译器可用状态或修改系统设置。
+> 历史专项回归细节（长路径工具链边界、热点优化基准、采集与报告锁边界等）统一归档在 [测试报告索引](../../tests/README.md) 对应的 `tests/reports/` 中，不在此重复展开。

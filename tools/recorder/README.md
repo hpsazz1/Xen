@@ -22,7 +22,7 @@ R2采用共享GPU纹理进入NVENC，保留默认AQ并将P5多遍改为P1单遍�
 
 ```powershell
 # 合成画面：不打开屏幕或声音设备，仍通过真实NVENC/封装链。
-& .\build\nvidia\obs-recorder\package\XenRecorder.exe --synthetic --no-audio --width 1280 --height 720 --fps 120 --duration 7 --aux-url none --output E:\Xen\temp\XEN-RECORDER-20261029-001\synthetic
+& .\build\nvidia\obs-recorder\package\XenRecorder.exe --synthetic --no-audio --width 1280 --height 720 --fps 120 --duration 7 --aux-url none --output .\temp\recorder-synthetic
 
 # 默认主显示器，无系统声音；录制8秒，真实设备输入不参与。
 & .\build\nvidia\obs-recorder\package\XenRecorder.exe --duration 8
@@ -37,9 +37,9 @@ R2采用共享GPU纹理进入NVENC，保留默认AQ并将P5多遍改为P1单遍�
 py -3 -X utf8 -B tools/recorder/verify_video.py --video <录像.mkv> --report <核查.json> --contact-sheet <标记裁图.png>
 
 # 回环服务测试严格四戳消息；不连接辅机或输入设备。
-py -3 -X utf8 -B tools/recorder/integration_tests.py --recorder E:\Xen\cache\tools\recorder\XenRecorder.exe --output <新建测试目录>
+py -3 -X utf8 -B tools/recorder/integration_tests.py --recorder .\cache\tools\recorder\XenRecorder.exe --output <新建测试目录>
 ```
 
 视频验证器使用现有 Python/OpenCV/NumPy，只支持本工具单路 AVC、无视频 lacing 的 MKV。它核对实际容器 PTS，允许毫秒封装量化产生的0.6ms误差；缺标记、PTS错位、未封尾或掉帧/队列缺口时返回失败。编号文字需结合仅含蓝条的裁图人工核对。
 
-本工具独立采用 GPL-2.0-or-later，见 `LICENSE.GPL-2.0`；OBS 原始代码和二进制受其各自许可证约束。接口研究与交付证据保存在仓库本地 `docs/evidence/XEN-RECORDER-20261029-001/`。
+本工具独立采用 GPL-2.0-or-later，见 `LICENSE.GPL-2.0`；OBS 原始代码和二进制受其各自许可证约束。接口研究与交付证据保存在维护者本地忽略目录 `docs/evidence/XEN-RECORDER-20261029-001/`。

@@ -19,7 +19,7 @@
     <a href="#构建与开发">构建与开发</a> ·
     <a href="#仓库结构">仓库结构</a> ·
     <a href="#使用指南">使用指南</a> ·
-    <a href="assets/guide/releases/2026-10-12.md">源码更新记录</a> ·
+    <a href="assets/guide/releases/2026-12-26.md">源码更新记录</a> ·
     <a href="SUPPORT.md">使用帮助</a>
   </p>
 </div>
@@ -30,7 +30,7 @@ Xen 将**采集、检测、瞄准、辅助控制、数据整理和训练**集中
 
 项目追求“小而美的瑞士军刀”：让每项能力有明确入口，让配置、数据和结果可以追溯。
 
-**当前源码说明核对于 2026-10-12**：[main 更新与验证记录](assets/guide/releases/2026-10-12.md)。本轮已合入弹道候选内容确认、文件选择器取消与退出回收、模型和数据集身份一致性等修复；三后端本地构建及主辅机差量交付已完成。软件测试、部署完整性和真实设备效果分别记录。
+**当前源码说明核对于 2026-12-26**：[2026-12 更新与整理记录](assets/guide/releases/2026-12-26.md)。近期已合入 OBS 道具插件与雷达定位、独立 240FPS 录制器、阶段一九武器实测周期、阶段二急停阈值与六段纠正循环候选（默认关闭）、阶段三五把步枪 schema3 弹道采集闭环，以及测试报告与旧脚本归档整理。软件测试、部署完整性和真实设备效果分别记录。
 
 [2026.10.07 发布说明](assets/guide/releases/2026-10-07.md)与其单文件教程是历史快照；该次 GitHub Release 附件不含完整程序包。完整便携包采用本地交付，本轮未新建 GitHub Release。日常使用以本仓库的[使用指南](#使用指南)为准。历史实战接受范围见 [2026.09.29 记录](assets/guide/releases/2026-09-29.md)，身法实录见下方[演示](#身法演示)。
 
@@ -259,15 +259,19 @@ cmake --build $buildDirectory --config Release --target xen_app --parallel
 │   ├── sender/                  双机画面发送端
 │   ├── detector/                模型推理、预处理与后处理
 │   ├── aim/                     目标追踪、选择与瞄准控制
-│   ├── runtime/                 生命周期、队列、安全门与助手协作
+│   ├── runtime/                 生命周期、队列、安全门与控制协调
 │   ├── mouse/                   鼠标及设备输出后端
 │   ├── keyboard/                热键、物理状态与共享键盘输出
 │   ├── trigger/                 自动扳机
 │   ├── auto_stop/               急停策略与事务
 │   ├── recoil/                  弹道档案与执行
 │   ├── movement/                旋转跳、Long Jump 与动作清理
-│   ├── weapon/                  武器资料与 GSI
+│   ├── radar/                   小地图雷达定位与锁色
+│   ├── grenade_alignment/       道具视觉精对与投掷控制
+│   ├── grenade_web/             OBS 道具菜单与 5015 内部接口
+│   ├── weapon/                  武器资料、实测周期与 GSI
 │   ├── data_collection/         素材与预测采集
+│   ├── video_collect/           离线视频转采集会话工具
 │   ├── model_workspace/         审核、数据集、训练与候选管理
 │   ├── source_context/          双机源端状态与焦点
 │   ├── clock_sync/              时钟同步与时间映射
@@ -275,30 +279,40 @@ cmake --build $buildDirectory --config Release --target xen_app --parallel
 │   ├── debug_session/           调试会话与工具编排
 │   ├── log/                     日志输出
 │   └── crash/                   崩溃诊断
-├── scripts/                     正式构建、运行、发布与分析入口
+├── tools/                       独立主机工具与 OBS 插件
+│   ├── obs_grenade_overlay/     OBS 道具菜单、雷达抓帧与参考卡插件
+│   ├── grenade_capture/         PgUp/PgDn 站位与瞄点采图作业
+│   ├── recorder/                240FPS 独立录制与同步标记
+│   └── smoke_plans/             烟雾初稿生成器与迁移脚本
+├── scripts/                     正式构建、双机验证、发布与清理入口
 │   ├── review_run.py            单 Run 离线复盘
 │   ├── model_data_pipeline.py   素材审核与数据集处理
-│   └── model_data_review.html   批量审核页面
+│   ├── clean_test_artifacts.ps1 主辅机测试产物统计与清理
+│   ├── check_docs_hygiene.py    公开与本地文档防堆积卫生检查
+│   └── archive/                 已归档的早期一次性诊断与测试脚本
 ├── tests/                       单元、集成、契约测试
-│   ├── README.md               当前测试入口与历史报告索引
-│   └── fixtures/               测试素材与夹具
+│   ├── README.md                当前测试入口与历史报告索引
+│   ├── reports/                 63 份带日期的历史专项验证报告
+│   └── fixtures/                测试素材与夹具
 ├── assets/
-│   ├── config/                 可恢复的完整发行默认配置
-│   ├── guide/                  控制、身法、训练、助手与开发指南
-│   ├── readme/                 UI 截图、架构 SVG 与来源说明
-│   │   └── showcase/           压枪、追踪和身法 GIF
-│   ├── recoil/                 弹道导入说明与清单
-│   └── reference_assessment/   参考评估示例与第三方许可
-├── .github/                    文档检查工作流、问题与 PR 模板
-├── CMakeLists.txt              依赖、构建目标与测试登记
-├── CONTRIBUTING.md             贡献与验证说明
-├── SUPPORT.md                  使用帮助与排查入口
-├── SECURITY.md                 安全问题报告方式
-├── LICENSE                     MIT 许可证
-└── README.md                   项目介绍与使用入口
+│   ├── config/                  可恢复的完整发行默认配置
+│   ├── guide/                   控制、身法、道具、训练、工具与开发指南
+│   ├── movement/                身法固定启动方案与锚点配置
+│   ├── readme/                  UI 截图、架构 SVG 与来源说明
+│   │   └── showcase/            压枪、追踪和身法 GIF
+│   ├── recoil/                  弹道导入说明与清单
+│   ├── reference_assessment/    参考评估示例与第三方许可
+│   └── weapon_fire_intervals.json 九把核心武器实测射击周期表
+├── .github/                     文档检查工作流、问题与 PR 模板
+├── CMakeLists.txt               依赖、构建目标与测试登记
+├── CONTRIBUTING.md              贡献与验证说明
+├── SUPPORT.md                   使用帮助与排查入口
+├── SECURITY.md                  安全问题报告方式
+├── LICENSE                      MIT 许可证
+└── README.md                    项目介绍与使用入口
 ```
 
-专项探针、基准、校准与离线研究目录按用途列在[开发指南](assets/guide/development.md#工具与测试的位置)。`docs/` 与 `AGENTS.md` 仅本地维护；`build/`、`cache/`、`logs/`、`temp/`、`tmp/` 和本机 `config.ini` 不进入公开源码。任务临时产物统一使用 `temp/<任务ID>/`。发布包的目录布局另见[运行与发布目录](assets/guide/development.md#应用启动与发布布局)。
+专项探针、基准、校准与离线研究目录按用途列在[开发指南](assets/guide/development.md#工具与测试的位置)。`docs/`、`AGENTS.md` 与 `.agents/` 仅本地维护；`build/`、`cache/`、`logs/`、`runs/`、`temp/`、`tmp/` 和本机 `config.ini` 不进入公开源码。任务临时产物统一使用 `temp/<任务ID>/`。发布包的目录布局另见[运行与发布目录](assets/guide/development.md#应用启动与发布布局)。
 
 ## 使用指南
 
@@ -306,18 +320,19 @@ cmake --build $buildDirectory --config Release --target xen_app --parallel
 | :-- | :-- |
 | [采集、审核与训练](assets/guide/training.md) | 从素材整理到训练环境、模型评价与候选管理。 |
 | [身法简明说明](assets/guide/movement.md) | 旋转跳与 Long Jump 的入口、触发与演示。 |
+| [OBS 道具菜单与找点](assets/guide/grenades.md) | 主机 OBS 道具菜单、雷达锁色与出生点推荐、24 套投法与 PgUp/PgDn 采图。 |
 | [瞄准、辅助与弹道](assets/guide/controls.md) | 控制设置、阵营筛选、自动扳机、急停与弹道工作流。 |
 | [录制、分析与实验工具](assets/guide/tools.md) | 输入评价、离线对照、有界测试及命令参数。 |
 | [构建与开发](assets/guide/development.md) | 依赖、可执行目标、脚本入口、运行目录和诊断。 |
 | [独立参考评估](assets/reference_assessment/GUIDE.md) | 参考评分与 Xen 输入评估的并列比较。 |
-| [源码更新与验证](assets/guide/releases/2026-10-12.md) · [测试报告索引](tests/README.md) | 已合入功能、构建与交付范围，以及各日期的原始专项说明。 |
+| [源码更新与验证](assets/guide/releases/2026-12-26.md) · [测试报告索引](tests/README.md) | 已合入功能、构建与交付范围，以及各日期的原始专项说明。 |
 
 ## 反馈与贡献
 
 | 需要什么 | 入口 |
 | :-- | :-- |
 | 使用帮助与排查 | 本页[使用指南](#使用指南) · [支持说明](SUPPORT.md) |
-| 查看源码更新与验证范围 | [2026-10-12 更新记录](assets/guide/releases/2026-10-12.md)；历史 Release 保留各自版本说明。 |
+| 查看源码更新与验证范围 | [2026-12-26 更新记录](assets/guide/releases/2026-12-26.md) · [2026-10-12 历史记录](assets/guide/releases/2026-10-12.md)；历史 Release 保留各自版本说明。 |
 | 报告故障或提出建议 | [问题模板](https://github.com/hpsazz1/Xen/issues/new/choose) |
 | 提交代码或改进文档 | [贡献指南](CONTRIBUTING.md) |
 | 报告安全漏洞 | [安全政策与私密渠道](SECURITY.md) |

@@ -5,6 +5,7 @@
 - [采集、审核与训练](assets/guide/training.md)
 - [Aim、辅助、扳机与弹道](assets/guide/controls.md)
 - [旋转跳与 Long Jump](assets/guide/movement.md)
+- [OBS 道具菜单与找点](assets/guide/grenades.md)
 - [输入评估与离线工具](assets/guide/tools.md)
 - [构建、发布与日志诊断](assets/guide/development.md)
 

@@ -1,6 +1,6 @@
 # 输入评估、命令与离线工具
 
-[返回 README](../../README.md) · [采集与训练](training.md) · [控制与弹道](controls.md) · [工具与输入评估](tools.md) · [开发与诊断](development.md)
+[返回 README](../../README.md) · [采集与训练](training.md) · [控制与弹道](controls.md) · [身法](movement.md) · [道具](grenades.md) · [工具与输入评估](tools.md) · [开发与诊断](development.md)
 
 本文中的命令均在仓库根目录执行；正式包路径另有说明。界面参数以当前配置校验为准。
 
@@ -123,6 +123,7 @@ Prepare 同时生成 `start-test.bat`、`edit-config.bat` 和 `PARAMETERS.md`；
 `result` 的约定，需要保留对比证据时先另存结果或使用新 Run 目录。
 源焦点、全松和设备独占不足时拒绝，End/Ctrl+C或人工方向/鼠标按钮输入取消，不自动重试。
 真实运行按用户明确授权手动或自动执行，并传入 `-AllowPhysicalOutput -Confirm AUTO_STOP_COUNTERPULSE`。
+在无硬件上游 USB Host 物理按键触发时，可显式附加 `--allow-monitor-waiting` / `-AllowMonitorWaiting` 进入 `SOFTWARE_ONLY_MONITOR_WAITING` 显式双路径契约（如实保留 `WAITING` 遥测，不伪造物理 monitor 采样）；双机自动化编排可复用 `scripts/auto_stop_kmbox_harness.py {counterpulse,cycle-fire}`，九武器射速扫频使用 `scripts/run_weapon_interval_sweep.ps1` / `scripts/analyze_weapon_intervals.py`，测试后可用 `scripts/clean_test_artifacts.ps1` 清理主辅机临时产物与录像。
 
 结束后 `result/training-evaluation.json` 分别记录命令 ACK 域和 KMBOX monitor 域的换键评价、
 按住段与数据完整性，复用生产 `input_training::Session`。原始档案位于 `command-training` 和
@@ -181,7 +182,7 @@ HUD急停面板显示最近偏差、平均快慢、优秀率、波动、最快/�
 `edit-config.bat`只编辑 `fire-settings.json` 的 `shot_hold_ms`（默认80）与 `fire_interval_ms`（默认800）。
 按住从DOWN ACK起计时，间隔为相邻DOWN提交的最小间隔，单位ms，间隔必须大于按住时长。
 `check-config.bat`离线校验，`start-test.bat`按授权执行每组15次左键按住；原地不移动，
-关闭移动模型HUD，不把按住次数当子弹数或把模型零速当后座恢复。每组保留在独立runs目录，
+关闭移动模型HUD，不把按住次数当子弹数或把模型零速当后座恢复。每组保留在当前准备目录下的 `runs/` 子目录，
 修改只影响下一组。80/800是观察用工程起点，不是人类反应常数或任何武器的已验证恢复值。
 当前测试阶段不添加随机范围或自动等待补偿；保持固定参数便于对照。
 
@@ -258,22 +259,4 @@ Recover 收集证据，连续 Runtime 时长、全程统计、资源趋势与人
 中止并保存已取得记录。产物仅为带插桩的有限经验筛查；后续数据不参与选值，但不宣称统计独立或
 尾部可靠性。该工具不会发布正式 preflight/plan，也不会修改已有 sequence、Run 或系统调度设置。
 
-### 独立压枪校准额度
-
-校准会话在调用后端前独立执行滚动窗口的 L1 counts 额度。窗口内相反方向的位移仍分别计量，已预留量不因未知或失败回执退款；窗口恰好到期后释放窗口占用，但会话累计量保留。超出单次、窗口或累计额度时终止当前校准，不再向后端发送该命令。
-
-### 离线证据复核
-
-参考模型对照拒绝 NaN/Inf 输出与无效阈值；Aim 变体配对包括完整控制中心，不能仅改变 X 中心制造改善。中心 ROI 标注采用向下取整，与 C++ 非负整数除法保持一致。像素证据正常 Launch 和 Recover 均核对逐帧文件路径与 SHA256；录制对齐完成和最终发布成功分别记录，发布失败后可核验原始 incoming 恢复。急停工具最终报告保存失败会返回失败，并保留已完成的清理回执。
-
-### 新证据文件的发布与来源
-
-离线 JSON 证据使用同目录独占暂存并原子创建新目标，目标已存在或出现竞争时拒绝覆盖。双文件输出在 Windows 以原生句柄持有暂存文件，通过不覆盖的原生重命名发布；第二件失败时按同一持有句柄回收第一件，阻止检查与删除之间的替换竞态。非 Windows 双文件发布明确拒绝。污染观察只有明确否定才能通过，不确定或含混回答不作无污染。像素 JSON 绑定对应 CSV 的精确 SHA256；校准与留出评价读取同一字节快照并验证摘要。旧报告缺少 CSV 摘要时须从冻结原始证据重新运行像素 producer，不能手补摘要。OBS 固定媒体的源/场景启用滤镜会拒绝 1:1 ROI 声明，禁用滤镜保持兼容；日志采集方式来自所选源最新完整设置块。
-
-### 构建身份与更新恢复
-
-每个部署 EXE 在链接后生成自身 `.identity.json`，绑定源码提交、构建配置、运行时、大小与 SHA256；Worker、Aim、全量包、Physical B 和参考对照包逐个核对发布 EXE，并将复制结果绑定预检冻结哈希；旧工具或缺少身份的产物不能沿用当前源码标签。Aim 更新与通用 Worker 更新共用独占锁和持久化恢复日志。失败或 SSH 回执不明时分别尝试两端恢复；无法确认恢复成功会保留暂存、日志和备份。恢复前先核对本轮哈希，发现并行修改则拒绝覆盖。保留目录可通过其中的 `apply_worker_delta.ps1 -PackageRoot <本端目录> -StageName <暂存目录名> -Rollback` 重试恢复。视频基准 CSV/JSON 配对绑定摘要并保护并行修改；官方 VC 运行库由明确的 Redist 根补齐且按哈希复核。
-
-### 近重复泄漏检查的精确早退
-
-跨 train/val/test 的比较顺序与平均绝对差阈值保持不变。原生 RGB 整数的累计差严格超过门槛后停止扫描其余通道；非标准缩略图仍走原算法，不能用近似图像哈希替代本门禁。外层仍为平方比较。可用 `tests/model_data_leakage_benchmark.py` 在确定性合成样本上显式测量，速度不作为 CTest 门禁。
+> 历史专项工具实现细节（校准额度、证据发布竞态、构建身份与泄漏检查早退等）归档于 [测试报告索引](../../tests/README.md) 对应的 `tests/reports/` 目录。

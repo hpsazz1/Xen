@@ -1,6 +1,8 @@
 # OBS 道具菜单与找点
 
-日常统一使用主机 [OBS 道具插件](../../tools/obs_grenade_overlay/README.md)。辅机 Xen 和 Runtime 保持运行，地图及本地阵营跟随 GSI；手机选择入口和语音助手已移除。HTTP 5015 用作 OBS 与辅机之间的内部接口，不再提供手机首页。
+[返回 README](../../README.md) · [采集与训练](training.md) · [控制与弹道](controls.md) · [身法](movement.md) · [道具](grenades.md) · [工具与输入评估](tools.md) · [开发与诊断](development.md)
+
+日常统一使用主机 [OBS 道具插件](../../tools/obs_grenade_overlay/README.md)。辅机 Xen 和 Runtime 保持运行，地图及本地阵营跟随 GSI；HTTP 5015 用作 OBS 与辅机之间的内部接口。
 
 ## 日常使用
 

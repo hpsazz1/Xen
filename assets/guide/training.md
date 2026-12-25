@@ -1,8 +1,8 @@
 # 采集、审核与模型训练
 
-[返回 README](../../README.md) · [采集与训练](training.md) · [控制与弹道](controls.md) · [工具与输入评估](tools.md) · [开发与诊断](development.md)
+[返回 README](../../README.md) · [采集与训练](training.md) · [控制与弹道](controls.md) · [身法](movement.md) · [道具](grenades.md) · [工具与输入评估](tools.md) · [开发与诊断](development.md)
 
-本文中的命令均在仓库根目录执行；正式包路径另有说明。界面参数以当前配置校验为准。
+本文中的命令均在仓库根目录执行；正式包路径另有说明。界面参数以当前配置校验为准。离线录像可通过可执行目标 `xen_video_collect` 按中心 ROI 批量送检并导出与游戏内 `data_collection` 同构的采集会话。
 
 ## 目录
 
