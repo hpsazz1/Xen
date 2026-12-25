@@ -1037,7 +1037,7 @@ void radar_endpoints(const std::filesystem::path& root,
 
     const auto repository = std::filesystem::path(__FILE__).parent_path().parent_path();
     const auto panel = [&](const char* name) {
-        const auto frame = cv::imread((repository / "docs/evidence/XEN-OBS-PLUGIN-EVAL-20261214-001" / name).string());
+        const auto frame = cv::imread((repository / "tests/fixtures/radar/obs_eval" / name).string());
         return frame.size() == cv::Size(2560,1440) ? frame(cv::Rect(10,10,479,479)).clone() : cv::Mat{};
     };
     const auto t_panel = panel("mirage-t.jpg");

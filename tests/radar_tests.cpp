@@ -46,7 +46,7 @@ cv::Mat radar_panel(const std::filesystem::path& path) {
     return frame(cv::Rect(10,10,479,479)).clone();
 }
 void detector_evidence(const std::filesystem::path& root) {
-    const auto directory = root / "docs/evidence/XEN-OBS-PLUGIN-EVAL-20261214-001";
+    const auto directory = root / "tests/fixtures/radar/obs_eval";
     struct Case { const char* file; double x, y, yaw; };
     const Case cases[] = {
         {"frame-2560x1440.jpg",181.9,435.3,0.6},
@@ -176,7 +176,7 @@ void marker_rotation_unit() {
         std::to_string(rawSpread));
 }
 void marker_yaw_reference_unit(const std::filesystem::path& root) {
-    const auto directory=root/"docs/evidence/XEN-RADAR-POSITION-YAW-20261216-001/frames";
+    const auto directory=root/"tests/fixtures/radar/yaw";
     struct Case { const char* file; double yaw; };
     const Case cases[] = {
         {"radar-t2.0.png",5.5},{"radar-t10.8.png",0.5},
@@ -266,7 +266,7 @@ void marker_yaw_reference_unit(const std::filesystem::path& root) {
          {"fit_reference_spread_px",fitReferenceSpread},{"frames",evidence}});
 }
 void nuke_edge_regression(const std::filesystem::path& root) {
-    const auto base=root/"docs/evidence/XEN-RADAR-POSITION-NOISE-20261216-001/anchor/frames/de_nuke";
+    const auto base=root/"tests/fixtures/radar/nuke";
     if (!std::filesystem::exists(base)) {
         std::cout << "[跳过] 未找到 Nuke 真实帧证据，跳过平台边界边缘回归\n";
         return;
@@ -357,7 +357,7 @@ void color_fallback_unit() {
     }
 }
 void color_recolor_regression(const std::filesystem::path& root) {
-    const auto directory = root / "docs/evidence/XEN-RADAR-ICON-COLORS-20261216-001/frames/color";
+    const auto directory = root / "tests/fixtures/radar/color";
     if (!std::filesystem::exists(directory)) {
         std::cout << "[跳过] 未找到离线颜色替换真实帧证据，跳过颜色鲁棒性回归\n";
         return;
@@ -557,7 +557,7 @@ std::unique_ptr<radar::Service> make_service(const std::filesystem::path& root) 
     return service;
 }
 std::vector<std::uint8_t> mirage_frame(const std::filesystem::path& root) {
-    const auto panel = radar_panel(root / "docs/evidence/XEN-OBS-PLUGIN-EVAL-20261214-001/mirage-t.jpg");
+    const auto panel = radar_panel(root / "tests/fixtures/radar/obs_eval/mirage-t.jpg");
     std::vector<std::uint8_t> bytes;
     if (!panel.empty()) cv::imencode(".jpg",panel,bytes,{cv::IMWRITE_JPEG_QUALITY,90});
     return bytes;
@@ -999,8 +999,8 @@ void real_cache_evidence(const std::filesystem::path& root) {
     expect(service.spawn_point("de_mirage","CT",1,ct1) &&
         std::abs(ct1.x + 1656) < 0.5 && std::abs(ct1.y + 1800) < 0.5,
         "真实Mirage CT1出生点应为-1656,-1800");
-    const auto t_panel = radar_panel(root / "docs/evidence/XEN-OBS-PLUGIN-EVAL-20261214-001/mirage-t.jpg");
-    const auto ct_panel = radar_panel(root / "docs/evidence/XEN-OBS-PLUGIN-EVAL-20261214-001/mirage-ct.jpg");
+    const auto t_panel = radar_panel(root / "tests/fixtures/radar/obs_eval/mirage-t.jpg");
+    const auto ct_panel = radar_panel(root / "tests/fixtures/radar/obs_eval/mirage-ct.jpg");
     const auto t_detection = radar::detect_self(t_panel);
     const auto ct_detection = radar::detect_self(ct_panel);
     expect(t_detection.valid && ct_detection.valid,"真实Mirage T/CT帧必须唯一配对");
@@ -1017,7 +1017,7 @@ void real_cache_evidence(const std::filesystem::path& root) {
     expect(mismatch < 0.02,"真实两点标定两轴比例差必须小于2%，实际=" + std::to_string(mismatch));
     const auto t_bytes = mirage_frame(root);
     const auto ct_bytes = [&] {
-        const auto panel = radar_panel(root / "docs/evidence/XEN-OBS-PLUGIN-EVAL-20261214-001/mirage-ct.jpg");
+        const auto panel = radar_panel(root / "tests/fixtures/radar/obs_eval/mirage-ct.jpg");
         std::vector<std::uint8_t> bytes;
         if (!panel.empty()) cv::imencode(".jpg",panel,bytes,{cv::IMWRITE_JPEG_QUALITY,90});
         return bytes;
@@ -1523,7 +1523,7 @@ void async_latest_frame_pipeline_unit() {
 }
 void roi_tracking_unit(const std::filesystem::path& root) {
     // 1. 真实证据帧全图 vs 128x128 局部 ROI 坐标与朝向完全一致，并测量耗时对比。
-    const auto directory = root / "docs/evidence/XEN-OBS-PLUGIN-EVAL-20261214-001";
+    const auto directory = root / "tests/fixtures/radar/obs_eval";
     const char* files[] = {"frame-2560x1440.jpg", "mirage-t.jpg", "mirage-ct.jpg"};
     cv::Mat bench_panel;
     radar::Detection bench_full;
