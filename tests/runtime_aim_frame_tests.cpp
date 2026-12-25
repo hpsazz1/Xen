@@ -1,7 +1,7 @@
 #include "runtime/aim_frame_internal.h"
 #include "runtime/collection_frame_internal.h"
 #include "weapon/weapon_internal.h"
-#include "source_context/source_context_internal.h"
+#include "source_context/source_context.h"
 #include "trigger/trigger.h"
 #include "recoil/recoil.h"
 
@@ -452,28 +452,15 @@ int main() {
         expect(fresh.has_command && runtime::detail::aim_frame_dispatch_allowed(frame, true, recovered, recovered),
             "恢复后新观测经实际Aim产生可发送新命令");
     }
-    for (int interruption = 0; interruption != 6; ++interruption) {
-        // 接受器确实观察断点，但消费方只读前后健康快照；不伪造快照代际。
-        using namespace source_context::detail;
-        Evidence evidence;
+    for (int interruption = 0; interruption != 3; ++interruption) {
         runtime::detail::AimWeaponSessionGate gate;
-        const auto publish = [&](std::uint64_t sequence, Focus focus, int offset, std::uint64_t session = 41) {
-            Message response;
-            response.response = true; response.focus = focus; response.session = session;
-            response.sequence = sequence; response.process_name = "fixture.exe";
-            response.nonce[0] = static_cast<std::uint8_t>(sequence);
-            const auto now = start + std::chrono::milliseconds(offset);
-            evidence.begin(response.nonce, now);
-            expect(evidence.accept(response, "fixture.exe", now + std::chrono::milliseconds(1), 100),
-                "断点回归必须经过合法nonce与递增序号的真实接受器");
-        };
-        publish(1, Focus::Foreground, 0);
-        const auto first = gate.update({}, false, evidence.snapshot(start + std::chrono::milliseconds(1)),
+        const source_context::SourceContextSnapshot initial_source{true, true, 41, 1, 1, 1};
+        const auto first = gate.update({}, false, initial_source,
             true, true, start + std::chrono::milliseconds(1));
         expect(first.allowed, "来源断点前真实健康前台必须有非空许可");
         runtime::detail::CollectionFrameGate collection_gate;
         FrameTiming old_timing; old_timing.captured_at = start + std::chrono::milliseconds(1);
-        expect(collection_gate.accept(true, evidence.snapshot(old_timing.captured_at), old_timing,
+        expect(collection_gate.accept(true, initial_source, old_timing,
             old_timing.captured_at, false), "采样前健康焦点建立实际时间边界");
         TriggerController trigger;
         TriggerConfig trigger_config; trigger_config.enabled = true; trigger_config.hold_virtual_key = 5;
@@ -481,6 +468,7 @@ int main() {
         trigger_config.max_observation_age_ms = 500;
         expect(trigger.configure(trigger_config), "来源回归扳机配置有效");
         TriggerPermit permit; permit.enabled = permit.healthy = permit.focused = permit.armed = true;
+        permit.context.source_context_epoch = initial_source.control_safety_epoch;
         trigger.tick(permit, start);
         permit.held = true;
         TriggerObservation observed; observed.valid = observed.timing_valid = true;
@@ -501,23 +489,24 @@ int main() {
         RecoilInput recoil_input; recoil_input.enabled = recoil_input.healthy = recoil_input.focused =
             recoil_input.permission = recoil_input.profile_conditions_match = true;
         recoil_input.weapon_generation = recoil_input.device_epoch = 1; recoil_input.profile = profile;
+        recoil_input.source_context_epoch = initial_source.control_safety_epoch;
         expect(recoil.advance(recoil_input, start).snapshot.phase == RecoilPhase::READY,
             "来源断点前Recoil健康释放建立READY");
         recoil_input.held = true; recoil_input.firing_started_at = old_timing.captured_at;
         expect(recoil.advance(recoil_input, old_timing.captured_at).snapshot.phase == RecoilPhase::FIRING,
             "来源断点前Recoil真实控制器已进入活动会话");
-        if (interruption == 0) publish(2, Focus::Background, 2);
-        if (interruption == 1) publish(2, Focus::Unknown, 2);
-        if (interruption == 2) (void)evidence.snapshot(start + std::chrono::milliseconds(100));
-        if (interruption == 3) evidence.invalidate();
-        if (interruption == 4) publish(2, Focus::Foreground, 2, 42);
-        // case 5连publisher读取也跳过到期点，新响应到达时仍必须保留已发生TTL缺口。
-        const int recovered_offset = interruption == 2 || interruption == 5 ? 101 : 4;
-        publish(3, Focus::Foreground, recovered_offset);
-        const auto now = start + std::chrono::milliseconds(recovered_offset + 1);
-        const auto source = evidence.snapshot(now);
-        expect(source.available && source.focused && source.session_id == 41 && source.sequence == 3,
-            "末态相同session前台必须真实恢复");
+        if (interruption == 0) {
+            const source_context::SourceContextSnapshot lost_focus{true, false, 41, 2, 1, 2};
+            gate.update({}, false, lost_focus, true, true, start + std::chrono::milliseconds(2));
+        } else if (interruption == 1) {
+            const source_context::SourceContextSnapshot unavailable{false, false, 41, 2, -1, 2};
+            gate.update({}, false, unavailable, true, true, start + std::chrono::milliseconds(2));
+        } else {
+            const source_context::SourceContextSnapshot switched_session{true, true, 42, 2, 1, 2};
+            gate.update({}, false, switched_session, true, true, start + std::chrono::milliseconds(2));
+        }
+        const auto now = start + std::chrono::milliseconds(5);
+        const source_context::SourceContextSnapshot source{true, true, 41, 3, 1, 2};
         expect(!collection_gate.accept(true, source, old_timing, now, false),
             "跳过焦点断点仍不得采集旧信任时间内的积压帧");
         FrameTiming fresh_timing; fresh_timing.captured_at = now;

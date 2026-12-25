@@ -1,0 +1,757 @@
+#include "runtime/runtime_impl_internal.h"
+#include "runtime/collection_frame_internal.h"
+#include "runtime/team_filter_internal.h"
+#include "runtime/weapon_context_internal.h"
+#include "log/log.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <span>
+#include <thread>
+#include <utility>
+#include <vector>
+
+void Runtime::Impl::capture_loop() noexcept {
+    const bool probes_enabled = config.runtime.enable_performance_probes;
+    runtime::detail::CaptureFramePublisher frame_publisher(frame_queue);
+    while (!stop_requested.load(std::memory_order_acquire)) {
+        auto write_slot = frame_queue.acquire_write();
+        if (!write_slot) {
+            std::this_thread::yield();
+            continue;
+        }
+        const auto outcome = frame_publisher.capture_and_publish(
+            *capture, write_slot, probes_enabled);
+        const CaptureStatus capture_status = outcome.capture_status;
+        if (capture_status == CaptureStatus::FRAME) {
+            if (!outcome.frame_publish_result ||
+                *outcome.frame_publish_result ==
+                    runtime::detail::FramePublishResult::INTERNAL_ERROR) {
+                fail_runtime("Runtime 帧队列发布失败");
+                return;
+            }
+            if (*outcome.frame_publish_result ==
+                runtime::detail::FramePublishResult::INVALID) {
+                fail_runtime("Capture 返回不符合 Runtime 契约的 FRAME");
+                return;
+            }
+            if (*outcome.frame_publish_result ==
+                runtime::detail::FramePublishResult::STOPPED) {
+                return;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            ++fps_frame_count;
+            const double elapsed =
+                std::chrono::duration<double>(now - fps_started).count();
+            std::lock_guard<std::mutex> lock(snapshot_mutex);
+            current_snapshot.capture_status = capture_status;
+            current_snapshot.captured_frames =
+                frame_publisher.published_frames();
+            current_snapshot.last_profile.capture_ms =
+                write_slot->timing.capture_ms;
+            current_snapshot.source_dropped_frames =
+                write_slot->timing.source_dropped_frames;
+            current_snapshot.duplication_recoveries =
+                write_slot->timing.duplication_recoveries;
+            current_snapshot.transport_dropped_frames =
+                write_slot->timing.transport_dropped_frames;
+            current_snapshot.transport_invalid_packets =
+                write_slot->timing.transport_invalid_packets;
+            current_snapshot.source_received_frames =
+                write_slot->timing.source_received_frames;
+            current_snapshot.source_sequence =
+                write_slot->timing.source_sequence;
+            current_snapshot.source_sequence_valid =
+                write_slot->timing.source_sequence_valid;
+            current_snapshot.source_fps = write_slot->timing.source_fps;
+            current_snapshot.source_timecode =
+                write_slot->timing.source_timecode;
+            current_snapshot.source_timecode_valid =
+                write_slot->timing.source_timecode_valid;
+            current_snapshot.source_timestamp =
+                write_slot->timing.source_timestamp;
+            current_snapshot.source_timestamp_valid =
+                write_slot->timing.source_timestamp_valid;
+            current_snapshot.encoded_width = write_slot->encoded_width;
+            current_snapshot.encoded_height = write_slot->encoded_height;
+            current_snapshot.source_width = write_slot->source_width;
+            current_snapshot.source_height = write_slot->source_height;
+            current_snapshot.capture_roi_width = write_slot->width;
+            current_snapshot.capture_roi_height = write_slot->height;
+            current_snapshot.capture_roi_x = write_slot->roi_x;
+            current_snapshot.capture_roi_y = write_slot->roi_y;
+            current_snapshot.source_pixels_per_pixel_x =
+                write_slot->source_pixels_per_pixel_x;
+            current_snapshot.source_pixels_per_pixel_y =
+                write_slot->source_pixels_per_pixel_y;
+            if (elapsed >= 1.0) {
+                current_snapshot.capture_fps =
+                    static_cast<double>(fps_frame_count) / elapsed;
+                fps_started = now;
+                fps_frame_count = 0;
+            }
+            continue;
+        }
+        {
+            std::lock_guard<std::mutex> lock(snapshot_mutex);
+            current_snapshot.capture_status = capture_status;
+        }
+        if (capture_status == CaptureStatus::NO_FRAME) continue;
+        fail_runtime(capture->last_error().empty()
+            ? "Capture 运行失败" : capture->last_error());
+        return;
+    }
+}
+
+Runtime::Impl::SnapshotUpdateResult Runtime::Impl::update_pipeline_snapshot(
+        const CapturedFrame& frame,
+        std::uint64_t frame_detector_generation,
+        const PipelineProfile& profile,
+        const RuntimeServiceProfile& service,
+        std::uint64_t sample_overwritten_frames,
+        const AimResult& aim_result,
+        std::span<const Detection> detections,
+        const AimFrame& aim_frame,
+        float aim_control_center_x,
+        float aim_control_center_y,
+        MouseStatus mouse_status,
+        bool mouse_sent,
+        bool aim_lock_active,
+        std::uint32_t filtered_phantom_heads) {
+    SnapshotUpdateResult result;
+    const bool probes_enabled = config.runtime.enable_performance_probes;
+    const auto snapshot_started = probes_enabled
+        ? std::chrono::steady_clock::now()
+        : std::chrono::steady_clock::time_point{};
+    const auto preview_stats = preview_channel.stats();
+    const auto snapshot_lock_requested = probes_enabled
+        ? std::chrono::steady_clock::now()
+        : std::chrono::steady_clock::time_point{};
+    std::unique_lock<std::mutex> lock(snapshot_mutex);
+    if (probes_enabled) {
+        result.snapshot_lock_wait_ms =
+            std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() -
+                snapshot_lock_requested).count();
+    }
+    current_snapshot.last_sequence = frame.timing.sequence;
+    current_snapshot.last_profile = profile;
+    current_snapshot.detection_status = profile.detector.status;
+    current_snapshot.aim_status = aim_result.status;
+    current_snapshot.mouse_status = mouse_status;
+    current_snapshot.last_aim = aim_result;
+    const std::uint64_t runtime_overwritten_frames =
+        frame_queue.overwritten_frames();
+    current_snapshot.overwritten_frames = runtime_overwritten_frames;
+    ++current_snapshot.processed_frames;
+    if (profile.detector.status != DetectionStatus::SUCCESS ||
+        aim_result.status != AimStatus::SUCCESS) {
+        ++current_snapshot.failed_frames;
+    }
+    if (mouse_sent) ++current_snapshot.mouse_commands;
+    current_snapshot.filtered_phantom_head_count += filtered_phantom_heads;
+    current_snapshot.output_armed = safety_gate.output_armed();
+    current_snapshot.visual_output_blocked = safety_gate.visual_output_blocked();
+    current_snapshot.input_healthy = safety_gate.input_healthy();
+    current_snapshot.aim_hold_active = safety_gate.hold_active();
+    current_snapshot.emergency_stopped =
+        safety_gate.emergency_stopped();
+
+    const auto debug_ring_started = probes_enabled
+        ? std::chrono::steady_clock::now()
+        : std::chrono::steady_clock::time_point{};
+    // 重载可以在旧帧推理完成后、收尾发布前切换模型并重新开启报告。
+    // 与模型切换共用 snapshot_mutex 校验归属，旧帧仍更新基本处理计数，
+    // 但不能进入新模型分段；不把 Detector 锁延长到 Aim/Mouse 收尾。
+    if (diagnostics_enabled &&
+        frame_detector_generation == current_snapshot.detector_generation) {
+        RuntimePipelineSample sample;
+        sample.sequence = frame.timing.sequence;
+        sample.aim_observation_epoch = aim_frame.observation_epoch;
+        sample.background_motion_x = aim_frame.background_motion_x;
+        if (profile.control_timing_valid) sample.aim_motion.capture(aim_frame);
+        sample.frame_timing = runtime::detail::make_frame_timing_evidence(
+            frame.timing, aim_frame, profile.control_timing_valid);
+        sample.geometry.encoded_width = frame.encoded_width;
+        sample.geometry.encoded_height = frame.encoded_height;
+        sample.geometry.source_width = frame.source_width;
+        sample.geometry.source_height = frame.source_height;
+        sample.geometry.roi_width = frame.width;
+        sample.geometry.roi_height = frame.height;
+        sample.geometry.roi_x = frame.roi_x;
+        sample.geometry.roi_y = frame.roi_y;
+        sample.geometry.source_pixels_per_pixel_x =
+            frame.source_pixels_per_pixel_x;
+        sample.geometry.source_pixels_per_pixel_y =
+            frame.source_pixels_per_pixel_y;
+        sample.profile = profile;
+        sample.capture_stages = frame.timing.capture_stages;
+        sample.service = service;
+        sample.source_dropped_frames = frame.timing.source_dropped_frames;
+        sample.transport_dropped_frames =
+            frame.timing.transport_dropped_frames;
+        sample.transport_invalid_packets =
+            frame.timing.transport_invalid_packets;
+        sample.runtime_overwritten_frames = sample_overwritten_frames;
+        sample.detection_status = profile.detector.status;
+        sample.aim_status = aim_result.status;
+        sample.mouse_status = mouse_status;
+        sample.mouse_sent = mouse_sent;
+        sample.aim_lock_active = aim_lock_active;
+        sample.aim_control_center_x = aim_control_center_x;
+        sample.aim_control_center_y = aim_control_center_y;
+        sample.aim_acquisition_range_radius =
+            aim_result.acquisition_range_radius;
+        sample.aim_active_range_radius = aim_result.active_range_radius;
+        sample.aim_has_target = aim_result.has_target;
+        sample.aim_has_command = aim_result.has_command;
+        sample.aim_range_locked = aim_result.range_locked;
+        sample.aim_range_allows_control = aim_result.range_allows_control;
+        sample.aim_target = aim_result.target;
+        sample.aim_control = aim_result.control;
+        sample.aim_command = aim_result.command;
+        if (aim_result.has_target) {
+            sample.aim_base_point_inside_box =
+                aim_result.target.base_aim_x >= aim_result.target.x1 &&
+                aim_result.target.base_aim_x <= aim_result.target.x2 &&
+                aim_result.target.base_aim_y >= aim_result.target.y1 &&
+                aim_result.target.base_aim_y <= aim_result.target.y2;
+            sample.aim_prediction_point_outside_box =
+                aim_result.target.lead_active &&
+                (aim_result.target.aim_x < aim_result.target.x1 ||
+                 aim_result.target.aim_x > aim_result.target.x2 ||
+                 aim_result.target.aim_y < aim_result.target.y1 ||
+                 aim_result.target.aim_y > aim_result.target.y2);
+        }
+        if (aim_result.has_command) {
+            const double desired_x =
+                (aim_result.target.aim_x - aim_control_center_x) *
+                frame.source_pixels_per_pixel_x *
+                config.aim.counts_per_pixel_x;
+            const double desired_y =
+                (aim_result.target.aim_y - aim_control_center_y) *
+                frame.source_pixels_per_pixel_y *
+                config.aim.counts_per_pixel_y;
+            const double command_x = aim_result.command.dx_counts;
+            const double command_y = aim_result.command.dy_counts;
+            const double error_magnitude = std::hypot(
+                (aim_result.target.aim_x - aim_control_center_x) *
+                    frame.source_pixels_per_pixel_x,
+                (aim_result.target.aim_y - aim_control_center_y) *
+                    frame.source_pixels_per_pixel_y);
+            const double hold_band = std::max(
+                2.0, static_cast<double>(config.aim.deadzone_pixels) * 1.5);
+            sample.aim_command_toward_target =
+                (error_magnitude <= hold_band ||
+                 command_x * desired_x + command_y * desired_y > 0.0) &&
+                std::hypot(command_x, command_y) <=
+                    config.aim.max_counts_per_frame + 0.001;
+        }
+        if (profile.detector.status == DetectionStatus::SUCCESS) {
+            runtime::detail::summarize_detections(
+                detections, config.aim, sample);
+        }
+        if (probes_enabled) {
+            result.pending_token = debug_samples.push_pending(sample);
+        } else {
+            debug_samples.push(sample);
+        }
+        current_snapshot.debug_samples_dropped = debug_samples.dropped();
+    }
+    if (probes_enabled) {
+        result.debug_ring_ms =
+            std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() -
+                debug_ring_started).count();
+    }
+    current_snapshot.preview_enabled = preview_stats.enabled;
+    current_snapshot.preview_sampled_frames =
+        preview_stats.sampled_frames;
+    current_snapshot.preview_dropped_frames =
+        preview_stats.dropped_frames;
+
+    const auto profile_window_started = probes_enabled
+        ? std::chrono::steady_clock::now()
+        : std::chrono::steady_clock::time_point{};
+    latency_window.observe(profile, aim_result.status, mouse_status, mouse_sent);
+    const auto& pipeline_latency = latency_window.pipeline();
+    const auto& control_latency = latency_window.control();
+    current_snapshot.pipeline_p50_ms = pipeline_latency.p50;
+    current_snapshot.pipeline_p95_ms = pipeline_latency.p95;
+    current_snapshot.control_latency_available = control_latency.count != 0;
+    current_snapshot.control_latency_sample_count = control_latency.count;
+    current_snapshot.control_latency_last_ms = control_latency.last;
+    current_snapshot.control_latency_p50_ms = control_latency.p50;
+    current_snapshot.control_latency_p95_ms = control_latency.p95;
+    if (probes_enabled) {
+        result.profile_window_ms =
+            std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() -
+                profile_window_started).count();
+    }
+    // 两阶段样本完成前保留同一关闭边界，避免封尾漏读后污染下一段。
+    if (result.pending_token) result.publication_lock = std::move(lock);
+    else lock.unlock();
+    if (probes_enabled) {
+        result.snapshot_ms =
+            std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - snapshot_started)
+                .count();
+    }
+    return result;
+}
+
+void Runtime::Impl::pipeline_loop() noexcept {
+    // start 在创建线程前分配代次；stop 回收本线程前不会启动下一代 Runtime。
+    const auto frame_runtime_generation = runtime_generation;
+    std::uint64_t last_sequence = 0;
+    runtime::detail::RuntimeObservationClock observation_clock;
+    runtime::detail::CameraMotionEstimator camera_motion;
+    runtime::detail::CollectionFrameGate collection_frame_gate;
+    runtime::detail::AimWeaponSessionGate aim_weapon_session;
+    runtime::detail::AimPartGate aim_part_gate;
+    const auto sample_aim_weapon_session = [this, &aim_weapon_session] {
+        // 函数实参不保证从左到右求值；必须先读状态，再取用于有效期检查的时间。
+        const auto current_weapon = config.gsi.enabled ? gsi_receiver->snapshot() : weapon::WeaponSnapshot{};
+        const auto source = source_context::disabled_focused_snapshot();
+        return aim_weapon_session.update(current_weapon, config.gsi.enabled, source, false,
+            safety_gate.hold_active(), weapon::Clock::now(), config.team_filter.enabled);
+    };
+    const bool probes_enabled = config.runtime.enable_performance_probes;
+    std::chrono::steady_clock::time_point last_phantom_head_log_at{};
+    std::uint64_t last_aim_target_track_id = 0;
+    while (!stop_requested.load(std::memory_order_acquire)) {
+        std::uint64_t overwritten_frames_at_consume = 0;
+        const auto frame = frame_queue.wait_latest(
+            last_sequence, stop_requested,
+            &overwritten_frames_at_consume);
+        if (!frame) continue;
+        last_sequence = frame->timing.sequence;
+        const auto pipeline_started = std::chrono::steady_clock::now();
+        PipelineProfile profile;
+        profile.capture_ms = frame->timing.capture_ms;
+        profile.source_time_basis = frame->timing.source_time_basis;
+        profile.source_clock_status = frame->timing.source_clock_status;
+        profile.source_clock_uncertainty_ms =
+            frame->timing.source_clock_uncertainty_ms;
+        profile.source_clock_round_trip_ms =
+            frame->timing.source_clock_round_trip_ms;
+        profile.source_clock_rate = frame->timing.source_clock_rate;
+        profile.source_clock_mapping_age_ms =
+            frame->timing.source_clock_mapping_age_ms;
+        profile.source_clock_sample_count =
+            frame->timing.source_clock_sample_count;
+        profile.source_clock_session_id =
+            frame->timing.source_clock_session_id;
+        if (frame->timing.source_time_timing_valid) {
+            profile.source_timing_valid = true;
+            profile.source_to_capture_ms =
+                std::chrono::duration<double, std::milli>(
+                    frame->timing.captured_at -
+                    frame->timing.source_time_at).count();
+        }
+        profile.queue_ms = std::chrono::duration<double, std::milli>(
+            pipeline_started - frame->timing.captured_at).count();
+
+        std::vector<Detection> detections;
+        std::uint64_t frame_detector_generation = 0;
+        {
+            // profile() 必须与同一次 detect() 使用同一代 Detector；重载只会
+            // 在两帧之间取得此锁并交换指针。
+            std::lock_guard<std::mutex> lock(detector_mutex);
+            if (aim_reset_requested.exchange(
+                    false, std::memory_order_acq_rel)) {
+                aim->reset();
+                camera_motion.reset();
+                aim_part_gate.reset();
+                last_aim_target_track_id = 0;
+            }
+            if (frame->storage == CapturedFrameStorage::D3D11_BGRA8 ||
+                frame->storage ==
+                    CapturedFrameStorage::D3D11_BGRA8_DIRECTML) {
+                detections = detector->detect_d3d11({
+                    frame->native_storage,
+                    frame->native_synchronization,
+                    frame->native_fence,
+                    frame->native_fence_value,
+                    frame->width,
+                    frame->height});
+            } else {
+                detections = detector->detect(frame->bgr);
+            }
+            profile.detector = detector->profile();
+            frame_detector_generation = active_detector_generation;
+        }
+        if (profile.detector.status != DetectionStatus::SUCCESS) {
+            if (auto stop = auto_stop_worker.load()) {
+                stop->publish_target({}); stop->publish_tracking_target({});
+            }
+            if (auto trigger = trigger_worker.load()) trigger->publish(std::make_shared<TriggerObservation>());
+        }
+        AimResult aim_result;
+        AimFrame aim_frame;
+        bool mouse_sent = false;
+        double mouse_elapsed_ms = 0.0;
+        std::uint32_t filtered_phantom_heads = 0;
+        if (profile.detector.status == DetectionStatus::SUCCESS) {
+            // WARMING→VALID 会从辅机 frame-ready 切到更早的 NDI
+            // submission 时刻；source session 重启或拟合更新也可能让
+            // 映射跳回。跨时间基准的旧轨迹不能混算 dt，先重置再消费。
+            const auto frame_weapon_session = sample_aim_weapon_session();
+            auto prepared = runtime::detail::prepare_aim_frame(
+                *frame, std::move(detections), observation_clock,
+                camera_motion, safety_gate.can_dispatch() && frame_weapon_session.allowed);
+            if (prepared.reset_aim || frame_weapon_session.reset_aim) {
+                if (auto stop = auto_stop_worker.load()) {
+                    stop->publish_target({}); stop->publish_tracking_target({});
+                }
+                aim->reset();
+                aim_part_gate.reset();
+                last_aim_target_track_id = 0;
+            }
+            aim_frame = std::move(prepared.frame);
+            bool physical_left_down = false;
+            if (mouse) {
+                InputSnapshot input;
+                if (mouse->poll_input(input)) {
+                    physical_left_down = input.virtual_keys[1];
+                }
+            }
+            if (config.team_filter.enabled) {
+                // 背景运动先使用完整检测掩码；控制过滤不污染采集预标注。
+                detections = std::move(aim_frame.detections);
+                aim_frame.detections = runtime::detail::enemy_detections(detections, config.team_filter,
+                    frame_weapon_session.team, frame_weapon_session.game_phase, frame_weapon_session.team_valid,
+                    config.aim.person_class_ids, config.aim.head_class_ids);
+            }
+            filtered_phantom_heads = runtime::detail::filter_giant_phantom_heads(
+                aim_frame.detections, config.aim, config.team_filter,
+                aim_frame.roi_width, aim_frame.roi_height,
+                !config.team_filter.enabled ? &detections : nullptr);
+            if (filtered_phantom_heads > 0) {
+                const auto log_now = std::chrono::steady_clock::now();
+                if (last_phantom_head_log_at == std::chrono::steady_clock::time_point{} ||
+                    log_now - last_phantom_head_log_at >= std::chrono::seconds(1)) {
+                    LOG_INFO("runtime", "巨型幻影头框已过滤: count={}, roi={}x{}",
+                             filtered_phantom_heads, aim_frame.roi_width, aim_frame.roi_height);
+                    last_phantom_head_log_at = log_now;
+                }
+            }
+            // 部位偏好使用过滤后的检测：步枪/霰弹枪按准星到头框距离动态选头或身体，
+            // 并结合帧时间与目标轨 ID 在单帧头框漏检时保持约 16ms。
+            aim_frame.preferred_part = aim_part_gate.update(
+                frame_weapon_session.weapon_class, physical_left_down,
+                aim_frame.detections, aim_frame.control_center_x, aim_frame.control_center_y,
+                config.aim, aim_frame.roi_width, aim_frame.roi_height,
+                pipeline_started, last_aim_target_track_id);
+            profile.background_motion_ms = prepared.background_motion_ms;
+            if (auto trigger = trigger_worker.load()) {
+                auto observation = std::make_shared<TriggerObservation>();
+                observation->detections = aim_frame.detections;
+                observation->center_x = aim_frame.control_center_x;
+                observation->center_y = aim_frame.control_center_y;
+                observation->roi_width = aim_frame.roi_width;
+                observation->roi_height = aim_frame.roi_height;
+                observation->epoch = aim_frame.observation_epoch;
+                observation->team_epoch = frame_weapon_session.team_epoch;
+                observation->sequence = aim_frame.sequence;
+                const bool use_source_time = frame->timing.source_time_timing_valid &&
+                    (config.capture.backend != CaptureBackend::NDI || !config.capture.ndi_clock_sync_url.empty());
+                if (use_source_time) {
+                    observation->observed_at = frame->timing.source_time_at;
+                    observation->timing_valid = std::isfinite(frame->timing.source_clock_uncertainty_ms) &&
+                        frame->timing.source_clock_uncertainty_ms >= 0.0 &&
+                        frame->timing.source_clock_uncertainty_ms <= config.trigger.max_observation_age_ms;
+                    if (observation->timing_valid) observation->uncertainty = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::duration<double, std::milli>(frame->timing.source_clock_uncertainty_ms));
+                } else {
+                    observation->observed_at = frame->timing.captured_at;
+                    observation->uncertainty = std::chrono::nanoseconds::zero();
+                    observation->timing_valid = frame->timing.captured_at != std::chrono::steady_clock::time_point{};
+                }
+                observation->valid = true;
+                trigger->publish(std::move(observation));
+            }
+            if (config.recoil.enabled && !config.recoil.mixed_aim) aim_frame.lock_active = false;
+            // 在计算前等待正在执行的短事务；辅助动作计时不占通道。
+            // 不先算好命令再等锁，也不把正常短事务竞争当作零执行继续推进控制。
+            runtime::detail::AimOutputSlot output_slot;
+            if (runtime::detail::aim_frame_dispatch_allowed(aim_frame, safety_gate.can_dispatch()) && output_arbiter) {
+                const int timeout_ms = config.mouse.backend == MouseBackend::MAKCU
+                    ? config.mouse.makcu_command_timeout_ms : config.mouse.kmbox_command_timeout_ms;
+                output_slot = runtime::detail::acquire_aim_output_slot(
+                    aim_frame, safety_gate, *output_arbiter, std::chrono::milliseconds(timeout_ms + 5));
+                if (output_slot.rejection.reason != AimDispatchRejection::NONE) {
+                    record_aim_rejection(output_slot, frame->timing.source_time_timing_valid);
+                    if (output_slot.rejection.reason == AimDispatchRejection::OUTPUT_FAULT) {
+                        aim_reset_requested.store(true, std::memory_order_release);
+                        set_error("Aim共享输出故障，已急停");
+                    }
+                }
+            }
+            const auto control_weapon_session = sample_aim_weapon_session();
+            if (control_weapon_session.reset_aim) aim_reset_requested.store(true, std::memory_order_release);
+            aim_frame.lock_active = runtime::detail::aim_frame_dispatch_allowed(aim_frame, safety_gate.can_dispatch(),
+                frame_weapon_session, control_weapon_session);
+            aim_frame.control_at = std::chrono::steady_clock::now();
+            profile.control_timing_valid = true;
+            profile.capture_to_control_ms = std::chrono::duration<double, std::milli>(
+                aim_frame.control_at - frame->timing.captured_at).count();
+            if (profile.source_timing_valid) profile.source_to_control_ms = std::chrono::duration<double, std::milli>(
+                aim_frame.control_at - frame->timing.source_time_at).count();
+            if (config.recoil.enabled) {
+                if (!config.recoil.mixed_aim) aim_frame.lock_active = false;
+                else aim_frame.external_motion = motion_ledger->snapshot(RecoilClock::now());
+            }
+            aim_frame.recoil_y_owned = output_arbiter && output_arbiter->recoil_y_owned();
+            aim_result = aim->process(aim_frame);
+            last_aim_target_track_id = aim_result.has_target ? aim_result.target.track_id : 0;
+            profile.aim = aim_result.profile;
+            if (auto stop = auto_stop_worker.load()) {
+                // 同帧选中目标决定准入和保持；不以原始集合中的任意残留框延续旧接管。
+                const auto permits = runtime::detail::auto_stop_target_permits(
+                    aim_frame, aim_result, config.aim, frame->timing, std::chrono::steady_clock::now());
+                const auto stop_observed_at = frame->timing.source_time_timing_valid
+                    ? frame->timing.source_time_at : frame->timing.captured_at;
+                const AutoStopTargetEvidence stop_evidence{aim_frame.observation_epoch, aim_frame.sequence,
+                    stop_observed_at != std::chrono::steady_clock::time_point{}
+                        ? std::chrono::duration_cast<std::chrono::nanoseconds>(stop_observed_at.time_since_epoch()).count() : 0};
+                stop->publish_target(permits.admission_until, permits.reason, stop_evidence);
+                stop->publish_tracking_target(permits.tracking_until, stop_evidence);
+            }
+
+            if (aim_result.status == AimStatus::SUCCESS &&
+                aim_result.has_command) {
+                const MouseMoveCommand command{
+                    aim_result.command.dx_counts,
+                    aim_result.command.dy_counts};
+                const auto dispatch_weapon_session = sample_aim_weapon_session();
+                if (dispatch_weapon_session.reset_aim) aim_reset_requested.store(true, std::memory_order_release);
+                bool dispatch_allowed = runtime::detail::aim_frame_dispatch_allowed(
+                    aim_frame, safety_gate.can_dispatch(), frame_weapon_session, dispatch_weapon_session) &&
+                    (!config.recoil.enabled || config.recoil.mixed_aim);
+                if (output_arbiter) dispatch_allowed = dispatch_allowed && output_slot.guard.owns_lock() &&
+                    aim_frame.recoil_y_owned == output_arbiter->recoil_y_owned();
+                if (dispatch_allowed && config.recoil.enabled) {
+                    dispatch_allowed = motion_ledger->revision() == aim_frame.external_motion.revision &&
+                        motion_ledger->permits(command, RecoilClock::now());
+                }
+                auto mouse_backend_completed =
+                    std::chrono::steady_clock::now();
+                MouseMoveReceipt mouse_receipt;
+                // 压枪占Y期间把追踪X交给压枪线程，与下一条压枪命令合并为单一X输出；
+                // 追踪位移由Aim自身记账，外部位移账本只记录压枪配方。
+                const auto recoil_target = recoil_worker.load();
+                const bool fuse_tracking_x = dispatch_allowed && config.recoil.enabled && config.recoil.mixed_aim &&
+                    aim_frame.recoil_y_owned && recoil_target != nullptr && command.dx_counts != 0;
+                if (dispatch_allowed && !fuse_tracking_x && !runtime::detail::aim_output_fresh_before_send(
+                        aim_frame, safety_gate, output_slot, mouse_backend_completed)) {
+                    dispatch_allowed = false;
+                    record_aim_rejection(output_slot, frame->timing.source_time_timing_valid);
+                }
+                if (fuse_tracking_x) {
+                    recoil_target->submit_tracking_x(command.dx_counts);
+                    mouse_sent = true;
+                } else if (dispatch_allowed) {
+                    const auto mouse_started = mouse_backend_completed;
+                    mouse_receipt = mouse->move(command);
+                    mouse_sent = mouse_receipt.succeeded;
+                    if (config.recoil.enabled) {
+                        if (!motion_ledger->record(command, mouse_receipt, false)) output_arbiter->latch_output_fault();
+                    }
+                    mouse_backend_completed =
+                        mouse_receipt.backend_completed_at ==
+                            std::chrono::steady_clock::time_point{}
+                            ? std::chrono::steady_clock::now()
+                            : mouse_receipt.backend_completed_at;
+                    mouse_elapsed_ms =
+                        std::chrono::duration<double, std::milli>(
+                            mouse_backend_completed - mouse_started)
+                            .count();
+                    profile.mouse_backend_completion_timing_valid = true;
+                    profile.control_to_mouse_backend_completion_ms =
+                        std::chrono::duration<double, std::milli>(
+                            mouse_backend_completed -
+                            aim_frame.control_at).count();
+                    profile.capture_to_mouse_backend_completion_ms =
+                        std::chrono::duration<double, std::milli>(
+                            mouse_backend_completed -
+                            frame->timing.captured_at).count();
+                    if (profile.source_timing_valid) {
+                        profile.source_to_mouse_backend_completion_ms =
+                            std::chrono::duration<double, std::milli>(
+                                mouse_backend_completed -
+                                frame->timing.source_time_at).count();
+                    }
+                    if (mouse_receipt.protocol_ack_received &&
+                        mouse_receipt.protocol_ack_received_at !=
+                            std::chrono::steady_clock::time_point{}) {
+                        profile.mouse_protocol_ack_timing_valid = true;
+                        profile.control_to_mouse_protocol_ack_ms =
+                            std::chrono::duration<double, std::milli>(
+                                mouse_receipt.protocol_ack_received_at -
+                                aim_frame.control_at).count();
+                        profile.capture_to_mouse_protocol_ack_ms =
+                            std::chrono::duration<double, std::milli>(
+                                mouse_receipt.protocol_ack_received_at -
+                                frame->timing.captured_at).count();
+                        if (profile.source_timing_valid) {
+                            profile.source_to_mouse_protocol_ack_ms =
+                                std::chrono::duration<double, std::milli>(
+                                    mouse_receipt.protocol_ack_received_at -
+                                    frame->timing.source_time_at).count();
+                        }
+                    }
+                    if (mouse_receipt.physical_effect_observed &&
+                        mouse_receipt.physical_effect_at !=
+                            std::chrono::steady_clock::time_point{}) {
+                        profile.mouse_physical_effect_timing_valid = true;
+                        profile.control_to_mouse_physical_effect_ms =
+                            std::chrono::duration<double, std::milli>(
+                                mouse_receipt.physical_effect_at -
+                                aim_frame.control_at).count();
+                        profile.capture_to_mouse_physical_effect_ms =
+                            std::chrono::duration<double, std::milli>(
+                                mouse_receipt.physical_effect_at -
+                                frame->timing.captured_at).count();
+                        if (profile.source_timing_valid) {
+                            profile.source_to_mouse_physical_effect_ms =
+                                std::chrono::duration<double, std::milli>(
+                                    mouse_receipt.physical_effect_at -
+                                    frame->timing.source_time_at).count();
+                        }
+                    }
+                }
+                // Aim 先记录预计算命令，Mouse 返回后再用同一序号原位
+                // 确认。安全门在两次检查间释放或后端失败时确认零，
+                // 绝不让未被后端接受的命令进入下一帧的延迟命令与在途库存。
+                const bool backend_completion_recorded =
+                    aim->record_backend_completed_command(
+                        aim_result.command.sequence,
+                        mouse_backend_completed,
+                        mouse_sent ? command.dx_counts : 0,
+                        mouse_sent ? command.dy_counts : 0);
+                if (!backend_completion_recorded) {
+                    safety_gate.block_visual_output();
+                    aim_reset_requested.store(
+                        true, std::memory_order_release);
+                    set_error("Aim 后端完成反馈与预计算历史不一致");
+                    LOG_ERROR("runtime", "Aim后端反馈拒绝：seq={}，frame_allowed={}，dispatch_allowed={}，sent={}，command=({}, {})，control_ns={}，completed_ns={}",
+                        aim_result.command.sequence, aim_frame.lock_active, dispatch_allowed, mouse_sent,
+                        command.dx_counts, command.dy_counts,
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(aim_frame.control_at.time_since_epoch()).count(),
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(mouse_backend_completed.time_since_epoch()).count());
+                }
+                if (dispatch_allowed && !mouse_sent) {
+                    safety_gate.emergency_stop();
+                    aim_reset_requested.store(true,
+                                              std::memory_order_release);
+                    set_error(mouse->last_error());
+                }
+            }
+            // 预览、遥测及下一帧图像处理不占后端时隙。
+            if (output_slot.guard.owns_lock()) output_slot.guard.unlock();
+            runtime::detail::finish_aim_output_slot(*aim, output_slot);
+        } else {
+            aim_result.status = AimStatus::NOT_RUN;
+            camera_motion.reset();
+            aim_reset_requested.store(true, std::memory_order_release);
+        }
+        const auto finished = std::chrono::steady_clock::now();
+        profile.mouse_ms = mouse_elapsed_ms;
+        profile.total_ms = std::chrono::duration<double, std::milli>(
+            finished - frame->timing.captured_at).count();
+        const std::span<const Detection> preview_detections =
+            profile.detector.status == DetectionStatus::SUCCESS && detections.empty() &&
+                !config.team_filter.enabled
+                ? std::span<const Detection>(aim_frame.detections)
+                : std::span<const Detection>(detections);
+        // 本帧输出已经完成，采集只复制被选中的同帧像素，不等待编码/磁盘。
+        // 此开销位于service尾部，仍会影响下一帧服务时间，不能称作零开销。
+        const auto collection_source = source_context::disabled_focused_snapshot();
+        const bool collect_frame = collection_frame_gate.accept(
+            false, collection_source, frame->timing,
+            std::chrono::steady_clock::now(),
+            config.capture.backend == CaptureBackend::NDI &&
+                !config.capture.ndi_clock_sync_url.empty());
+        if (data_collector && collect_frame) {
+            if (startup_adapter.before_collection_offer)
+                startup_adapter.before_collection_offer(frame_detector_generation, profile.detector.status);
+            const auto collection_weapon = config.gsi.enabled
+                ? gsi_receiver->snapshot() : weapon::WeaponSnapshot{};
+            data_collector->offer(*frame, preview_detections,
+                profile.detector.status, frame_detector_generation,
+                runtime::detail::collection_game_context_allowed(config.gsi.enabled,
+                    collection_weapon, std::chrono::steady_clock::now()), frame_runtime_generation);
+        }
+        const float control_center_x = frame->source_pixels_per_pixel_x > 0.0
+            ? static_cast<float>(
+                (frame->source_width * 0.5 - frame->roi_x) /
+                frame->source_pixels_per_pixel_x)
+            : 0.0f;
+        const float control_center_y = frame->source_pixels_per_pixel_y > 0.0
+            ? static_cast<float>(
+                (frame->source_height * 0.5 - frame->roi_y) /
+                frame->source_pixels_per_pixel_y)
+            : 0.0f;
+        RuntimeServiceProfile service;
+        service.preview_attempted =
+            frame->storage == CapturedFrameStorage::CPU_BGR;
+        if (frame->storage == CapturedFrameStorage::CPU_BGR) {
+            const auto preview_started = probes_enabled
+                ? std::chrono::steady_clock::now()
+                : std::chrono::steady_clock::time_point{};
+            service.preview_published = preview_channel.publish(
+                frame->bgr, frame->timing.sequence,
+                control_center_x, control_center_y,
+                profile.detector.status, aim_result.status,
+                preview_detections, aim_result,
+                std::chrono::steady_clock::now());
+            if (probes_enabled) {
+                service.preview_ms =
+                    std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() -
+                        preview_started).count();
+            }
+        }
+        SnapshotUpdateResult snapshot_result = update_pipeline_snapshot(
+            *frame, frame_detector_generation, profile, service, overwritten_frames_at_consume,
+            aim_result, preview_detections, aim_frame,
+            aim_frame.control_center_x, aim_frame.control_center_y,
+            mouse->status(), mouse_sent, aim_frame.lock_active,
+            filtered_phantom_heads);
+        if (probes_enabled) {
+            const auto tail_finished = std::chrono::steady_clock::now();
+            service.valid = true;
+            service.snapshot_ms = snapshot_result.snapshot_ms;
+            service.snapshot_lock_wait_ms =
+                snapshot_result.snapshot_lock_wait_ms;
+            service.debug_ring_ms = snapshot_result.debug_ring_ms;
+            service.profile_window_ms =
+                snapshot_result.profile_window_ms;
+            service.service_tail_ms =
+                std::chrono::duration<double, std::milli>(
+                    tail_finished - finished).count();
+            service.pipeline_service_ms =
+                std::chrono::duration<double, std::milli>(
+                    tail_finished - pipeline_started).count();
+            service.pipeline_complete_ms =
+                std::chrono::duration<double, std::milli>(
+                    tail_finished - frame->timing.captured_at).count();
+            const bool publication_failed = snapshot_result.pending_token && !debug_samples.finalize(
+                    snapshot_result.pending_token,
+                    [&service](RuntimePipelineSample& sample) noexcept {
+                        sample.service = service;
+                    });
+            if (snapshot_result.publication_lock.owns_lock()) snapshot_result.publication_lock.unlock();
+            if (publication_failed) {
+                fail_runtime("性能探针样本两阶段发布失败");
+                return;
+            }
+        }
+    }
+}

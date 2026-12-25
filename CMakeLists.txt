@@ -450,6 +450,8 @@ target_link_libraries(input_training PRIVATE nlohmann_json::nlohmann_json Thread
 
 add_library(runtime STATIC
     Xen/runtime/runtime.cpp
+    Xen/runtime/runtime_init.cpp
+    Xen/runtime/runtime_pipeline.cpp
     Xen/runtime/runtime_queue.cpp
     Xen/runtime/camera_motion.cpp)
 target_include_directories(runtime PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
@@ -519,7 +521,10 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${PROJECT_SOURCE_DIR}/Xen/grenade_web/page.html")
 file(READ "${PROJECT_SOURCE_DIR}/Xen/grenade_web/page.html" XEN_GRENADE_OBS_HTML)
 configure_file(Xen/grenade_web/page.h.in generated/grenade_obs_page.h @ONLY)
-add_library(grenade_web STATIC Xen/grenade_web/server.cpp)
+add_library(grenade_web STATIC
+    Xen/grenade_web/server.cpp
+    Xen/grenade_web/server_catalog.cpp
+    Xen/grenade_web/server_radar_batch.cpp)
 target_include_directories(grenade_web PUBLIC ${PROJECT_SOURCE_DIR}/Xen
     PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(grenade_web PUBLIC weapon PRIVATE debug_session grenade_alignment radar movement nlohmann_json::nlohmann_json ${OpenCV_LIBS} ws2_32 iphlpapi bcrypt log)

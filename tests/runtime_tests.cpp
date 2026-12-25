@@ -1016,15 +1016,11 @@ int main() {
 
     {
         AutoStopConfig stop{true, 5};
-        source_context::SourceContextConfig source;
-        expect(runtime::detail::auto_stop_startup_error(stop, source) == nullptr,
-            "源焦点桥接改为纯可选后，关闭source_context时仍允许启用自动急停");
+        expect(runtime::detail::auto_stop_startup_error(stop) == nullptr,
+            "源焦点桥接移除后允许直接启用自动急停");
         stop.enabled = false;
-        expect(runtime::detail::auto_stop_startup_error(stop, source) == nullptr,
+        expect(runtime::detail::auto_stop_startup_error(stop) == nullptr,
             "未启用急停不额外要求桥接");
-        stop.enabled = true; source.enabled = true;
-        expect(runtime::detail::auto_stop_startup_error(stop, source) == nullptr,
-            "已启用桥接继续由源客户端校验连接配置");
     }
     {
         AimConfig config;
