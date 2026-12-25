@@ -752,21 +752,14 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
                     }
                 }
             }
-            if (config.source_context.enabled) {
-                const auto source = dependencies.source();
-                if (!source.available || !source.focused || source.session_id==0)
-                    throw std::runtime_error("源端游戏未聚焦或焦点状态已失效");
-                if (initial_source.session_id == 0) initial_source=source;
-                if (source.session_id != initial_source.session_id ||
-                    source.control_safety_epoch != initial_source.control_safety_epoch)
-                    throw std::runtime_error("源端焦点会话已变化，对齐已停止");
-            }
+            const auto source = dependencies.source ? dependencies.source() : source_context::disabled_focused_snapshot();
+            if (!source.available || !source.focused || source.session_id == 0)
+                throw std::runtime_error("焦点状态已失效");
+            if (initial_source.session_id == 0) initial_source = source;
+            if (source.session_id != initial_source.session_id ||
+                source.control_safety_epoch != initial_source.control_safety_epoch)
+                throw std::runtime_error("焦点会话已变化，对齐已停止");
         };
-        // 焦点旁路连接可异步建立；只在显式启用 source_context 时于起点短时等候。
-        if (config.source_context.enabled) {
-            while (!dependencies.source().available && dependencies.now() < started+500ms && !canceled.load())
-                dependencies.sleep(5ms);
-        }
         check_permission();
         auto capture_config=config.capture;
         if (capture_config.enable_d3d11_cuda_interop || capture_config.enable_d3d11_directml_interop)
@@ -1207,33 +1200,23 @@ Result run(const Reference& reference, const AppConfig& config,
                 result.aligned,result.canceled,verify_only,match.value("patch_mode",std::string{}),
                 match.value("candidate_count",0),match.value("selected_count",0),match.value("inlier_count",0));
         };
-        if (stream.grab && (stream.source || !config.source_context.enabled)) {
+        if (stream.grab) {
             detail::Dependencies dependencies{
                 [&](const CaptureConfig&){return std::make_unique<SharedCapture>(stream.grab);},
                 []{return Clock::now();},
                 [](std::chrono::milliseconds duration){std::this_thread::sleep_for(duration);},
-                stream.source ? stream.source : []{return source_context::SourceContextSnapshot{};},
+                stream.source ? stream.source : []{return source_context::disabled_focused_snapshot();},
                 stream.settle_before_alignment};
             auto result = detail::run_with_dependencies(reference,config,std::move(device),canceled,
                 verify_only,std::move(permitted),dependencies);
             log_result(result);
             return result;
         }
-        source_context::SourceContextClient source;
-        if (config.source_context.enabled) {
-            auto source_config=config.source_context;
-            char* token=nullptr;std::size_t length=0;
-            if (_dupenv_s(&token,&length,"XEN_SOURCE_CONTEXT_TOKEN")==0 && token) {
-                source_config.token=token;std::free(token);
-            }
-            if (!source.start(source_config))
-                return {false,false,"源端游戏焦点接收器未配置或启动失败",nlohmann::json::object()};
-        }
         detail::Dependencies dependencies{
             [](const CaptureConfig& value){return create_capture(value);},
             []{return Clock::now();},
             [](std::chrono::milliseconds duration){std::this_thread::sleep_for(duration);},
-            [&]{return config.source_context.enabled ? source.snapshot() : source_context::SourceContextSnapshot{};},
+            []{return source_context::disabled_focused_snapshot();},
             stream.settle_before_alignment};
         auto result=detail::run_with_dependencies(reference,config,std::move(device),canceled,
             verify_only,std::move(permitted),dependencies);

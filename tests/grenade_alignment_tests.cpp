@@ -197,7 +197,6 @@ grenade_alignment::Reference reference(const Scene& scene) {
 AppConfig config(const Scene& scene) {
     AppConfig result;result.capture.backend=scene.network?CaptureBackend::NDI:CaptureBackend::DESKTOP_DUPLICATION;
     if (scene.network && scene.clock_sync_configured) result.capture.ndi_clock_sync_url="udp://127.0.0.1:5011";
-    result.source_context.enabled=scene.source_context_enabled;
     result.mouse.backend=MouseBackend::KMBOX_NET;result.mouse.allow_send_input=true;
     result.keyboard.grenade_assist_enabled=scene.local_cancel;
     result.aim.counts_per_pixel_x=static_cast<float>(scene.configured_counts_per_pixel_x);
@@ -645,8 +644,8 @@ void timing_geometry_and_cancellation() {
     expect(run(warming).aligned&&warming.moves==0,"新NDI采集器可有界等待三次时钟交换且不提前输出");
     Scene clock;clock.network=true;clock.source_clock_missing=true;
     expect(run(clock).aligned,"缺失网络源时间时自动回退本机接收时间完成复核");
-    Scene no_focus_bridge;no_focus_bridge.source_context_enabled=false;no_focus_bridge.focus=false;
-    expect(run(no_focus_bridge).aligned,"关闭source_context时视作已聚焦并允许对齐");
+    Scene no_focus_bridge;no_focus_bridge.source_context_enabled=false;no_focus_bridge.focus=true;
+    expect(run(no_focus_bridge).aligned,"默认视作已聚焦并允许对齐");
     Scene no_frame;no_frame.no_frame=true;
     expect(!run(no_frame).aligned&&no_frame.moves==0,"断流应有界结束");
     Scene canceled;canceled.canceled=true;

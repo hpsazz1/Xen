@@ -386,12 +386,6 @@ add_library(trigger STATIC Xen/trigger/trigger.cpp)
 target_include_directories(trigger PUBLIC ${PROJECT_SOURCE_DIR}/Xen ${OpenCV_INCLUDE_DIRS})
 add_library(trigger_worker STATIC Xen/trigger/trigger_worker.cpp)
 target_link_libraries(trigger_worker PUBLIC trigger auto_stop_worker mouse log PRIVATE Threads::Threads)
-add_library(source_context STATIC Xen/source_context/source_context.cpp)
-target_include_directories(source_context PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
-target_link_libraries(source_context PRIVATE ws2_32 bcrypt user32 Threads::Threads)
-add_executable(xen_source_context Xen/source_context_host/main.cpp)
-target_link_libraries(xen_source_context PRIVATE source_context)
-xen_deploy_runtime_dlls(xen_source_context)
 add_library(weapon STATIC Xen/weapon/weapon.cpp Xen/weapon/weapon_timing.cpp)
 target_include_directories(weapon PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
 target_link_libraries(weapon PUBLIC nlohmann_json::nlohmann_json PRIVATE ws2_32 advapi32 Threads::Threads)
@@ -415,7 +409,7 @@ target_include_directories(config
         ${OpenCV_INCLUDE_DIRS}
     PRIVATE
         ${XEN_SIMPLEINI_INCLUDE_DIR})
-target_link_libraries(config PUBLIC log trigger source_context weapon recoil movement)
+target_link_libraries(config PUBLIC log trigger weapon recoil movement)
 add_library(app_release STATIC
     Xen/app/release_contract.cpp)
 target_include_directories(app_release PUBLIC
@@ -458,7 +452,7 @@ add_library(runtime STATIC
     Xen/runtime/camera_motion.cpp)
 target_include_directories(runtime PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
 target_link_libraries(runtime
-    PUBLIC detector capture aim auto_stop auto_stop_worker trigger_worker source_context recoil_worker recoil_archive weapon mouse keyboard config log data_collection input_training movement
+    PUBLIC detector capture aim auto_stop auto_stop_worker trigger_worker recoil_worker recoil_archive weapon mouse keyboard config log data_collection input_training movement
     PRIVATE Threads::Threads)
 
 add_library(app_input STATIC
@@ -491,12 +485,12 @@ target_link_libraries(mouse_benchmark
 add_library(debug_runner STATIC Xen/auto_stop_probe/debug_runner.cpp
     Xen/auto_stop_probe/counterpulse_hud.cpp)
 target_include_directories(debug_runner PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
-target_link_libraries(debug_runner PUBLIC config mouse capture source_context input_training nlohmann_json::nlohmann_json
+target_link_libraries(debug_runner PUBLIC config mouse capture input_training nlohmann_json::nlohmann_json
     PRIVATE user32 gdi32)
 add_library(debug_session STATIC Xen/debug_session/debug_session.cpp Xen/debug_session/movement_library_internal.cpp)
 add_library(grenade_alignment STATIC Xen/grenade_alignment/grenade_alignment.cpp Xen/grenade_alignment/reference.cpp Xen/grenade_alignment/waitable_timer.cpp)
 target_include_directories(grenade_alignment PUBLIC ${PROJECT_SOURCE_DIR}/Xen ${OpenCV_INCLUDE_DIRS})
-target_link_libraries(grenade_alignment PUBLIC capture movement source_context mouse nlohmann_json::nlohmann_json
+target_link_libraries(grenade_alignment PUBLIC capture movement mouse nlohmann_json::nlohmann_json
     PRIVATE log ${OpenCV_LIBS} bcrypt)
 # 雷达位置服务：纯算法与数据模型，不依赖OBS/Runtime，可独立单测。
 add_library(radar STATIC
@@ -1120,7 +1114,7 @@ if(BUILD_TESTING)
         tests/runtime_aim_frame_tests.cpp Xen/runtime/camera_motion.cpp Xen/runtime/runtime_queue.cpp)
     target_include_directories(runtime_aim_frame_tests PRIVATE
         ${PROJECT_SOURCE_DIR}/Xen ${OpenCV_INCLUDE_DIRS})
-    target_link_libraries(runtime_aim_frame_tests PRIVATE aim weapon auto_stop_worker source_context trigger recoil ${OpenCV_LIBS})
+    target_link_libraries(runtime_aim_frame_tests PRIVATE aim weapon auto_stop_worker trigger recoil ${OpenCV_LIBS})
     xen_deploy_runtime_dlls(runtime_aim_frame_tests OPENCV)
     add_test(NAME runtime_aim_frame_tests COMMAND runtime_aim_frame_tests)
 
@@ -1170,13 +1164,6 @@ if(BUILD_TESTING)
     add_test(NAME kmbox_button_tests COMMAND kmbox_button_tests)
     add_test(NAME kmbox_delayed_close_observer_tests COMMAND kmbox_button_tests --delayed-close-observer)
     add_test(NAME kmbox_duplicate_close_observer_tests COMMAND kmbox_button_tests --duplicate-close-observer)
-    add_executable(source_context_tests tests/source_context_tests.cpp)
-    target_link_libraries(source_context_tests PRIVATE source_context bcrypt ws2_32)
-    add_test(NAME source_context_tests COMMAND source_context_tests)
-    add_executable(source_context_foreground_tests tests/source_context_foreground_tests.cpp)
-    target_include_directories(source_context_foreground_tests PRIVATE ${PROJECT_SOURCE_DIR}/Xen)
-    target_link_libraries(source_context_foreground_tests PRIVATE bcrypt ws2_32 Threads::Threads)
-    add_test(NAME source_context_foreground_tests COMMAND source_context_foreground_tests)
     add_executable(auto_stop_tests tests/auto_stop_tests.cpp)
     target_link_libraries(auto_stop_tests PRIVATE auto_stop)
     add_test(NAME auto_stop_tests COMMAND auto_stop_tests)
@@ -1252,7 +1239,7 @@ if(BUILD_TESTING)
     add_test(NAME auto_stop_training_evaluation_tests COMMAND auto_stop_training_evaluation_tests)
     add_executable(auto_stop_readiness_tests tests/auto_stop_readiness_tests.cpp)
     target_include_directories(auto_stop_readiness_tests PRIVATE ${PROJECT_SOURCE_DIR}/Xen)
-    target_link_libraries(auto_stop_readiness_tests PRIVATE mouse source_context nlohmann_json::nlohmann_json)
+    target_link_libraries(auto_stop_readiness_tests PRIVATE mouse nlohmann_json::nlohmann_json)
     add_test(NAME auto_stop_readiness_tests COMMAND auto_stop_readiness_tests)
     add_executable(auto_stop_preroll_tests tests/auto_stop_preroll_tests.cpp)
     target_include_directories(auto_stop_preroll_tests PRIVATE ${PROJECT_SOURCE_DIR}/Xen)
@@ -1285,11 +1272,6 @@ if(BUILD_TESTING)
             -LeaseExecutable "$<TARGET_FILE:mouse_output_owner_lease_tests>"
             -TestRoot "${CMAKE_BINARY_DIR}/mouse-output-owner-lease-tests")
 
-    add_test(NAME source_context_session_tests
-        COMMAND "${CMAKE_COMMAND}" -E env --unset=PSModulePath --
-            "${XEN_POWERSHELL7_EXECUTABLE}" -NoProfile -ExecutionPolicy Bypass
-            -File "${PROJECT_SOURCE_DIR}/tests/source_context_session_tests.ps1")
-
     add_executable(mouse_benchmark_tests
         tests/mouse_benchmark_tests.cpp)
     target_link_libraries(mouse_benchmark_tests PRIVATE
@@ -1297,11 +1279,6 @@ if(BUILD_TESTING)
     add_test(NAME mouse_benchmark_tests COMMAND mouse_benchmark_tests)
 
     add_executable(debug_runner_tests tests/debug_runner_tests.cpp)
-    add_executable(debug_source_epoch_tests tests/debug_source_epoch_tests.cpp)
-    target_link_libraries(debug_source_epoch_tests PRIVATE debug_runner ws2_32)
-    xen_deploy_runtime_dlls(debug_source_epoch_tests OPENCV NDI)
-    add_test(NAME debug_source_epoch_tests COMMAND debug_source_epoch_tests)
-    set_tests_properties(debug_source_epoch_tests PROPERTIES TIMEOUT 30)
     target_link_libraries(debug_runner_tests PRIVATE debug_runner)
     add_test(NAME debug_runner_tests COMMAND debug_runner_tests)
     xen_deploy_runtime_dlls(debug_runner_tests OPENCV NDI)

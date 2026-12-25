@@ -18,7 +18,6 @@
     [switch]$ModelDataReviewOnly,
     [switch]$IncludeAimTools,
     [switch]$AimToolsOnly,
-    [string]$SourceContextExecutable = '',
     [string]$SshIdentityFile = (Join-Path $env:USERPROFILE '.ssh\xen_foxos_ed25519'),
     [string]$KnownHostsFile = (Join-Path $env:USERPROFILE '.ssh\known_hosts'),
     [string]$SshUser = 'XenDeploy',
@@ -93,7 +92,7 @@ try {
         -BuildDirectory $BuildDirectory -Runtime $Runtime -OutputDirectory $generated `
         -RepositoryRoot $RepositoryRoot -GitExecutable $GitExecutable -ChangesOnly `
         -PackageNotesPath $PackageNotesPath -ManualAcceptancePath $ManualAcceptancePath `
-        -SourceContextExecutable $SourceContextExecutable -IncludeLauncher:$IncludeLauncher `
+        -IncludeLauncher:$IncludeLauncher `
         -IncludeCaptureTools:$IncludeCaptureTools `
         -IncludeRecoilMigrationScripts:$IncludeRecoilMigrationScripts `
         -IncludeSourceSessionScript:$IncludeSourceSessionScript `
@@ -122,7 +121,6 @@ try {
     }
     if ($PackageNotesPath) { $relativeFiles += 'tools/acceptance/PACKAGE-NOTES.md' }
     if ($ManualAcceptancePath) { $relativeFiles += 'tools/acceptance/MANUAL-ACCEPTANCE.md' }
-    if ($SourceContextExecutable) { $relativeFiles += 'tools/source/xen_source_context.exe' }
     if ($IncludeSourceSessionScript) { $relativeFiles += 'tools/source/start_source_context_session.ps1' }
     if ($IncludeHudAcceptanceScript) { $relativeFiles += 'tools/acceptance/invoke_hud_stop_acceptance.ps1' }
     if ($IncludeSoakAcceptanceTools) {

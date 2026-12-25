@@ -131,7 +131,6 @@ struct AppConfig {
         value.body_width_percent = value.body_height_percent = 100.0f;
         return value;
     }();
-    source_context::SourceContextConfig source_context;
     RecoilConfig recoil = [] {
         RecoilConfig value;
         value.sensitivity = 1.4;

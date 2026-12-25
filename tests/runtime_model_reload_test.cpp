@@ -617,34 +617,7 @@ int main(int argc, char** argv) {
     check_inflight_reload_generation(config, false);
     check_inflight_reload_generation(config, true);
 
-    // 只移除测试进程继承的凭据，不读取或记录部署秘密；桥接故障不得阻断观测链。
-    expect(_putenv_s("XEN_SOURCE_CONTEXT_TOKEN", "") == 0,
-           "测试进程必须移除源状态桥接认证环境");
-    config.source_context.enabled = true;
-    config.source_context.host = "127.0.0.1";
-    config.source_context.port = 5012;
-    config.source_context.process_name = "game.exe";
-    config.source_context.token.clear();
-    const bool degraded_started = runtime.start(config);
-    expect(degraded_started, "缺少桥接认证时 Runtime 仍必须启动采集检测");
-    if (degraded_started) {
-        expect(wait_until([&] {
-            return runtime.snapshot().processed_frames >= 3;
-        }, 10s), "桥接启动失败后真实 CPU Detector 必须继续处理 UDP 帧");
-        const RuntimeSnapshot degraded = runtime.snapshot();
-        expect(degraded.state == RuntimeState::RUNNING &&
-                   degraded.last_error.empty(),
-               "桥接启动失败不得成为 Runtime 致命错误");
-        expect(degraded.source_context_error.find("XEN_SOURCE_CONTEXT_TOKEN") !=
-                   std::string::npos,
-               "独立桥接告警必须指明缺少认证环境变量");
-        expect(!degraded.source_context.available &&
-                   !degraded.source_context.focused && !degraded.output_armed,
-               "桥接故障不得伪造前台证据或自动武装输出");
-    }
-    runtime.stop();
-
-    config.source_context.enabled = false;
+    // 确认移除源桥接后 Runtime 可直接启动并处理帧。
     const SOCKET occupied_gsi = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     sockaddr_in occupied_address{};
     occupied_address.sin_family = AF_INET;
@@ -690,7 +663,6 @@ int main(int argc, char** argv) {
     recoil_failure_config.mouse.kmbox_port = 13384;
     recoil_failure_config.mouse.kmbox_uuid = "00000000";
     recoil_failure_config.gsi.enabled = true;
-    recoil_failure_config.source_context.enabled = true;
     recoil_failure_config.recoil.enabled = true;
     recoil_failure_config.recoil.sensitivity = 1.0;
     recoil_failure_config.recoil.profile_directory = invalid_profile_directory.string();
@@ -764,10 +736,10 @@ int main(int argc, char** argv) {
             return runtime.snapshot().processed_frames >= 3;
         }, 10s), "禁用桥接重启后采集检测必须正常处理帧");
         const RuntimeSnapshot recovered = runtime.snapshot();
-        expect(recovered.source_context_error.empty() && recovered.gsi_error.empty() &&
+        expect(recovered.gsi_error.empty() &&
                    recovered.recoil_profile_status.empty() &&
                    recovered.last_error.empty(),
-               "新的启动周期必须清除旧桥接、GSI 和弹道告警");
+               "新的启动周期必须清除旧 GSI 和弹道告警");
     }
     runtime.stop();
 

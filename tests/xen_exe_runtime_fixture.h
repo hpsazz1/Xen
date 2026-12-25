@@ -80,7 +80,7 @@ public:
         config.auto_stop.enabled = config.auto_stop.cycle_enabled = false;
         config.trigger.enabled = config.trigger.fire_enabled = false;
         config.recoil.enabled = config.movement.enabled = false;
-        config.gsi.enabled = config.source_context.enabled = false;
+        config.gsi.enabled = false;
         config.keyboard.aim_hold_virtual_keys.clear();
         config.keyboard.runtime_toggle_virtual_keys.clear();
         config.keyboard.emergency_virtual_keys.clear();
@@ -103,7 +103,7 @@ public:
         check(config.mouse.backend == MouseBackend::WIN32_SEND_INPUT && !config.mouse.allow_send_input &&
             !config.auto_stop.enabled && !config.auto_stop.cycle_enabled && !config.trigger.enabled &&
             !config.trigger.fire_enabled && !config.recoil.enabled && !config.movement.enabled &&
-            !config.gsi.enabled && !config.source_context.enabled && !config.keyboard.debug_test_enabled &&
+            !config.gsi.enabled && !config.keyboard.debug_test_enabled &&
             config.keyboard.aim_hold_virtual_keys.empty() && config.keyboard.runtime_toggle_virtual_keys.empty() &&
             config.keyboard.emergency_virtual_keys.empty() && config.keyboard.anomaly_mark_virtual_keys.empty() &&
             config.keyboard.debug_test_virtual_keys.empty(), "Runtime 测试拒绝非隔离或允许物理输出的配置");

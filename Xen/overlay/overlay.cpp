@@ -3376,8 +3376,7 @@ struct Overlay::Impl {
                 switch (snapshot.trigger.permission_block) {
                 case TriggerPermissionBlock::INPUT_UNHEALTHY: reason = "KMBOX 输入监听未就绪或失联"; break;
                 case TriggerPermissionBlock::NOT_FOCUSED:
-                    reason = !snapshot.source_context.available ? "源端焦点桥接不可用，请启动源机焦点服务并检查连接" :
-                        !snapshot.source_context.focused ? "源端游戏不在前台，请切回游戏" : "源端焦点会话变化，请松开许可键再按下";
+                    reason = "焦点会话未就绪或已变化，请松开许可键再按下";
                     break;
                 case TriggerPermissionBlock::NOT_ARMED: reason = "输出许可未满足，请检查允许输出与全局武装"; break;
                 case TriggerPermissionBlock::MANUAL_FIRE: reason = "正在手动射击，自动扳机待命"; break;
@@ -3557,36 +3556,6 @@ struct Overlay::Impl {
             ImGui::EndTabItem();
         }
         ImGui::EndTabBar();
-    }
-
-    void render_source_context_config(const RuntimeSnapshot& snapshot, AppConfig& app_config, bool can_edit) {
-        begin_config_panel("source_context_panel", "源端焦点");
-        ImGui::TextWrapped("源端失焦会撤销接管；恢复后松开快捷键再按。");
-        show_help_tooltip("源状态桥接把游戏主机的前台状态传给辅机；切到其他程序时撤销急停接管，恢复后先松开快捷键再按下。");
-        ImGui::BeginDisabled(!can_edit);
-        auto& context = app_config.source_context;
-        if (begin_form("source_context_form", 150.0f)) {
-            form_row("启用源端状态", "可选的源机焦点桥接，默认关闭。仅在显式开启后强制检查配置的游戏进程是否在前台；关闭时各控制模块视为已聚焦，可用 F8/End 兜底。");
-            toggle_switch("##source_context_enabled", &context.enabled);
-            form_row("源端 IPv4", "游戏源端状态服务的 IPv4 地址；应与实际服务绑定地址及网络可达性一致。");
-            ImGui::InputText("##source_context_host", &context.host);
-            form_row("源端端口", "状态服务端口，范围 1～65535；0 表示尚未配置，启用前必须设置。");
-            int port = context.port;
-            if (ImGui::InputInt("##source_context_port", &port)) context.port = static_cast<std::uint16_t>(std::clamp(port, 0, 65535));
-            form_row("目标进程名", "填写游戏源端实际进程名；只匹配该进程的前台状态，不用接收端 Xen 窗口代替。");
-            ImGui::InputText("##source_context_process", &context.process_name);
-            form_row("状态有效期 / ms", "源端状态超过有效期立即失去许可；范围 20～2000 ms，恢复后仍需新的许可键按下边沿。");
-            slider_int_control("source_context_ttl", &context.ttl_ms, 20, 2000);
-            ImGui::EndTable();
-        }
-        ImGui::EndDisabled();
-        ImGui::TextWrapped("认证：环境变量 XEN_SOURCE_CONTEXT_TOKEN。");
-        show_help_tooltip("认证由环境变量 XEN_SOURCE_CONTEXT_TOKEN 提供；界面和配置文件不显示认证值。");
-        ImGui::TextWrapped("源端状态：%s", !app_config.source_context.enabled ? "未启用（控制模块默认视为已聚焦）" :
-            !snapshot.source_context.available ? "未就绪或已过期" :
-            snapshot.source_context.focused ? "目标进程在前台" : "目标进程不在前台");
-        if (snapshot.source_context.age_ms >= 0) ImGui::Text("状态年龄：%d ms", snapshot.source_context.age_ms);
-        end_config_panel();
     }
 
     void render_aim_config(const RuntimeSnapshot& snapshot, AppConfig& app_config, bool can_edit) {
@@ -4564,8 +4533,6 @@ struct Overlay::Impl {
         render_notice(
             "runtime_error", snapshot.last_error, kDanger, kDangerSoft);
         render_notice(
-            "source_context_error", snapshot.source_context_error, kWarning, kWarningSoft);
-        render_notice(
             "gsi_error", snapshot.gsi_error, kWarning, kWarningSoft);
         render_notice(
             "detector_reload_error", snapshot.detector_reload_error,
@@ -4625,7 +4592,6 @@ struct Overlay::Impl {
                     // 记录与日志可实时切换，放在设置首屏，不进入设备参数编辑锁。
                     render_log_settings(app_config, actions);
                     ImGui::Dummy(ImVec2(0.0f, 8.0f));
-                    render_source_context_config(snapshot, app_config, can_edit);
                     recoil_panel.render_connections(app_config, can_edit);
                     render_input_config(
                         snapshot, app_config, can_edit, actions);

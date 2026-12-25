@@ -6,7 +6,6 @@
 #undef ERROR
 #endif
 #include "runtime/startup_internal.h"
-#include "source_context/source_context_internal.h"
 #include "log/log.h"
 #include <algorithm>
 #include <atomic>
@@ -92,67 +91,6 @@ public:
 private:
     std::shared_ptr<Plant> plant_;
 };
-// 只处理127.0.0.1合成鉴权报文，不查询真实系统焦点。
-class FocusFixture {
-public:
-    source_context::SourceContextConfig config;
-    std::atomic<bool> focused{true}, stopping{false}, failed{false};
-    std::atomic<unsigned> replies{0};
-    FocusFixture() {
-        config.enabled = true; config.host = "127.0.0.1";
-        config.process_name = "synthetic.exe"; config.token = std::string(32, 't'); config.ttl_ms = 150;
-        socket_ = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-        require(socket_ != INVALID_SOCKET, "回环socket失败");
-        try {
-        sockaddr_in address{}; address.sin_family = AF_INET; address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        require(bind(socket_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0, "回环绑定失败");
-        int length = sizeof(address);
-        require(getsockname(socket_, reinterpret_cast<sockaddr*>(&address), &length) == 0, "回环端口失败");
-        config.port = ntohs(address.sin_port);
-        thread_ = std::thread([this] { serve(); });
-        } catch (...) {
-            closesocket(socket_);
-            throw;
-        }
-    }
-    ~FocusFixture() {
-        stopping = true;
-        if (thread_.joinable()) thread_.join();
-        closesocket(socket_);
-    }
-    void focus(bool value) {
-        focused = value;
-        const unsigned before = replies.load();
-        // 单请求客户端后两次应答保证至少一个新焦点事实已被客户端消费。
-        await([&] { return replies >= before + 3 || failed; }, "源事实未被实际客户端消费");
-        require(!failed, "回环源服务失败");
-    }
-private:
-    void serve() noexcept {
-        try {
-            std::uint64_t sequence = 0;
-            while (!stopping) {
-                fd_set readers; FD_ZERO(&readers); FD_SET(socket_, &readers);
-                timeval timeout{0, 10000};
-                if (select(0, &readers, nullptr, nullptr, &timeout) <= 0) continue;
-                source_context::detail::Packet packet{};
-                sockaddr_in peer{}; int length = sizeof(peer);
-                const int size = recvfrom(socket_, reinterpret_cast<char*>(packet.data()),
-                    static_cast<int>(packet.size()), 0, reinterpret_cast<sockaddr*>(&peer), &length);
-                source_context::detail::Message message;
-                require(size == packet.size() && source_context::detail::decode(packet, config.token, message), "请求鉴权失败");
-                message.response = true; message.session = 11; message.sequence = ++sequence;
-                message.focus = focused ? source_context::detail::Focus::Foreground : source_context::detail::Focus::Background;
-                require(source_context::detail::encode(message, config.token, packet), "响应编码失败");
-                require(sendto(socket_, reinterpret_cast<const char*>(packet.data()), static_cast<int>(packet.size()),
-                    0, reinterpret_cast<sockaddr*>(&peer), length) == packet.size(), "回环响应失败");
-                ++replies;
-            }
-        } catch (...) { failed = true; }
-    }
-    SOCKET socket_ = INVALID_SOCKET;
-    std::thread thread_;
-};
 }
 
 int main(int argc, char** argv) {
@@ -169,7 +107,6 @@ int main(int argc, char** argv) {
     Log::init(logging);
     int result = 0;
     try {
-        FocusFixture focus;
         auto plant = std::make_shared<Plant>();
         auto mouse = std::make_shared<MemoryMouse>(plant);
         runtime::detail::StartupAdapter adapter;
@@ -181,7 +118,6 @@ int main(int argc, char** argv) {
         config.capture.roi_width = config.capture.roi_height = 32;
         config.mouse.backend = MouseBackend::WIN32_SEND_INPUT;
         config.mouse.allow_send_input = true; // 只授予内存替身许可，从不构造Win32后端。
-        config.source_context = focus.config;
         config.aim.min_confirmed_hits = 1;
         config.aim.enable_prediction = config.aim.enable_delay_compensation = false;
         config.aim.acquisition_range_percent = 100;
@@ -192,7 +128,6 @@ int main(int argc, char** argv) {
         config.movement.enabled = config.gsi.enabled = false;
         require(runtime->start(config, mouse), "实际CPU Runtime启动失败");
         require(runtime->snapshot().provider == "CPUExecutionProvider", "严格CPU身份不符");
-        focus.focus(true);
         const auto frame = [&](bool verbose = true) {
             const auto before = runtime->snapshot().processed_frames;
             { std::lock_guard lock(plant->mutex); ++plant->pending; }
@@ -226,7 +161,7 @@ int main(int argc, char** argv) {
                 require(frame(false) == 0, "未武装长稳期间发生派发");
                 const auto state = runtime->snapshot();
                 require(state.state == RuntimeState::RUNNING && !state.output_armed &&
-                        !state.emergency_stopped && !focus.failed, "隔离长稳状态异常");
+                        !state.emergency_stopped, "隔离长稳状态异常");
                 const auto now = Clock::now();
                 if (now >= next_report) {
                     std::cout << "elapsed_ms=" << std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -256,31 +191,6 @@ int main(int argc, char** argv) {
             "真实Detector/Aim/派发未驱动非零内存plant");
           std::cout << "非零命令=" << plant->nonzero << " 相机位移=" << plant->camera
                     << " 最新像素中心=" << plant->last_expected_center << '\n'; }
-        unsigned before_loss;
-        { std::lock_guard lock(plant->mutex); before_loss = plant->calls; }
-        focus.focus(false);
-        require(frame() == before_loss, "失焦第一帧仍派发");
-        require(frame() == before_loss, "失焦后仍派发");
-        focus.focus(true);
-        require(frame() == before_loss, "同session焦点恢复复用了旧保持键许可");
-        const auto release_and_reacquire = [&] {
-            unsigned previous;
-            { std::lock_guard lock(plant->mutex); previous = plant->calls; }
-            require(runtime->post_intent({RuntimeIntentType::AIM_HOLD_CHANGED, false}), "松键意图失败");
-            require(frame() == previous, "松键帧仍派发");
-            { std::lock_guard lock(plant->mutex); plant->camera = 0; }
-            require(runtime->post_intent({RuntimeIntentType::AIM_HOLD_CHANGED, true}), "保持意图失败");
-            // 接管平滑及整数化允许首帧无命令；连续新帧须恢复实际非零派发。
-            for (int i = 0; i < 4; ++i) frame();
-            std::lock_guard lock(plant->mutex);
-            require(plant->calls > previous, "新松按后未恢复内存派发");
-            return plant->calls;
-        };
-        const auto reacquired = release_and_reacquire();
-        // Pipeline没有消费失焦帧，仍必须看到客户端持久安全代际。
-        focus.focus(false); focus.focus(true);
-        require(frame() == reacquired, "两帧之间的源断点被健康快照覆盖");
-        release_and_reacquire();
         unsigned stopped;
         { std::lock_guard lock(plant->mutex); stopped = plant->calls; }
         runtime->post_intent({RuntimeIntentType::EMERGENCY_STOP});
@@ -290,7 +200,6 @@ int main(int argc, char** argv) {
         { std::lock_guard lock(plant->mutex); require(plant->closed == 1, "合成采集未关闭"); }
         require(runtime->snapshot().state == RuntimeState::STOPPED, "Runtime未完整停止");
         require(runtime->start(config, mouse), "同实例CPU重新启动失败");
-        focus.focus(true);
         require(frame() == stopped && runtime->snapshot().output_armed && !runtime->snapshot().aim_hold_active,
             "输入健康已就绪且允许输出时，重启 Runtime 应自动武装但不得继承按住键或误派发");
         require(runtime->post_intent({RuntimeIntentType::AIM_HOLD_CHANGED, true}), "重启后设置保持键失败");
@@ -356,7 +265,6 @@ int main(int argc, char** argv) {
         stopped_control.reset();
         require(runtime->snapshot().state == RuntimeState::STOPPED && !runtime->snapshot().output_armed,
             "旧借用析构重新启动了已停止的Runtime或恢复许可");
-        require(!focus.failed, "源fixture发生失败");
         std::cout << "完整CPU链、跨帧源断点、保持键、急停、重启及失败回执通过\n";
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; result = 1; }
     Log::shutdown(); WSACleanup();

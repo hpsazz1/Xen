@@ -653,7 +653,6 @@ bool validate_typed_config_values(const CSimpleIniA& ini,
         {"auto_stop", "cycle_d_counter_ms"}, {"auto_stop", "cycle_d_delay_ms"},
         {"trigger", "hold_virtual_key"},
         {"trigger", "max_observation_age_ms"},
-        {"source_context", "port"}, {"source_context", "ttl_ms"},
         {"recoil", "budget_window_ms"}, {"recoil", "max_observation_age_ms"},
         {"gsi", "port"}, {"gsi", "ttl_ms"}, {"gsi", "request_timeout_ms"},
         {"keyboard", "aim_hold_virtual_key"},
@@ -738,7 +737,7 @@ bool validate_typed_config_values(const CSimpleIniA& ini,
         {"trigger", "enabled"}, {"trigger", "fire_enabled"}, {"trigger", "require_stop"},
         {"trigger", "allow_estimated_stop"}, {"trigger", "random_timing_enabled"},
         {"trigger", "calibrated_speed_allow"},
-        {"source_context", "enabled"}, {"gsi", "enabled"},
+        {"gsi", "enabled"},
         {"team_filter", "enabled"},
         {"recoil", "enabled"}, {"recoil", "mixed_aim"}, {"recoil", "archive_enabled"},
         {"mouse", "allow_send_input"},
@@ -1108,11 +1107,6 @@ bool validate_app_config(const AppConfig& config,
                 return false;
             }
         }
-        if (config.source_context.enabled &&
-            (config.source_context.ttl_ms < 20 || config.source_context.ttl_ms > 2000 ||
-             config.source_context.host.empty() || config.source_context.port == 0 || config.source_context.process_name.empty())) {
-            error = "源状态桥接参数不完整或有效期非法"; return false;
-        }
         if (config.radar.enabled) {
             if (config.radar.cache_root.empty() || config.radar.cache_root.size() > 1024 ||
                 config.radar.hud_fingerprint.empty() || config.radar.hud_fingerprint.size() > 256 ||
@@ -1451,14 +1445,6 @@ bool load_app_config(const std::string& path,
         if (gsi_port < 1 || gsi_port > 65535) { error = "GSI端口非法"; return false; }
         candidate.gsi.port = static_cast<std::uint16_t>(gsi_port);
         candidate.recoil.sensitivity = ini.GetDoubleValue("recoil", "sensitivity", 0);
-        candidate.source_context = {};
-        candidate.source_context.enabled = ini.GetBoolValue("source_context", "enabled", false);
-        candidate.source_context.host = ini.GetValue("source_context", "host", "");
-        const auto context_port = ini.GetLongValue("source_context", "port", 0);
-        if (context_port < 0 || context_port > 65535) { error = "源状态端口非法"; return false; }
-        candidate.source_context.port = static_cast<std::uint16_t>(context_port);
-        candidate.source_context.process_name = ini.GetValue("source_context", "process_name", "");
-        candidate.source_context.ttl_ms = static_cast<int>(ini.GetLongValue("source_context", "ttl_ms", 200));
         // 旧首发延迟、独立节奏与头身缩放不再覆盖统一生产契约。
         candidate.trigger = AppConfig{}.trigger;
         candidate.trigger.range_percent = static_cast<float>(ini.GetDoubleValue("trigger", "range_percent", candidate.trigger.range_percent));
@@ -2036,11 +2022,6 @@ ConfigWriteResult save_config_file(const std::string& path,
         ini.SetLongValue("gsi", "request_timeout_ms", config.gsi.request_timeout_ms);
         ini.SetLongValue("gsi", "port", config.gsi.port);
         ini.SetDoubleValue("recoil", "sensitivity", config.recoil.sensitivity);
-        ini.SetBoolValue("source_context", "enabled", config.source_context.enabled);
-        ini.SetValue("source_context", "host", config.source_context.host.c_str());
-        ini.SetLongValue("source_context", "port", config.source_context.port);
-        ini.SetValue("source_context", "process_name", config.source_context.process_name.c_str());
-        ini.SetLongValue("source_context", "ttl_ms", config.source_context.ttl_ms);
         ini.SetValue("trigger", "general_class_ids", format_int_list(config.trigger.general_class_ids).c_str());
         ini.SetBoolValue("trigger", "enabled", config.trigger.enabled);
         ini.SetDoubleValue("trigger", "range_percent", config.trigger.range_percent);

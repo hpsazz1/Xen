@@ -138,7 +138,6 @@ Xen-unified-<版本>/
 |---|---|---|
 | `xen_app` | `Xen.exe` | 主应用与 Overlay |
 | `xen_launcher` | `XenLauncher.exe` | 正式包 Provider 路由入口 |
-| `xen_source_context` | `xen_source_context.exe` | 源机前台与焦点桥接进程 |
 | `xen_sender` | `XenSender.exe` | DXGI → XUDP 发送端 |
 | `xen_video_collect` | `xen_video_collect.exe` | 将已录制视频按中心 ROI 离线送检，导出与 `data_collection` 同构的采集会话 |
 | `xen_benchmark` | `XenBenchmark.exe` | 无界面 Runtime 基准 |

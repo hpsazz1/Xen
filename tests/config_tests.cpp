@@ -184,8 +184,7 @@ void test_current_code_defaults() {
                !config.mouse.allow_send_input &&
                config.mouse.kmbox_ip.empty() &&
                config.mouse.kmbox_port == 0 &&
-               config.mouse.kmbox_uuid.empty() && config.trigger.fire_enabled &&
-               !config.source_context.enabled,
+               config.mouse.kmbox_uuid.empty() && config.trigger.fire_enabled,
            "代码 Mouse 默认值不绑定设备且保持物理输出禁用，扳机默认允许开枪且源焦点默认关闭");
     expect(config.log.global_level == LogLevel::INFO &&
                !config.ui.open_detached_preview_on_start &&
@@ -816,8 +815,8 @@ void test_trigger_and_source_context_config() {
     AppConfig config;
     configure_test_kmbox(config);
     std::string error;
-    expect(!config.trigger.enabled && config.trigger.hold_virtual_key == 0 && !config.source_context.enabled,
-        "扳机与源端状态默认关闭，扳机默认未绑定");
+    expect(!config.trigger.enabled && config.trigger.hold_virtual_key == 0,
+        "扳机默认关闭且未绑定");
     const auto directory = make_temp_test_directory("trigger_context");
     expect(!directory.empty(), "扳机配置测试应创建隔离目录");
     if (directory.empty()) return;
@@ -842,16 +841,10 @@ void test_trigger_and_source_context_config() {
     config.trigger.max_hold_ms = 333;
     config.trigger.max_observation_age_ms = 67;
     config.trigger.fire_mode = TriggerFireMode::SINGLE;
-    config.source_context.enabled = true;
-    config.source_context.host = "127.0.0.1";
-    config.source_context.port = 5017;
-    config.source_context.process_name = "source-game.exe";
-    config.source_context.ttl_ms = 350;
-    config.source_context.token = "synthetic-test-marker-never-persist";
-    expect(validate_app_config(config, error), "扳机允许与Aim共享许可键，源端字段可独立配置");
-    expect(save_app_config(path.string(), config, error), "扳机与源端配置应原子保存");
+    expect(validate_app_config(config, error), "扳机允许与Aim共享许可键");
+    expect(save_app_config(path.string(), config, error), "扳机配置应原子保存");
     AppConfig loaded;
-    expect(load_app_config(path.string(), loaded, error), "扳机与源端配置应加载");
+    expect(load_app_config(path.string(), loaded, error), "扳机配置应加载");
     expect(loaded.trigger.enabled && !loaded.trigger.fire_enabled && loaded.trigger.hold_virtual_key == config.trigger.hold_virtual_key &&
         loaded.trigger.head_width_percent == 100.0f && loaded.trigger.head_height_percent == 100.0f &&
         loaded.trigger.body_width_percent == 100.0f && loaded.trigger.body_height_percent == 100.0f &&
@@ -861,14 +854,6 @@ void test_trigger_and_source_context_config() {
         loaded.trigger.max_hold_ms == AppConfig{}.trigger.max_hold_ms && loaded.trigger.max_observation_age_ms == 67 &&
         loaded.trigger.fire_mode == TriggerFireMode::SINGLE,
         "扳机通用几何及新鲜度往返，头身与节奏恢复生产默认");
-    expect(loaded.source_context.enabled && loaded.source_context.host == "127.0.0.1" &&
-        loaded.source_context.port == 5017 && loaded.source_context.process_name == "source-game.exe" &&
-        loaded.source_context.ttl_ms == 350 && loaded.source_context.token.empty(), "源端配置往返不持久化认证值");
-    {
-        std::ifstream saved(path, std::ios::binary);
-        const std::string bytes{std::istreambuf_iterator<char>(saved), std::istreambuf_iterator<char>()};
-        expect(bytes.find(config.source_context.token) == std::string::npos, "配置文件不能包含源端认证内容");
-    }
     for (int key : {-1, 256, 1, int('W'), int('A'), int('S'), int('D'), 0x23, 0x77}) {
         auto candidate = config;
         candidate.trigger.hold_virtual_key = key;
@@ -897,26 +882,22 @@ void test_trigger_and_source_context_config() {
                 loaded.trigger.hold_virtual_key == key, "急停依赖和共享键必须往返保留");
         }
     }
-    for (int variant = 0; variant < 7; ++variant) {
+    for (int variant = 0; variant < 4; ++variant) {
         auto candidate = config;
         switch (variant) {
             case 0: candidate.trigger.head_width_percent = 0.0f; break;
             case 1: candidate.trigger.body_height_percent = std::numeric_limits<float>::quiet_NaN(); break;
             case 2: candidate.trigger.fire_delay_ms = -1; break;
             case 3: candidate.trigger.fire_mode = static_cast<TriggerFireMode>(9); break;
-            case 4: candidate.source_context.ttl_ms = 19; break;
-            case 5: candidate.source_context.port = 0; break;
-            case 6: candidate.source_context.process_name.clear(); break;
         }
-        expect(!validate_app_config(candidate, error), "几何、时间、模式与源端缺项均应拒绝");
+        expect(!validate_app_config(candidate, error), "几何、时间与模式缺项均应拒绝");
     }
     expect(write_file_bytes(path, "[detector]\nmodel_path=model.onnx\n"), "写入无新节的旧配置");
     expect(load_app_config(path.string(), loaded, error) && !loaded.trigger.enabled && loaded.trigger.fire_enabled &&
-        loaded.trigger.hold_virtual_key == 0 && !loaded.source_context.enabled && loaded.source_context.token.empty(),
+        loaded.trigger.hold_virtual_key == 0,
         "旧配置必须清除调用方遗留的启用和绑定状态");
     for (const char* text : {"[trigger]\nenabled=perhaps\n", "[trigger]\nfire_enabled=perhaps\n", "[trigger]\nmax_observation_age_ms=1.5\n",
-            "[trigger]\nhold_virtual_key=999999999999999999999\n", "[trigger]\ngeneral_width_percent=nan\n",
-            "[source_context]\nport=65536\n", "[source_context]\nttl_ms=1.5\n"}) {
+            "[trigger]\nhold_virtual_key=999999999999999999999\n", "[trigger]\ngeneral_width_percent=nan\n"}) {
         expect(write_file_bytes(path, text), "写入畸形配置夹具");
         expect(!load_app_config(path.string(), loaded, error), "新配置节须严格解析而非静默截断");
     }
@@ -1686,15 +1667,11 @@ void test_disabled_features_preserve_parameters_until_enabled() {
         configure_test_kmbox(config);
         config.gsi.enabled = true;
         config.trigger.require_stop = false;
-        config.source_context.host = "127.0.0.1";
-        config.source_context.port = 5017;
-        config.source_context.process_name = "synthetic.exe";
-        config.source_context.enabled = feature != 3;
+        if (feature == 3) continue;
         switch (feature) {
             case 0: config.movement.spin_duration_ms = 0; break;
             case 1: config.auto_stop.counter_hold_ms = 0; break;
             case 2: config.trigger.general_width_percent = 0; break;
-            case 3: config.source_context.ttl_ms = 0; break;
             case 4: config.recoil.budget_window_ms = 0; break;
             case 5: config.team_filter.ct_class_ids = {0, 0}; break;
         }
@@ -1709,7 +1686,6 @@ void test_disabled_features_preserve_parameters_until_enabled() {
             case 0: preserved = loaded.movement.spin_duration_ms == 0; loaded.movement.enabled = true; break;
             case 1: preserved = loaded.auto_stop.counter_hold_ms == 0; loaded.auto_stop.enabled = true; break;
             case 2: preserved = loaded.trigger.general_width_percent == 0; loaded.trigger.enabled = true; break;
-            case 3: preserved = loaded.source_context.ttl_ms == 0; loaded.source_context.enabled = true; break;
             case 4: preserved = loaded.recoil.budget_window_ms == 0; loaded.recoil.enabled = true; break;
             case 5: preserved = loaded.team_filter.ct_class_ids == std::vector<int>{0, 0}; loaded.team_filter.enabled = true; break;
         }

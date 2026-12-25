@@ -8,7 +8,6 @@
 #include "debug_session/debug_session.h"
 #include "auto_stop_probe/counterpulse_internal.h"
 #include "auto_stop_probe/counterpulse_hud.h"
-#include "source_context/source_context_internal.h"
 #include "runtime/runtime.h"
 #include <atomic>
 #include <fstream>
@@ -46,47 +45,6 @@ using namespace debug_session;
 using namespace auto_stop_probe_detail;
 using namespace std::chrono_literals;
 void require(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
-class FocusFixture {
-public:
-    source_context::SourceContextConfig config;
-    std::atomic_bool stop{false}, failed{false};
-    FocusFixture() {
-        config.enabled = true; config.host = "127.0.0.1";
-        config.process_name = "fixture.exe"; config.token = std::string(32, 't'); config.ttl_ms = 150;
-        socket_ = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-        require(socket_ != INVALID_SOCKET, "fixture socket");
-        sockaddr_in address{}; address.sin_family = AF_INET; address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        require(bind(socket_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0, "fixture bind");
-        int length = sizeof(address);
-        require(getsockname(socket_, reinterpret_cast<sockaddr*>(&address), &length) == 0, "fixture port");
-        config.port = ntohs(address.sin_port);
-        worker_ = std::thread([this] {
-            try {
-                std::uint64_t sequence = 0;
-                while (!stop) {
-                    fd_set readers; FD_ZERO(&readers); FD_SET(socket_, &readers);
-                    timeval timeout{0, 10000};
-                    if (select(0, &readers, nullptr, nullptr, &timeout) <= 0) continue;
-                    source_context::detail::Packet packet{};
-                    sockaddr_in peer{}; int length = sizeof(peer);
-                    const auto size = recvfrom(socket_, reinterpret_cast<char*>(packet.data()), static_cast<int>(packet.size()),
-                        0, reinterpret_cast<sockaddr*>(&peer), &length);
-                    source_context::detail::Message message;
-                    require(size == packet.size() && source_context::detail::decode(packet, config.token, message), "fixture decode");
-                    message.response = true; message.session = 11; message.sequence = ++sequence;
-                    message.focus = source_context::detail::Focus::Foreground;
-                    require(source_context::detail::encode(message, config.token, packet), "fixture encode");
-                    require(sendto(socket_, reinterpret_cast<const char*>(packet.data()), static_cast<int>(packet.size()),
-                        0, reinterpret_cast<sockaddr*>(&peer), length) == packet.size(), "fixture send");
-                }
-            } catch (...) { failed = true; }
-        });
-    }
-    ~FocusFixture() { stop = true; if (worker_.joinable()) worker_.join(); closesocket(socket_); }
-private:
-    SOCKET socket_ = INVALID_SOCKET;
-    std::thread worker_;
-};
 class RecordingDevice final : public IMouseController {
 public:
     int opens = 0, closes = 0, downs = 0, ups = 0, cleanups = 0, moves = 0;
@@ -306,13 +264,13 @@ void test_input_archive_failure_and_replay_recovery(const std::filesystem::path&
 }
 
 bool run_case(const std::filesystem::path& root, const char* name, int collision, bool unknown, bool cancel) {
-    FocusFixture focus; Session session;
+    Session session;
     auto device = std::make_shared<RecordingDevice>(); device->unknown = unknown;
     if (cancel) device->cancel = [&] { session.cancel(); };
     Context context; context.device = device;
     context.runtime_idle = context.input_recording_idle = context.cleanup_known = true;
     context.config.mouse.backend = MouseBackend::KMBOX_NET; context.config.mouse.allow_send_input = true;
-    context.config.mouse.kmbox_command_timeout_ms = 50; context.config.source_context = focus.config;
+    context.config.mouse.kmbox_command_timeout_ms = 50;
     CounterpulsePlan plan; plan.baseline = "stationary"; plan.capture_enabled = false; plan.shots = 1;
     plan.shot_hold_ms = 10; plan.late_tolerance_ms = 10;
     Request request; request.show_hud = false; request.plan_text = counterpulse_plan_json(plan).dump();
@@ -324,7 +282,7 @@ bool run_case(const std::filesystem::path& root, const char* name, int collision
     require(session.dispatch(Action::START, request, context, prepared->prepared_id, true, physical_confirmation()), "start admission");
     wait_idle(session); const auto result = session.snapshot();
     const auto report = read_json(directory / "run/result.json");
-    require(device->downs == 1 && device->cleanups == 1 && device->ups > 0 && !device->subscribed && !focus.failed,
+    require(device->downs == 1 && device->cleanups == 1 && device->ups > 0 && !device->subscribed,
         "actual executor and cleanup did not finish");
     require(device->opens == 0 && device->closes == 0 && device->moves == 0, "borrowed memory device contract");
     require(report.at("cleanup").at("keyboard").at("disposition") == (unknown ? "APPLICATION_UNKNOWN" : "ACKNOWLEDGED"), "cleanup control");

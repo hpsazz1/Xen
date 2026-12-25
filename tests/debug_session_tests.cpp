@@ -450,8 +450,6 @@ void test_repeat_creates_independent_run(const std::filesystem::path& root) {
         auto device = std::make_shared<FakeDevice>();
         auto context = context_for(device);
         context.config.keyboard.debug_test_enabled = true;
-        context.config.source_context.enabled = true;
-        context.config.source_context.host.clear(); context.config.source_context.port = 0;
         Request request; request.mode = Mode::FIRE_TEST; request.show_hud = false;
         request.output_root = utf8(root / "repeat-runs");
         require(session.dispatch(Action::PREPARE, request, context), "重复目录测试准备未提交");
@@ -569,31 +567,6 @@ int main() {
     const auto root = std::filesystem::temp_directory_path() /
         ("xen-debug-session-tests-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     try {
-        {
-            Session session;
-            auto device = std::make_shared<FakeDevice>();
-            auto context = context_for(device);
-            context.config.mouse.kmbox_command_timeout_ms = 300;
-            context.config.mouse.kmbox_connect_timeout_ms = 5000;
-            context.config.keyboard.debug_test_enabled = true;
-            context.config.source_context.enabled = true;
-            context.config.source_context.host.clear(); context.config.source_context.port = 0;
-            Request request; request.mode = Mode::FIRE_TEST; request.show_hud = false;
-            request.sampling_text = "invalid-model-draft";
-            request.output_root = utf8(root / "existing-connection-timeout");
-            require(session.dispatch(Action::PREPARE,request,context), "现有连接准备请求未接收");
-            wait_idle(session);
-            require(session.snapshot()->repeat_ready,
-                "已连接设备被ACK最大等待或历史连接超时配置拒绝，未测实际时序就禁止测试");
-            require(session.repeat(context), "有效已有设备快捷键启动仍被配置超时拒绝");
-            wait_idle(session);
-            require(session.snapshot()->state == State::FAILED && !session.snapshot()->cleanup_unknown,
-                "尚未输出的源配置失败不应锁死为设备清理未知");
-            require(session.snapshot()->message.find("源") != std::string::npos,
-                "尚未输出的失败必须显示具体源配置原因");
-            require(device->outputs == 0 && device->opens == 0 && device->closes == 0,
-                "无源配置且取消的测试不得真实输出或重建设备");
-        }
         test_idle_hud_show();
         test_save_weapon_timing(root);
         test_documents_and_frozen_prepare(root);

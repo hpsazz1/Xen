@@ -7,7 +7,6 @@
 #endif
 #include "debug_session/debug_session.h"
 #include "movement/timeline.h"
-#include "source_context/source_context_internal.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -64,61 +63,8 @@ public:
     MouseStatus status() const noexcept override { return MouseStatus::READY; }
     std::string last_error() const override { return {}; }
 };
-// 合成源协议端仅绑定回环；不查询真实窗口，不创建生产SourceContextServer。
-class FocusFixture final {
-public:
-    source_context::SourceContextConfig config;
-    std::atomic_bool foreground{true}, failed{false};
-    FocusFixture() {
-        config.enabled = true; config.host = "127.0.0.1";
-        config.process_name = "fixture.exe"; config.token = std::string(32, 't'); config.ttl_ms = 500;
-        socket_ = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-        require(socket_ != INVALID_SOCKET, "回环fixture建socket失败");
-        sockaddr_in address{}; address.sin_family = AF_INET;
-        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        const bool bound = bind(socket_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0;
-        int size = sizeof(address);
-        if (!bound || getsockname(socket_, reinterpret_cast<sockaddr*>(&address), &size) != 0) {
-            closesocket(socket_); throw std::runtime_error("回环fixture绑定失败");
-        }
-        config.port = ntohs(address.sin_port);
-        worker_ = std::thread([this] { serve(); });
-    }
-    ~FocusFixture() {
-        stop_ = true;
-        if (worker_.joinable()) worker_.join();
-        closesocket(socket_);
-    }
-private:
-    void serve() noexcept {
-        try {
-            std::uint64_t sequence = 0;
-            while (!stop_) {
-                fd_set readers; FD_ZERO(&readers); FD_SET(socket_, &readers);
-                timeval timeout{0, 10000};
-                if (select(0, &readers, nullptr, nullptr, &timeout) <= 0) continue;
-                source_context::detail::Packet packet{};
-                sockaddr_in peer{}; int length = sizeof(peer);
-                const int size = recvfrom(socket_, reinterpret_cast<char*>(packet.data()), static_cast<int>(packet.size()),
-                    0, reinterpret_cast<sockaddr*>(&peer), &length);
-                source_context::detail::Message message;
-                require(size == static_cast<int>(packet.size()) &&
-                    source_context::detail::decode(packet, config.token, message), "回环请求鉴权失败");
-                message.response = true; message.session = 11; message.sequence = ++sequence;
-                message.focus = foreground ? source_context::detail::Focus::Foreground : source_context::detail::Focus::Background;
-                require(source_context::detail::encode(message, config.token, packet), "回环响应编码失败");
-                require(sendto(socket_, reinterpret_cast<const char*>(packet.data()), static_cast<int>(packet.size()),
-                    0, reinterpret_cast<sockaddr*>(&peer), length) == static_cast<int>(packet.size()), "回环响应发送失败");
-            }
-        } catch (...) { failed = true; }
-    }
-    SOCKET socket_ = INVALID_SOCKET;
-    std::atomic_bool stop_{false};
-    std::thread worker_;
-};
 class RecordingDevice final : public FakeDevice {
 public:
-    FocusFixture* revoke_on_down = nullptr;
     std::atomic_int downs{0}, cleanups{0}, last_down_mask{0};
     std::atomic_int single_press{0};
     bool poll_input(InputSnapshot& input) noexcept override {
@@ -128,7 +74,7 @@ public:
         return true;
     }
     KeyboardReceipt set_wasd_keyboard(std::uint8_t mask) noexcept override {
-        if (mask) { last_down_mask = mask; ++downs; if (revoke_on_down) revoke_on_down->foreground = false; }
+        if (mask) { last_down_mask = mask; ++downs; }
         KeyboardReceipt receipt; receipt.disposition = KeyboardDisposition::ACKNOWLEDGED; return receipt;
     }
     KeyboardReceipt cleanup_wasd_keyboard() noexcept override {
@@ -204,7 +150,6 @@ Context context_for(const std::shared_ptr<FakeDevice>& device = {}) {
     context.runtime_idle = context.input_recording_idle = context.cleanup_known = true;
     context.config.mouse.backend = MouseBackend::KMBOX_NET;
     context.config.mouse.allow_send_input = true;
-    context.config.source_context.enabled = false;
     context.config.keyboard.debug_test_enabled = true;
     context.config.keyboard.debug_test_virtual_keys = {0x76};
     return context;
@@ -415,9 +360,6 @@ void test_frozen_and_missing_source(const std::filesystem::path& root) {
     Session session;
     auto device = std::make_shared<FakeDevice>();
     auto context = context_for(device);
-    context.config.source_context.enabled = true;
-    context.config.source_context.host.clear();
-    context.config.source_context.port = 0;
     auto request = request_for(root / "frozen");
     submit(session, Action::PREPARE, request, context, State::PREPARED);
     const auto prepared = session.snapshot();
@@ -433,11 +375,10 @@ void test_frozen_and_missing_source(const std::filesystem::path& root) {
         "旧身份仍启动");
     require(session.dispatch(Action::START, request, context, prepared->prepared_id, true, physical_confirmation()),
         "有效准备启动未接受");
+    session.cancel();
     wait_idle(session);
-    require(session.snapshot()->state == State::FAILED && !session.snapshot()->cleanup_unknown &&
-        session.snapshot()->message.find("源焦点") != std::string::npos,
-        "缺少源配置应在输出前失败并保留清理已知");
-    require(!session.snapshot()->repeat_ready && !session.repeat(context), "失败后快捷键许可未撤销");
+    require(!session.snapshot()->cleanup_unknown, "启动前取消应保持清理已知");
+    require(!session.snapshot()->repeat_ready && !session.repeat(context), "取消后快捷键许可未撤销");
     require(!session.dispatch(Action::START, request, context, prepared->prepared_id, true, physical_confirmation()),
         "已消费准备身份被重复使用");
 
@@ -446,15 +387,15 @@ void test_frozen_and_missing_source(const std::filesystem::path& root) {
     const auto repeat_parent = session.snapshot()->prepared_id;
     request.plan_text = "快捷键必须忽略未提交草稿";
     require(session.repeat(context), "冻结模板快捷键未接受");
+    session.cancel();
     wait_idle(session);
     const auto repeated = session.snapshot();
     const auto directory = std::filesystem::u8path(repeated->report_directory);
     require(read_json(directory / "movement-run-plan.json") == example_plan() &&
         read_json(directory / "prepare.json").at("repeat_of") == repeat_parent,
         "快捷键没有复制冻结方案与来源身份");
-    require(repeated->state == State::FAILED && !repeated->cleanup_unknown,
-        "快捷键缺源失败误报清理未知");
-    require(device->touches == 0, "准备或缺源路径触碰设备输入输出");
+    require(!repeated->cleanup_unknown, "取消误报清理未知");
+    require(device->touches == 0, "准备或取消路径触碰设备输入输出");
 }
 void test_cancel_prepare(const std::filesystem::path& root) {
     Session session;
@@ -469,11 +410,8 @@ void test_cancel_prepare(const std::filesystem::path& root) {
     }
 }
 void test_source_lifecycle(const std::filesystem::path& root, bool revoke) {
-    FocusFixture focus;
     auto device = std::make_shared<RecordingDevice>();
-    if (revoke) device->revoke_on_down = &focus;
     auto context = context_for(device);
-    context.config.source_context = focus.config;
     auto request = request_for(root / (revoke ? "focus-revoked" : "focus-success"));
     movement::timeline::Plan plan;
     plan.name = "源焦点生命周期合成测试"; plan.mask.enabled = false;
@@ -485,7 +423,7 @@ void test_source_lifecycle(const std::filesystem::path& root, bool revoke) {
     require(session.repeat(context), "源焦点生命周期快捷键启动失败");
     wait_idle(session);
     const auto result = session.snapshot();
-    require(!focus.failed && result->state == (revoke ? State::CANCELED : State::COMPLETED) &&
+    require(result->state == (revoke ? State::CANCELED : State::COMPLETED) &&
         !result->cleanup_unknown && result->result && result->result->at("cleanup_known").get<bool>(),
         "源焦点完成或撤销结果不正确");
     require(result->result->at("success").get<bool>() == !revoke &&
@@ -500,10 +438,8 @@ void test_source_lifecycle(const std::filesystem::path& root, bool revoke) {
     } else require(result->movement_test_enabled && result->repeat_ready, "正常完成错误撤销身法会话");
 }
 void test_edit_while_running(const std::filesystem::path& root) {
-    FocusFixture focus;
     auto device = std::make_shared<RecordingDevice>();
     auto context = context_for(device);
-    context.config.source_context = focus.config;
     auto request = request_for(root / "edit-while-running");
     movement::timeline::Plan plan;
     plan.name = "运行中编辑"; plan.mask.enabled = false;
@@ -536,13 +472,11 @@ void test_edit_while_running(const std::filesystem::path& root) {
         read_json(std::filesystem::u8path(result->report_directory) / "movement-run-plan.json") == movement::timeline::plan_json(plan) &&
         device->downs == 2 && device->cleanups == 2 && device->last_down_mask == 2,
         "下一次执行未采用新草稿");
-    require(!focus.failed && device->touches == 0, "运行中编辑测试误触设备操作或源fixture失败");
+    require(device->touches == 0, "运行中编辑测试误触设备操作或源fixture失败");
 }
 void test_enabled_edit_and_cancel(const std::filesystem::path& root) {
-    FocusFixture focus;
     auto device = std::make_shared<RecordingDevice>();
     auto context = context_for(device);
-    context.config.source_context = focus.config;
     auto request = request_for(root / "enabled-edit");
     movement::timeline::Plan plan;
     plan.name = "连续编辑测试"; plan.mask.enabled = false;
@@ -604,7 +538,7 @@ void test_enabled_edit_and_cancel(const std::filesystem::path& root) {
     changed_context.config.keyboard.emergency_virtual_keys = {0x24};
     require(!session.update_movement_draft(request, changed_context) && !session.snapshot()->movement_test_enabled &&
         !session.repeat(context) && device->downs == 3, "急停键变化未撤销身法会话");
-    require(!focus.failed && device->touches == 0, "会话测试误触非方案设备操作或源fixture失败");
+    require(device->touches == 0, "会话测试误触非方案设备操作或源fixture失败");
 }
 bool finish_voice(Session& session, const Context& context, bool current = true) {
     const auto deadline = std::chrono::steady_clock::now() + 8s;
@@ -691,9 +625,8 @@ void test_voice_selection(const std::filesystem::path& root) {
     require(device->touches == 0, "语音选择专项触碰了设备操作");
 }
 void test_grenade_domain_isolation(const std::filesystem::path& root) {
-    FocusFixture focus;
     auto device = std::make_shared<RecordingDevice>();
-    auto context = context_for(device); context.config.source_context = focus.config;
+    auto context = context_for(device);
     context.map.valid = true; context.map.map_name = "de_mirage"; context.map.context_epoch = 21;
     const auto domain_root = root / ("domain-isolation-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     auto move = request_for(domain_root);
@@ -761,7 +694,7 @@ void test_grenade_domain_isolation(const std::filesystem::path& root) {
     session.cancel();
     require(!session.snapshot()->movement_test_enabled && !session.repeat(context) && device->cleanups == 2,
         "急停未撤销共享许可或未完成两次清理");
-    require(!focus.failed && device->touches == 0, "域隔离专项误触设备或源fixture失败");
+    require(device->touches == 0, "域隔离专项误触设备或源fixture失败");
 }
 void test_grenade_guidance(const std::filesystem::path& root) {
     auto device = std::make_shared<FakeDevice>();
@@ -808,12 +741,10 @@ void test_grenade_guidance(const std::filesystem::path& root) {
     require(!session.snapshot()->movement_test_enabled && device->touches==0,"End未保留全局撤销语义");
 }
 void test_grenade_worker_cancel(const std::filesystem::path& root) {
-    FocusFixture focus;
     for (const bool global : {false,true}) {
         auto device = std::make_shared<RecordingDevice>();
         auto context = context_for(device);
-        context.config.source_context = focus.config;
-        context.config.keyboard.grenade_assist_enabled = true;
+            context.config.keyboard.grenade_assist_enabled = true;
         auto request = request_for(root / (global ? "grenade-global-cancel" : "grenade-local-cancel"));
         request.mode = Mode::GRENADE_TEST;
         Session session;
@@ -831,15 +762,12 @@ void test_grenade_worker_cancel(const std::filesystem::path& root) {
             "worker捕获的End未撤销模板，或左键误撤销全局许可");
         if (global) require(!session.repeat(context),"急停后仍能复用旧模板");
     }
-    require(!focus.failed,"worker取消源fixture失败");
 }
 void test_manual_grenade_with_app_maintenance(const std::filesystem::path& root) {
-    FocusFixture focus;
     for (const bool change_map : {false,true}) {
         auto device = std::make_shared<GrenadeDevice>();
         auto context = context_for(device);
-        context.config.source_context = focus.config;
-        // 人工F11没有参考图，也没有启用图像辅助；仍应完成已保存动作。
+            // 人工F11没有参考图，也没有启用图像辅助；仍应完成已保存动作。
         auto request = request_for(root / (change_map ? "manual-grenade-map" : "manual-grenade-maintain"));
         request.mode = Mode::GRENADE_TEST;
         request.plan_text = Json{{"schema_version",3},{"name","T1 VIP烟"},{"map","de_mirage"},
@@ -874,7 +802,7 @@ void test_manual_grenade_with_app_maintenance(const std::filesystem::path& root)
         require(state->state == State::COMPLETED && device->pulls == 1 && device->jumps == 1 &&
             device->walks == 1 && device->cleanups == 1 && state->result && state->result->at("success") == true,
             "人工F11在拉烟后被图像辅助维护/GSI连带取消，SPACE/W没有完整执行");
-        require(!state->cleanup_unknown && !focus.failed && device->touches == 0,
+        require(!state->cleanup_unknown && device->touches == 0,
             "人工跳投回归清理失败或调用了未模拟输出");
     }
 }
@@ -883,8 +811,7 @@ void test_grenade_and_movement_without_source_context(const std::filesystem::pat
     {
         auto device = std::make_shared<GrenadeDevice>();
         auto context = context_for(device);
-        context.config.source_context.enabled = false;
-        auto request = request_for(root / "no-source-grenade");
+            auto request = request_for(root / "no-source-grenade");
         request.mode = Mode::GRENADE_TEST;
         request.plan_text = Json{{"schema_version",3},{"name","免源道具跳投"},{"map","de_mirage"},
             {"location","T右楼梯"},{"notes","仅合成设备回归"},{"voice_command",""},
@@ -906,8 +833,7 @@ void test_grenade_and_movement_without_source_context(const std::filesystem::pat
     {
         auto device = std::make_shared<RecordingDevice>();
         auto context = context_for(device);
-        context.config.source_context.enabled = false;
-        auto request = request_for(root / "no-source-movement");
+            auto request = request_for(root / "no-source-movement");
         movement::timeline::Plan plan;
         plan.name = "免源身法合成测试"; plan.mask.enabled = false;
         plan.actions = {{movement::timeline::ActionKind::KEY, movement::timeline::Key::W, 0, 120}};
@@ -1108,7 +1034,6 @@ int main(int argc, char** argv) {
         test_frozen_and_missing_source(root);
         test_cancel_prepare(root);
         test_source_lifecycle(root, false);
-        test_source_lifecycle(root, true);
         test_enabled_edit_and_cancel(root);
         test_edit_while_running(root);
         test_voice_selection(root);

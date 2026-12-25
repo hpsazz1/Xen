@@ -9,7 +9,6 @@
     [string]$WorkspaceSettingsPath = '',
     [string]$PackageNotesPath = '',
     [string]$ManualAcceptancePath = '',
-    [string]$SourceContextExecutable = '',
     [switch]$IncludeLauncher,
     [switch]$IncludeCaptureTools,
     [switch]$IncludeRecoilMigrationScripts,
@@ -29,7 +28,6 @@ $toolsOnly = $ModelDataReviewOnly -or $AimToolsOnly
 if ($AimToolsOnly) {
     if (-not $ChangesOnly -or $ModelDataReviewOnly -or $IncludeLauncher -or
         $IncludeCaptureTools -or $ConfigPath -or $WorkspaceSettingsPath -or
-        $SourceContextExecutable -or $IncludeModelDataReview -or $IncludeRecoilMigrationScripts -or
         $IncludeSourceSessionScript -or $IncludeHudAcceptanceScript -or $IncludeSoakAcceptanceTools -or
         $PackageNotesPath -or $ManualAcceptancePath) {
         throw 'Aim tools-only publication accepts only the fixed offline Aim tool closure.'
@@ -40,7 +38,7 @@ if ($ModelDataReviewOnly) {
     if ($IncludeAimTools) { throw '仅审核资源模式不能混入 Aim 工具。' }
     if (-not $ChangesOnly -or $IncludeLauncher -or $IncludeCaptureTools -or $IncludeRecoilMigrationScripts -or
         $IncludeSourceSessionScript -or $IncludeHudAcceptanceScript -or $IncludeSoakAcceptanceTools -or
-        $SourceContextExecutable -or $ConfigPath -or $WorkspaceSettingsPath -or $PackageNotesPath -or $ManualAcceptancePath) {
+        $ConfigPath -or $WorkspaceSettingsPath -or $PackageNotesPath -or $ManualAcceptancePath) {
         throw '仅审核资源模式只能生成四项模型工作区资源的差量。'
     }
     $IncludeModelDataReview = $true
@@ -130,16 +128,8 @@ Assert-UpdateArtifactIdentity $workerPath
 $workerHash = (Get-FileHash -LiteralPath $workerPath -Algorithm SHA256).Hash.ToLowerInvariant()
 $workerLength = (Get-Item -LiteralPath $workerPath).Length
 }
-$sourceToolRelative = 'tools/source/xen_source_context.exe'
 $sourceToolPath = ''
 $sourceToolHash = ''
-if ($SourceContextExecutable) {
-    $sourceToolPath = Resolve-UpdateFile $SourceContextExecutable
-    if ($sourceToolPath -ine [IO.Path]::GetFullPath((Join-Path $buildRoot 'Release\xen_source_context.exe'))) {
-        throw '源桥接工具必须来自同一干净构建目录的 Release/xen_source_context.exe。'
-    }
-    $sourceToolHash = (Get-FileHash -LiteralPath $sourceToolPath -Algorithm SHA256).Hash.ToLowerInvariant()
-}
 $manifestPath = Resolve-UpdateFile (Join-Path $baseRoot 'manifest.json')
 $baseManifestHash = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
 $manifest = Read-UpdateJson $manifestPath
@@ -279,7 +269,6 @@ foreach ($tool in $sharedSourceToolNames) {
 if ($IncludeLauncher) {
     $overrides['XenLauncher.exe'] = Resolve-UpdateFile (Join-Path $buildRoot 'Release\XenLauncher.exe')
 }
-if ($sourceToolPath) { $overrides[$sourceToolRelative] = $sourceToolPath }
 if ($ChangesOnly -and ($ConfigPath -or $WorkspaceSettingsPath)) {
     throw '差量暂存禁止替换用户配置或工作区设置。'
 }
@@ -330,7 +319,6 @@ try {
             }
             if ($relative -eq $workerRelative -and
                 ($sourceHash -cne $workerHash -or $length -ne $workerLength)) { throw 'Worker 在发布期间变化。' }
-            if ($relative -eq $sourceToolRelative -and $sourceHash -cne $sourceToolHash) { throw '源桥接工具在发布期间变化。' }
             if ($relative -eq $sourceScriptRelative -and $sourceHash -cne $sourceScriptHash) { throw '源启动脚本在发布期间变化。' }
             if ($relative -eq $hudScriptRelative -and $sourceHash -cne $hudScriptHash) { throw 'HUD 验收脚本在发布期间变化。' }
             if ($recoilToolHashes.ContainsKey($relative) -and $sourceHash -cne $recoilToolHashes[$relative]) {
@@ -347,7 +335,7 @@ try {
             }
             $record.size = [long]$length
             $record.sha256 = $sourceHash
-            $record.source = if ($relative -in @($workerRelative, $sourceToolRelative, $sourceScriptRelative, $hudScriptRelative) -or $recoilToolHashes.ContainsKey($relative) -or $sharedSourceToolHashes.ContainsKey($relative) -or $recoilScriptHashes.ContainsKey($relative)) { "$source@$commit" } else { $source }
+            $record.source = if ($relative -in @($workerRelative, $sourceScriptRelative, $hudScriptRelative) -or $recoilToolHashes.ContainsKey($relative) -or $sharedSourceToolHashes.ContainsKey($relative) -or $recoilScriptHashes.ContainsKey($relative)) { "$source@$commit" } else { $source }
         } elseif ($length -ne [long]$record.size) { throw "继承载荷复制长度错误：$relative" }
         $copiedBytes += $length
         Write-Progress -Activity '继承统一包显式载荷' -Status "$copiedBytes / $totalBytes 字节" `
@@ -378,12 +366,6 @@ try {
         overridden_files = @($overrides.Keys | Sort-Object)
         inherited_payload_hashes_verified = $false
         next_validation = if ($ChangesOnly) { 'publish_worker_delta.ps1 变化载荷校验与服务器本地替换' } else { 'transfer_release_bundle.ps1 完整跨机清单校验' }
-    }
-    if ($sourceToolPath) {
-        $updateEvidence.updated_components += [ordered]@{
-            runtime = ''; path = $sourceToolRelative; git_commit = $commit.ToLowerInvariant()
-            sha256 = $sourceToolHash; build_identity_sha256 = $identityHash
-        }
     }
     if ($IncludeSourceSessionScript) {
         $updateEvidence.updated_components += [ordered]@{

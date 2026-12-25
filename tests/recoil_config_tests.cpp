@@ -19,10 +19,6 @@ int main() {
         check(!validate_app_config(config, error), "缺GSI不能启用压枪");
         config.gsi.enabled = true;
         config.recoil.sensitivity = 1.25; config.recoil.game_build = "synthetic"; config.recoil.conditions = "synthetic_standing";
-        check(!config.source_context.enabled && validate_app_config(config, error),
-            "关闭源焦点桥接时压枪配置仍应通过校验");
-        config.source_context.enabled = true; config.source_context.host = "127.0.0.1";
-        config.source_context.port = 5014; config.source_context.process_name = "synthetic.exe";
         check(validate_app_config(config, error), error.c_str());
         auto missing = config;
         missing.recoil.game_build.clear(); missing.recoil.conditions.clear();

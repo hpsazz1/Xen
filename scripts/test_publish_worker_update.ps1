@@ -80,7 +80,6 @@ try {
     $commit = (& $git -C $sourceRoot rev-parse HEAD).Trim()
     $buildRoot = Join-Path $runRoot 'build'
     Write-UpdateFixture (Join-Path $buildRoot 'Release\Xen.exe') 'updated-worker-fixture'
-    Write-UpdateFixture (Join-Path $buildRoot 'Release\xen_source_context.exe') 'updated-source-context-fixture'
     Write-UpdateFixture (Join-Path $buildRoot 'Release\XenLauncher.exe') 'new-launcher-with-current-config'
     foreach ($tool in $sharedSourceToolNames) {
         Write-UpdateFixture (Join-Path $buildRoot "Release/$tool") "updated-$tool"
@@ -109,7 +108,6 @@ try {
     Write-UpdateFixture (Join-Path $baseRoot 'cache/model-workspace/settings.json') '{}'
     Write-UpdateFixture (Join-Path $baseRoot 'tools/acceptance/PACKAGE-NOTES.md') 'old package notes'
     Write-UpdateFixture (Join-Path $baseRoot 'tools/acceptance/MANUAL-ACCEPTANCE.md') 'old manual acceptance'
-    Write-UpdateFixture (Join-Path $baseRoot 'tools/source/xen_source_context.exe') 'old source context'
     foreach ($tool in $sharedSourceToolNames) {
         Write-UpdateFixture (Join-Path $baseRoot "tools/source/$tool") "old-$tool"
     }
@@ -134,27 +132,6 @@ try {
     $baseHash = (Get-FileHash -LiteralPath $baseManifestPath -Algorithm SHA256).Hash
     $parameters = @{ BasePackagePath = $baseRoot; BuildDirectory = $buildRoot; Runtime = 'nvidia'
         RepositoryRoot = $sourceRoot; GitExecutable = $git; OutputDirectory = (Join-Path $runRoot 'updated') }
-    $staleParameters = $parameters.Clone()
-    $staleParameters.OutputDirectory = Join-Path $runRoot 'stale-artifact'
-    $staleParameters.SourceContextExecutable = Join-Path $buildRoot 'Release/xen_source_context.exe'
-    $stampPath = $staleParameters.SourceContextExecutable + '.identity.json'
-    $validStamp = [IO.File]::ReadAllText($stampPath)
-    $staleStamp = $validStamp | ConvertFrom-Json
-    $staleStamp.git_commit = 'b' * 40
-    Write-UpdateFixture $stampPath ($staleStamp | ConvertTo-Json)
-    Assert-UpdateReject $staleParameters 'F04 configure identity cannot relabel stale tool executable'
-    Write-UpdateFixture $stampPath $validStamp
-    $missingStamp = $staleParameters.Clone()
-    $missingStamp.OutputDirectory = Join-Path $runRoot 'missing-artifact-stamp'
-    Remove-Item -LiteralPath $stampPath
-    Assert-UpdateReject $missingStamp 'F04 old unstamped tool cannot inherit configure identity'
-    Write-UpdateFixture $stampPath $validStamp
-    $changedArtifact = $staleParameters.Clone()
-    $changedArtifact.OutputDirectory = Join-Path $runRoot 'changed-artifact'
-    $artifactOriginal = [IO.File]::ReadAllText($staleParameters.SourceContextExecutable)
-    Write-UpdateFixture $staleParameters.SourceContextExecutable 'replaced-after-link'
-    Assert-UpdateReject $changedArtifact 'F04 artifact payload must match linked SHA'
-    Write-UpdateFixture $staleParameters.SourceContextExecutable $artifactOriginal
     $aimOnly = $parameters.Clone()
     $aimOnly.AimToolsOnly = $true; $aimOnly.ChangesOnly = $true
     $aimOnly.OutputDirectory = Join-Path $runRoot 'aim-tools-only'
@@ -321,7 +298,6 @@ try {
     $deltaParameters.OutputDirectory = $deltaOutput
     $deltaParameters.IncludeModelDataReview = $true
     $deltaParameters.ChangesOnly = $true
-    $deltaParameters.SourceContextExecutable = Join-Path $buildRoot 'Release\xen_source_context.exe'
     $deltaParameters.IncludeCaptureTools = $true
     $deltaParameters.IncludeRecoilMigrationScripts = $true
     $deltaParameters.IncludeSoakAcceptanceTools = $true
@@ -365,16 +341,12 @@ try {
         Assert-UpdateReject $missingTool "共享源工具 $tool 不能冒充运行时私有载荷" '共享工具清单'
         Write-UpdateFixture $baseManifestPath $baseJson
     }
-    $invalidTool = $deltaParameters.Clone()
-    $invalidTool.OutputDirectory = Join-Path $runRoot 'wrong-source-tool'
-    $invalidTool.SourceContextExecutable = Join-Path $buildRoot 'Release\Xen.exe'
-    Assert-UpdateReject $invalidTool '拒绝任意源工具文件映射'
     Write-UpdateFixture (Join-Path $baseRoot 'config.ini') 'user changed configuration after original publication'
     Write-UpdateFixture (Join-Path $baseRoot 'cache/model-workspace/settings.json') '{"user_changed":true}'
     # 锁住未选 Worker，证明差量生成不会读取或重哈希继承二进制。
     $inheritedGuard = [IO.File]::Open((Join-Path $baseRoot 'runtimes/directml/Xen.exe'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
     try { & $publisher @deltaParameters } finally { $inheritedGuard.Dispose() }
-    Assert-UpdateTest (@(Get-ChildItem -LiteralPath $deltaOutput -Recurse -File).Count -eq 16) '差量只生成选定Worker/工具、模型四资源、长稳依赖、来源证据和清单'
+    Assert-UpdateTest (@(Get-ChildItem -LiteralPath $deltaOutput -Recurse -File).Count -eq 15) '差量只生成选定Worker/工具、模型四资源、长稳依赖、来源证据和清单'
     $captureEvidence = Get-Content -LiteralPath (Join-Path $deltaOutput $evidenceRelative) -Raw | ConvertFrom-Json
     Assert-UpdateTest (-not $captureEvidence.inherited_payload_hashes_verified) '采集工具差量不虚称继承文件已重哈希'
     $captureManifest = Get-Content -LiteralPath (Join-Path $deltaOutput 'manifest.json') -Raw | ConvertFrom-Json
@@ -405,8 +377,7 @@ try {
     foreach ($relative in @('runtimes/nvidia/Xen.exe',
         'tools/model-data/model_data_pipeline.py', 'tools/model-data/model_data_review.html',
         'tools/model-data/model_training_environment.py', 'tools/model-data/model_training_requirements.txt',
-        'tools/source/xen_source_context.exe', 'tools/source/start_source_context_session.ps1',
-        'tools/source/XenSender.exe',
+        'tools/source/start_source_context_session.ps1', 'tools/source/XenSender.exe',
         'tools/recoil/import_recoil_profiles.py', 'tools/recoil/migrate_legacy_recoil_profiles.py', 'tools/recoil/invoke_recoil_legacy_acceptance.ps1',
         'tools/acceptance/invoke_hud_stop_acceptance.ps1', 'tools/acceptance/measure_process_resources.ps1',
         'tools/acceptance/soak_acceptance_support.ps1', 'tools/acceptance/WORKER-UPDATE.json', 'manifest.json')) {
@@ -566,7 +537,6 @@ try {
     } finally { $workerGuard.Dispose(); Remove-Item Function:Get-Process }
     Assert-UpdateTest ([IO.File]::ReadAllText((Join-Path $baseRoot 'tools/acceptance/WORKER-UPDATE.json')) -ceq $oldWorkerEvidence) '审核资源差量保留Worker构建证据'
     Assert-ProductionManifest $baseRoot -MutableFilesMayDiffer
-    Assert-UpdateTest ((Get-Content -LiteralPath (Join-Path $baseRoot 'tools/source/xen_source_context.exe') -Raw) -ceq 'updated-source-context-fixture') '选中桥接工具已更新'
     Assert-UpdateTest ((Get-Content -LiteralPath (Join-Path $baseRoot 'tools/source/start_source_context_session.ps1') -Raw) -ceq 'updated-source-session-script') '选中源启动脚本已更新'
     $deltaEvidence = Get-Content -LiteralPath (Join-Path $baseRoot 'tools/acceptance/WORKER-UPDATE.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert-UpdateTest ((Get-Content -LiteralPath (Join-Path $baseRoot 'tools/acceptance/invoke_hud_stop_acceptance.ps1') -Raw) -ceq 'updated-hud-acceptance-script') '选中 HUD 验收脚本已原子补入'
@@ -585,8 +555,6 @@ try {
         $toolIdentity = @($deltaEvidence.updated_components | Where-Object { $_.path -ceq $relative })
         Assert-UpdateTest ($toolIdentity.Count -eq 1 -and $toolIdentity[0].git_commit -ceq $commit) '长稳工具来源绑定同提交'
     }
-    $toolIdentity = @($deltaEvidence.updated_components | Where-Object { $_.path -ceq 'tools/source/xen_source_context.exe' })
-    Assert-UpdateTest ($toolIdentity.Count -eq 1 -and $toolIdentity[0].git_commit -ceq $commit) '桥接工具绑定同提交身份'
     $captureDefault = $deltaParameters.Clone()
     $captureDefault.Remove('IncludeCaptureTools')
     $captureDefault.Remove('IncludeModelDataReview')

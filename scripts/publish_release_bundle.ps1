@@ -31,7 +31,7 @@ $msvcRuntimeNames = @(
     "msvcp140_atomic_wait.dll", "msvcp140_codecvt_ids.dll",
     "vcruntime140.dll", "vcruntime140_1.dll", "concrt140.dll")
 $runtimeToolNames = @()
-$sourceToolNames = @("xen_source_context.exe", "XenSender.exe")
+$sourceToolNames = @("XenSender.exe")
 $repositoryPayload = [ordered]@{
     "tools/source/start_source_context_session.ps1" = "scripts/start_source_context_session.ps1"
     "tools/model-data/model_data_pipeline.py" = "scripts/model_data_pipeline.py"

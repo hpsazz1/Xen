@@ -42,9 +42,7 @@ inline RecoilWeaponBlock recoil_weapon_block(const weapon::WeaponSnapshot& curre
     return RecoilWeaponBlock::UNTRUSTED;
 }
 
-inline const char* auto_stop_startup_error(const AutoStopConfig&,
-        const source_context::SourceContextConfig&) noexcept {
-    // 源焦点桥接现为纯可选能力；自动急停不再在启动期强制要求启用 source_context。
+inline const char* auto_stop_startup_error(const AutoStopConfig&) noexcept {
     return nullptr;
 }
 

@@ -497,15 +497,6 @@ struct Session::Impl {
         if (!device.supports_wasd_keyboard() || config.keyboard.emergency_virtual_keys.empty() ||
             !valid_keyboard_config(config.keyboard))
             throw DebugRunFailure(label + "测试需要方向键能力和有效急停键，未开始输出",true);
-        source_context::SourceContextClient source;
-        auto source_config = config.source_context;
-        char* token = nullptr; std::size_t token_size = 0;
-        if (_dupenv_s(&token,&token_size,"XEN_SOURCE_CONTEXT_TOKEN") == 0 && token) {
-            source_config.token = token; std::free(token);
-        }
-        const bool source_required = source_config.enabled;
-        if (source_required && !source.start(source_config))
-            throw DebugRunFailure("源焦点接收器未配置或启动失败，" + label + "未开始输出",true);
         const auto emergency = [&] {
             if (canceled.load()) return true;
             InputSnapshot input;
@@ -524,44 +515,27 @@ struct Session::Impl {
             return false;
         };
         update([&](Snapshot& s) { s.state = State::RUNNING;
-            s.message = source_required
-                ? "等待源端游戏聚焦；" + label + "按当前方案执行，急停键可取消"
-                : "等待设备输入就绪；" + label + "按当前方案执行，急停键可取消"; });
-        source_context::SourceContextSnapshot initial;
+            s.message = "等待设备输入就绪；" + label + "按当前方案执行，急停键可取消"; });
         const auto deadline = std::chrono::steady_clock::now() + 15s;
         bool ready = false;
         while (!emergency() && std::chrono::steady_clock::now() < deadline) {
             InputSnapshot input;
-            const bool input_ok = device.poll_input(input) && input.state_valid;
-            if (!source_required) {
-                if (input_ok) {
-                    ready = true; break;
-                }
-            } else {
-                initial = source.snapshot();
-                if (initial.available && initial.focused && input_ok) {
-                    ready = true; break;
-                }
+            if (device.poll_input(input) && input.state_valid) {
+                ready = true; break;
             }
             std::this_thread::sleep_for(2ms);
         }
         if (!ready) throw DebugRunFailure(canceled.load() ? label + "测试已取消，未开始输出" :
-            (source_required ? "等待源焦点或设备输入超时，未开始输出" : "等待设备输入就绪超时，未开始输出"),true);
-        // 在源焦点/设备就绪后紧邻投掷复核新画面，不能在等待就绪前消费旧已对齐结果。
+            "等待设备输入就绪超时，未开始输出",true);
+        // 在设备就绪后紧邻投掷复核新画面，不能在等待就绪前消费旧已对齐结果。
         if (before_execute) before_execute();
         Callbacks callbacks;
         callbacks.canceled = emergency;
         callbacks.first_output_permitted = start_permitted;
         callbacks.permitted = [&] {
             InputSnapshot input;
-            if (canceled.load() || (work.context.output_permitted && !work.context.output_permitted()) ||
-                !device.poll_input(input) || !input.state_valid || !config.mouse.allow_send_input) {
-                return false;
-            }
-            if (!source_required) return true;
-            const auto focus = source.snapshot();
-            return focus.available && focus.focused &&
-                focus.session_id == initial.session_id && focus.control_safety_epoch == initial.control_safety_epoch;
+            return !canceled.load() && (!work.context.output_permitted || work.context.output_permitted()) &&
+                device.poll_input(input) && input.state_valid && config.mouse.allow_send_input;
         };
         int published_ms = -50;
         callbacks.progress = [&](const Progress& p) {

@@ -9,7 +9,6 @@
 #include "debug_session/debug_session.h"
 #include "movement/timeline.h"
 #include "runtime/startup_internal.h"
-#include "source_context/source_context_internal.h"
 #include "log/log.h"
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -70,53 +69,6 @@ cv::Mat texture(int seed) {
     random.fill(image,cv::RNG::UNIFORM,0,255); cv::GaussianBlur(image,image,{3,3},.65);
     return image;
 }
-// 回环鉴权端只发布合成焦点，不查询Windows窗口，也不连接真实源机。
-class FocusFixture final {
-public:
-    source_context::SourceContextConfig config;
-    std::atomic_bool focused{true}, failed{false};
-    FocusFixture() {
-        config.enabled = true; config.host = "127.0.0.1"; config.process_name = "synthetic.exe";
-        config.token = std::string(32,'t'); config.ttl_ms = 300;
-        socket_ = socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);
-        require(socket_!=INVALID_SOCKET,"回环焦点socket失败");
-        sockaddr_in address{}; address.sin_family=AF_INET; address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
-        int length=sizeof(address);
-        if (bind(socket_,reinterpret_cast<sockaddr*>(&address),sizeof(address))!=0 ||
-            getsockname(socket_,reinterpret_cast<sockaddr*>(&address),&length)!=0) {
-            closesocket(socket_); throw std::runtime_error("回环焦点绑定失败");
-        }
-        config.port=ntohs(address.sin_port); worker_=std::thread([this]{serve();});
-    }
-    ~FocusFixture() {
-        stopped_=true; if(worker_.joinable()) worker_.join(); closesocket(socket_);
-    }
-private:
-    void serve() noexcept {
-        try {
-            std::uint64_t sequence=0;
-            while (!stopped_) {
-                fd_set readers; FD_ZERO(&readers); FD_SET(socket_,&readers);
-                timeval timeout{0,10000};
-                if (select(0,&readers,nullptr,nullptr,&timeout)<=0) continue;
-                source_context::detail::Packet packet{}; sockaddr_in peer{}; int length=sizeof(peer);
-                const auto size=recvfrom(socket_,reinterpret_cast<char*>(packet.data()),static_cast<int>(packet.size()),
-                    0,reinterpret_cast<sockaddr*>(&peer),&length);
-                source_context::detail::Message message;
-                require(size==static_cast<int>(packet.size()) && source_context::detail::decode(packet,config.token,message),
-                    "回环焦点请求鉴权失败");
-                message.response=true; message.session=11; message.sequence=++sequence;
-                message.focus=focused ? source_context::detail::Focus::Foreground : source_context::detail::Focus::Background;
-                require(source_context::detail::encode(message,config.token,packet),"回环焦点响应编码失败");
-                require(sendto(socket_,reinterpret_cast<const char*>(packet.data()),static_cast<int>(packet.size()),0,
-                    reinterpret_cast<sockaddr*>(&peer),length)==static_cast<int>(packet.size()),"回环焦点响应失败");
-            }
-        } catch (...) { failed=true; }
-    }
-    SOCKET socket_=INVALID_SOCKET;
-    std::atomic_bool stopped_{false};
-    std::thread worker_;
-};
 struct Scene {
     std::mutex mutex;
     cv::Mat crouched=texture(1347), standing=texture(7788);
@@ -232,7 +184,6 @@ void wait_idle(Session& session) {
 }
 class Harness final {
 public:
-    FocusFixture focus;
     std::shared_ptr<Scene> scene=std::make_shared<Scene>();
     std::shared_ptr<Device> device=std::make_shared<Device>(scene);
     std::unique_ptr<Runtime> runtime;
@@ -258,7 +209,6 @@ public:
         // 与现有Runtime启动专项一致的合成配置；设备仍只使用显式传入的内存替身。
         config.mouse.kmbox_ip="127.0.0.1"; config.mouse.kmbox_port=50000; config.mouse.kmbox_uuid="00000000";
         config.mouse.allow_send_input=true; // 只给显式传入的内存替身，不构造后端。
-        config.source_context=focus.config;
         config.auto_stop.enabled=config.trigger.enabled=config.recoil.enabled=false;
         config.movement.enabled=config.gsi.enabled=false;
         config.keyboard.grenade_assist_enabled=true;
@@ -269,8 +219,7 @@ public:
         const bool started=runtime->start(config,device);
         require(started,"真实CPU Runtime启动失败："+runtime->snapshot().last_error);
         require(runtime->post_intent({RuntimeIntentType::INPUT_HEALTH_CHANGED,true}),"内存输入健康意图未接受");
-        await([&]{const auto s=runtime->snapshot();return s.input_healthy && s.source_context.available &&
-            s.source_context.focused && s.processed_frames>0;},"CPU Runtime/源焦点未就绪");
+        await([&]{const auto s=runtime->snapshot();return s.input_healthy && s.processed_frames>0;},"CPU Runtime未就绪");
         require(runtime->snapshot().provider=="CPUExecutionProvider","测试必须使用真实CPU Provider");
         context.device=device; context.runtime=runtime.get();
         context.input_recording_idle=context.cleanup_known=true;
@@ -387,11 +336,6 @@ void end_to_end(const std::filesystem::path& root,const std::filesystem::path& m
     check_inactive("已投掷");
     h.align(); h.session.cancel_grenade("合成局部取消"); h.session.poll(); h.assert_released();
     check_inactive("已取消");
-    h.align(); h.focus.focused=false;
-    await([&]{return !h.runtime->snapshot().source_context.focused;},"真实回环失焦未到达Runtime");
-    h.session.maintain_grenade(h.context,true); h.session.poll(); h.assert_released();
-    h.focus.focused=true;
-    await([&]{return h.runtime->snapshot().source_context.focused;},"回环焦点未恢复");
     h.align(); h.context.map.context_epoch=2; h.context.map.map_name="de_nuke";
     h.session.maintain_grenade(h.context,true); h.session.poll(); h.assert_released();
     h.context.map.context_epoch=3; h.context.map.map_name="de_mirage";
@@ -405,7 +349,6 @@ void end_to_end(const std::filesystem::path& root,const std::filesystem::path& m
     wait_idle(h.session);
     require(h.session.snapshot()->grenade_guidance_state=="aligned","重复上键没有得到新对齐身份");
     h.session.cancel_grenade("结束重复上键夹具"); h.session.poll(); h.assert_released();
-    require(!h.focus.failed,"真实回环焦点夹具发生协议错误");
 }
 void publication_cancel(const std::filesystem::path& root,const std::filesystem::path& model) {
     Harness h(root,model);

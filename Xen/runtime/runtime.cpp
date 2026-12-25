@@ -64,7 +64,6 @@ struct Runtime::Impl {
     std::atomic<std::shared_ptr<TriggerWorker>> trigger_worker;
     std::atomic<std::shared_ptr<movement::Worker>> movement_worker;
     bool movement_start_failed = false;
-    source_context::SourceContextClient source_context_client;
     std::shared_ptr<weapon::GsiReceiver> gsi_receiver = std::make_shared<weapon::GsiReceiver>();
     bool owns_gsi = true;
     std::atomic<std::shared_ptr<RecoilWorker>> recoil_worker;
@@ -203,7 +202,7 @@ struct Runtime::Impl {
             set_error(validation_error);
             return false;
         }
-        if (const auto error = runtime::detail::auto_stop_startup_error(value.auto_stop, value.source_context)) {
+        if (const auto error = runtime::detail::auto_stop_startup_error(value.auto_stop)) {
             set_error(error);
             return false;
         }
@@ -395,11 +394,8 @@ struct Runtime::Impl {
                         while (!stop_request_watermark.compare_exchange_weak(previous, previous + 1));
                         return previous + 1;
                     },
-                    runtime::detail::auto_stop_source_reader([this] {
-                        if (!config.source_context.enabled) {
-                            return source_context::SourceContextSnapshot{true, true, 1, 0, -1, 1};
-                        }
-                        return source_context_client.snapshot();
+                    runtime::detail::auto_stop_source_reader([] {
+                        return source_context::disabled_focused_snapshot();
                     }),
                     [this, timing_catalog, auto_stop_cycle_catalog] {
                         if (!config.gsi.enabled) return AutoStopWeaponContext{};
@@ -416,26 +412,8 @@ struct Runtime::Impl {
                 }
                 auto_stop_worker.store(std::move(worker));
             }
-            LOG_INFO("auto_stop", "自动急停支持人工松方向键反向轻点，以及允许键与人物范围触发；共用键盘所有者，源机焦点可选");
+            LOG_INFO("auto_stop", "自动急停支持人工松方向键反向轻点，以及允许键与人物范围触发；共用键盘所有者");
         }
-        if (config.source_context.enabled) {
-                auto context_config = config.source_context;
-                char* token = nullptr; std::size_t token_size = 0;
-                if (_dupenv_s(&token, &token_size, "XEN_SOURCE_CONTEXT_TOKEN") == 0 && token) {
-                    context_config.token = token;
-                    std::free(token);
-                }
-                if (!source_context_client.start(context_config)) {
-                    const auto error = "源状态桥接未启动：" + source_context_client.last_error() +
-                        "。采集和检测继续；瞄准、自动急停、扳机和压枪等待源状态。修复后停止并重新启动 Runtime。";
-                    {
-                        std::lock_guard<std::mutex> lock(snapshot_mutex);
-                        current_snapshot.source_context_error = error;
-                    }
-                    // 保留 enabled，所有依赖焦点的输出仍按不可用快照拒绝。
-                    LOG_WARN("runtime", "{}", error);
-                }
-            }
         if (config.gsi.enabled) {
             if (owns_gsi ? !gsi_receiver->start(config.gsi) : !gsi_receiver->last_error().empty()) {
                 const auto error = "GSI 接收未启动：" + gsi_receiver->last_error() +
@@ -479,13 +457,7 @@ struct Runtime::Impl {
             }
             auto worker = std::make_shared<TriggerWorker>(mouse, output_arbiter,
                 [this] { return config.mouse.allow_send_input && !stop_requested.load() && safety_gate.can_dispatch_auxiliary(); },
-                [this, previous_session = std::uint64_t{0} ]() mutable {
-                    if (!config.source_context.enabled) return true;
-                    const auto source = source_context_client.snapshot();
-                    if (!source.available || !source.focused) { previous_session = 0; return false; }
-                    if (source.session_id != previous_session) { previous_session = source.session_id; return false; }
-                    return true;
-                },
+                [] { return true; },
                 [this] { const auto id = stop_request_watermark.load(); return id == UINT64_MAX ? 0 : id + 1; },
                 [this](std::uint64_t id) {
                     if (!safety_gate.can_dispatch_auxiliary() || stop_requested.load() || id == 0) return false;
@@ -501,8 +473,7 @@ struct Runtime::Impl {
                     auto result = context.update(current, *timing_catalog, now, fire_interval_catalog.get(),
                         config.auto_stop.enabled && config.auto_stop.cycle_enabled && config.auto_stop.corrected_cycle_timing
                             ? auto_stop_cycle_catalog.get() : nullptr);
-                    result.source_context_epoch = config.source_context.enabled
-                        ? source_context_client.snapshot().control_safety_epoch : 0;
+                    result.source_context_epoch = 0;
                     result.team_filter_required = config.team_filter.enabled;
                     result.team_filter_valid = runtime::detail::team_context_valid(current, now);
                     result.team_epoch = current.team_epoch;
@@ -563,18 +534,15 @@ struct Runtime::Impl {
             auto worker = std::make_shared<RecoilWorker>(mouse, output_arbiter, motion_ledger,
                 [this, previous_weapon = std::string{}, last_unmatched_profile = std::string{},
                     last_blocked_weapon = std::string{},
-                    previous_epoch = std::uint64_t{0}, generation = std::uint64_t{1},
-                    focus_session = std::uint64_t{0}]() mutable {
+                    previous_epoch = std::uint64_t{0}, generation = std::uint64_t{1}]() mutable {
                     RecoilInput input;
                     const auto weapon = gsi_receiver->snapshot();
-                    const auto focus = config.source_context.enabled
-                        ? source_context_client.snapshot() : source_context::SourceContextSnapshot{};
                     if (weapon.canonical_id != previous_weapon || weapon.source_epoch != previous_epoch) {
                         previous_weapon = weapon.canonical_id; previous_epoch = weapon.source_epoch; ++generation;
                     }
                     input.device_epoch = 1; input.weapon_generation = generation;
                     input.weapon_trust_generation = weapon.recoil_safety_epoch;
-                    input.source_context_epoch = config.source_context.enabled ? focus.control_safety_epoch : 0;
+                    input.source_context_epoch = 0;
                     const auto found = recoil_profiles.find(weapon.canonical_id);
                     if (found != recoil_profiles.end()) input.profile = found->second;
                     else if (!weapon.canonical_id.empty() && weapon.canonical_id != last_unmatched_profile) {
@@ -591,12 +559,7 @@ struct Runtime::Impl {
                             static_cast<int>(input.weapon_block));
                     }
                     input.profile_conditions_match = input.weapon_block == RecoilWeaponBlock::NONE;
-                    if (!config.source_context.enabled) {
-                        input.focused = true;
-                    } else {
-                        input.focused = focus.available && focus.focused && focus.session_id == focus_session;
-                        focus_session = focus.available && focus.focused ? focus.session_id : 0;
-                    }
+                    input.focused = true;
                     input.permission = config.mouse.allow_send_input && !stop_requested.load() && safety_gate.can_dispatch_recoil();
                     return input;
                 },
@@ -933,9 +896,8 @@ struct Runtime::Impl {
         const auto sample_aim_weapon_session = [this, &aim_weapon_session] {
             // 函数实参不保证从左到右求值；必须先读状态，再取用于有效期检查的时间。
             const auto current_weapon = config.gsi.enabled ? gsi_receiver->snapshot() : weapon::WeaponSnapshot{};
-            const auto source = config.source_context.enabled ? source_context_client.snapshot() :
-                source_context::SourceContextSnapshot{};
-            return aim_weapon_session.update(current_weapon, config.gsi.enabled, source, config.source_context.enabled,
+            const auto source = source_context::disabled_focused_snapshot();
+            return aim_weapon_session.update(current_weapon, config.gsi.enabled, source, false,
                 safety_gate.hold_active(), weapon::Clock::now(), config.team_filter.enabled);
         };
         const bool probes_enabled = config.runtime.enable_performance_probes;
@@ -1289,10 +1251,9 @@ struct Runtime::Impl {
                     : std::span<const Detection>(detections);
             // 本帧输出已经完成，采集只复制被选中的同帧像素，不等待编码/磁盘。
             // 此开销位于service尾部，仍会影响下一帧服务时间，不能称作零开销。
-            const auto collection_source = config.source_context.enabled
-                ? source_context_client.snapshot() : source_context::SourceContextSnapshot{};
+            const auto collection_source = source_context::disabled_focused_snapshot();
             const bool collect_frame = collection_frame_gate.accept(
-                config.source_context.enabled, collection_source, frame->timing,
+                false, collection_source, frame->timing,
                 std::chrono::steady_clock::now(),
                 config.capture.backend == CaptureBackend::NDI &&
                     !config.capture.ndi_clock_sync_url.empty());
@@ -1556,7 +1517,6 @@ struct Runtime::Impl {
             }
         }
         if (owns_gsi) gsi_receiver->stop();
-        source_context_client.stop();
         if (auto worker = auto_stop_worker.exchange(
                 std::shared_ptr<AutoStopWorker>{})) {
             worker->stop();
@@ -1705,10 +1665,7 @@ std::shared_ptr<RuntimeGrenadeControl> Runtime::acquire_grenade_control(
                 [weak] {
                     const auto value = weak.lock();
                     if (!value) return source_context::SourceContextSnapshot{};
-                    if (!value->config.source_context.enabled) {
-                        return source_context::disabled_focused_snapshot();
-                    }
-                    return value->source_context_client.snapshot();
+                    return source_context::disabled_focused_snapshot();
                 },
                 [weak,id,generation](bool known) { if (const auto value = weak.lock()) value->finish_grenade_control(id,generation,known); }));
             reason.clear();
@@ -2230,7 +2187,7 @@ RuntimeSnapshot Runtime::snapshot() const noexcept {
         if (auto trigger = impl_->trigger_worker.load()) {
             result.trigger = trigger->snapshot(); result.trigger_telemetry_available = true;
         }
-        result.source_context = impl_->source_context_client.snapshot();
+        result.source_context = source_context::disabled_focused_snapshot();
         // 当前GSI武器是只读显示上下文；停止态仍需提供给移动 HUD 和界面，
         // 不因此授予任何输出、队伍或停稳许可。
         result.weapon_snapshot = impl_->gsi_receiver->snapshot();

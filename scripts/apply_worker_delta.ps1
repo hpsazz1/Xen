@@ -37,7 +37,7 @@ $allowed = @($workerRelative, 'tools/acceptance/WORKER-UPDATE.json',
     'tools/acceptance/PACKAGE-NOTES.md', 'tools/acceptance/MANUAL-ACCEPTANCE.md',
     'tools/acceptance/invoke_hud_stop_acceptance.ps1',
     'tools/acceptance/measure_process_resources.ps1', 'tools/acceptance/soak_acceptance_support.ps1',
-    'tools/source/xen_source_context.exe', 'tools/source/start_source_context_session.ps1', 'XenLauncher.exe', 'manifest.json',
+    'tools/source/start_source_context_session.ps1', 'XenLauncher.exe', 'manifest.json',
     'tools/recoil/import_recoil_profiles.py', 'tools/recoil/migrate_legacy_recoil_profiles.py',
     'tools/recoil/invoke_recoil_legacy_acceptance.ps1') + $recoilTools + $sourceTools + $modelReviewFiles + $aimTools
 if ($reviewOnly) { $allowed = $modelReviewFiles + @('manifest.json') }
@@ -60,9 +60,6 @@ function Get-DeltaHash([string]$Path) {
 }
 function Assert-WorkerStopped {
     $names = @('Xen', 'XenLauncher')
-    if (@($packet.files | Where-Object { $_.path -ceq 'tools/source/xen_source_context.exe' }).Count -gt 0) {
-        $names += 'xen_source_context'
-    }
     $selectedTools = @(($recoilTools + $sourceTools) | Where-Object { $relative = $_; @($packet.files | Where-Object { $_.path -ceq $relative }).Count -gt 0 })
     foreach ($relative in $selectedTools) { $names += [IO.Path]::GetFileNameWithoutExtension($relative) }
     foreach ($process in @(Get-Process -Name $names -ErrorAction SilentlyContinue)) {
@@ -76,11 +73,6 @@ function Assert-WorkerStopped {
     $worker = Resolve-DeltaFile $root $workerRelative
     $handle = [IO.File]::Open($worker, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
     $handle.Dispose()
-    if ($names -contains 'xen_source_context') {
-        $tool = Resolve-DeltaFile $root 'tools/source/xen_source_context.exe'
-        $handle = [IO.File]::Open($tool, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
-        $handle.Dispose()
-    }
     foreach ($relative in $selectedTools) {
         $tool = Resolve-DeltaFile $root $relative
         $handle = [IO.File]::Open($tool, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)

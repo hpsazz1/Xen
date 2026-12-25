@@ -254,7 +254,7 @@ struct Probe {
         config.keyboard.debug_test_enabled = false;
         config.auto_stop.enabled = config.auto_stop.cycle_enabled = false;
         config.trigger.enabled = config.trigger.fire_enabled = false;
-        config.recoil.enabled = config.movement.enabled = config.gsi.enabled = config.source_context.enabled = false;
+        config.recoil.enabled = config.movement.enabled = config.gsi.enabled = false;
         config.recoil.profile_directory = "profiles";
         config.recoil.sensitivity = 1;
         config.runtime.diagnostics_enabled = false;

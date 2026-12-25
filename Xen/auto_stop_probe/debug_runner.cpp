@@ -209,24 +209,10 @@ Json run_debug(const DebugRunRequest& request, const DebugRunCallbacks& callback
         if (!std::filesystem::create_directory(output)) throw std::runtime_error("需要不存在的输出目录");
         created = true;
         write_json(output / "plan.json", document);
-        progress("SOURCE_CONFIGURATION");
-        // 凭据仅进内存，既有生产配置的启用状态不被写回；未启用源焦点时回退为统一聚焦快照。
-        auto source_config = config.source_context;
-        const bool source_required = source_config.enabled;
-        if (source_required) {
-            if (const char* token = std::getenv("XEN_SOURCE_CONTEXT_TOKEN")) source_config.token = token;
-            if (source_config.token.empty() || source_config.host.empty() || source_config.port == 0) {
-                failure_reason = "SOURCE_CONFIGURATION_MISSING";
-                throw std::runtime_error("缺少源焦点配置或进程环境凭据");
-            }
-        }
-        struct Resources { std::shared_ptr<IMouseController> mouse; source_context::SourceContextClient focus; ~Resources() { focus.stop(); } } resources;
-        resources.mouse = request.device;
         progress("SOURCE_START");
-        if (source_required && !resources.focus.start(source_config)) throw std::runtime_error("源焦点服务不可用");
-        if (!resources.mouse || !resources.mouse->output_owner_exclusive()) throw std::runtime_error("需要注入独占设备");
-        const auto read_focus = [&]() -> source_context::SourceContextSnapshot {
-            return source_required ? resources.focus.snapshot() : source_context::disabled_focused_snapshot();
+        if (!request.device || !request.device->output_owner_exclusive()) throw std::runtime_error("需要注入独占设备");
+        const auto read_focus = []() -> source_context::SourceContextSnapshot {
+            return source_context::disabled_focused_snapshot();
         };
         const auto ready_deadline = Clock::now() + std::chrono::seconds(15);
         std::uint64_t focus_session = 0;
@@ -234,13 +220,11 @@ Json run_debug(const DebugRunRequest& request, const DebugRunCallbacks& callback
         CounterpulseReadinessAccumulator readiness_gate(request.allow_software_only_monitor_waiting);
         auto next_status = Clock::now();
         progress("READINESS");
-        std::cout << (source_required
-            ? "等待源程序聚焦和键鼠全松，最多15秒；就绪后自动执行一组，End/Ctrl+C停止。\n"
-            : "等待键鼠全松和设备输入就绪，最多15秒；就绪后自动执行一组，End/Ctrl+C停止。\n");
+        std::cout << "等待键鼠全松和设备输入就绪，最多15秒；就绪后自动执行一组，End/Ctrl+C停止。\n";
         while (Clock::now() < ready_deadline && !is_canceled()) {
             const auto focus = read_focus();
             InputSnapshot physical;
-            const bool polled = resources.mouse->poll_input(physical);
+            const bool polled = request.device->poll_input(physical);
             readiness = readiness_gate.update(focus, physical, polled,
                 is_canceled(), ns(Clock::now()));
             if (Clock::now() >= next_status || readiness["ready"].get<bool>()) {
@@ -263,6 +247,7 @@ Json run_debug(const DebugRunRequest& request, const DebugRunCallbacks& callback
         bool monitor_ever_ready = readiness.value("flags", Json::object()).value("monitor_ever_ready", false);
         subscription_entered = true;
         progress("EVENT_SUBSCRIPTION");
+        struct Resources { std::shared_ptr<IMouseController> mouse; } resources{request.device};
         DebugWasdSubscription wasd_subscription(*resources.mouse);
         if (!wasd_subscription.start()) throw std::runtime_error("原始输入事件不可用");
         std::unique_ptr<Evidence> evidence;
@@ -277,8 +262,7 @@ Json run_debug(const DebugRunRequest& request, const DebugRunCallbacks& callback
             if (is_canceled()) return "USER_STOP";
             if (!cleanup_finished && training && !training->recording()) return "INPUT_TRAINING_STOPPED";
             const auto focus = read_focus();
-            if (source_required && (!focus.available || !focus.focused || focus.session_id != focus_session ||
-                focus.control_safety_epoch != focus_epoch)) return "SOURCE_FOCUS";
+            (void)focus_epoch;
             if (!cleanup_finished) {
                 InputSnapshot physical;
                 const bool polled = resources.mouse->poll_input(physical);
