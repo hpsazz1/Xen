@@ -354,6 +354,13 @@ target_link_libraries(sender
 
 add_library(aim STATIC
     Xen/aim/aim.cpp
+    Xen/aim/aim_geometry.cpp
+    Xen/aim/aim_tracking.cpp
+    Xen/aim/aim_tracking_match.cpp
+    Xen/aim/aim_history.cpp
+    Xen/aim/aim_projection.cpp
+    Xen/aim/aim_control_observer.cpp
+    Xen/aim/aim_control.cpp
     Xen/aim/aim_evaluation.cpp)
 target_include_directories(aim PUBLIC
     ${PROJECT_SOURCE_DIR}/Xen
@@ -375,7 +382,11 @@ add_library(movement STATIC Xen/movement/movement.cpp Xen/movement/timeline.cpp 
 target_include_directories(movement PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
 target_link_libraries(movement PUBLIC mouse nlohmann_json::nlohmann_json PRIVATE log Threads::Threads)
 
-add_library(auto_stop_worker STATIC Xen/auto_stop/auto_stop_worker.cpp)
+add_library(auto_stop_worker STATIC
+    Xen/auto_stop/auto_stop_worker.cpp
+    Xen/auto_stop/auto_stop_worker_arbiter.cpp
+    Xen/auto_stop/auto_stop_worker_run_helpers.cpp
+    Xen/auto_stop/auto_stop_worker_loop.cpp)
 target_include_directories(auto_stop_worker PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
 target_link_libraries(auto_stop_worker PUBLIC auto_stop mouse PRIVATE Threads::Threads)
 add_library(hud_stop STATIC Xen/auto_stop/hud_stop.cpp)

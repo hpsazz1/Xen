@@ -1,0 +1,427 @@
+#include "aim/aim_impl_internal.h"
+
+using namespace aim::detail;
+
+std::vector<Observation> Aim::Impl::build_observations(const AimFrame& frame) const {
+    std::vector<const Detection*> bodies;
+    std::vector<const Detection*> heads;
+    for (const auto& detection : frame.detections) {
+        if (!finite_box(detection) || detection.confidence < config.low_confidence) continue;
+        if (contains_class(config.head_class_ids, detection.class_id)) {
+            heads.push_back(&detection);
+        } else if (config.person_class_ids.empty() ||
+                   contains_class(config.person_class_ids, detection.class_id)) {
+            bodies.push_back(&detection);
+        }
+    }
+
+    const auto detection_order = [](const Detection* left, const Detection* right) {
+        const float left_x = (left->x1 + left->x2) * 0.5f;
+        const float right_x = (right->x1 + right->x2) * 0.5f;
+        if (left_x != right_x) return left_x < right_x;
+        const float left_y = (left->y1 + left->y2) * 0.5f;
+        const float right_y = (right->y1 + right->y2) * 0.5f;
+        if (left_y != right_y) return left_y < right_y;
+        return left->confidence > right->confidence;
+    };
+    std::sort(bodies.begin(), bodies.end(), detection_order);
+    std::sort(heads.begin(), heads.end(), detection_order);
+
+    std::vector<std::vector<float>> head_costs(
+        bodies.size(), std::vector<float>(heads.size(), kInvalidAssignmentCost));
+    for (std::size_t body_index = 0; body_index < bodies.size(); ++body_index) {
+        const Detection& body = *bodies[body_index];
+        const float body_width = body.x2 - body.x1;
+        const float body_height = body.y2 - body.y1;
+        const float body_area = body_width * body_height;
+        const float expected_x = (body.x1 + body.x2) * 0.5f;
+        const float expected_y = body.y1 + body_height * 0.20f;
+        for (std::size_t head_index = 0; head_index < heads.size(); ++head_index) {
+            const Detection& head = *heads[head_index];
+            const float head_x = (head.x1 + head.x2) * 0.5f;
+            const float head_y = (head.y1 + head.y2) * 0.5f;
+            const float head_area = (head.x2 - head.x1) * (head.y2 - head.y1);
+            const float area_ratio = body_area > 0.0f ? head_area / body_area : 1.0f;
+            if (head_x < body.x1 || head_x > body.x2 ||
+                head_y < body.y1 || head_y > body.y1 + body_height * 0.65f ||
+                area_ratio < 0.01f || area_ratio > 0.40f) {
+                continue;
+            }
+            head_costs[body_index][head_index] = center_distance(head_x, head_y, expected_x, expected_y) /
+                std::max(1.0f, std::hypot(body_width, body_height));
+        }
+    }
+    const std::vector<int> head_assignment = minimum_cost_assignment(head_costs);
+
+    std::vector<Observation> observations;
+    observations.reserve(bodies.size() + heads.size());
+    std::vector<bool> head_used(heads.size(), false);
+    for (std::size_t body_index = 0; body_index < bodies.size(); ++body_index) {
+        const Detection* body = bodies[body_index];
+        Observation observation;
+        observation.x1 = body->x1;
+        observation.y1 = body->y1;
+        observation.x2 = body->x2;
+        observation.y2 = body->y2;
+        observation.confidence = body->confidence;
+        observation.aim_ratio_x = 0.5f;
+        observation.aim_ratio_y = config.body_aim_height_ratio;
+        if (body_index < head_assignment.size() && head_assignment[body_index] >= 0) {
+            const std::size_t head_index = static_cast<std::size_t>(head_assignment[body_index]);
+            const Detection& head = *heads[head_index];
+            head_used[head_index] = true;
+            observation.aim_ratio_x = 0.5f;
+            observation.aim_ratio_y = config.body_aim_height_ratio;
+            observation.confidence = std::max(observation.confidence, head.confidence);
+            observation.aim_from_head = true;
+            if (frame.preferred_part == AimFrame::PreferredPart::HEAD) {
+                const float body_width = body->x2 - body->x1;
+                const float body_height = body->y2 - body->y1;
+                const float head_x = (head.x1 + head.x2) * 0.5f;
+                const float head_y = (head.y1 + head.y2) * 0.5f;
+                observation.aim_ratio_x = std::clamp(
+                    (head_x - body->x1) / std::max(1.0f, body_width), 0.0f, 1.0f);
+                observation.aim_ratio_y = std::clamp(
+                    (head_y - body->y1) / std::max(1.0f, body_height), 0.0f, 1.0f);
+                observation.head_aim = true;
+            } else {
+                const float body_height = body->y2 - body->y1;
+                const float head_bottom_ratio = std::clamp(
+                    (head.y2 - body->y1) / std::max(1.0f, body_height), 0.0f, 1.0f);
+                constexpr float kBodyBelowHeadMargin = 0.04f;
+                constexpr float kBodyBelowHeadMaxRatio = 0.42f;
+                const float min_body_ratio = std::min(
+                    kBodyBelowHeadMaxRatio, head_bottom_ratio + kBodyBelowHeadMargin);
+                if (observation.aim_ratio_y < min_body_ratio) {
+                    observation.aim_ratio_y = min_body_ratio;
+                }
+            }
+        }
+        const auto [aim_x, aim_y] = point_from_ratio(
+            observation.x1, observation.y1, observation.x2, observation.y2,
+            observation.aim_ratio_x, observation.aim_ratio_y);
+        observation.aim_x = aim_x;
+        observation.aim_y = aim_y;
+        observations.push_back(observation);
+    }
+
+    for (std::size_t index = 0; index < heads.size(); ++index) {
+        if (head_used[index]) continue;
+        const Detection& head = *heads[index];
+        Observation observation;
+        observation.x1 = head.x1;
+        observation.y1 = head.y1;
+        observation.x2 = head.x2;
+        observation.y2 = head.y2;
+        observation.aim_ratio_x = 0.5f;
+        observation.aim_ratio_y = config.body_aim_height_ratio;
+        if (frame.preferred_part == AimFrame::PreferredPart::HEAD) {
+            observation.aim_ratio_y = 0.5f;
+            observation.head_aim = true;
+        }
+        observation.aim_x = head.x1 + (head.x2 - head.x1) * observation.aim_ratio_x;
+        observation.aim_y = head.y1 + (head.y2 - head.y1) * observation.aim_ratio_y;
+        observation.confidence = head.confidence;
+        observation.head_only = true;
+        observation.aim_from_head = true;
+        observations.push_back(observation);
+    }
+    return observations;
+}
+
+void Aim::Impl::predict_tracks(std::chrono::steady_clock::time_point now, float diagonal) noexcept {
+    for (auto& track : tracks) {
+        track.current_body_anchor.reset();
+        track.matched_observation_valid = false;
+        track.matched_observation_x1 = 0.0f;
+        track.matched_observation_y1 = 0.0f;
+        track.matched_observation_x2 = 0.0f;
+        track.matched_observation_y2 = 0.0f;
+        track.matched_observation_head_only = false;
+        track.matched_observation_aim_from_head = false;
+        const float dt = clamp_delta_seconds(
+            std::chrono::duration<double>(now - track.state_at).count());
+        float dx = track.vx * dt;
+        float dy = track.vy * dt;
+        clamp_vector(dx, dy, diagonal * 0.25f);
+        track.x1 += dx;
+        track.x2 += dx;
+        track.y1 += dy;
+        track.y2 += dy;
+        track.horizontal_reference_x += dx;
+        track.aim_y += dy;
+        track.predicted_motion_x = dx;
+        track.prediction_dt = dt;
+        track.state_at = now;
+        track.predicted = true;
+    }
+}
+
+void Aim::Impl::associate_stage(const std::vector<Observation>& observations,
+                                bool high_stage, bool tentative_stage,
+                                float diagonal, float roi_width,
+                                std::vector<bool>& track_matched,
+                                std::vector<bool>& observation_matched,
+                                const AimFrame& frame) {
+    std::vector<std::size_t> track_indices;
+    std::vector<std::size_t> observation_indices;
+    for (std::size_t ti = 0; ti < tracks.size(); ++ti) {
+        const bool tentative = tracks[ti].state == TrackState::TENTATIVE;
+        if (!track_matched[ti] && tentative == tentative_stage) track_indices.push_back(ti);
+    }
+    for (std::size_t oi = 0; oi < observations.size(); ++oi) {
+        const bool high = observations[oi].confidence >= config.high_confidence;
+        if (!observation_matched[oi] && high == high_stage) observation_indices.push_back(oi);
+    }
+    if (track_indices.empty() || observation_indices.empty()) return;
+
+    std::vector<std::vector<float>> costs(
+        track_indices.size(), std::vector<float>(observation_indices.size(), kInvalidAssignmentCost));
+    for (std::size_t row = 0; row < track_indices.size(); ++row) {
+        const Track& track = tracks[track_indices[row]];
+        const float track_x = (track.x1 + track.x2) * 0.5f;
+        const float track_y = (track.y1 + track.y2) * 0.5f;
+        const float track_width = track.x2 - track.x1;
+        const float track_height = track.y2 - track.y1;
+        for (std::size_t column = 0; column < observation_indices.size(); ++column) {
+            const Observation& observation = observations[observation_indices[column]];
+            const float observation_x = (observation.x1 + observation.x2) * 0.5f;
+            const float observation_y = (observation.y1 + observation.y2) * 0.5f;
+            const float normalized_distance = center_distance(track_x, track_y, observation_x, observation_y) /
+                std::max(1.0f, diagonal);
+            const float iou = box_iou(track, observation);
+            if (iou < config.min_iou && normalized_distance > config.max_center_distance) continue;
+
+            float shape_cost = 0.0f;
+            if (track.head_only == observation.head_only) {
+                const float observation_width = observation.x2 - observation.x1;
+                const float observation_height = observation.y2 - observation.y1;
+                const float width_ratio = std::max(track_width, observation_width) /
+                    std::max(1.0f, std::min(track_width, observation_width));
+                const float height_ratio = std::max(track_height, observation_height) /
+                    std::max(1.0f, std::min(track_height, observation_height));
+                shape_cost = std::clamp(
+                    (std::log(width_ratio) + std::log(height_ratio)) / (2.0f * std::log(4.0f)),
+                    0.0f, 1.0f);
+            }
+            float association_cost = (1.0f - iou) * 0.50f +
+                normalized_distance * 0.35f + shape_cost * 0.15f;
+            if (track.id == selected_track_id && track.state == TrackState::CONFIRMED) {
+                association_cost = std::max(0.0f, association_cost - kSelectedTrackAssociationBias);
+            }
+            costs[row][column] = association_cost;
+        }
+    }
+
+    const std::vector<int> assignment = minimum_cost_assignment(costs);
+    for (std::size_t row = 0; row < assignment.size(); ++row) {
+        if (assignment[row] < 0) continue;
+        const std::size_t track_index = track_indices[row];
+        const std::size_t observation_index = observation_indices[static_cast<std::size_t>(assignment[row])];
+        if (track_matched[track_index] || observation_matched[observation_index]) continue;
+        update_matched_track(tracks[track_index], observations[observation_index], diagonal, roi_width, frame);
+        track_matched[track_index] = true;
+        observation_matched[observation_index] = true;
+    }
+}
+
+void Aim::Impl::update_tracks(const std::vector<Observation>& observations, const AimFrame& frame) {
+    const float diagonal = std::hypot(
+        static_cast<float>(frame.roi_width), static_cast<float>(frame.roi_height));
+    const float roi_width = std::max(1.0f, static_cast<float>(frame.roi_width));
+    predict_tracks(frame.captured_at, diagonal);
+    std::vector<bool> track_matched(tracks.size(), false);
+    std::vector<bool> observation_matched(observations.size(), false);
+    associate_stage(observations, true, false, diagonal, roi_width, track_matched, observation_matched, frame);
+    associate_stage(observations, true, true, diagonal, roi_width, track_matched, observation_matched, frame);
+    associate_stage(observations, false, false, diagonal, roi_width, track_matched, observation_matched, frame);
+    associate_stage(observations, false, true, diagonal, roi_width, track_matched, observation_matched, frame);
+
+    for (std::size_t index = 0; index < tracks.size(); ++index) {
+        if (track_matched[index]) {
+            tracks[index].last_observation_sequence = frame.sequence;
+            tracks[index].last_observation_epoch = frame.observation_epoch;
+            continue;
+        }
+        Track& track = tracks[index];
+        track.raw_observation_pair_valid = false;
+        track.shape_deformation_x_frames = 0;
+        track.shape_deformation_y_frames = 0;
+        track.horizontal_center_trend_frames = 0;
+        track.partial_visibility_x_frames = 0;
+        track.partial_visibility_x_side = 0.0f;
+        track.pose_deformation_y_frames = 0;
+        track.partial_visibility_x_recovery_pending = false;
+        track.accepted_partial_visibility_x_width = 0.0f;
+        track.accepted_partial_visibility_x_side = 0.0f;
+        track.partial_visibility_x_reference_width = 0.0f;
+        track.horizontal_velocity_isolation_frames = 0;
+        track.horizontal_trend_observation_isolation_frames = 0;
+        track.horizontal_maneuver_frames = 0;
+        track.horizontal_maneuver_direction = 0.0f;
+        track.horizontal_translation_evidence_x = 0.0f;
+        track.horizontal_control_translation_evidence_x = 0.0f;
+        track.horizontal_raw_left_motion_x = 0.0f;
+        track.horizontal_raw_right_motion_x = 0.0f;
+        track.horizontal_prediction_unsupported_seconds = 0.0f;
+        track.horizontal_observation_initialized = false;
+        track.last_observation_at = {};
+        reset_horizontal_raw_motion(track);
+        reset_horizontal_trend(track);
+        reset_horizontal_direction_history(track);
+        ++track.lost_frames;
+        if (track.state == TrackState::CONFIRMED || track.state == TrackState::LOST) {
+            track.state = TrackState::LOST;
+            track.confidence *= 0.85f;
+        }
+    }
+
+    for (std::size_t index = 0; index < observations.size(); ++index) {
+        if (observation_matched[index] || observations[index].confidence < config.high_confidence) continue;
+        const Observation& observation = observations[index];
+        tracks.push_back({
+            next_track_id_advance(),
+            config.min_confirmed_hits <= 1 ? TrackState::CONFIRMED : TrackState::TENTATIVE,
+            observation.x1, observation.y1, observation.x2, observation.y2,
+            observation.aim_x, observation.aim_y,
+            observation.aim_ratio_x, observation.aim_ratio_y,
+            0.0f, 0.0f, observation.confidence,
+            1, 0, false, observation.head_only,
+            observation.aim_from_head, observation.head_aim,
+            1.0f / 240.0f, frame.captured_at});
+        Track& created_track = tracks.back();
+        if (!observation.head_only) {
+            append_horizontal_trend(
+                created_track, frame.captured_at,
+                (observation.x1 + observation.x2) * 0.5f / roi_width);
+            append_horizontal_direction_history(
+                created_track, frame.captured_at,
+                (observation.x1 + observation.x2) * 0.5f / roi_width,
+                (observation.y1 + observation.y2) * 0.5f / std::max(1.0f, static_cast<float>(frame.roi_height)),
+                (observation.y1 + observation.y2) * 0.5f / std::max(1.0f, static_cast<float>(frame.roi_height)));
+        }
+        created_track.last_observation_x1 = observation.x1;
+        created_track.last_observation_x2 = observation.x2;
+        created_track.last_observation_aim_x = observation.aim_x;
+        created_track.last_observation_at = frame.captured_at;
+        created_track.last_observation_sequence = frame.sequence;
+        created_track.last_observation_epoch = frame.observation_epoch;
+        created_track.horizontal_observation_initialized = true;
+        created_track.last_observation_head_only = observation.head_only;
+        created_track.matched_observation_valid = true;
+        created_track.matched_observation_x1 = observation.x1;
+        created_track.matched_observation_y1 = observation.y1;
+        created_track.matched_observation_x2 = observation.x2;
+        created_track.matched_observation_y2 = observation.y2;
+        created_track.matched_observation_head_only = observation.head_only;
+        created_track.matched_observation_aim_from_head = observation.aim_from_head;
+    }
+
+    tracks.erase(std::remove_if(tracks.begin(), tracks.end(),
+        [&](const Track& track) {
+            const int limit = track.state == TrackState::TENTATIVE ? 1 : config.max_lost_frames;
+            return track.lost_frames > limit;
+        }), tracks.end());
+}
+
+std::uint64_t Aim::Impl::next_track_id_advance() noexcept {
+    const std::uint64_t value = next_track_id++;
+    if (next_track_id == 0) next_track_id = 1;
+    return value;
+}
+
+Track* Aim::Impl::select_target(const AimFrame& frame) noexcept {
+    if (switch_cooldown > 0) --switch_cooldown;
+    const float center_x = frame.control_center_x;
+    const float center_y = frame.control_center_y;
+    acquisition_range_radius = std::max(
+        1.0f, std::min(frame.roi_width, frame.roi_height) * 0.5f * config.acquisition_range_percent / 100.0f);
+    active_range_radius = acquisition_range_radius;
+    range_locked = false;
+    range_allows_control = false;
+    const float diagonal = std::max(
+        1.0f,
+        std::hypot(
+            frame.roi_width * frame.source_pixels_per_roi_pixel_x * 0.5f,
+            frame.roi_height * frame.source_pixels_per_roi_pixel_y * 0.5f));
+    auto score = [&](const Track& track) {
+        float value = std::hypot(
+            (current_horizontal_aim_x(track) - center_x) * frame.source_pixels_per_roi_pixel_x,
+            (track.aim_y - center_y) * frame.source_pixels_per_roi_pixel_y) / diagonal;
+        value += (1.0f - track.confidence) * 0.25f;
+        if (track.predicted) value += 0.30f;
+        if (track.id == selected_track_id) value -= kSelectedTrackIdentityBias;
+        return value;
+    };
+
+    const auto range_distance = [&](const Track& track) {
+        return std::hypot(current_horizontal_aim_x(track) - center_x, track.aim_y - center_y);
+    };
+    const auto within_active_range = [&](const Track& track) {
+        if (!track.predicted && track.matched_observation_valid) {
+            const float nearest_x = std::clamp(center_x,
+                track.matched_observation_x1, track.matched_observation_x2);
+            const float nearest_y = std::clamp(center_y,
+                track.matched_observation_y1, track.matched_observation_y2);
+            return std::hypot(nearest_x - center_x, nearest_y - center_y) <= active_range_radius;
+        }
+        return range_distance(track) <= active_range_radius;
+    };
+
+    Track* current = nullptr;
+    for (auto& track : tracks) {
+        if (track.id == selected_track_id && track.state != TrackState::TENTATIVE) {
+            current = &track;
+            break;
+        }
+    }
+    if (current && frame.lock_active) {
+        constexpr float kMinimumLockedRangeRatio = 0.35f;
+        constexpr float kBoxMarginRatio = 0.50f;
+        const float current_distance = range_distance(*current);
+        const float box_radius = std::hypot(current->x2 - current->x1, current->y2 - current->y1) * 0.5f;
+        const float minimum_radius = acquisition_range_radius * kMinimumLockedRangeRatio;
+        active_range_radius = std::clamp(
+            std::max(minimum_radius, current_distance + box_radius * kBoxMarginRatio),
+            minimum_radius, acquisition_range_radius);
+        range_locked = true;
+    }
+
+    Track* best = nullptr;
+    float current_score = current ? score(*current) : std::numeric_limits<float>::max();
+    float best_score = std::numeric_limits<float>::max();
+    for (auto& track : tracks) {
+        if (track.state == TrackState::TENTATIVE) continue;
+        const float value = score(track);
+        if (!track.predicted && within_active_range(track) && value < best_score) {
+            best = &track;
+            best_score = value;
+        }
+    }
+
+    if (!current) {
+        selected_track_id = best ? best->id : 0;
+        leading_track_id = 0;
+        leading_frames = 0;
+        if (best) range_allows_control = within_active_range(*best);
+        return best;
+    }
+    range_allows_control = within_active_range(*current);
+    if (!best || best->id == current->id || switch_cooldown > 0 ||
+        best_score >= current_score * (1.0f - config.switch_margin)) {
+        leading_track_id = 0;
+        leading_frames = 0;
+        return current;
+    }
+    if (leading_track_id == best->id) ++leading_frames;
+    else { leading_track_id = best->id; leading_frames = 1; }
+    if (leading_frames >= config.switch_confirm_frames) {
+        selected_track_id = best->id;
+        leading_track_id = 0;
+        leading_frames = 0;
+        switch_cooldown = config.switch_cooldown_frames;
+        range_allows_control = within_active_range(*best);
+        return best;
+    }
+    return current;
+}
