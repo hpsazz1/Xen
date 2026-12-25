@@ -26,9 +26,7 @@ from tools.grenade_capture.screen_capture import png_rgb
 
 class CaptureTests(unittest.TestCase):
     def setUp(self):
-        fixtures = Path(__file__).resolve().parents[1] / "temp/XEN-GRENADE-TEXTURE-SPAWN-20261028-001/backend-tests"
-        fixtures.mkdir(parents=True, exist_ok=True)
-        self.temporary = tempfile.TemporaryDirectory(prefix="run-", dir=fixtures)
+        self.temporary = tempfile.TemporaryDirectory(prefix="xen-grenade-capture-")
         self.addCleanup(self.temporary.cleanup)
         self.base = Path(self.temporary.name)
         self.root, self.remote = self.base / "host", self.base / "auxiliary"

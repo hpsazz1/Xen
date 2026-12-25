@@ -82,6 +82,7 @@ struct RuntimeAdapter {
     std::atomic<int> stops = 0, disarms = 0;
     RuntimeSnapshot snapshot() { std::lock_guard lock(mutex); return state; }
     TriggerExecutionLog trigger_execution_log() { return snapshot().trigger_execution_log; }
+    AutoStopExecutionLog auto_stop_execution_log() { return snapshot().auto_stop_execution_log; }
     RecoilExecutionLog recoil_execution_log() { return snapshot().recoil_execution_log; }
     bool post_intent(const RuntimeIntent& intent) {
         if (intent.type == RuntimeIntentType::DISARM_OUTPUT) ++disarms;

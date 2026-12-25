@@ -259,7 +259,7 @@ void marker_yaw_reference_unit(const std::filesystem::path& root) {
         std::to_string(fitAnchorSpread));
     expect(fitReferenceSpread<=0.20,"亚像素参考位置跨朝向必须稳定，实际最大差="+
         std::to_string(fitReferenceSpread));
-    write_json(root/"temp/XEN-RADAR-POSITION-YAW-20261216-001/radar-tests/yaw-frames.json",
+    write_json(std::filesystem::temp_directory_path()/"xen-radar-tests/yaw-frames.json",
         {{"corrected_spread_px",correctedSpread},{"raw_spread_px",rawSpread},
          {"cluster_center_difference_px",clusterDifference},
          {"fit_anchor_spread_px",fitAnchorSpread},
@@ -420,7 +420,7 @@ void color_recolor_regression(const std::filesystem::path& root) {
     }
     expect(checked > 0,"离线颜色替换真实帧证据集不得为空");
     if (checked > 0) {
-        write_json(root / "temp/XEN-RADAR-ICON-COLORS-20261216-001/radar-tests/recolor-regression.json",
+        write_json(std::filesystem::temp_directory_path() / "xen-radar-tests/recolor-regression.json",
             evidence);
         std::cout << "离线颜色替换真实帧回归用例数=" << checked << "\n";
     }
@@ -529,7 +529,7 @@ void anchors_unit() {
     }
 }
 std::unique_ptr<radar::Service> make_service(const std::filesystem::path& root) {
-    const auto cache = root / "temp/XEN-RADAR-ALIGN-20261214-001/radar-tests/cache";
+    const auto cache = std::filesystem::temp_directory_path() / "xen-radar-tests/cache";
     std::filesystem::remove_all(cache);
     const auto library = synthetic_library();
     Json anchors = Json::array(), spawns = Json::object();
@@ -605,7 +605,7 @@ void service_unit(const std::filesystem::path& root) {
         "确认后内存出生点必须为verified/high：verified="+std::to_string(confirmed_point.verified)+
         " confidence="+confirmed_point.confidence);
     {
-        std::ifstream input(root / "temp/XEN-RADAR-ALIGN-20261214-001/radar-tests/cache/spawns.json");
+        std::ifstream input(std::filesystem::temp_directory_path() / "xen-radar-tests/cache/spawns.json");
         Json document; input >> document;
         const auto& entry = document["maps"]["de_mirage"]["T"]["1"];
         expect(entry.value("verified",false) && entry.value("confidence",std::string{}) == "high",
@@ -980,7 +980,7 @@ void real_cache_evidence(const std::filesystem::path& root) {
         std::cout << "[跳过] 未找到真实出生点表，跳过真实缓存验证\n";
         return;
     }
-    const auto temp = root / "temp/XEN-RADAR-ALIGN-20261214-001/radar-tests/real-cache";
+    const auto temp = std::filesystem::temp_directory_path() / "xen-radar-tests/real-cache";
     std::filesystem::remove_all(temp);
     std::filesystem::create_directories(temp);
     std::filesystem::copy_file(source,temp / "spawns.json");
@@ -1171,7 +1171,7 @@ void multi_player_fov_self_lock_unit(const std::filesystem::path& root) {
     expect(!dead_det.valid, "已锁色后仅剩异色队友必须拒绝输出，防止误锁队友");
 
     // 4. Service 端到端自动底图学习 + 3 票锁色 + 死亡观战不污染颜色锁回归
-    const auto cache = root / "temp/XEN-RADAR-MULTI-PLAYER-SELF-LOCK-20261218-001/radar-test-cache";
+    const auto cache = std::filesystem::temp_directory_path() / "xen-radar-tests/multi-player-cache";
     std::filesystem::remove_all(cache);
     std::filesystem::create_directories(cache);
     write_json(cache / "anchors.json", {{"schema_version", 1}, {"anchors", Json::array()}});
@@ -1655,7 +1655,7 @@ void color_drift_and_cone_edge_regression() {
     {
         radar::Config cfg;
         cfg.enabled = true;
-        cfg.cache_root = "temp/XEN-CS2-20261221-006/test-drift-cache";
+        cfg.cache_root = (std::filesystem::temp_directory_path() / "xen-radar-tests/drift-cache").string();
         radar::Service service(cfg);
         service.update_game("de_mirage", "T", radar::RoundPhase::LIVE, Clock::now(), true, false, 9);
         const auto encoded = [](const cv::Mat& img) {

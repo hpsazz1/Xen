@@ -1064,7 +1064,7 @@ int main(int argc,char** argv) {
         const auto clock_evidence=clock_recovery();
         const auto root=argc==2?std::filesystem::path(argv[1]):
             argc==3&&std::string(argv[1])=="--output-root"?std::filesystem::path(argv[2]):
-            std::filesystem::path("temp/XEN-GRENADE-ALIGN-20261026-001/reference-tests");
+            (std::filesystem::temp_directory_path() / "xen-grenade-alignment-tests");
         reference_resources(root);
         save(root/"clock-recovery.json",clock_evidence.dump(2));
     } catch (const std::exception& error) {++failures;std::cerr<<"[异常] "<<error.what()<<'\n';}

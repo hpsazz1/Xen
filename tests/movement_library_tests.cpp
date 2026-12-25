@@ -194,7 +194,7 @@ void run(const fs::path& root) {
 }
 }
 int main(int argc, char** argv) {
-    const auto base = argc > 1 ? fs::u8path(argv[1]) : fs::path("temp/XEN-MOVEMENT-EDITOR-20261014-001");
+    const auto base = argc > 1 ? fs::u8path(argv[1]) : (fs::temp_directory_path() / "xen-movement-library-tests");
     const auto root = fs::absolute(base /
         ("library-tests-" + std::to_string(GetCurrentProcessId()) + "-" +
             std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())));

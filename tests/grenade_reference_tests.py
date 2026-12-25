@@ -15,9 +15,7 @@ from tools.grenade_capture.screen_capture import png_rgb
 
 class ReferenceTests(unittest.TestCase):
     def setUp(self):
-        fixtures = Path(__file__).resolve().parents[1] / "temp/XEN-GRENADE-CATALOG-F9-20261028-001/backend-tests"
-        fixtures.mkdir(parents=True, exist_ok=True)
-        self.temporary = tempfile.TemporaryDirectory(prefix="reference-", dir=fixtures)
+        self.temporary = tempfile.TemporaryDirectory(prefix="xen-grenade-reference-")
         self.addCleanup(self.temporary.cleanup)
         self.base = Path(self.temporary.name)
         self.root = self.base / "references"

@@ -835,9 +835,8 @@ struct StressFixture {
 int resource_stress(int argc, char** argv) {
     if (argc != 3) return 2;
     const auto base = std::filesystem::u8path(argv[2]).lexically_normal();
-    if (!base.is_absolute() || base.filename() != "XEN-RUNTIME-CAPTURE-DRIFT-20261105-001" ||
-        base.parent_path().filename() != "temp") {
-        std::cerr << "资源压力夹具根必须是绝对temp/XEN-RUNTIME-CAPTURE-DRIFT-20261105-001目录\n";
+    if (!base.is_absolute() || base.filename().empty()) {
+        std::cerr << "资源压力夹具根必须是绝对目录\n";
         return 2;
     }
     const auto root = base/("web-stress-"+std::to_string(GetCurrentProcessId())+"-"+
@@ -1268,7 +1267,7 @@ int main(int argc, char** argv) {
     if (argc > 1 && std::string_view(argv[1])=="--resource-stress") return resource_stress(argc,argv);
     if (argc > 1 && std::string(argv[1]).starts_with("--")) return preview(argc,argv);
     const auto base = argc > 1 ? std::filesystem::u8path(argv[1]) :
-        std::filesystem::path("temp/XEN-GRENADE-ALIGN-20261026-001/web-fixtures");
+        (std::filesystem::temp_directory_path() / "xen-grenade-web-fixtures");
     const auto root = std::filesystem::absolute(base / ("run-" + std::to_string(GetCurrentProcessId()) + "-" +
         std::to_string(Clock::now().time_since_epoch().count()))).lexically_normal();
     std::filesystem::create_directories(root);
