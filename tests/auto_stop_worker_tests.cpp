@@ -791,6 +791,20 @@ void tracking_target_loss_hold() {
         publish_present_target(worker, Clock::now() + 2s);
         wait_for([&] { return worker.estimated_completion_id() > first_id; });
         require(fake->reports().size() > reports_before.size(), "恢复目标后必须重新制动");
+        // 跟踪先撤销，扳机随后确认UP并归还旧编号。不要等到自动重核后才检查取消归因。
+        const auto second_id = worker.estimated_completion_id();
+        worker.publish_tracking_target({});
+        require(!worker.estimated_completion_id(), "跟踪失效时旧资格必须归零");
+        worker.cancel(second_id);
+        wait_for([&] { return fake->released() && worker.snapshot().canceled >= 2; });
+        bool lost = false;
+        for (const auto& event : worker.execution_log().events) {
+            if (event.kind != AutoStopExecutionKind::CANCELED || event.request_id != second_id) continue;
+            lost = std::string_view(event.reason) == "tracking_target_lost";
+            if (!lost) std::cerr << "跟踪撤销后UP取消原因=" << event.reason << '\n';
+        }
+        require(lost && !worker.snapshot().recovery_pending,
+            "跟踪撤销窗口中的同编号UP应按普通失去目标清理");
         worker.stop();
     }
 }
@@ -917,6 +931,138 @@ void hud_trigger_idle_after_weapon_cleanup() {
         fake->reports() == reports_before_release && fake->released(),
         "模型自然归零后恢复原地资格，不伪造制动完成编号且不增加键盘输出");
     worker.stop();
+}
+
+void hud_threshold_worker_contracts() {
+    using namespace std::chrono_literals;
+    for (bool calibrated : {false, true}) {
+        auto fake = std::make_shared<Fake>();
+        std::atomic<std::uint64_t> id{0};
+        AutoStopWorker worker(fake, std::make_shared<AutoStopOutputArbiter>(), [] { return true; },
+            [&] { return ++id; }, [] { return true; }, [] {
+                return AutoStopWeaponContext{true, true, 1, "ak47", 67, true};
+            });
+        AutoStopConfig config{true, 5};
+        config.experimental_hud_model = config.calibrated_speed_shadow = true;
+        config.ak47_stable_speed = calibrated ? 65 : 0;
+        require(worker.start(config), "标定制动专项启动失败");
+        fake->physical(0);
+        wait_for([&] { return worker.snapshot().speed_shadow_model_valid; });
+        // 快照刚读完即出现新方向，下一次轮询核对后仍应能建立运动证据。
+        fake->press_after_poll = 8;
+        wait_for([&] { return worker.snapshot().speed_shadow_horizontal_speed >= 200; });
+        publish_present_target(worker, Clock::now() + 2s);
+        wait_for([&] { return worker.estimated_completion_id() != 0; });
+        const auto state = worker.snapshot();
+        require(state.ak47_target_speed == (calibrated ? 60 : 0),
+            "生产 Worker 须将当前 AK 身份与实测档传递到横移请求");
+        require(!state.fire_permitted && !state.stop_evidence_available &&
+            state.completion_ready_ns - state.counter_release_ack_ns == 18000000 &&
+            fake->reports() == std::vector<int>({0, 2, 0}),
+            "满速横移保留反向、归零与等待，不授予独立开火许可");
+        worker.stop();
+        require(fake->released(), "标定专项结束必须归还按键");
+    }
+}
+
+void hud_threshold_worker_rechecks_speed() {
+    using namespace std::chrono_literals;
+    auto fake = std::make_shared<Fake>();
+    std::atomic<std::uint64_t> id{0};
+    AutoStopWorker worker(fake, std::make_shared<AutoStopOutputArbiter>(), [] { return true; },
+        [&] { return ++id; }, [] { return true; }, [] {
+            return AutoStopWeaponContext{true, true, 1, "ak47", 67, true};
+        });
+    AutoStopConfig config{true, 5};
+    config.experimental_hud_model = config.calibrated_speed_shadow = true;
+    config.ak47_stable_speed = 69;
+    require(worker.start(config), "标定复核专项启动失败");
+    fake->physical(0);
+    wait_for([&] {
+        const auto s = worker.snapshot();
+        return s.speed_shadow_model_valid && s.speed_shadow_mode_stable;
+    });
+    // 在 Worker 本轮读取输入快照前发布目标：方向键按下后的下一轮才具备完整一致的方向证据。
+    fake->before_poll = [&] {
+        bool pressed = false;
+        {
+            std::lock_guard lock(fake->mutex);
+            pressed = fake->held == 8;
+        }
+        if (pressed) publish_present_target(worker, Clock::now() + 3s);
+    };
+    fake->press_after_poll = 8;
+    wait_for([&] {
+        const auto s = worker.snapshot();
+        return s.ak47_threshold_used && worker.estimated_completion_id() != 0;
+    });
+    fake->before_poll = {};
+    const auto state = worker.snapshot();
+    require(state.ak47_target_speed == 64 && state.ak47_threshold_used &&
+        state.speed_shadow_horizontal_speed <= 64.0 && fake->reports() == std::vector<int>({0}),
+        "短横移应由标定阈值免反向完成，并携带本次目标");
+    require(worker.estimated_completion_id() != 0, "达标影子有效时估计完成编号可用");
+    {
+        std::lock_guard lock(fake->mutex);
+        fake->extra_keys[0x10] = true;
+    }
+    wait_for([&] { return worker.estimated_completion_id() == 0; });
+    require(worker.snapshot().ak47_threshold_used && worker.snapshot().status == AutoStopStatus::ESTIMATED,
+        "模式过渡只撤销估计完成编号，不伪造完成或重新制动");
+    {
+        std::lock_guard lock(fake->mutex);
+        fake->extra_keys[0x10] = false;
+    }
+    wait_for([&] { return worker.estimated_completion_id() != 0; });
+    {
+        std::lock_guard lock(fake->mutex);
+        fake->end = true;
+    }
+    wait_for([&] { return worker.estimated_completion_id() == 0; });
+    worker.stop();
+    require(fake->released(), "标定复核专项结束必须归还按键");
+}
+
+void hud_threshold_worker_ack_window_recheck() {
+    using namespace std::chrono_literals;
+    auto fake = std::make_shared<Fake>();
+    std::atomic<std::uint64_t> id{0};
+    AutoStopWorker worker(fake, std::make_shared<AutoStopOutputArbiter>(), [] { return true; },
+        [&] { return ++id; }, [] { return true; }, [] {
+            return AutoStopWeaponContext{true, true, 1, "ak47", 67, true};
+        });
+    AutoStopConfig config{true, 5};
+    config.experimental_hud_model = config.calibrated_speed_shadow = true;
+    config.ak47_stable_speed = 69;
+    require(worker.start(config), "ACK窗口复核专项启动失败");
+    fake->physical(0);
+    wait_for([&] {
+        const auto s = worker.snapshot();
+        return s.speed_shadow_model_valid && s.speed_shadow_mode_stable;
+    });
+    fake->after_first_software = [&] {
+        std::lock_guard lock(fake->mutex);
+        fake->extra_keys[0x10] = true;
+    };
+    fake->before_poll = [&] {
+        bool pressed = false;
+        {
+            std::lock_guard lock(fake->mutex);
+            pressed = fake->held == 8;
+        }
+        if (pressed) publish_present_target(worker, Clock::now() + 3s);
+    };
+    fake->press_after_poll = 8;
+    wait_for([&] { return !fake->reports().empty(); });
+    fake->after_first_software = {};
+    fake->before_poll = {};
+    wait_for([&] { return fake->reports().size() >= 2; });
+    const auto reports = fake->reports();
+    const auto state = worker.snapshot();
+    require(reports[0] == 0 && reports[1] == 2 && !state.ak47_threshold_used && state.ak47_target_speed == 0,
+        "首个零报告发送窗口内按下模式键，不得免反向越过阈值，必须回退旧反向流程");
+    worker.stop();
+    require(fake->released(), "ACK窗口复核专项结束必须归还按键");
 }
 
 void hud_speed_shadow_snapshot_contracts() {
@@ -1134,6 +1280,375 @@ void held_direction_after_overlap_brakes() {
         wait_for([&] { return worker.snapshot().status == AutoStopStatus::FAULT; });
         require(worker.estimated_completion_id() == 0 && fake->reports() == std::vector<int>({0}),
             "冲突解除清理未ACK不得建立新反向计划或放行旧MASKED编号");
+        worker.stop();
+    }
+}
+
+void stationary_edge_contracts() {
+    using namespace std::chrono_literals;
+    enum class Edge { CLEAN, EARLY, REPEAT, TRACKING, SWITCH, MOVING_REPEAT, MOVING_TRACKING, EXPIRED, ALLOCATING };
+    bool transitions_ok = true;
+    for (const auto edge : {Edge::CLEAN, Edge::EARLY, Edge::REPEAT, Edge::TRACKING,
+                            Edge::SWITCH, Edge::MOVING_REPEAT, Edge::MOVING_TRACKING, Edge::EXPIRED, Edge::ALLOCATING}) {
+        auto fake = std::make_shared<Fake>();
+        std::atomic<std::uint64_t> id{0};
+        std::atomic<bool> switched{false}, inject{false};
+        AutoStopWorker worker(fake, std::make_shared<AutoStopOutputArbiter>(), [] { return true; },
+            [&] {
+                const auto next = ++id;
+                if (edge == Edge::ALLOCATING && next == 1) {
+                    worker.publish_tracking_target({});
+                    publish_present_target(worker, Clock::now() + 2s);
+                }
+                return next;
+            }, [] { return true; }, [&] {
+                return switched.load() ? AutoStopWeaponContext{true, true, 2, "deagle", 7, true, true}
+                                       : AutoStopWeaponContext{true, true, 1, "ak47", 7, true, true};
+            });
+        const bool moving = edge == Edge::MOVING_REPEAT || edge == Edge::MOVING_TRACKING;
+        // 在工作线程取样前注入，保证断点和恢复落在同一次轮询内。
+        fake->before_poll = [&] {
+            if (!inject.exchange(false)) return;
+            if (edge == Edge::TRACKING || edge == Edge::MOVING_TRACKING) {
+                worker.publish_tracking_target({});
+                publish_present_target(worker, Clock::now() + 2s);
+            }
+            if (edge == Edge::EXPIRED) {
+                worker.publish_tracking_target(Clock::now() + 2ms);
+                std::this_thread::sleep_for(4ms);
+                publish_present_target(worker, Clock::now() + 2s);
+            }
+            if (edge == Edge::SWITCH) switched = true;
+            if (edge == Edge::REPEAT) fake->physical_batch({8, 0, 8});
+            else if (edge == Edge::MOVING_REPEAT) fake->physical_batch({0, 8});
+            else if (!moving) fake->physical(8);
+        };
+        AutoStopConfig config{true, 5};
+        config.cycle_enabled = config.corrected_cycle_timing = config.use_counterpulse_timing = true;
+        config.experimental_hud_model = false;
+        config.cycle_timing = {150, 24, 12, 80, 12, 8, 100};
+        require(worker.start(config), "站定首移边界用例启动");
+        fake->physical(0);
+        InputSnapshot input;
+        publish_present_target(worker, Clock::now() + 2s);
+        wait_for([&] { fake->poll_input(input); return worker.idle_for_trigger(input); });
+        const auto up = Clock::now();
+        worker.note_stationary_up(up, up + 1500ms, "ak47", 7);
+        if (edge != Edge::EARLY) std::this_thread::sleep_until(up + 115ms);
+        if (moving) {
+            fake->physical(8);
+            wait_for([&] { return worker.snapshot().cycle_phase == AutoStopCyclePhase::MOVING; });
+        }
+        inject = true;
+        wait_for([&] {
+            if (edge == Edge::SWITCH && switched.load()) publish_present_target(worker, Clock::now() + 2s);
+            return worker.estimated_completion_id() != 0;
+        });
+        const auto keys = fake->reports();
+        const auto state = worker.snapshot();
+        worker.stop();
+        std::cerr << "站定边界=" << int(edge) << " 首移=" << state.cycle_move_ms << " 报告";
+        for (int mask : keys) std::cerr << " " << mask;
+        std::cerr << '\n';
+        require(!inject && fake->released() && !state.cleanup_unknown, "边界注入必须执行且退出已清理");
+        if (edge == Edge::ALLOCATING)
+            require(id == 2 && state.requests == 1, "分配期间的断点须丢弃旧编号，仅登记新请求");
+        if (edge == Edge::CLEAN)
+            require(state.cycle_move_ms == 150 && keys == std::vector<int>({2, 0}), "连续新按应走首移");
+        else if (state.cycle_move_ms || keys != std::vector<int>({0, 2, 0}))
+            transitions_ok = false;
+    }
+    require(transitions_ok, "早按、同批重按、跟踪断点或切枪必须重新走普通制动");
+}
+void corrected_cycle_timing_contracts() {
+    using namespace std::chrono_literals;
+    for (const std::uint8_t direction : {std::uint8_t(2), std::uint8_t(8)}) {
+        auto fake = std::make_shared<Fake>();
+        std::atomic<std::uint64_t> id{0};
+        std::atomic<bool> switched{false};
+        AutoStopWorker worker(fake, std::make_shared<AutoStopOutputArbiter>(), [] { return true; },
+            [&] { return ++id; }, [] { return true; }, [&] {
+                if (switched.load()) {
+                    AutoStopWeaponContext next{true, true, 2, "deagle", 7, true, true};
+                    next.cycle_timing_a_valid = next.cycle_timing_d_valid = true;
+                    next.cycle_timing_a = next.cycle_timing_d = {67, 21, 13, 25, 11, 9, 30};
+                    return next;
+                }
+                AutoStopWeaponContext ctx{true, true, 1, "ak47", 7, true, true};
+                return ctx;
+            });
+        AutoStopConfig config{true, 5};
+        config.cycle_enabled = true;
+        config.use_counterpulse_timing = true;
+        config.experimental_hud_model = false;
+        config.counter_hold_ms = 12;
+        config.shot_after_release_ms = 4;
+        config.corrected_cycle_timing = true;
+        config.cycle_timing = {50, 24, 12, 20, 12, 8};
+        config.cycle_use_direction_a = true;
+        config.cycle_timing_a = config.cycle_timing;
+        config.cycle_timing_a.recovery_wait_ms = 50;
+        require(worker.start(config), "纠正时序循环测试启动失败");
+        ready(worker, fake);
+        fake->physical(direction);
+        wait_for([&] { return fake->drained(); });
+        publish_present_target(worker, Clock::now() + 2s);
+        wait_for([&] { return worker.estimated_completion_id() != 0; });
+        const auto first_stop = worker.estimated_completion_id();
+        const auto first_reports = fake->reports();
+        require(first_reports.size() == 3 && first_reports[0] == 0 && first_reports[2] == 0,
+            "首发前的既有急停路径必须保持零→反向→零");
+        const std::uint8_t opposite = direction == 2 ? 8 : 2;
+        // 首发UP后进入纠正循环；首移50ms、首停反向24ms、首停等待12ms。
+        const auto first_next = Clock::now() + 300ms;
+        require(worker.resume_cycle_movement(first_stop, first_next), "纠正循环首轮归还失败");
+        if (direction == 2) {
+            wait_for([&] { return worker.snapshot().cycle_phase == AutoStopCyclePhase::RECOVERY_WAIT; });
+            require(!worker.estimated_completion_id() && fake->reports().size() == 3,
+                "恢复等待期间不得提前反向或再次开火");
+        }
+        wait_for([&] { return worker.snapshot().cycle_count == 1 &&
+            worker.snapshot().cycle_phase == AutoStopCyclePhase::COUNTER; });
+        wait_for([&] { return fake->reports().size() >= 4; });
+        const auto first_cycle_reports = fake->reports();
+        require(first_cycle_reports.size() >= 4 && first_cycle_reports[3] == opposite,
+            "首轮归还后先真实横移，再发反向脉冲");
+        {
+            std::lock_guard lock(fake->mutex);
+            require(fake->installed_masks == 15 && fake->masks.size() == 8,
+                "首移归还后必须重新屏蔽全部WASD再发反向");
+            require(fake->cleanup_started.size() >= 1 && fake->software_started.size() >= 4,
+                "归还清理与循环反向回执时序可观测");
+            if (direction == 2) require(fake->cleanup_at >= first_next - 250ms, "恢复等待未满不得归还横移");
+            const auto move_delay = fake->software_started[3] - fake->cleanup_at;
+            require(move_delay >= 35ms && move_delay < 250ms,
+                "首移横移窗口须先经过真实归还清理再等首移时长");
+        }
+        wait_for([&] { return worker.estimated_completion_id() != 0 &&
+            worker.estimated_completion_id() != first_stop; });
+        const auto second_stop = worker.estimated_completion_id();
+        require(fake->reports().size() >= 5 && fake->reports()[4] == 0,
+            "首停反向脉冲后必须归零并等待");
+        {
+            std::lock_guard lock(fake->mutex);
+            require(fake->software_started.size() >= 5 && fake->software_ack.size() >= 5,
+                "首停反向与归零ACK完备");
+            const auto counter_hold = fake->software_started[4] - fake->software_ack[3];
+            require(counter_hold >= 18ms && counter_hold < 250ms,
+                "首停反向脉冲须按配置时长保持后归零");
+        }
+        const auto second_next = Clock::now() + 300ms;
+        require(worker.resume_cycle_movement(second_stop, second_next), "纠正循环次轮归还失败");
+        wait_for([&] { return worker.snapshot().cycle_count == 2 &&
+            worker.snapshot().cycle_phase == AutoStopCyclePhase::COUNTER; });
+        wait_for([&] { return fake->reports().size() >= 7; });
+        const auto second_cycle_reports = fake->reports();
+        {
+            std::lock_guard lock(fake->mutex);
+            require(fake->installed_masks == 15 && fake->masks.size() == 12,
+                "再次归还后循环制动也须重新持有四键屏蔽");
+            require(second_cycle_reports.size() >= 7 && second_cycle_reports[5] == opposite && second_cycle_reports[6] == 0,
+                "循环段继续按反向脉冲→归零输出");
+            require(fake->software_started.size() >= 7 && fake->software_ack.size() >= 7 &&
+                fake->cleanup_started.size() >= 2, "循环段时序回执可观测");
+            const auto cycle_move_delay = fake->software_started[5] - fake->cleanup_at;
+            const auto cycle_hold = fake->software_started[6] - fake->software_ack[5];
+            require(cycle_move_delay >= 12ms && cycle_move_delay < 250ms,
+                "循环横移须使用循环段时长，不沿用首移");
+            require(cycle_hold >= 8ms && cycle_hold < 250ms,
+                "循环反向须使用循环段脉冲时长");
+        }
+        wait_for([&] { return worker.estimated_completion_id() != 0 &&
+            worker.estimated_completion_id() != second_stop; });
+        require(worker.snapshot().cycle_last_overrun_ns >= 0 &&
+            worker.snapshot().cycle_phase == AutoStopCyclePhase::NONE,
+            "循环急停完成后仅发布估计资格，不冒充严格停稳");
+        // 同方向松开再按下许可键，累计计数不应决定新首段。
+        const auto before_release = worker.estimated_completion_id();
+        { std::lock_guard lock(fake->mutex); fake->activation = false; }
+        wait_for([&] { return fake->released() && !worker.estimated_completion_id() && worker.snapshot().status == AutoStopStatus::READY; });
+        { std::lock_guard lock(fake->mutex); fake->activation = true; }
+        publish_present_target(worker, Clock::now() + 2s);
+        wait_for([&] { return worker.estimated_completion_id() > before_release; });
+        require(worker.resume_cycle_movement(worker.estimated_completion_id(), Clock::now() + 300ms),
+            "重新激活后的新急停须可归还");
+        wait_for([&] { return worker.snapshot().cycle_count == 3 && worker.snapshot().cycle_moving; });
+        require(worker.snapshot().cycle_move_ms == 50 && worker.snapshot().cycle_counter_ms == 24 &&
+            worker.snapshot().cycle_wait_ms == 12, "重新激活必须用首移，不能沿用上一轮循环段");
+        wait_for([&] { return worker.estimated_completion_id() != 0; });
+        const auto prior = worker.estimated_completion_id();
+        switched = true;
+        wait_for([&] { return worker.snapshot().weapon_context.generation == 2 &&
+            !worker.estimated_completion_id() && fake->released(); });
+        require(!worker.resume_cycle_movement(prior, Clock::now() + 300ms),
+            "旧枪制动资格不得触发新枪归还");
+        wait_for([&] {
+            publish_present_target(worker, Clock::now() + 2s);
+            return worker.estimated_completion_id() > prior;
+        });
+        require(worker.resume_cycle_movement(worker.estimated_completion_id(), Clock::now() + 300ms),
+            "切枪后新制动资格可归还");
+        wait_for([&] { return worker.snapshot().cycle_count == 4 && worker.snapshot().cycle_moving; });
+        const auto current = worker.snapshot();
+        require(current.cycle_move_ms == 67 && current.cycle_counter_ms == 21 && current.cycle_wait_ms == 13,
+            "同向持续持键切枪必须使用新枪首段");
+        worker.stop();
+    }
+    {
+        auto fake = std::make_shared<Fake>();
+        fake->mask_fail_at = 6;
+        std::atomic<std::uint64_t> id{0};
+        AutoStopWorker worker(fake, std::make_shared<AutoStopOutputArbiter>(), [] { return true; },
+            [&] { return ++id; }, [] { return true; });
+        AutoStopConfig config{true, 5};
+        config.cycle_enabled = config.use_counterpulse_timing = config.corrected_cycle_timing = true;
+        config.experimental_hud_model = false;
+        config.cycle_timing = {45, 24, 12, 20, 12, 8};
+        require(worker.start(config), "循环屏蔽失败回归启动");
+        ready(worker, fake);
+        fake->physical(2);
+        wait_for([&] { return fake->drained(); });
+        publish_present_target(worker, Clock::now() + 2s);
+        wait_for([&] { return worker.estimated_completion_id() != 0; });
+        require(worker.resume_cycle_movement(worker.estimated_completion_id(), Clock::now() + 300ms),
+            "测试循环第二个屏蔽回执未知");
+        wait_for([&] { return worker.snapshot().status == AutoStopStatus::FAULT; });
+        require(fake->released() && !worker.estimated_completion_id() && fake->reports().size() == 3,
+            "部分屏蔽未知必须清理并阻断反向与估计资格");
+        worker.stop();
+    }
+    for (int scenario = 0; scenario < 7; ++scenario) {
+        auto fake = std::make_shared<Fake>();
+        std::atomic<std::uint64_t> id{0};
+        std::atomic<bool> focused{true};
+        AutoStopWorker worker(fake, std::make_shared<AutoStopOutputArbiter>(), [] { return true; },
+            [&] { return ++id; }, [&] { return focused.load(); }, [] {
+                AutoStopWeaponContext ctx{true, true, 1, "deagle", 7, true, true};
+                ctx.cycle_timing_d_valid = true;
+                ctx.cycle_timing_d = {30, 12, 6, 15, 8, 4, 400};
+                return ctx;
+            });
+        AutoStopConfig config{true, 5};
+        config.cycle_enabled = config.use_counterpulse_timing = config.corrected_cycle_timing = true;
+        config.experimental_hud_model = false;
+        config.cycle_timing = {30, 12, 6, 15, 8, 4};
+        config.cycle_use_direction_d = true;
+        config.cycle_timing_d = config.cycle_timing;
+        require(worker.start(config), "恢复撤销场景启动失败");
+        ready(worker, fake);
+        fake->physical(8);
+        wait_for([&] { return fake->drained(); });
+        publish_present_target(worker, Clock::now() + 2s);
+        wait_for([&] { return worker.estimated_completion_id() != 0; });
+        require(worker.resume_cycle_movement(worker.estimated_completion_id(), Clock::now() + 800ms), "恢复请求失败");
+        wait_for([&] { return worker.snapshot().cycle_phase == AutoStopCyclePhase::RECOVERY_WAIT; });
+        require(worker.snapshot().recovery_wait_ms == 400 && !worker.estimated_completion_id(),
+            "武器方向覆盖优先，恢复中撤销开火资格");
+        const auto before = fake->reports().size();
+        if (scenario == 0) fake->physical(0);
+        else if (scenario == 1) focused = false;
+        else if (scenario == 2) worker.publish_tracking_target({});
+        else {
+            std::lock_guard lock(fake->mutex);
+            if (scenario == 3) fake->end = true;
+            if (scenario == 4) fake->gap = true;
+            if (scenario == 5) fake->activation = false;
+            if (scenario == 6) { fake->cleanup_fails = true; fake->activation = false; }
+        }
+        wait_for([&] { return worker.snapshot().cycle_phase == AutoStopCyclePhase::NONE &&
+            (scenario == 6 ? worker.snapshot().cleanup_unknown : fake->released()); });
+        require(fake->reports().size() == before && !worker.estimated_completion_id() &&
+            worker.snapshot().cycle_count == 0, "恢复中撤销不得启动横移或反向");
+        worker.stop();
+    }
+    // 循环横移中途取消许可：不得继续发反向/归零，也不得残留完成资格。
+    {
+        auto fake = std::make_shared<Fake>();
+        std::atomic<std::uint64_t> id{0};
+        AutoStopWorker worker(fake, std::make_shared<AutoStopOutputArbiter>(), [] { return true; },
+            [&] { return ++id; }, [] { return true; });
+        AutoStopConfig config{true, 5};
+        config.cycle_enabled = true;
+        config.use_counterpulse_timing = true;
+        config.experimental_hud_model = false;
+        config.counter_hold_ms = 12;
+        config.shot_after_release_ms = 4;
+        config.corrected_cycle_timing = true;
+        config.cycle_timing = {80, 20, 10, 20, 12, 8};
+        require(worker.start(config), "纠正循环许可撤销用例启动失败");
+        ready(worker, fake);
+        fake->physical(2);
+        wait_for([&] { return fake->drained(); });
+        publish_present_target(worker, Clock::now() + 2s);
+        wait_for([&] { return worker.estimated_completion_id() != 0; });
+        const auto stop_id = worker.estimated_completion_id();
+        require(worker.resume_cycle_movement(stop_id, Clock::now() + 300ms), "许可撤销用例归还失败");
+        wait_for([&] { return worker.snapshot().cycle_phase == AutoStopCyclePhase::MOVING; });
+        const auto reports_before = fake->reports().size();
+        { std::lock_guard lock(fake->mutex); fake->activation = false; }
+        wait_for([&] { return worker.snapshot().cycle_phase == AutoStopCyclePhase::NONE; });
+        std::this_thread::sleep_for(120ms);
+        require(fake->reports().size() == reports_before && worker.estimated_completion_id() == 0,
+            "循环横移中途松许可不得继续脉冲或授予新完成编号");
+        worker.stop();
+    }
+    // 循环反向应答未知：锁存清理未知，不能发布新估计编号。
+    {
+        auto fake = std::make_shared<Fake>();
+        std::atomic<std::uint64_t> id{0};
+        AutoStopWorker worker(fake, std::make_shared<AutoStopOutputArbiter>(), [] { return true; },
+            [&] { return ++id; }, [] { return true; });
+        AutoStopConfig config{true, 5};
+        config.cycle_enabled = true;
+        config.use_counterpulse_timing = true;
+        config.experimental_hud_model = false;
+        config.counter_hold_ms = 8;
+        config.shot_after_release_ms = 2;
+        config.corrected_cycle_timing = true;
+        config.cycle_timing = {30, 12, 6, 15, 8, 4};
+        require(worker.start(config), "循环清理未知用例启动失败");
+        ready(worker, fake);
+        fake->physical(2);
+        wait_for([&] { return fake->drained(); });
+        publish_present_target(worker, Clock::now() + 2s);
+        wait_for([&] { return worker.estimated_completion_id() != 0; });
+        const auto stop_id = worker.estimated_completion_id();
+        fake->software_fail_at = 4; // 首轮急停三份软件命令之后的循环反向
+        require(worker.resume_cycle_movement(stop_id, Clock::now() + 300ms), "清理未知用例归还失败");
+        wait_for([&] { return worker.snapshot().status == AutoStopStatus::FAULT; });
+        require(worker.estimated_completion_id() == 0 && worker.snapshot().cycle_phase == AutoStopCyclePhase::NONE,
+            "循环反向未知ACK须清理并拒绝新估计编号");
+        worker.stop();
+    }
+    // 循环反向脉冲期间真实松开方向键：立即撤销并清理，不继续等到归零期限或授予新编号。
+    {
+        auto fake = std::make_shared<Fake>();
+        std::atomic<std::uint64_t> id{0};
+        AutoStopWorker worker(fake, std::make_shared<AutoStopOutputArbiter>(), [] { return true; },
+            [&] { return ++id; }, [] { return true; });
+        AutoStopConfig config{true, 5};
+        config.cycle_enabled = true;
+        config.use_counterpulse_timing = true;
+        config.experimental_hud_model = false;
+        config.counter_hold_ms = 8;
+        config.shot_after_release_ms = 2;
+        config.corrected_cycle_timing = true;
+        config.cycle_timing = {20, 80, 10, 20, 80, 10};
+        require(worker.start(config), "循环反向释放用例启动失败");
+        ready(worker, fake);
+        fake->physical(2);
+        wait_for([&] { return fake->drained(); });
+        publish_present_target(worker, Clock::now() + 2s);
+        wait_for([&] { return worker.estimated_completion_id() != 0; });
+        const auto stop_id = worker.estimated_completion_id();
+        require(worker.resume_cycle_movement(stop_id, Clock::now() + 300ms), "反向释放用例归还失败");
+        wait_for([&] { return worker.snapshot().cycle_phase == AutoStopCyclePhase::COUNTER; });
+        const auto before_release = fake->reports().size();
+        fake->physical(0);
+        wait_for([&] { return worker.snapshot().cycle_phase == AutoStopCyclePhase::NONE; });
+        std::this_thread::sleep_for(120ms);
+        require(fake->reports().size() == before_release && worker.estimated_completion_id() == 0 &&
+            !worker.snapshot().cleanup_unknown, "循环反向期间松方向键必须取消归零等待并清理，不产生新编号");
         worker.stop();
     }
 }
@@ -1532,13 +2047,18 @@ void automatic_recovery_contracts(bool hud_reference) {
 void cycle_cleanup_direction_contracts(bool hud_reference) {
     using namespace std::chrono_literals;
     // 健康改向与真实断流分开：方向变化不能等同于输入失联。
-    for (int scenario = 0; scenario < 4; ++scenario) {
+    for (int scenario = 0; scenario < (hud_reference ? 5 : 4); ++scenario) {
         auto fake = std::make_shared<Fake>();
+        std::atomic<bool> press_on_poll{false};
         std::atomic<std::uint64_t> id{0};
         AutoStopWorker worker(fake, std::make_shared<AutoStopOutputArbiter>(), [] { return true; },
             [&] { return ++id; }, [] { return true; });
         AutoStopConfig config{true, 5}; config.cycle_enabled = true;
         config.experimental_hud_model = hud_reference;
+        // 保留自然按下，另让持续目标下的首个快照紧邻真实方向事件。
+        if (scenario == 4) fake->before_poll = [&] {
+            if (press_on_poll.exchange(false)) fake->physical(8);
+        };
         require(worker.start(config), "循环归还健康换向回归启动");
         ready(worker, fake);
         publish_present_target(worker, Clock::now() + 2s);
@@ -1547,7 +2067,7 @@ void cycle_cleanup_direction_contracts(bool hud_reference) {
         {
             std::lock_guard lock(fake->mutex);
             if (scenario == 3) fake->before_cleanup = [fake] { fake->physical_batch({8, 1}); };
-            else fake->physical_during_cleanup = scenario == 0 ? 8 : scenario == 1 ? 0 : 5;
+            else fake->physical_during_cleanup = scenario == 0 ? 8 : (scenario == 1 || scenario == 4) ? 0 : 5;
         }
         require(worker.resume_movement(first_id, Clock::now() + 40ms), "投递健康换向归还");
         wait_for([&] { const auto state = worker.snapshot();
@@ -1555,10 +2075,16 @@ void cycle_cleanup_direction_contracts(bool hud_reference) {
         require(!worker.snapshot().recovery_pending,
             "清理ACK窗口健康改向、全松或方向冲突不得要求松开许可键");
         require(worker.estimated_completion_id() == 0, "归还后不得继承上一轮制动资格");
-        if (scenario == 1) {
+        if (scenario == 1 || scenario == 4) {
             std::this_thread::sleep_for(60ms);
             require(fake->reports().size() == 3 && fake->released(), "全松归还后不得补发反向制动");
-            fake->physical(8);
+            if (scenario == 4) press_on_poll = true;
+            else fake->physical(8);
+            if (hud_reference && scenario == 1) {
+                // 本场景断言完整反向序列，先确保新方向越过原 0.08 制动裕度。
+                wait_for([&] { return fake->drained(); });
+                std::this_thread::sleep_for(60ms);
+            }
         } else if (scenario == 2) {
             std::this_thread::sleep_for(60ms);
             const auto conflict_reports = fake->reports();
@@ -1574,6 +2100,11 @@ void cycle_cleanup_direction_contracts(bool hud_reference) {
             reports[reports.size() - 3] == 0 &&
             reports[reports.size() - 2] == (scenario == 3 ? 4 : 2) && reports.back() == 0,
             "许可键持续按住时必须按最新方向完成全UP、反向、全UP新一轮制动");
+        if (hud_reference && (scenario == 1 || scenario == 4)) {
+            const auto state = worker.snapshot();
+            require(state.requests == 2 && state.canceled == 0 && !state.hud_seeded,
+                "全松重按不能把可信短按当作断流按满速重建");
+        }
         require(!worker.snapshot().recovery_pending, "正常循环不得残留恢复阻断");
         worker.stop();
     }
@@ -1601,6 +2132,55 @@ void cycle_cleanup_direction_contracts(bool hud_reference) {
         worker.stop();
     }
 }
+void hud_overlap_reversal_contracts() {
+    using namespace std::chrono_literals;
+    for (const int scenario : {0, 1, 2, 3}) {
+        auto fake = std::make_shared<Fake>();
+        std::atomic<std::uint64_t> id{0};
+        AutoStopWorker worker(fake, std::make_shared<AutoStopOutputArbiter>(), [] { return true; },
+            [&] { return ++id; }, [] { return true; });
+        AutoStopConfig config{true, 5};
+        config.experimental_hud_model = config.cycle_enabled = true;
+        const std::uint8_t next = scenario == 1 ? 2 : 8;
+        if (scenario == 2) fake->after_mask = [&](std::size_t index) {
+            if (index == 4) fake->physical(next);
+        };
+        require(worker.start(config), "启动横向重叠换向专项");
+        fake->physical(0);
+        wait_for([&] { return worker.snapshot().status == AutoStopStatus::READY; });
+        fake->physical(next ^ 10);
+        wait_for([&] { return fake->drained(); });
+        std::this_thread::sleep_for(250ms);
+        fake->physical(10);
+        if (scenario == 0) fake->physical(next);
+        wait_for([&] { return fake->drained(); });
+        publish_present_target(worker, Clock::now() + 2s);
+        if (scenario == 1 || scenario == 3) {
+            wait_for([&] { return worker.snapshot().status == AutoStopStatus::MASKED; });
+            require(worker.estimated_completion_id() == 0 && fake->reports() == std::vector<int>({0}),
+                "相反按键同时按住时只允许零报告");
+            { std::lock_guard lock(fake->mutex); fake->cleanup_fails = scenario == 3; }
+            fake->physical(next);
+        }
+        if (scenario == 3) {
+            wait_for([&] { return worker.snapshot().status == AutoStopStatus::FAULT; });
+            require(worker.snapshot().cleanup_unknown && !worker.estimated_completion_id() &&
+                fake->reports() == std::vector<int>({0}), "清理未知不能重新制动");
+        } else {
+            wait_for([&] { return worker.estimated_completion_id() != 0; });
+            const auto state = worker.snapshot();
+            require(fake->reports() == std::vector<int>({0, 0, next, 0}) && !state.hud_seeded &&
+                worker.estimated_completion_id() == 2 && state.completed == 1 &&
+                state.completion_ready_ns - state.counter_release_ack_ns == 18000000,
+                "屏蔽归还后应按换向前余速重新制动，不能沿新键满速反推");
+            std::lock_guard lock(fake->mutex);
+            require(fake->cleanups == 1 && fake->cleanup_at <= fake->software_started[1],
+                "新请求零报告必须在旧屏蔽清理确认之后");
+        }
+        worker.stop();
+    }
+}
+
 void hud_reference_output_contracts() {
     using namespace std::chrono_literals;
     std::array<Clock::duration, 2> durations{};
@@ -2118,6 +2698,10 @@ void diagnostic_execution_contracts() {
 
 int main(int argc, char** argv) {
     try {
+        if (argc == 2 && std::string_view(argv[1]) == "--stationary-edges") {
+            stationary_edge_contracts();
+            return 0;
+        }
         diagnostic_execution_contracts();
         if (argc == 2 && std::string_view(argv[1]) == "--diagnostics") {
             std::cout << "急停有限事件环、诊断启停和生产回执专项通过\n"; return 0;
@@ -2159,8 +2743,17 @@ int main(int argc, char** argv) {
             std::cout << "H40与HUD循环清理方向变化及断流反例专项通过\n";
             return 0;
         }
+        if (argc == 2 && std::string_view(argv[1]) == "--corrected-cycle") {
+            corrected_cycle_timing_contracts();
+            std::cout << "纠正时序循环固定相位、归还与安全撤销专项通过\n";
+            return 0;
+        }
         if (argc == 2 && std::string_view(argv[1]) == "--hud-reference") {
+            hud_overlap_reversal_contracts();
             hud_trigger_idle_after_weapon_cleanup();
+            hud_threshold_worker_contracts();
+            hud_threshold_worker_rechecks_speed();
+            hud_threshold_worker_ack_window_recheck();
             hud_speed_shadow_snapshot_contracts();
             hud_speed_shadow_non_stop_and_gap_contracts();
             automatic_recovery_contracts(true);
@@ -2180,6 +2773,8 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--rescue-continuity") return 0;
         held_direction_after_overlap_brakes();
         if (argc == 2 && std::string_view(argv[1]) == "--held-direction") return 0;
+        corrected_cycle_timing_contracts();
+        stationary_edge_contracts();
         acquisition_direction_change_retries();
         if (argc == 2 && std::string_view(argv[1]) == "--acquisition-direction") {
             std::cout << "取得控制期间换向与安全断点专项通过\n"; return 0;

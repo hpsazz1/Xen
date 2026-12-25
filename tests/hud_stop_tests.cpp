@@ -24,6 +24,131 @@ struct Fixture {
         core.request(1, time); ack(time); return ack(time);
     }
 };
+void lateral_release_after_overlap_contracts() {
+    // 第五段录像按接收时间回放。124 从前次归还起算，镜像仅交换 A/D。
+    struct Trial { std::int64_t held, pair, switched, released, pressed, request, ack; };
+    constexpr Trial cases[] = {
+        {-885958500, -375111100, -367100600, -59055400, -39145700, -24237900, -22089700},
+        {-871314600, -385379000, -381382100, -69438600, -39427300, -23926600, -21911200},
+        {-386173700, -278740200, -224729800, -6745400, 0, 0, 0},
+    };
+    for (const auto& c : cases) for (const std::uint8_t key : {2, 8}) {
+        Fixture f;
+        f.observe(0, base + c.held - ms);
+        f.observe(key, base + c.held);
+        f.observe(10, base + c.pair);
+        f.observe(key ^ 10, base + c.switched);
+        expect(!f.input.history_valid && !f.core.idle_for_trigger(base + c.switched),
+            "重叠后的单键不得伪造完整历史或免制动");
+        f.observe(0, base + c.released);
+        expect(f.input.history_valid && !f.core.idle_for_trigger(base + c.released),
+            "已解除横向重叠再全松，仍应保留单向滑行量");
+        const auto velocity = f.core.telemetry().velocity[1];
+        expect((key == 8 ? velocity < 0 : velocity > 0) && !f.core.telemetry().seeded,
+            "全松沿用末段运动方向，不能直接重置或按键重建满速");
+        if (c.pressed) {
+            f.observe(key, base + c.pressed);
+            auto zero = f.core.request(1, base + c.request);
+            expect(zero.phase == AutoStopPhase::WAITING_ACK && zero.desired_mask == 0,
+                "全松重按后的新请求仍需先发零报告");
+            auto brake = f.ack(base + c.ack);
+            expect(brake.phase == AutoStopPhase::WAITING_ACK && brake.desired_mask == key,
+                "短暂重按未越零时按剩余运动方向制动");
+        } else {
+            expect(!f.core.idle_for_trigger(base) && f.core.idle_for_trigger(base + 500 * ms),
+                "松键后不能立即免制动，自然归零后恢复");
+        }
+    }
+    for (const std::uint8_t key : {2, 8}) {
+        Fixture f; f.start(key);
+        f.observe(10, base + 350 * ms);
+        f.observe(key ^ 10, base + 360 * ms);
+        f.observe(0, base + 365 * ms);
+        expect((key == 8 ? 1 : -1) * f.core.telemetry().velocity[1] > 0 &&
+            !f.core.idle_for_trigger(base + 366 * ms),
+            "极短反向后全松仍保留原方向，不能将最后按键当作速度");
+        Fixture gap; gap.start(key);
+        gap.observe(10, base + 350 * ms);
+        gap.observe(key ^ 10, base + 360 * ms);
+        const auto broken = gap.history.observe(0, 1, gap.sequence + 2, base + 365 * ms, true, true);
+        gap.core.observe(broken, base + 365 * ms);
+        expect(!gap.core.idle_for_trigger(base + 900 * ms), "缺口不能沿用重叠横量取得免制动资格");
+    }
+}
+void lateral_overlap_contracts() {
+    // 第三段录像，纳秒相对 DOWN。保留接收边沿和 ACK 间隔，只压缩重复同键报告。
+    struct Turn {
+        std::int64_t held, both, switched, request, masked_ack, returned, next, zero_ack;
+        double expected;
+    };
+    constexpr Turn turns[] = {
+        {-549166000, -111203600, -95210100, -94017800, -91667000, -89145800, -89112200, -87079100, -0.87517605},
+        {-474644900, -111677500, -93699200, -109300300, -107168300, -91045000, -90575900, -88556400, -0.91357835},
+        {-505962600, -109132700, -95130200, -96694600, -94524200, -91299500, -91263700, -89068400, -0.9241816},
+        {-480134000, -147066900, -119160400, -94018900, -91974300, -89122200, -89090700, -87114200, -0.5143861},
+    };
+    for (const auto& t : turns) for (const std::uint8_t next : {2, 8}) {
+        Fixture f;
+        f.observe(0, base - 600000000);
+        f.observe(next ^ 10, base + t.held);
+        f.observe(10, base + t.both);
+        // 安装窗口用只读游标复核。正式游标到归还时才提供接管期间的新方向。
+        if (t.switched <= t.request) {
+            f.observe(next, base + t.switched);
+            expect(f.core.request(1, base + t.request).phase == AutoStopPhase::INVALID,
+                "旧请求只能屏蔽，不能直接制动");
+        } else {
+            f.input = f.history.observe(next, 1, ++f.sequence, base + t.switched);
+        }
+        expect(f.core.restart_after_cleanup(f.input, base + t.returned, base + t.masked_ack),
+            "重叠解除且清理已确认");
+        const auto zero = f.core.request(2, base + t.next);
+        expect(zero.phase == AutoStopPhase::WAITING_ACK && zero.desired_mask == 0,
+            "新请求必须先确认独立零报告");
+        const auto counter = f.ack(base + t.zero_ack);
+        const double expected = next == 8 ? t.expected : -t.expected;
+        expect(counter.phase == AutoStopPhase::WAITING_ACK && counter.desired_mask == next &&
+            !f.core.telemetry().seeded && std::abs(f.core.telemetry().velocity[1] - expected) < 1e-7,
+            "短暂重叠换向尚有旧向余速，屏蔽期间只应自然衰减");
+    }
+    {
+        Fixture f; f.start(2);
+        f.observe(10, base + 301 * ms);
+        f.observe(8, base + 321 * ms);
+        expect(f.core.restart_after_cleanup(f.input, base + 621 * ms, base + 620 * ms) &&
+            f.brake(base + 623 * ms).desired_mask == 2 && !f.core.telemetry().seeded,
+            "改按D足够久后模型已经越零，不能固定沿用旧方向");
+    }
+    {
+        Fixture f; f.start(2);
+        f.observe(10, base + 301 * ms);
+        f.observe(8, base + 321 * ms);
+        expect(f.core.restart_after_cleanup(f.input, base + 391 * ms, base + 390 * ms) &&
+            f.core.defer_target_brake(base + 392 * ms) && !f.core.defer_target_brake(base + 420 * ms),
+            "余速进入原裕度时暂缓，越零后按实际新方向恢复");
+    }
+    {
+        Fixture f; f.start(8);
+        f.observe(10, base + 301 * ms);
+        f.observe(2, base + 351 * ms);
+        f.observe(2, base + 481 * ms);
+        f.observe(10, base + 751 * ms);
+        f.observe(8, base + 767 * ms);
+        expect(!f.input.history_valid && f.core.restart_after_cleanup(f.input, base + 773 * ms,
+            base + 770 * ms) && f.brake(base + 775 * ms).desired_mask == 8 &&
+            !f.core.telemetry().seeded, "两次重叠间无全松，须按最后一次换向前的余速制动");
+    }
+    for (int bad = 0; bad < 4; ++bad) {
+        Fixture f; f.start(2);
+        f.observe(10, base + 301 * ms);
+        if (bad == 0) ++f.sequence;
+        f.observe(8, base + 321 * ms);
+        const auto ack = base + (bad == 1 ? 320 : bad == 2 ? 332 : 325) * ms;
+        const bool ok = f.core.restart_after_cleanup(f.input, base + 330 * ms, bad == 3 ? 0 : ack);
+        expect(!ok || (f.core.telemetry().seeded && f.core.telemetry().velocity[1] == 1),
+            "序号缺口、早于边沿、晚于归还或缺少零应答时不能沿用重叠历史");
+    }
+}
 void trigger_idle_model_contracts() {
     {
         Fixture f;
@@ -84,6 +209,130 @@ void trigger_idle_model_contracts() {
     }
 }
 
+// 合成标定只用于测试阈值分支，不代表训练场实测值。
+struct Calibrated {
+    HudSpeedShadowContext context;
+    Fixture f;
+    explicit Calibrated(int stable = 65, std::uint8_t mask = 8) {
+        AutoStopConfig config;
+        config.experimental_hud_model = config.calibrated_speed_shadow = true;
+        config.ak47_stable_speed = stable;
+        f.core = HudStopController(config);
+        context.input_valid = context.weapon_valid = true;
+        context.max_player_speed = 215;
+        context.accurate_speed = 73;
+        context.weapon = {true, true, 1, "ak47", 7, true};
+        f.observe(0, base);
+        update(0);
+        update(1);
+        update(301);
+        f.observe(mask, base + 301 * ms);
+    }
+    std::int64_t update(int offset) {
+        const auto now = base + offset * ms;
+        f.core.update_speed_shadow(context, now);
+        return now;
+    }
+};
+void threshold_coast_contracts() {
+    for (std::uint8_t key : {2, 8}) {
+        Calibrated sample(65, key);
+        auto& f = sample.f;
+        const auto first = f.core.request(1, sample.update(341));
+        expect(first.phase == AutoStopPhase::WAITING_ACK && first.desired_mask == 0,
+            "低速横移仍须先发全松并等应答");
+        const auto settling = f.ack(sample.update(343));
+        expect(settling.phase == AutoStopPhase::SETTLING && settling.desired_mask == 0 &&
+            settling.completion_ready_ns == base + 361 * ms && f.core.telemetry().ak47_threshold_used,
+            "AK 在实测档减五以内，首条零应答开始等待，免反向");
+        expect(f.core.tick(base + 361 * ms - 1).phase == AutoStopPhase::SETTLING,
+            "免反向保留完整的释放后等待");
+        auto done = f.core.tick(base + 361 * ms);
+        expect(done.phase == AutoStopPhase::COMPLETE_ESTIMATED && !done.fire_permitted,
+            "免反向也仅报告估计完成");
+    }
+}
+
+void threshold_brake_contracts() {
+    for (std::uint8_t key : {2, 8}) {
+        Calibrated sample(65, key);
+        auto& f = sample.f;
+        auto braking = f.brake(sample.update(411));
+        expect(braking.phase == AutoStopPhase::BRAKING && braking.desired_mask == (key ^ 10),
+            "超过实测档位仍须反向应答");
+        const auto deadline = braking.axis_deadline_ns[1];
+        auto before = f.core.tick(sample.update(418));
+        expect(before.phase == AutoStopPhase::BRAKING && before.axis_deadline_ns[1] == deadline,
+            "尚未达到目标保持原制动期限");
+        expect(f.core.tick(sample.update(429)).phase == AutoStopPhase::BRAKING &&
+            f.core.speed_shadow_telemetry().horizontal_speed > 60 &&
+            f.core.speed_shadow_telemetry().horizontal_speed < 65,
+            "达到实测档尚未扣除五个单位，不得提前释放");
+        auto release = f.core.tick(sample.update(432));
+        expect(base + 432 * ms < deadline && release.phase == AutoStopPhase::WAITING_ACK &&
+            release.desired_mask == 0 && f.core.telemetry().ak47_threshold_used,
+            "速度回落到目标可在原期限前请求松开");
+        expect(f.core.tick(base + 433 * ms).phase == AutoStopPhase::WAITING_ACK,
+            "提前释放也须等待零应答");
+        expect(f.ack(base + 433 * ms).completion_ready_ns == base + 451 * ms,
+            "释放应答决定等待起点");
+    }
+}
+
+void threshold_fallback_contracts() {
+    for (int bad = 0; bad < 13; ++bad) {
+        Calibrated sample(bad == 0 ? 0 : bad == 1 ? 5 : bad == 2 ? 74 : 65,
+            bad == 3 ? 9 : bad == 4 ? 1 : 8);
+        auto& f = sample.f;
+        auto& context = sample.context;
+        auto request = f.core.request(1, sample.update(341));
+        expect(request.phase == AutoStopPhase::WAITING_ACK, "回退也须发初始零报告");
+        if (bad == 5) context.weapon.canonical_id = "galil";
+        if (bad == 6) context.walking = true;
+        if (bad == 7) context.ducking = true;
+        if (bad == 8) context.jump = true;
+        if (bad == 9) ++context.weapon.generation;
+        if (bad == 10) context.input_valid = false;
+        if (bad == 12) context.direction_current = false;
+        auto next = f.ack(bad == 11 ? base + 366 * ms : sample.update(343));
+        expect(next.phase == AutoStopPhase::WAITING_ACK && next.desired_mask != 0 &&
+            !f.core.telemetry().ak47_threshold_used, "未标定、非 AK 横移、过期或失信须保持原反向流程");
+    }
+    Calibrated sample;
+    auto& f = sample.f;
+    const auto start = f.brake(sample.update(411));
+    sample.context.weapon.session_trusted = false;
+    expect(f.core.tick(sample.update(432)).phase == AutoStopPhase::BRAKING,
+        "制动期间来源失信不得提前释放");
+    sample.context.weapon.session_trusted = true;
+    expect(f.core.tick(sample.update(433)).phase == AutoStopPhase::BRAKING &&
+        f.core.tick(start.axis_deadline_ns[1]).desired_mask == 0,
+        "本次中途失信后只沿用原制动期限，不重复切换资格");
+}
+
+void threshold_cleanup_resets_shadow() {
+    Calibrated sample(65, 8);
+    auto& f = sample.f;
+    const auto first = f.core.request(1, sample.update(341));
+    expect(first.phase == AutoStopPhase::WAITING_ACK && first.desired_mask == 0,
+        "清理复位夹具须先走阈值免反向");
+    expect(f.ack(sample.update(343)).phase == AutoStopPhase::SETTLING,
+        "阈值免反向须以首个零应答进入等待");
+    expect(f.core.tick(base + 361 * ms).phase == AutoStopPhase::COMPLETE_ESTIMATED,
+        "阈值免反向须在释放后等待结束时给出估计完成");
+    expect(f.core.restart_after_cleanup(f.input, base + 361 * ms), "估计完成后应可重启控制器");
+    for (int offset = 2; offset <= 40; offset += 2) sample.update(361 + offset);
+    expect(!f.core.speed_shadow_telemetry().model_valid,
+        "清理/回收后仍按住方向键不得沿用清理前影子，必须重新中性同步");
+    const auto second = f.core.request(2, sample.update(401));
+    expect(second.phase == AutoStopPhase::WAITING_ACK && second.desired_mask == 0,
+        "清理后新请求仍须先发初始零报告");
+    const auto next = f.ack(sample.update(403));
+    expect(next.phase == AutoStopPhase::WAITING_ACK && next.desired_mask != 0 &&
+        !f.core.telemetry().ak47_threshold_used,
+        "清理后未重新同步中性输入前不得使用阈值免反向");
+}
+
 void speed_shadow_contracts() {
     {
         AutoStopConfig config;
@@ -142,10 +391,58 @@ void speed_shadow_contracts() {
                "速度影子默认关闭且不影响旧急停路径");
     }
 }
+void initial_zero_ack_margin_contracts() {
+    for (const std::uint8_t key : {2, 8}) {
+        Fixture f; f.start(key);
+        const auto released = base + 301 * ms;
+        f.observe(0, released);
+        // 释放 367ms 后归一速度约 0.0825（略高于 0.08 裕度），请求前不暂缓；
+        // 零应答延迟 2ms 到达时速度自然衰减至约 0.0775（落入 [-0.08, 0.08]）。
+        const auto req_at = released + 367 * ms;
+        const auto ack_at = req_at + 2 * ms;
+        expect(!f.core.defer_target_brake(req_at), "裕度外请求前不应暂缓");
+        const auto zero = f.core.request(1, req_at);
+        expect(zero.phase == AutoStopPhase::WAITING_ACK && zero.desired_mask == 0,
+            "裕度外请求仍先发初始零报告");
+        const auto settling = f.ack(ack_at);
+        expect(settling.phase == AutoStopPhase::SETTLING && settling.desired_mask == 0 &&
+            !f.core.telemetry().ak47_threshold_used &&
+            settling.completion_ready_ns == ack_at + 18 * ms,
+            "零应答落入原裕度时应进入 SETTLING 等待，不返回 INVALID 且不伪报 AK 阈值");
+        expect(std::abs(f.core.telemetry().velocity[1]) <= 0.08 &&
+            !f.core.telemetry().seeded,
+            "零应答落入原裕度应保留自然衰减后的速度，不重建满速");
+        expect(f.core.tick(settling.completion_ready_ns - 1).phase == AutoStopPhase::SETTLING,
+            "释放后等待未到不得提前完成");
+        const auto done = f.core.tick(settling.completion_ready_ns);
+        expect(done.phase == AutoStopPhase::COMPLETE_ESTIMATED && !done.fire_permitted,
+            "等待结束后进入估计完成且不直接授权开火");
+        auto zero_input = f.history.observe(0, 1, ++f.sequence, settling.completion_ready_ns);
+        expect(f.core.resume_after_masked_hold(zero_input, settling.completion_ready_ns) &&
+            !f.core.telemetry().seeded && std::abs(f.core.telemetry().velocity[1]) <= 0.08,
+            "完成后归还应保持自然速度而不是重建满速");
+    }
+    // 零应答到达时速度仍在裕度外，仍必须发出反向脉冲。
+    for (const std::uint8_t key : {2, 8}) {
+        Fixture f; f.start(key);
+        const auto req_at = base + 301 * ms;
+        expect(f.core.request(1, req_at).desired_mask == 0, "满速请求仍先发零报告");
+        const auto reverse = f.ack(req_at + 2 * ms);
+        expect(reverse.phase == AutoStopPhase::WAITING_ACK && reverse.desired_mask == (key ^ 10),
+            "裕度外零应答必须继续发出反向脉冲");
+    }
+}
 }
 int main() {
+    initial_zero_ack_margin_contracts();
+    lateral_release_after_overlap_contracts();
+    lateral_overlap_contracts();
     trigger_idle_model_contracts();
     speed_shadow_contracts();
+    threshold_coast_contracts();
+    threshold_brake_contracts();
+    threshold_fallback_contracts();
+    threshold_cleanup_resets_shadow();
     constexpr double kMargin = 0.08;
     constexpr double kInvSqrt2 = 0.7071067811865475244;
     for (const int hold : {30, 50, 250}) {
@@ -266,6 +563,16 @@ int main() {
         ov.ack(od.axis_deadline_ns[1] + 2 * ms);
         expect(ov.core.telemetry().velocity[1] >= 0.0, "2ms释放过冲不应越零反向加速");
         // 极小速度(<=0.08，如10ms轻点)不再发出多余反向脉冲
+        Fixture held; held.start(8);
+        const auto original = held.core.decision().command_id;
+        expect(held.core.defer_target_brake(base + 15 * ms) &&
+            !held.core.defer_target_brake(base + 16 * ms) &&
+            held.core.decision().command_id == original && !held.core.telemetry().seeded,
+            "连续短按在原裕度内暂缓，越界后可制动，查询不申请命令或重建");
+        held.observe(0, base + 11 * ms);
+        expect(!held.core.defer_target_brake(base + 12 * ms) &&
+            held.core.idle_for_trigger(base + 34 * ms),
+            "预判不能推进正式时间，较早的松键事件仍须按原时刻衰减");
         Fixture tiny; tiny.start(8);
         expect(tiny.core.request(1, base + 11 * ms).phase == AutoStopPhase::INVALID,
             "低于制动裕度的极微移速不发反向脉冲");

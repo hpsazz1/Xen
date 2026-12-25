@@ -18,5 +18,8 @@ struct RecoilConfig {
     int budget_window_ms = 16;
     // 历史归档兼容字段，普通Recoil不再据此读取或判断视觉许可。
     int max_observation_age_ms = 50;
+    // 实局可分析日志：开启后自动将每轮压枪的逐条指令批次落盘到 archive_directory。
+    bool archive_enabled = false;
+    std::string archive_directory = "logs/recoil";
 };
 #endif

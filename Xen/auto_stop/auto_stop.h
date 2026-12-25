@@ -6,6 +6,33 @@
 #include <vector>
 #include <string_view>
 
+// 纠正后的横移-急停循环时序。缺省全为零且 corrected_cycle_timing=false，不改变旧行为。
+// 每项单位为毫秒：首移→首停反向脉冲→首停归零等待；下一发起循环横移→循环反向→循环归零等待。
+struct AutoStopCycleTiming {
+    int first_move_ms = 0;
+    int first_counter_ms = 0;
+    int first_delay_ms = 0;
+    int cycle_move_ms = 0;
+    int cycle_counter_ms = 0;
+    int cycle_delay_ms = 0;
+    int recovery_wait_ms = 0;
+};
+inline constexpr int kMaxCycleRecoveryWaitMs = 700;
+inline bool valid_auto_stop_cycle_timing(const AutoStopCycleTiming& timing) noexcept {
+    const auto bounded = [](int value, int low, int high) noexcept {
+        return value >= low && value <= high;
+    };
+    return bounded(timing.first_move_ms, 0, 800) &&
+        bounded(timing.first_counter_ms, 0, 250) &&
+        bounded(timing.first_delay_ms, 0, 400) &&
+        bounded(timing.cycle_move_ms, 0, 200) &&
+        bounded(timing.cycle_counter_ms, 0, 250) &&
+        bounded(timing.recovery_wait_ms, 0, kMaxCycleRecoveryWaitMs) &&
+        bounded(timing.cycle_delay_ms, 0, 400) &&
+        timing.first_move_ms + timing.first_counter_ms + timing.first_delay_ms > 0 &&
+        timing.cycle_move_ms + timing.cycle_counter_ms + timing.cycle_delay_ms > 0;
+}
+
 // 移动制动配置独立于 Aim；允许键与有效目标可发起制动，不代表武装或开火请求。
 struct AutoStopConfig {
     bool enabled = false;
@@ -17,8 +44,17 @@ struct AutoStopConfig {
     bool cycle_enabled = false;
     // 独立模块默认保留H40回归路径；生产AppConfig默认HUD，启动后固定策略。
     bool experimental_hud_model = false;
-    // 只读影子：用标定后的输入模型计算速度阈值资格；默认关闭，不改变触发/急停输出。
+    // 单独开启只计算速度资格；改变制动还需显式标定和可信的 AK 横移上下文。
     bool calibrated_speed_shadow = false;
+    // AK-47 常规横移实测稳定速度（u/s）。0 保留原 HUD 制动裕度。
+    int ak47_stable_speed = 0;
+    // 纠正后的循环时序需显式启用并填写参数；默认关闭，关闭后保留旧站桩/既有循环路径。
+    bool corrected_cycle_timing = false;
+    AutoStopCycleTiming cycle_timing{};
+    AutoStopCycleTiming cycle_timing_a{};
+    AutoStopCycleTiming cycle_timing_d{};
+    bool cycle_use_direction_a = false;
+    bool cycle_use_direction_d = false;
 };
 
 enum class AutoStopStatus {
@@ -72,7 +108,24 @@ struct AutoStopWeaponContext {
     bool session_trusted = false;
     // 仅步枪/手枪/狙击需要急停；冲锋枪、霰弹枪和机枪跑打时不接管方向键。
     bool stop_required = true;
+    // 可选每武器时序覆盖（由运行时资料表提供）；未提供时回退到配置的通用/A/D档。
+    AutoStopCycleTiming cycle_timing_a{};
+    AutoStopCycleTiming cycle_timing_d{};
+    bool cycle_timing_a_valid = false;
+    bool cycle_timing_d_valid = false;
 };
+
+enum class AutoStopCyclePhase { NONE, MOVING, COUNTER, ZERO_WAIT, RECOVERY_WAIT };
+inline const char* AutoStopCyclePhaseName(AutoStopCyclePhase phase) noexcept {
+    switch (phase) {
+    case AutoStopCyclePhase::RECOVERY_WAIT: return "RECOVERY_WAIT";
+    case AutoStopCyclePhase::NONE: return "NONE";
+    case AutoStopCyclePhase::MOVING: return "MOVING";
+    case AutoStopCyclePhase::COUNTER: return "COUNTER";
+    case AutoStopCyclePhase::ZERO_WAIT: return "ZERO_WAIT";
+    }
+    return "UNKNOWN";
+}
 
 struct AutoStopSnapshot {
     bool experimental_hud_model = false;
@@ -84,6 +137,16 @@ struct AutoStopSnapshot {
     bool speed_shadow_would_allow = false;
     double speed_shadow_horizontal_speed = 0.0;
     int speed_shadow_accurate_speed = 0;
+    // 最近一次影子积分对应的输入事实序号；用于估计完成前确认影子未落后于当前输入。
+    std::uint64_t speed_shadow_input_sequence = 0;
+    int ak47_target_speed = 0;
+    bool ak47_threshold_used = false;
+    AutoStopCyclePhase cycle_phase = AutoStopCyclePhase::NONE;
+    int cycle_move_ms = 0;
+    int cycle_counter_ms = 0;
+    int cycle_wait_ms = 0;
+    int recovery_wait_ms = 0;
+    std::int64_t cycle_last_overrun_ns = 0;
     AutoStopWeaponContext weapon_context;
     bool cycle_moving = false;
     std::uint64_t cycle_count = 0;

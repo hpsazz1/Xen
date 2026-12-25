@@ -10,6 +10,7 @@
 #include "runtime/source_focus_internal.h"
 #include "runtime/input_training_internal.h"
 #include "auto_stop/auto_stop_worker.h"
+#include "auto_stop/cycle_timing_catalog.h"
 #include "trigger/trigger_worker.h"
 #include "recoil/recoil_worker.h"
 #include "recoil/recoil_store.h"
@@ -346,6 +347,36 @@ struct Runtime::Impl {
             }
             timing_catalog = std::make_shared<const weapon::TimingCatalog>(std::move(catalog));
         }
+        std::shared_ptr<const weapon::FireIntervalCatalog> fire_interval_catalog;
+        if (config.trigger.enabled || (config.auto_stop.enabled && config.auto_stop.corrected_cycle_timing)) {
+            auto intervals = weapon::default_fire_interval_catalog();
+            std::string error;
+            const auto path = std::filesystem::u8path(config.weapon_fire_intervals_file);
+            std::error_code path_error;
+            const bool exists = std::filesystem::exists(path, path_error);
+            const bool builtin_default = config.weapon_fire_intervals_file == "assets/weapon_fire_intervals.json";
+            if (path_error) error = "无法访问发弹周期实测表";
+            else if (exists && !weapon::load_fire_interval_catalog(path, intervals, error)) {}
+            else if (!exists && !builtin_default) error = "指定发弹周期实测表不存在";
+            if (!error.empty()) { set_error("武器发弹周期实测表读取失败：" + error); return false; }
+            std::size_t measured_count = 0;
+            for (const auto& entry : intervals.profiles) {
+                if (entry.measured) ++measured_count;
+            }
+            LOG_INFO("runtime", "武器发弹周期实测表已加载：来源={}，版本=r{}，已实测={}/{}",
+                exists ? config.weapon_fire_intervals_file : "builtin",
+                intervals.revision, measured_count, intervals.profiles.size());
+            fire_interval_catalog = std::make_shared<const weapon::FireIntervalCatalog>(std::move(intervals));
+        }
+        std::shared_ptr<const auto_stop_cycle::Catalog> auto_stop_cycle_catalog;
+        if (!config.auto_stop_cycle_file.empty()) {
+            auto_stop_cycle::Catalog catalog;
+            std::string error;
+            if (!auto_stop_cycle::load(std::filesystem::u8path(config.auto_stop_cycle_file), catalog, error)) {
+                set_error("急停循环时序资料读取失败：" + error); return false;
+            }
+            auto_stop_cycle_catalog = std::make_shared<const auto_stop_cycle::Catalog>(std::move(catalog));
+        }
         output_arbiter = std::make_shared<AutoStopOutputArbiter>();
         if (config.auto_stop.enabled) {
             Log::register_module("auto_stop", LogLevel::INFO);
@@ -370,12 +401,13 @@ struct Runtime::Impl {
                         }
                         return source_context_client.snapshot();
                     }),
-                    [this, timing_catalog] {
+                    [this, timing_catalog, auto_stop_cycle_catalog] {
                         if (!config.gsi.enabled) return AutoStopWeaponContext{};
                         // 可被急停及扳机线程同时读取；使用不可变快照，不维护可变闭包。
                         const auto current = gsi_receiver->snapshot();
                         return runtime::detail::auto_stop_weapon_context(current,
-                            config.auto_stop.cycle_enabled, timing_catalog.get(), weapon::Clock::now());
+                            config.auto_stop.cycle_enabled, timing_catalog.get(), weapon::Clock::now(),
+                            auto_stop_cycle_catalog.get());
                     });
                 worker->set_diagnostics_enabled(config.runtime.diagnostics_enabled);
                 if (!worker->start(config.auto_stop, config.mouse.kmbox_command_timeout_ms)) {
@@ -426,15 +458,22 @@ struct Runtime::Impl {
             trigger_config.head_class_ids = config.aim.head_class_ids;
             trigger_config.ct_class_ids = config.team_filter.ct_class_ids;
             trigger_config.t_class_ids = config.team_filter.t_class_ids;
+            trigger_config.cycle_resume_each_shot =
+                config.auto_stop.cycle_enabled && config.auto_stop.corrected_cycle_timing;
             std::function<void(std::uint64_t, TriggerTime)> resume_movement;
             if (config.auto_stop.cycle_enabled) {
-                resume_movement = [this](std::uint64_t id, TriggerTime next_down) {
+                resume_movement = [this, corrected_cycle = config.auto_stop.corrected_cycle_timing](
+                        std::uint64_t id, TriggerTime next_down) {
                     if (auto stop = auto_stop_worker.load()) {
-                        // 下一轮制动可占用冷却尾段；扳机仍独立守住相邻DOWN最小间隔。
-                        const auto next_brake = next_down - std::chrono::milliseconds(
-                            (config.auto_stop.experimental_hud_model ? 72 : config.auto_stop.counter_hold_ms) +
-                            config.auto_stop.shot_after_release_ms);
-                        if (!stop->resume_movement(id, next_brake)) stop->cancel(id);
+                        if (corrected_cycle) {
+                            if (!stop->resume_cycle_movement(id, next_down)) stop->cancel(id);
+                        } else {
+                            // 下一轮制动可占用冷却尾段；扳机仍独立守住相邻DOWN最小间隔。
+                            const auto next_brake = next_down - std::chrono::milliseconds(
+                                (config.auto_stop.experimental_hud_model ? 72 : config.auto_stop.counter_hold_ms) +
+                                config.auto_stop.shot_after_release_ms);
+                            if (!stop->resume_movement(id, next_brake)) stop->cancel(id);
+                        }
                     }
                 };
             }
@@ -456,10 +495,12 @@ struct Runtime::Impl {
                     return stop && stop->request(id);
                 },
                 [this](std::uint64_t id) { if (auto stop = auto_stop_worker.load()) stop->cancel(id); },
-                [this, timing_catalog, context = runtime::detail::TriggerWeaponContext{}]() mutable {
+                [this, timing_catalog, fire_interval_catalog, auto_stop_cycle_catalog, context = runtime::detail::TriggerWeaponContext{}]() mutable {
                     const auto current = gsi_receiver->snapshot();
                     const auto now = TriggerClock::now();
-                    auto result = context.update(current, *timing_catalog, now);
+                    auto result = context.update(current, *timing_catalog, now, fire_interval_catalog.get(),
+                        config.auto_stop.enabled && config.auto_stop.cycle_enabled && config.auto_stop.corrected_cycle_timing
+                            ? auto_stop_cycle_catalog.get() : nullptr);
                     result.source_context_epoch = config.source_context.enabled
                         ? source_context_client.snapshot().control_safety_epoch : 0;
                     result.team_filter_required = config.team_filter.enabled;
@@ -480,6 +521,9 @@ struct Runtime::Impl {
                     const auto snapshot = stop->snapshot();
                     return snapshot.speed_shadow_enabled && snapshot.speed_shadow_model_valid &&
                         snapshot.speed_shadow_would_allow;
+                }, [this](TriggerTime up, TriggerTime next, const TriggerContext& shot) {
+                    if (auto stop = auto_stop_worker.load())
+                        stop->note_stationary_up(up, next, shot.timing_weapon_id, shot.trust_generation);
                 });
             if (!worker->start(trigger_config)) { set_error("自动扳机启动失败或设备不支持左键"); return false; }
             trigger_worker.store(std::move(worker));
@@ -508,6 +552,7 @@ struct Runtime::Impl {
                 const auto status = resolved ? id + "：已匹配 " + resolved->id + " / r" + std::to_string(resolved->revision)
                                              : id + "：" + error;
                 if (resolved) recoil_profiles[id] = std::move(resolved);
+                LOG_INFO("recoil", "弹道加载：{}", status);
                 std::lock_guard lock(snapshot_mutex);
                 recoil_profile_statuses[id] = status;
             }
@@ -558,13 +603,28 @@ struct Runtime::Impl {
                 [this] { if (auto trigger = trigger_worker.load()) return trigger->firing_signal(); return TriggerFiringSignal{}; });
             if (!worker->start(config.recoil)) { set_error("压枪调度启动失败"); return false; }
             recoil_worker.store(worker);
-            if (recoil_archive_config) {
+            auto active_archive_config = recoil_archive_config;
+            if (!active_archive_config && config.recoil.archive_enabled) {
+                const auto epoch_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count();
+                RecoilArchiveConfig cfg;
+                cfg.acquisition_run_id = "live-" + std::to_string(epoch_ms);
+                cfg.directory = std::filesystem::u8path(config.recoil.archive_directory) / cfg.acquisition_run_id;
+                cfg.recoil = config.recoil;
+                active_archive_config = std::move(cfg);
+            }
+            if (active_archive_config) {
                 auto archive = std::make_shared<RecoilBatchArchive>();
                 recoil_archive.store(archive);
-                if (!archive->start(*recoil_archive_config, [worker](std::uint64_t after, std::size_t maximum) {
+                if (!archive->start(*active_archive_config, [worker](std::uint64_t after, std::size_t maximum) {
                         return worker->read_execution_events(after, maximum);
                     })) {
                     LOG_WARN("runtime", "压枪归档不可用，控制继续: {}", archive->snapshot().error);
+                } else {
+                    LOG_INFO("recoil", "压枪批次归档已启用：run={}，目录={}/{}",
+                        active_archive_config->acquisition_run_id,
+                        config.recoil.archive_directory,
+                        active_archive_config->acquisition_run_id);
                 }
             }
         }
@@ -1414,6 +1474,8 @@ struct Runtime::Impl {
             trigger_config.head_class_ids = config.aim.head_class_ids;
             trigger_config.ct_class_ids = config.team_filter.ct_class_ids;
             trigger_config.t_class_ids = config.team_filter.t_class_ids;
+            trigger_config.cycle_resume_each_shot =
+                config.auto_stop.cycle_enabled && config.auto_stop.corrected_cycle_timing;
             ready = worker->start(trigger_config) && ready;
         }
         if (auto worker = recoil_worker.load()) ready = worker->start(config.recoil) && ready;

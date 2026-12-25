@@ -3,6 +3,7 @@
 
 #include "trigger/trigger.h"
 #include "auto_stop/auto_stop.h"
+#include "auto_stop/cycle_timing_catalog.h"
 #include "weapon/weapon_catalog.h"
 #include "weapon/weapon.h"
 #include "weapon/weapon_timing.h"
@@ -27,7 +28,8 @@ inline bool weapon_ready(const weapon::WeaponSnapshot& current, weapon::Clock::t
 
 // 急停与扳机共用启动时冻结的实际资料；循环无可用点射资料时不得先接管键盘。
 inline AutoStopWeaponContext auto_stop_weapon_context(const weapon::WeaponSnapshot& current,
-        bool cycle, const weapon::TimingCatalog* catalog, weapon::Clock::time_point now) noexcept {
+        bool cycle, const weapon::TimingCatalog* catalog, weapon::Clock::time_point now,
+        const auto_stop_cycle::Catalog* cycle_catalog = nullptr) noexcept {
     const auto id = weapon::normalize_weapon_id(current.canonical_id);
     const auto* timing = catalog ? weapon::find_timing(*catalog, id) : nullptr;
     const bool valid = weapon_ready(current, now) && (!cycle || (timing && timing->enabled));
@@ -36,15 +38,25 @@ inline AutoStopWeaponContext auto_stop_weapon_context(const weapon::WeaponSnapsh
         current.weapon_class == weapon::WeaponClass::RIFLE ||
         current.weapon_class == weapon::WeaponClass::PISTOL ||
         current.weapon_class == weapon::WeaponClass::SNIPER;
-    return {true, valid, current.source_epoch, id, current.control_safety_epoch,
+    AutoStopWeaponContext result{true, valid, current.source_epoch, id, current.control_safety_epoch,
         weapon_session_trusted(current, now), stop_required};
+    if (cycle_catalog && valid) {
+        if (const auto* entry = auto_stop_cycle::find(*cycle_catalog, id)) {
+            result.cycle_timing_a = entry->a;
+            result.cycle_timing_d = entry->d;
+            result.cycle_timing_a_valid = entry->has_a;
+            result.cycle_timing_d_valid = entry->has_d;
+        }
+    }
+    return result;
 }
 
 // Runtime与生产GSI组合回归共用适配器，避免测试手写许可。
 class TriggerWeaponContext final {
 public:
     TriggerContext update(const weapon::WeaponSnapshot& weapon, const weapon::TimingCatalog& catalog,
-              TriggerTime now) {
+              TriggerTime now, const weapon::FireIntervalCatalog* fire_intervals = nullptr,
+              const auto_stop_cycle::Catalog* cycles = nullptr) {
         if (exhausted) return TriggerContext{generation, true, false};
         const std::string_view id = weapon.canonical_id;
         const bool valid = weapon_ready(weapon, now);
@@ -74,6 +86,17 @@ public:
         if (result.timing_valid) {
             result.shot_hold_ms = selected->shot_hold_ms;
             result.fire_interval_ms = selected->fire_interval_ms;
+            const auto* overrides = cycles && valid ? auto_stop_cycle::find(*cycles, id) : nullptr;
+            if (overrides && overrides->shot_hold_ms) result.shot_hold_ms = overrides->shot_hold_ms;
+            if (overrides && overrides->fire_interval_ms) result.fire_interval_ms = overrides->fire_interval_ms;
+            else if (fire_intervals) {
+                const auto* measured = weapon::find_fire_interval(*fire_intervals, id);
+                if (measured && measured->measured && measured->accurate_tap_interval_ms > 0 &&
+                    measured->accurate_tap_interval_ms >= result.shot_hold_ms &&
+                    measured->accurate_tap_interval_ms <= 2000)
+                    result.fire_interval_ms = measured->accurate_tap_interval_ms;
+            }
+            if (result.fire_interval_ms < result.shot_hold_ms) result.timing_valid = false;
         }
         return result;
     }

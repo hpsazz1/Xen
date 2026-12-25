@@ -47,6 +47,8 @@ struct TriggerConfig {
     // P4-C：在校准速度模型有效且当前速度不高于武器34%阈值时，才允许自动扳机开火。
     // 只追加条件，不缩短既有停止/安全门；默认关闭。
     bool calibrated_speed_allow = false;
+    // 纠正后的循环时序要求每发UP后归还横移并重新急停，不复用同一站定保持。
+    bool cycle_resume_each_shot = false;
     TriggerFireMode fire_mode = TriggerFireMode::SINGLE;
     std::vector<int> person_class_ids{0}, head_class_ids{1}, general_class_ids;
     std::vector<int> ct_class_ids, t_class_ids;

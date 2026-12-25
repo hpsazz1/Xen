@@ -1,6 +1,7 @@
 #include "config/config.h"
 #include "config/hotkey_config_internal.h"
 #include "weapon/weapon_catalog.h"
+#include "weapon/weapon_movement.h"
 
 #include "aim/aim_config_internal.h"
 
@@ -639,6 +640,17 @@ bool validate_typed_config_values(const CSimpleIniA& ini,
         {"mouse", "makcu_command_timeout_ms"},
         {"auto_stop", "activation_virtual_key"},
         {"auto_stop", "counter_hold_ms"}, {"auto_stop", "shot_after_release_ms"},
+        {"auto_stop", "ak47_stable_speed"},
+        {"auto_stop", "cycle_first_move_ms"}, {"auto_stop", "cycle_first_counter_ms"},
+        {"auto_stop", "cycle_recovery_wait_ms"}, {"auto_stop", "cycle_a_recovery_wait_ms"},
+        {"auto_stop", "cycle_d_recovery_wait_ms"}, {"auto_stop", "cycle_first_delay_ms"}, {"auto_stop", "cycle_move_ms"},
+        {"auto_stop", "cycle_counter_ms"}, {"auto_stop", "cycle_delay_ms"},
+        {"auto_stop", "cycle_a_first_move_ms"}, {"auto_stop", "cycle_a_first_counter_ms"},
+        {"auto_stop", "cycle_a_first_delay_ms"}, {"auto_stop", "cycle_a_move_ms"},
+        {"auto_stop", "cycle_a_counter_ms"}, {"auto_stop", "cycle_a_delay_ms"},
+        {"auto_stop", "cycle_d_first_move_ms"}, {"auto_stop", "cycle_d_first_counter_ms"},
+        {"auto_stop", "cycle_d_first_delay_ms"}, {"auto_stop", "cycle_d_move_ms"},
+        {"auto_stop", "cycle_d_counter_ms"}, {"auto_stop", "cycle_d_delay_ms"},
         {"trigger", "hold_virtual_key"},
         {"trigger", "max_observation_age_ms"},
         {"source_context", "port"}, {"source_context", "ttl_ms"},
@@ -721,12 +733,14 @@ bool validate_typed_config_values(const CSimpleIniA& ini,
         {"auto_stop", "enabled"}, {"auto_stop", "cycle_enabled"},
         {"auto_stop", "use_counterpulse_timing"}, {"auto_stop", "experimental_hud_model"},
         {"auto_stop", "calibrated_speed_shadow"},
+        {"auto_stop", "corrected_cycle_timing"},
+        {"auto_stop", "cycle_use_direction_a"}, {"auto_stop", "cycle_use_direction_d"},
         {"trigger", "enabled"}, {"trigger", "fire_enabled"}, {"trigger", "require_stop"},
         {"trigger", "allow_estimated_stop"}, {"trigger", "random_timing_enabled"},
         {"trigger", "calibrated_speed_allow"},
         {"source_context", "enabled"}, {"gsi", "enabled"},
         {"team_filter", "enabled"},
-        {"recoil", "enabled"}, {"recoil", "mixed_aim"},
+        {"recoil", "enabled"}, {"recoil", "mixed_aim"}, {"recoil", "archive_enabled"},
         {"mouse", "allow_send_input"},
         {"ui", "enable_vsync"},
         {"ui", "open_detached_preview_on_start"},
@@ -1055,6 +1069,27 @@ bool validate_app_config(const AppConfig& config,
         if (config::detail::hotkey_config_conflicts(config)) {
             error = "快捷键非法或与其他已启用功能冲突"; return false;
         }
+        const int stable = config.auto_stop.ak47_stable_speed;
+        if (stable != 0 && (stable <= 5 || stable > weapon::accurate_speed("ak47") ||
+            !config.auto_stop.enabled || !config.auto_stop.experimental_hud_model ||
+            !config.auto_stop.use_counterpulse_timing || !config.auto_stop.calibrated_speed_shadow ||
+            (config.trigger.enabled && !config.trigger.require_stop))) {
+            error = "AK-47 横移标定须在 6 至武器精度参考上限之间，依赖 HUD 急停和速度影子；启用扳机时还须等待急停，标定提前释放的请求会在开火前复核速度。设为 0 恢复旧制动。";
+            return false;
+        }
+        if (config.auto_stop.corrected_cycle_timing) {
+            if (!config.auto_stop.enabled || !config.auto_stop.cycle_enabled ||
+                !config.auto_stop.use_counterpulse_timing) {
+                error = "纠正时序循环须启用自动急停和移动点射循环";
+                return false;
+            }
+            if (!valid_auto_stop_cycle_timing(config.auto_stop.cycle_timing) ||
+                (config.auto_stop.cycle_use_direction_a && !valid_auto_stop_cycle_timing(config.auto_stop.cycle_timing_a)) ||
+                (config.auto_stop.cycle_use_direction_d && !valid_auto_stop_cycle_timing(config.auto_stop.cycle_timing_d))) {
+                error = "纠正时序各段须在允许毫秒范围内且启用方向的时序不能全零";
+                return false;
+            }
+        }
         if (config.auto_stop.enabled) {
             if (config.auto_stop.counter_hold_ms < 1 || config.auto_stop.counter_hold_ms > 200 ||
                 config.auto_stop.shot_after_release_ms < 0 || config.auto_stop.shot_after_release_ms > 200) {
@@ -1138,6 +1173,13 @@ bool validate_app_config(const AppConfig& config,
         if (config.trigger.enabled && (config.weapon_timing_file.empty() || config.weapon_timing_file.size() > 1024)) {
             error = "武器点射资料路径非法"; return false;
         }
+        if (config.trigger.enabled && (config.weapon_fire_intervals_file.empty() ||
+            config.weapon_fire_intervals_file.size() > 1024)) {
+            error = "武器发弹周期实测表路径非法"; return false;
+        }
+        if (config.auto_stop_cycle_file.size() > 1024) {
+            error = "每武器急停循环时序资料路径非法"; return false;
+        }
         if (recoil.enabled && (recoil.budget_window_ms < 1 || recoil.budget_window_ms > 100 ||
             recoil.max_observation_age_ms < 1 || recoil.max_observation_age_ms > 500 || recoil.input_path != "kmbox_net" ||
             !std::isfinite(recoil.sensitivity) || recoil.sensitivity < 0 ||
@@ -1155,6 +1197,9 @@ bool validate_app_config(const AppConfig& config,
             require(config.gsi.enabled, "启用GSI");
             require(recoil.sensitivity > 0, "游戏灵敏度");
             require(!recoil.profile_directory.empty(), "曲线目录");
+            if (recoil.archive_enabled) {
+                require(!recoil.archive_directory.empty() && recoil.archive_directory.size() <= 1024, "压枪归档目录");
+            }
             if (!missing.empty()) {
                 error = "压枪配置缺项：" + missing + "；校准配置见调试/弹道工具，连接见设置";
                 return false;
@@ -1304,6 +1349,36 @@ bool load_app_config(const std::string& path,
             "auto_stop", "calibrated_speed_shadow", AppConfig{}.auto_stop.calibrated_speed_shadow);
         // 旧开关已弃用；上方仍严格校验旧键，所有合法配置统一迁移到正式时序。
         candidate.auto_stop.use_counterpulse_timing = true;
+        candidate.auto_stop.ak47_stable_speed = static_cast<int>(
+            ini.GetLongValue("auto_stop", "ak47_stable_speed", 0));
+        candidate.auto_stop.corrected_cycle_timing = ini.GetBoolValue(
+            "auto_stop", "corrected_cycle_timing", AppConfig{}.auto_stop.corrected_cycle_timing);
+        candidate.auto_stop.cycle_use_direction_a = ini.GetBoolValue(
+            "auto_stop", "cycle_use_direction_a", false);
+        candidate.auto_stop.cycle_use_direction_d = ini.GetBoolValue(
+            "auto_stop", "cycle_use_direction_d", false);
+        const auto read_cycle_timing = [&](const std::string& prefix, AutoStopCycleTiming& timing) {
+            const auto read = [&](const char* suffix) {
+                const auto key = prefix + suffix;
+                if (ini.GetValue("auto_stop", key.c_str(), nullptr))
+                    return static_cast<int>(ini.GetLongValue("auto_stop", key.c_str(), 0));
+                // 兼容早期候选重复写入的 cycle_ 前缀。
+                if (std::string_view(suffix) == "move_ms" || std::string_view(suffix) == "counter_ms" ||
+                    std::string_view(suffix) == "delay_ms")
+                    return static_cast<int>(ini.GetLongValue("auto_stop", (prefix + "cycle_" + suffix).c_str(), 0));
+                return 0;
+            };
+            timing.first_move_ms = read("first_move_ms");
+            timing.first_counter_ms = read("first_counter_ms");
+            timing.first_delay_ms = read("first_delay_ms");
+            timing.cycle_move_ms = read("move_ms");
+            timing.cycle_counter_ms = read("counter_ms");
+            timing.recovery_wait_ms = read("recovery_wait_ms");
+            timing.cycle_delay_ms = read("delay_ms");
+        };
+        read_cycle_timing("cycle_", candidate.auto_stop.cycle_timing);
+        read_cycle_timing("cycle_a_", candidate.auto_stop.cycle_timing_a);
+        read_cycle_timing("cycle_d_", candidate.auto_stop.cycle_timing_d);
         candidate.auto_stop.counter_hold_ms = static_cast<int>(ini.GetLongValue("auto_stop", "counter_hold_ms", 40));
         candidate.auto_stop.shot_after_release_ms = static_cast<int>(ini.GetLongValue("auto_stop", "shot_after_release_ms", 18));
         candidate.auto_stop.activation_virtual_key = static_cast<int>(
@@ -1319,6 +1394,9 @@ bool load_app_config(const std::string& path,
         if (const auto* ids = ini.GetValue("team_filter", "t_class_ids"))
             candidate.team_filter.t_class_ids = parse_int_list(ids, {});
         candidate.weapon_timing_file = ini.GetValue("weapon_timing", "file", "cache/recoil/weapon-timing.json");
+        candidate.weapon_fire_intervals_file = ini.GetValue("weapon_timing", "fire_intervals_file",
+            AppConfig{}.weapon_fire_intervals_file.c_str());
+        candidate.auto_stop_cycle_file = ini.GetValue("auto_stop", "cycle_profiles_file", "");
         candidate.grenade_alignment = {};
         candidate.grenade_alignment.hf_consensus =
             ini.GetBoolValue("grenade_alignment", "hf_consensus", true);
@@ -1360,6 +1438,8 @@ bool load_app_config(const std::string& path,
         candidate.gsi.ttl_ms = static_cast<decltype(candidate.gsi.ttl_ms)>(ini.GetLongValue("gsi", "ttl_ms", candidate.gsi.ttl_ms));
         candidate.recoil.enabled = static_cast<decltype(candidate.recoil.enabled)>(ini.GetBoolValue("recoil", "enabled", candidate.recoil.enabled));
         candidate.recoil.mixed_aim = static_cast<decltype(candidate.recoil.mixed_aim)>(ini.GetBoolValue("recoil", "mixed_aim", candidate.recoil.mixed_aim));
+        candidate.recoil.archive_enabled = ini.GetBoolValue("recoil", "archive_enabled", candidate.recoil.archive_enabled);
+        candidate.recoil.archive_directory = ini.GetValue("recoil", "archive_directory", candidate.recoil.archive_directory.c_str());
         candidate.gsi.enabled = static_cast<decltype(candidate.gsi.enabled)>(ini.GetBoolValue("gsi", "enabled", candidate.gsi.enabled));
         candidate.recoil.profile_directory = ini.GetValue("recoil", "profile_directory", candidate.recoil.profile_directory.c_str());
         candidate.recoil.game_build = ini.GetValue("recoil", "game_build", candidate.recoil.game_build.c_str());
@@ -1941,6 +2021,8 @@ ConfigWriteResult save_config_file(const std::string& path,
         ini.SetLongValue("gsi", "ttl_ms", config.gsi.ttl_ms);
         ini.SetBoolValue("recoil", "enabled", config.recoil.enabled);
         ini.SetBoolValue("recoil", "mixed_aim", config.recoil.mixed_aim);
+        ini.SetBoolValue("recoil", "archive_enabled", config.recoil.archive_enabled);
+        ini.SetValue("recoil", "archive_directory", config.recoil.archive_directory.c_str());
         ini.SetBoolValue("gsi", "enabled", config.gsi.enabled);
         ini.SetBoolValue("team_filter", "enabled", config.team_filter.enabled);
         ini.SetValue("team_filter", "ct_class_ids", format_int_list(config.team_filter.ct_class_ids).c_str());
@@ -1968,6 +2050,7 @@ ConfigWriteResult save_config_file(const std::string& path,
         ini.SetBoolValue("trigger", "allow_estimated_stop", config.trigger.allow_estimated_stop);
         ini.SetBoolValue("trigger", "calibrated_speed_allow", config.trigger.calibrated_speed_allow);
         ini.SetValue("weapon_timing", "file", config.weapon_timing_file.c_str());
+        ini.SetValue("weapon_timing", "fire_intervals_file", config.weapon_fire_intervals_file.c_str());
         ini.SetBoolValue("grenade_alignment", "hf_consensus", config.grenade_alignment.hf_consensus);
         ini.SetDoubleValue("grenade_alignment", "max_error_px", config.grenade_alignment.max_error_px);
         ini.SetDoubleValue("grenade_alignment", "comfort_error_px", config.grenade_alignment.comfort_error_px);
@@ -1993,6 +2076,26 @@ ConfigWriteResult save_config_file(const std::string& path,
         ini.SetBoolValue("auto_stop", "cycle_enabled", config.auto_stop.cycle_enabled);
         ini.SetBoolValue("auto_stop", "experimental_hud_model", config.auto_stop.experimental_hud_model);
         ini.SetBoolValue("auto_stop", "calibrated_speed_shadow", config.auto_stop.calibrated_speed_shadow);
+        ini.SetLongValue("auto_stop", "ak47_stable_speed", config.auto_stop.ak47_stable_speed);
+        ini.SetBoolValue("auto_stop", "corrected_cycle_timing", config.auto_stop.corrected_cycle_timing);
+        ini.SetBoolValue("auto_stop", "cycle_use_direction_a", config.auto_stop.cycle_use_direction_a);
+        ini.SetBoolValue("auto_stop", "cycle_use_direction_d", config.auto_stop.cycle_use_direction_d);
+        const auto save_cycle_timing = [&](const std::string& prefix, const AutoStopCycleTiming& timing) {
+            const auto set = [&](const char* suffix, int value) {
+                ini.SetLongValue("auto_stop", (prefix + suffix).c_str(), value);
+            };
+            set("first_move_ms", timing.first_move_ms);
+            set("first_counter_ms", timing.first_counter_ms);
+            set("first_delay_ms", timing.first_delay_ms);
+            set("move_ms", timing.cycle_move_ms);
+            set("counter_ms", timing.cycle_counter_ms);
+            set("recovery_wait_ms", timing.recovery_wait_ms);
+            set("delay_ms", timing.cycle_delay_ms);
+        };
+        save_cycle_timing("cycle_", config.auto_stop.cycle_timing);
+        save_cycle_timing("cycle_a_", config.auto_stop.cycle_timing_a);
+        save_cycle_timing("cycle_d_", config.auto_stop.cycle_timing_d);
+        ini.SetValue("auto_stop", "cycle_profiles_file", config.auto_stop_cycle_file.c_str());
         ini.SetLongValue("auto_stop", "counter_hold_ms", config.auto_stop.counter_hold_ms);
         ini.SetLongValue("auto_stop", "shot_after_release_ms", config.auto_stop.shot_after_release_ms);
         ini.SetLongValue("auto_stop", "activation_virtual_key",

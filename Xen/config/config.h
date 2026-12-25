@@ -144,6 +144,10 @@ struct AppConfig {
     RadarConfig radar;
     // 独立于弹道启用；启动时读取一次，运行中固定版本。
     std::string weapon_timing_file = "cache/recoil/weapon-timing.json";
+    // 九把武器实测发弹周期表；缺省时使用内置同源实测值，自定义路径损坏会阻断启动。
+    std::string weapon_fire_intervals_file = "assets/weapon_fire_intervals.json";
+    // 可选每武器急停循环时序覆盖；留空则仅使用 auto_stop 中的通用/A/D参数。
+    std::string auto_stop_cycle_file;
     LogConfig log = [] {
         LogConfig value;
         value.global_level = LogLevel::INFO;

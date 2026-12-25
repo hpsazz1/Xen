@@ -1,5 +1,6 @@
 #include "config/config.h"
 #include "config/hotkey_config_internal.h"
+#include "auto_stop/cycle_timing_catalog.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -949,9 +950,48 @@ void test_calibrated_speed_allow_config() {
     AppConfig loaded;
     expect(load_app_config(path.string(), loaded, error) && loaded.trigger.calibrated_speed_allow,
            "P4-C 允许门禁必须往返保留");
+    expect(loaded.auto_stop.ak47_stable_speed == 0, "旧配置不能自行开启横移标定");
+    config.auto_stop.ak47_stable_speed = 69;
+    config.trigger.require_stop = true;
+    config.trigger.allow_estimated_stop = true;
+    config.trigger.calibrated_speed_allow = false;
+    expect(validate_app_config(config, error),
+           "AK 横移标定只复核标定提前释放的请求，不要求开启全局 P4-C 门禁");
+    expect(save_app_config(path.string(), config, error) &&
+           load_app_config(path.string(), loaded, error) && loaded.auto_stop.ak47_stable_speed == 69 &&
+           !loaded.trigger.calibrated_speed_allow,
+           "AK 横移标定与关闭的 P4-C 开关必须一起往返保留");
+    for (int v : {-1, 1, 5, 74, 215}) {
+        config.auto_stop.ak47_stable_speed = v;
+        expect(!validate_app_config(config, error), "非法稳定速度必须拒绝");
+    }
+    config.auto_stop.ak47_stable_speed = 69;
+    config.trigger.require_stop = false;
+    expect(!validate_app_config(config, error), "横移标定需要扳机等待急停");
+    config.trigger.require_stop = true;
+    config.trigger.enabled = false;
+    config.trigger.require_stop = false;
+    expect(validate_app_config(config, error), "未启用扳机时横移标定不依赖扳机等待");
+    config.trigger.enabled = true;
+    config.trigger.require_stop = true;
     config.auto_stop.calibrated_speed_shadow = false;
+    expect(!validate_app_config(config, error), "无模型时不能启用横移标定");
+    config.auto_stop.ak47_stable_speed = 0;
+    config.trigger.calibrated_speed_allow = true;
     expect(!validate_app_config(config, error),
            "P4-C 允许门禁在速度影子关闭时必须拒绝");
+    {
+        std::ofstream out(path);
+        out << "[auto_stop]\nak47_stable_speed=69x\n";
+    }
+    expect(!load_app_config(path.string(), loaded, error), "不能把非整数标定速度静默解析为零");
+    {
+        std::ofstream out(path);
+        out << "[auto_stop]\nexperimental_hud_model=true\n";
+    }
+    loaded.auto_stop.ak47_stable_speed = 69;
+    expect(load_app_config(path.string(), loaded, error) && loaded.auto_stop.ak47_stable_speed == 0,
+           "旧 INI 缺键时应清除上次横移标定");
     {
         std::ofstream output(path, std::ios::binary | std::ios::trunc);
         output << "[trigger]\ncalibrated_speed_allow=perhaps\n";
@@ -1862,6 +1902,131 @@ void test_auxiliary_cycle_config() {
     expect(!load_app_config(path.string(), loaded, error), "循环开关严格解析布尔值");
 }
 
+void test_corrected_cycle_timing_config() {
+    const auto directory = make_temp_test_directory("corrected_cycle_timing");
+    if (directory.empty()) { expect(false, "纠正循环配置隔离目录"); return; }
+    const auto path = directory / "config.ini";
+    AppConfig config, loaded;
+    configure_test_kmbox(config);
+    config.auto_stop.enabled = config.auto_stop.cycle_enabled = true;
+    config.auto_stop.activation_virtual_key = 5;
+    config.trigger.enabled = config.trigger.fire_enabled = true;
+    config.trigger.require_stop = config.trigger.allow_estimated_stop = true;
+    config.trigger.hold_virtual_key = 5;
+    config.gsi.enabled = true;
+    std::string error;
+    expect(!AppConfig{}.auto_stop.corrected_cycle_timing &&
+        AppConfig{}.auto_stop.cycle_timing.cycle_move_ms == 0 &&
+        AppConfig{}.weapon_fire_intervals_file == "assets/weapon_fire_intervals.json" &&
+        !valid_auto_stop_cycle_timing(AutoStopCycleTiming{}),
+        "纠正时序默认关闭且所有毫秒参数默认零，内置发弹表路径只读引用");
+
+    config.auto_stop.corrected_cycle_timing = true;
+    config.auto_stop.cycle_timing = {150, 46, 18, 170, 45, 18, 600};
+    config.auto_stop.cycle_use_direction_a = true;
+    config.auto_stop.cycle_timing_a = {150, 28, 18, 140, 42, 18};
+    config.auto_stop.cycle_use_direction_d = false;
+    config.auto_stop.cycle_timing_d = {1, 2, 3, 4, 5, 6};
+    config.auto_stop_cycle_file = "assets/auto-stop-cycle-profiles.json";
+    config.weapon_fire_intervals_file = "assets/weapon_fire_intervals.json";
+    expect(validate_app_config(config, error), "显式纠正循环参数配置应有效：" + error);
+    expect(save_app_config(path.string(), config, error) && load_app_config(path.string(), loaded, error),
+        "纠正循环配置保存加载往返：" + error);
+    expect(loaded.auto_stop.corrected_cycle_timing &&
+        loaded.auto_stop.cycle_timing.first_move_ms == 150 &&
+        loaded.auto_stop.cycle_timing.first_counter_ms == 46 &&
+        loaded.auto_stop.cycle_timing.first_delay_ms == 18 &&
+        loaded.auto_stop.cycle_timing.recovery_wait_ms == 600 &&
+        loaded.auto_stop.cycle_timing.cycle_move_ms == 170 &&
+        loaded.auto_stop.cycle_timing.cycle_counter_ms == 45 &&
+        loaded.auto_stop.cycle_timing.cycle_delay_ms == 18 &&
+        loaded.auto_stop.cycle_use_direction_a &&
+        loaded.auto_stop.cycle_timing_a.cycle_counter_ms == 42 &&
+        !loaded.auto_stop.cycle_use_direction_d &&
+        loaded.auto_stop_cycle_file == "assets/auto-stop-cycle-profiles.json" &&
+        loaded.weapon_fire_intervals_file == "assets/weapon_fire_intervals.json",
+        "纠正循环六段参数、A/D覆盖开关、资料路径必须完整往返");
+
+    auto invalid = config;
+    invalid.auto_stop.cycle_enabled = false;
+    expect(!validate_app_config(invalid, error), "纠正循环不能脱离移动点射循环启用");
+    invalid = config; invalid.auto_stop.cycle_timing = {};
+    expect(!validate_app_config(invalid, error), "启用纠正循环时全零时序必须拒绝");
+    invalid = config; invalid.auto_stop.cycle_timing.cycle_move_ms = 201;
+    expect(!validate_app_config(invalid, error), "循环横移超上限必须拒绝");
+    invalid = config; invalid.auto_stop.cycle_use_direction_a = true; invalid.auto_stop.cycle_timing_a.first_move_ms = 801;
+    expect(!validate_app_config(invalid, error), "A向覆盖首移超上限必须拒绝");
+    invalid = config; invalid.weapon_fire_intervals_file.clear();
+    expect(!validate_app_config(invalid, error), "启用扳机时发弹周期表路径不能为空");
+    invalid = config; invalid.auto_stop_cycle_file.assign(1025, 'x');
+    expect(!validate_app_config(invalid, error), "每武器循环时序资料路径不得超长");
+    expect(!load_app_config(path.string(), loaded, error) ||
+        validate_app_config(loaded, error), "已保存纠正循环配置保持有效");
+    expect(write_file_bytes(path, "[auto_stop]\ncorrected_cycle_timing=perhaps\n") &&
+        !load_app_config(path.string(), loaded, error), "纠正循环开关严格解析布尔值");
+    expect(write_file_bytes(path, "[auto_stop]\ncycle_first_move_ms=1.5\n") &&
+        !load_app_config(path.string(), loaded, error), "纠正循环毫秒参数严格解析整数");
+
+    expect(write_file_bytes(path, "[auto_stop]\ncycle_move_ms=128\ncycle_a_delay_ms=21\ncycle_d_recovery_wait_ms=400\n") &&
+        load_app_config(path.string(), loaded, error) && loaded.auto_stop.cycle_timing.cycle_move_ms == 128 &&
+        loaded.auto_stop.cycle_timing_a.cycle_delay_ms == 21 && loaded.auto_stop.cycle_timing_d.recovery_wait_ms == 400,
+        "文档键名直接加载，不能重复拼接循环前缀");
+    auto_stop_cycle::Catalog catalog;
+    const auto valid_json = directory / "cycle-profiles.json";
+    {
+        std::ofstream out(valid_json);
+        out << R"({"schema_version":1,"revision":3,"profiles":[{"weapon_id":"ak47","shot_hold_ms":25,"fire_interval_ms":300,"a":{"recovery_wait_ms":400,"first_move_ms":150,"first_counter_ms":46,"first_delay_ms":18,"cycle_move_ms":170,"cycle_counter_ms":45,"cycle_delay_ms":18}},{"weapon_id":"m4a4","d":{"first_move_ms":150,"first_counter_ms":28,"first_delay_ms":18,"cycle_move_ms":140,"cycle_counter_ms":42,"cycle_delay_ms":18}}]})";
+    }
+    expect(auto_stop_cycle::load(valid_json, catalog, error) &&
+        catalog.revision == 3 && catalog.profiles.size() == 2 &&
+        auto_stop_cycle::find(catalog, "ak47")->has_a &&
+        auto_stop_cycle::find(catalog, "ak47")->shot_hold_ms == 25 &&
+        auto_stop_cycle::find(catalog, "ak47")->fire_interval_ms == 300 &&
+        auto_stop_cycle::find(catalog, "ak47")->a.recovery_wait_ms == 400 &&
+        auto_stop_cycle::find(catalog, "ak47")->a.cycle_move_ms == 170 &&
+        !auto_stop_cycle::find(catalog, "ak47")->has_d &&
+        auto_stop_cycle::find(catalog, "m4a4")->d.cycle_counter_ms == 42,
+        "可选每武器A/D循环时序资料加载：" + error);
+    for (const char* field : {"\"shot_hold_ms\":0", "\"shot_hold_ms\":501",
+             "\"fire_interval_ms\":0", "\"fire_interval_ms\":2001"}) {
+        std::ofstream(valid_json) << R"({"schema_version":1,"revision":4,"profiles":[{"weapon_id":"ak47",)"
+            << field << R"(,"a":{"first_move_ms":150,"first_counter_ms":46,"first_delay_ms":18,"cycle_move_ms":170,"cycle_counter_ms":45,"cycle_delay_ms":18}}]})";
+        expect(!auto_stop_cycle::load(valid_json, catalog, error) && catalog.revision == 3,
+            "点射覆盖越界必须拒绝并保留旧资料");
+    }
+    invalid = config;
+    invalid.auto_stop.cycle_timing.recovery_wait_ms = 700;
+    expect(validate_app_config(invalid, error) &&
+        save_app_config(path.string(), invalid, error) && load_app_config(path.string(), loaded, error) &&
+        loaded.auto_stop.cycle_timing.recovery_wait_ms == 700, "700ms 恢复必须原值往返");
+    invalid.auto_stop.cycle_timing.recovery_wait_ms = 701;
+    expect(!validate_app_config(invalid, error), "拒绝超过700ms的恢复等待");
+    for (const auto recovery : {700, 701}) {
+        std::ofstream(valid_json) << R"({"schema_version":1,"revision":3,"profiles":[{"weapon_id":"deagle","shot_hold_ms":35,"fire_interval_ms":1060,"d":{"first_move_ms":180,"first_counter_ms":55,"first_delay_ms":20,"cycle_move_ms":192,"cycle_counter_ms":55,"cycle_delay_ms":20,"recovery_wait_ms":)"
+            << recovery << "}}]}";
+        auto_stop_cycle::Catalog candidate;
+        const bool accepted = auto_stop_cycle::load(valid_json, candidate, error);
+        const auto* entry = auto_stop_cycle::find(candidate, "deagle");
+        expect(recovery == 700 ? (accepted && entry && entry->has_d &&
+            entry->d.recovery_wait_ms == 700 && entry->fire_interval_ms == 1060 && entry->shot_hold_ms == 35)
+            : !accepted, "武器目录恢复上下界与公共校验一致");
+    }
+    {
+        std::ofstream out(valid_json);
+        out << R"({"schema_version":1,"revision":4,"profiles":[{"weapon_id":"ak47","a":{"first_move_ms":150,"first_counter_ms":46,"first_delay_ms":18,"cycle_move_ms":170,"cycle_counter_ms":45,"cycle_delay_ms":18}},{"weapon_id":"ak47","d":{"first_move_ms":150,"first_counter_ms":46,"first_delay_ms":18,"cycle_move_ms":170,"cycle_counter_ms":45,"cycle_delay_ms":18}}]})";
+    }
+    expect(!auto_stop_cycle::load(valid_json, catalog, error) && catalog.revision == 3,
+        "重复武器时序条目必须拒绝且保留旧快照");
+    {
+        std::ofstream out(valid_json);
+        out << R"({"schema_version":1,"revision":4,"profiles":[{"weapon_id":"ak47","a":{"first_move_ms":0,"first_counter_ms":0,"first_delay_ms":0,"cycle_move_ms":0,"cycle_counter_ms":0,"cycle_delay_ms":0}}]})";
+    }
+    expect(!auto_stop_cycle::load(valid_json, catalog, error) && catalog.revision == 3,
+        "全零每武器时序必须拒绝且保留旧快照");
+    std::error_code ignored;
+    std::filesystem::remove_all(directory, ignored);
+}
+
 void test_trigger_legacy_timing_migration() {
     const auto directory = make_temp_test_directory("trigger_legacy_timing");
     if (directory.empty()) { expect(false, "扳机迁移隔离目录"); return; }
@@ -2311,6 +2476,7 @@ int main(int argc, char** argv) {
     test_calibrated_speed_allow_config();
     test_shared_weapon_timing_config();
     test_auxiliary_cycle_config();
+    test_corrected_cycle_timing_config();
     test_legacy_keyboard_config();
     test_invalid_config();
     test_complete_aim_config_validation();

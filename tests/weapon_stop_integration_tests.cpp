@@ -10,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <iostream>
+#include <iomanip>
 #include <mutex>
 #include <stdexcept>
 #include <source_location>
@@ -52,6 +53,12 @@ public:
         input.sequence = sequence; input.virtual_keys[5] = activation;
         input.virtual_keys['W'] = (held & 1) != 0; input.virtual_keys['A'] = (held & 2) != 0;
         input.virtual_keys['S'] = (held & 4) != 0; input.virtual_keys['D'] = (held & 8) != 0;
+        // 快照已复制后才到达物理按下。只在键盘消费者注入一次，补采始终读到真实新态。
+        if (std::this_thread::get_id() == keyboard_reader && pending_edge && !held) {
+            held = pending_edge; pending_edge = 0;
+            events.push_back({held, true, 1, ++sequence, ns(Clock::now())});
+            stale_delivered = true;
+        }
         return true;
     }
     bool set_wasd_event_subscription(bool value) noexcept override {
@@ -59,6 +66,7 @@ public:
     }
     bool read_wasd_events(WasdEventCursor& cursor, WasdEventBatch& batch) noexcept override {
         std::lock_guard lock(mutex);
+        if (!cursor.epoch && keyboard_reader == std::thread::id{}) keyboard_reader = std::this_thread::get_id();
         batch = {}; batch.subscribed = subscribed; cursor.epoch = 1;
         for (const auto& event : events) if (event.sequence > cursor.sequence && batch.count < batch.events.size()) {
             batch.events[batch.count++] = event; cursor.sequence = event.sequence;
@@ -138,6 +146,13 @@ public:
     std::atomic<bool> unknown_up{false}, button_fault{false}, up_wait_expired{false};
     std::atomic<bool> cleanup_during_shot{false};
     bool same_key_cleanup_report = false;
+    void press_after_snapshot(std::uint8_t direction) {
+        std::lock_guard lock(mutex);
+        pending_edge = direction;
+    }
+    std::uint8_t pending_edge = 0;
+    std::atomic<bool> stale_delivered{false};
+    std::thread::id keyboard_reader{};
 private:
     std::mutex mutex;
     std::vector<WasdEvent> events;
@@ -472,7 +487,8 @@ void run_weapon(const char* weapon_id, bool cycle = false, bool lose_candidate =
         }, 1200ms);
         require(stop.snapshot().cycle_count <= 1, "短点射未结束前不得提前启动下一轮急停");
     }
-    const bool burst_retain = cycle && profile->fire_interval_ms > 0 && profile->fire_interval_ms <= 400;
+    const bool separate_stops = std::string_view(weapon_id) == "ak47" || std::string_view(weapon_id) == "m4a1_s";
+    const bool burst_retain = cycle && !separate_stops && profile->fire_interval_ms > 0 && profile->fire_interval_ms <= 400;
     const bool per_shot_return = cycle && !burst_retain;
     const bool expect_two_stops = per_shot_return || (burst_retain && lose_target);
     std::uint64_t expected_cycles = per_shot_return ? 2 : 0;
@@ -516,12 +532,12 @@ void run_weapon(const char* weapon_id, bool cycle = false, bool lose_candidate =
     const auto keys = mouse->keyboard_commands();
     const auto stopped = stop.snapshot();
     require(keys.size() == (expect_two_stops ? 6 : 3) && keys[0].mask == 0 && keys[1].mask == 8 && keys[2].mask == 0,
-        "每次接管均须zero→D→zero，慢速半自动循环或目标丢失重入制动两次；400ms内自动武器连续点射复用同一急停");
+        "每次接管均须zero→D→zero，AK、M4A1-S与慢速循环须逐发制动，其他快枪保持既有复用策略");
     if (expect_two_stops) require(keys[3].mask == 0 && keys[4].mask == 8 && keys[5].mask == 0 &&
         !mouse->cleanup_during_shot.load(),
         "两轮制动均须完整发送zero→D→zero，且不得在LEFT DOWN期间提前归还移动");
     if (per_shot_return) require(stopped.cycle_moving && stopped.cycle_count == expected_cycles,
-        "慢速半自动循环每发LEFT UP确认后必须归还移动并递增cycle_count");
+        "逐发循环每发LEFT UP确认后必须归还移动并递增cycle_count");
     require(keys[2].submitted >= keys[1].acknowledged + 40ms, "反向按住不得早于ACK加40ms释放");
     require(stopped.requests == (expect_two_stops ? 2 : 1) && stopped.completed == (expect_two_stops ? 2 : 1) && trigger_requests == 0,
         "制动请求与完成次数必须与武器复用策略一致，不额外创建观察租约或急停请求");
@@ -1131,6 +1147,435 @@ void source_change_during_up(bool new_session, bool unknown_receipt) {
     std::cout << "源变化UP new_session=" << new_session << " unknown=" << unknown_receipt
         << " old_id=" << old_id << " resume_calls=" << resume_calls.load() << '\n';
 }
+// 同一来源在第二发持键时失焦。停止发布，确保释放不依赖下一帧。
+void corrected_cycle_focus_release() {
+    auto mouse = std::make_shared<FakeMouse>();
+    auto arbiter = std::make_shared<AutoStopOutputArbiter>();
+    std::atomic<std::uint64_t> id{0};
+    std::atomic<unsigned> resumes{0};
+    std::atomic<bool> focused{true};
+    auto source = runtime::detail::auto_stop_source_reader([&] {
+        return source_context::SourceContextSnapshot{true, focused.load(), 1, 1, 0};
+    });
+    AutoStopWorker stop(mouse, arbiter, [] { return true; }, [&] { return ++id; }, source,
+        [] { return AutoStopWeaponContext{}; });
+    TriggerWorker trigger(mouse, arbiter, [] { return true; }, [&] { return focused.load(); }, [&] { return ++id; },
+        [&](auto n) { return stop.request(n); }, [&](auto n) { stop.cancel(n); },
+        [] {
+            TriggerContext result{1, true, true};
+            result.timing_required = result.timing_valid = result.session_trusted = true;
+            result.shot_hold_ms = 180; // 留出触发失焦的窗口，独立于三枪间隔测量。
+            result.fire_interval_ms = 550;
+            result.timing_catalog_revision = 1;
+            result.timing_weapon_id = "ak47";
+            result.trust_generation = 7;
+            result.weapon_class = weapon::WeaponClass::RIFLE;
+            return result;
+        }, [&] { return stop.estimated_completion_id(); },
+        [&](auto n, TriggerTime next) {
+            ++resumes;
+            if (!stop.resume_cycle_movement(n, next)) stop.cancel(n);
+        });
+    AutoStopConfig sc{true, 5};
+    sc.cycle_enabled = sc.corrected_cycle_timing = sc.use_counterpulse_timing = true;
+    sc.cycle_timing = {150, 52, 22, 180, 52, 22, 50};
+    sc.counter_hold_ms = 12;
+    sc.shot_after_release_ms = 4;
+    TriggerConfig tc;
+    tc.enabled = tc.require_stop = tc.allow_estimated_stop = tc.cycle_resume_each_shot = true;
+    tc.hold_virtual_key = 5;
+    tc.fire_delay_ms = 0;
+    tc.max_observation_age_ms = 300;
+    stop.set_diagnostics_enabled(true);
+    mouse->physical(0, false);
+    require(stop.start(sc) && trigger.start(tc), "纠正循环失焦组合启动失败");
+    until([&] { return mouse->drained() && trigger.snapshot().reason == TriggerReason::RELEASED; });
+    mouse->physical(2, false);
+    until([&] { return mouse->drained(); });
+    std::this_thread::sleep_for(100ms);
+    mouse->allow(true);
+    std::uint64_t seq = 0;
+    until([&] {
+        stop.publish_tracking_target(Clock::now() + 300ms);
+        stop.publish_target(Clock::now() + 300ms);
+        trigger.publish(fresh_observation(++seq));
+        return mouse->downs == 2 && trigger.firing_signal().confirmed_down;
+    }, 2s);
+    const auto request = stop.estimated_completion_id();
+    require(request && resumes == 1 && stop.snapshot().cycle_count == 1, "失焦前须已归还并重新制动");
+    const auto cleaned = mouse->cleanups.load();
+    mouse->hold_up_ack = true;
+    focused = false;
+    until([&] { return mouse->up_waiting.load() && !stop.snapshot().source_focused; });
+    const bool retained = !stop.estimated_completion_id() && mouse->cleanups == cleaned && !mouse->released();
+    mouse->hold_up_ack = false;
+    until([&] { return mouse->released() && !trigger.snapshot().button_may_be_down; });
+    trigger.stop();
+    stop.stop();
+    require(retained && !mouse->up_wait_expired && !mouse->cleanup_during_shot,
+        "失焦须撤销资格且先确认左键抬起再归还方向");
+    const auto buttons = trigger.execution_log();
+    const auto keys = stop.execution_log();
+    const auto up = std::find_if(buttons.events.begin(), buttons.events.end(), [](const auto& event) {
+        return event.backend_called && event.button_action == TriggerButtonAction::UP &&
+            !event.permit_focused && event.receipt_status == TriggerReceiptStatus::ACKNOWLEDGED;
+    });
+    require(up != buttons.events.end() && up->protocol_ack_received_at >= up->call_started_at &&
+        !buttons.dropped_count && !keys.dropped_count, "必须捕获失焦期间的真实工作线程抬键回执");
+    // 执行前采到的失焦也可能晚于自然到期决策。只接受控制器明确因焦点撤销的抬键。
+    require(up->snapshot.reason == TriggerReason::PERMISSION &&
+        up->snapshot.permission_block == TriggerPermissionBlock::NOT_FOCUSED,
+        "抬键必须由失焦触发，不能用保持到期、目标过期或其他许可撤销替代");
+    const auto cleanup = std::find_if(keys.events.begin(), keys.events.end(), [&](const auto& event) {
+        return event.request_id == request && event.kind == AutoStopExecutionKind::BACKEND_RESULT &&
+            event.backend_action == AutoStopBackendAction::CLEANUP;
+    });
+    require(cleanup != keys.events.end() && cleanup->receipt == KeyboardDisposition::ACKNOWLEDGED &&
+        cleanup->call_started_ns >= ns(up->backend_completed_at) &&
+        cleanup->protocol_ack_received_ns >= cleanup->call_started_ns && !stop.snapshot().cleanup_unknown &&
+        mouse->downs == 2 && mouse->ups == 2 && resumes == 1 && !arbiter->output_faulted(),
+        "失焦后的键盘清理须晚于抬键确认，不得再次归还或开火");
+    std::cout << "纠正循环模拟失焦，抬键ACK到键盘清理调用ns="
+              << cleanup->call_started_ns - ns(up->protocol_ack_received_at) << '\n';
+}
+void corrected_cycle_timing_integration(bool deagle, bool field_timing = false) {
+    auto mouse = std::make_shared<FakeMouse>();
+    auto arbiter = std::make_shared<AutoStopOutputArbiter>();
+    std::atomic<std::uint64_t> next_id{0};
+    std::atomic<unsigned> resume_calls{0};
+    AutoStopWorker stop(mouse, arbiter, [] { return true; }, [&] { return ++next_id; }, [] { return true; });
+    std::function<void(std::uint64_t, TriggerTime)> resume = [&](std::uint64_t id, TriggerTime next_down) {
+        if (!stop.resume_cycle_movement(id, next_down)) stop.cancel(id);
+        else ++resume_calls;
+    };
+    TriggerWorker trigger(mouse, arbiter, [] { return true; }, [] { return true; }, [&] { return ++next_id; },
+        [&](std::uint64_t id) { return stop.request(id); }, [&](std::uint64_t id) { stop.cancel(id); },
+        [deagle, field_timing] {
+            TriggerContext result{1, true, true};
+            result.timing_required = result.timing_valid = true;
+            result.shot_hold_ms = deagle ? 35 : 20;
+            result.fire_interval_ms = field_timing ? 1060 : (deagle ? 800 : 140);
+            result.timing_catalog_revision = 1;
+            result.timing_weapon_id = deagle ? "deagle" : "ak47";
+            result.trust_generation = 7;
+            result.session_trusted = true;
+            result.weapon_class = deagle ? weapon::WeaponClass::PISTOL : weapon::WeaponClass::RIFLE;
+            return result;
+        }, [&] { return stop.estimated_completion_id(); }, std::move(resume));
+    AutoStopConfig stop_config{true, 5};
+    stop_config.cycle_enabled = true;
+    stop_config.experimental_hud_model = false;
+    stop_config.use_counterpulse_timing = true;
+    stop_config.counter_hold_ms = 12;
+    stop_config.shot_after_release_ms = 4;
+    stop_config.corrected_cycle_timing = true;
+    stop_config.cycle_timing = {40, 20, 10, 25, 15, 8};
+    if (deagle) stop_config.cycle_timing = {150, 45, 20, 150, 45, 20, 500};
+    if (field_timing) stop_config.cycle_timing = {180, 55, 20, 192, 55, 20, 700};
+    TriggerConfig trigger_config;
+    trigger_config.enabled = true;
+    trigger_config.hold_virtual_key = 5;
+    trigger_config.fire_delay_ms = 0;
+    trigger_config.require_stop = trigger_config.allow_estimated_stop = true;
+    trigger_config.max_observation_age_ms = 300;
+    trigger_config.cycle_resume_each_shot = true;
+    mouse->physical(0, false);
+    require(stop.start(stop_config) && trigger.start(trigger_config), "纠正时序循环组合启动失败");
+    until([&] { return mouse->drained() && trigger.snapshot().reason == TriggerReason::RELEASED; });
+    mouse->physical(2, false);
+    until([&] { return mouse->drained(); });
+    std::this_thread::sleep_for(100ms);
+    mouse->allow(true);
+    std::uint64_t sequence = 0;
+    until([&] {
+        stop.publish_tracking_target(Clock::now() + 300ms);
+        stop.publish_target(Clock::now() + 300ms);
+        trigger.publish(fresh_observation(++sequence));
+        return mouse->downs >= 3;
+    }, 3000ms);
+    require(resume_calls.load() >= 2 && stop.snapshot().cycle_count >= 2,
+        "纠正时序循环必须在每发UP后归还横移，不能复用同一站定保持");
+    const auto keys = mouse->keyboard_commands();
+    require(keys.size() >= 7 && keys[0].mask == 0 && keys[1].mask == 8 && keys[2].mask == 0 &&
+        keys[3].mask == 8 && keys[4].mask == 0 && keys[5].mask == 8 && keys[6].mask == 0,
+        "初始制动后每轮须再次输出反向→归零，方向由物理A映射为D反向");
+    mouse->allow(false);
+    until([&] { return mouse->released() && !trigger.snapshot().button_may_be_down; });
+    trigger.stop(); stop.stop();
+    const auto log = trigger.execution_log();
+    std::vector<TriggerExecutionEvent> down_events;
+    for (const auto& event : log.events)
+        if (event.backend_called && event.receipt_status == TriggerReceiptStatus::ACKNOWLEDGED &&
+            event.button_action == TriggerButtonAction::DOWN) down_events.push_back(event);
+    require(down_events.size() >= 3, "组合测试应完成至少三次模拟点射");
+    for (std::size_t i = 1; i < std::min<std::size_t>(down_events.size(), 3); ++i)
+        require(down_events[i].call_started_at - down_events[i - 1].call_started_at >= (field_timing ? 1060ms : (deagle ? 800ms : 140ms)),
+            "纠正循环仍须由点射资料间隔限制相邻DOWN，不能提前连发");
+    require(mouse->released() && stop.estimated_completion_id() == 0, "停止须归还全部键盘与估计资格");
+    std::cout << "纠正时序循环组合通过（未连接设备）\n";
+}
+
+void stationary_to_first_move(std::uint8_t direction) {
+    auto mouse = std::make_shared<FakeMouse>();
+    auto arbiter = std::make_shared<AutoStopOutputArbiter>();
+    std::atomic<std::uint64_t> next_id{0};
+    std::atomic<unsigned> resumes{0}, stationary{0};
+    AutoStopWorker stop(mouse, arbiter, [] { return true; }, [&] { return ++next_id; },
+        [] { return true; }, [] { return AutoStopWeaponContext{true, true, 1, "ak47", 7, true, true}; });
+    TriggerWorker trigger(mouse, arbiter, [] { return true; }, [] { return true; }, [&] { return ++next_id; },
+        [&](std::uint64_t id) { return stop.request(id); }, [&](std::uint64_t id) { stop.cancel(id); },
+        [] {
+            TriggerContext context{1, true, true, true, true, 25, 550, 1, "ak47", 7, true};
+            context.weapon_class = weapon::WeaponClass::RIFLE;
+            return context;
+        }, [&] { return stop.estimated_completion_id(); },
+        [&](std::uint64_t id, TriggerTime next) {
+            ++resumes;
+            if (!stop.resume_cycle_movement(id, next)) stop.cancel(id);
+        }, {}, [&](const InputSnapshot& input) { return stop.idle_for_trigger(input); }, {},
+        [&](TriggerTime up, TriggerTime next, const TriggerContext& shot) {
+            stop.note_stationary_up(up, next, shot.timing_weapon_id, shot.trust_generation);
+            ++stationary;
+        });
+    AutoStopConfig sc{true, 5};
+    sc.cycle_enabled = sc.corrected_cycle_timing = true;
+    sc.cycle_timing = {150, 52, 22, 180, 52, 22, 210};
+    TriggerConfig tc;
+    tc.enabled = tc.require_stop = tc.allow_estimated_stop = tc.cycle_resume_each_shot = true;
+    tc.hold_virtual_key = 5; tc.fire_delay_ms = 0; tc.max_observation_age_ms = 300;
+    mouse->physical(0, false);
+    require(stop.start(sc) && trigger.start(tc), "站定首发组合启动");
+    until([&] { return mouse->drained() && trigger.snapshot().reason == TriggerReason::RELEASED; });
+    std::uint64_t seq = 0;
+    auto publish = [&] {
+        stop.publish_tracking_target(Clock::now() + 300ms); stop.publish_target(Clock::now() + 300ms);
+        trigger.publish(fresh_observation(++seq));
+    };
+    mouse->physical(0, true);
+    until([&] { publish(); return mouse->ups == 1 && !trigger.snapshot().button_may_be_down; });
+    const auto end = Clock::now() + 215ms;
+    while (Clock::now() < end) { publish(); std::this_thread::sleep_for(1ms); }
+    require(stationary == 1 && !next_id && !resumes && !stop.estimated_completion_id() && mouse->keyboard_commands().empty(),
+        "无方向首发不能伪造制动、方向或归还");
+    if (!direction) {
+        mouse->allow(false);
+        until([&] { return trigger.snapshot().reason == TriggerReason::RELEASED; });
+        mouse->physical(2, false);
+        until([&] { publish(); return mouse->drained(); });
+        require(!next_id && mouse->keyboard_commands().empty(), "松开后不能沿用原地首发");
+    } else {
+        const auto began = Clock::now();
+        if (direction == 8) mouse->press_after_snapshot(direction);
+        else mouse->physical(direction, true);
+        until([&] { publish(); return mouse->downs >= 2 && trigger.firing_signal().confirmed_down; }, 1100ms);
+        const auto keys = mouse->keyboard_commands();
+        const auto sample = stop.snapshot();
+        std::cout << "站定转向=" << unsigned(direction) << " 首段=" << sample.cycle_move_ms
+            << " 键盘序列(相对按下ns)";
+        for (const auto& k : keys) std::cout << " " << unsigned(k.mask) << "@" << ns(k.submitted) - ns(began);
+        std::cout << '\n';
+        require(direction != 8 || mouse->stale_delivered, "D向必须命中快照和事件错位窗口");
+        require(keys.size() == 2 && keys[0].mask == (direction == 2 ? 8 : 2) &&
+            keys[0].submitted >= began + 150ms && keys[1].mask == 0 &&
+            keys[1].submitted >= keys[0].acknowledged + 52ms && sample.cycle_move_ms == 150,
+            "真实方向到达后须按首段横移再反向归零");
+        std::vector<TriggerExecutionEvent> shots;
+        for (const auto& e : trigger.execution_log().events)
+            if (e.backend_called && e.button_action == TriggerButtonAction::DOWN &&
+                e.receipt_status == TriggerReceiptStatus::ACKNOWLEDGED) shots.push_back(e);
+        require(shots.size() == 2 && shots[0].snapshot.stop_not_needed &&
+            shots[0].snapshot.estimated_stop_request_id == 0 && !shots[1].snapshot.stop_not_needed &&
+            shots[1].snapshot.estimated_stop_request_id != 0 &&
+            shots[1].call_started_at >= shots[0].call_started_at + 550ms &&
+            shots[1].call_started_at >= keys[1].acknowledged + 22ms,
+            "站定后第二发必须绑定新资格且满足间隔及归零等待");
+        mouse->allow(false);
+    }
+    trigger.stop(); stop.stop();
+    require(mouse->released() && !mouse->cleanup_during_shot && mouse->downs == mouse->ups,
+        "站定转横移须按顺序释放键鼠");
+}
+
+// 从候选文件走生产资料解析与上下文适配，仅使用测试后端，时差只作本机调度诊断。
+void check_cycle_catalog(const char* path, bool sparse) {
+    auto_stop_cycle::Catalog catalog;
+    std::string error;
+    if (!auto_stop_cycle::load(path, catalog, error)) throw std::runtime_error(error);
+    const auto timing = weapon::default_timing_catalog();
+    const auto intervals = weapon::default_fire_interval_catalog();
+    require(!catalog.profiles.empty(), "循环资料不能为空");
+    std::size_t first_passed = 0, later_passed = 0;
+    for (const auto& entry : catalog.profiles) for (const int direction : {2, 8}) {
+        auto mouse = std::make_shared<FakeMouse>();
+        auto arbiter = std::make_shared<AutoStopOutputArbiter>();
+        std::atomic<std::uint64_t> id{0};
+        weapon::WeaponSnapshot weapon;
+        weapon.valid = weapon.identity_match = weapon.player_playing = true;
+        weapon.player_health = 100;
+        weapon.status = weapon::Status::READY;
+        weapon.canonical_id = entry.canonical_id;
+        weapon.weapon_class = weapon::weapon_class_of(entry.canonical_id);
+        weapon.state = weapon::WeaponState::ACTIVE;
+        weapon.ammo_clip = 7;
+        weapon.source_epoch = 11;
+        weapon.control_safety_epoch = 7;
+        weapon.received_at = Clock::now();
+        weapon.valid_until = weapon.received_at + 12s;
+        const auto stop_context = runtime::detail::auto_stop_weapon_context(
+            weapon, true, &timing, Clock::now(), &catalog);
+        runtime::detail::TriggerWeaponContext adapter;
+        const auto shot = adapter.update(weapon, timing, Clock::now(), &intervals, &catalog);
+        require(stop_context.valid && stop_context.stop_required && stop_context.cycle_timing_a_valid &&
+            stop_context.cycle_timing_d_valid && shot.timing_valid && shot.session_trusted &&
+            shot.shot_hold_ms == entry.shot_hold_ms && shot.fire_interval_ms == entry.fire_interval_ms,
+            "候选必须包含可用武器、双向时序、点射保持及间隔");
+        const auto profile = direction == 2 ? stop_context.cycle_timing_a : stop_context.cycle_timing_d;
+        AutoStopWorker stop(mouse, arbiter, [] { return true; }, [&] { return ++id; },
+            [] { return true; }, [&] { return stop_context; });
+        std::atomic<std::int64_t> first_up{0};
+        std::atomic<unsigned> resumes{0};
+        TriggerWorker trigger(mouse, arbiter, [] { return true; }, [] { return true; }, [&] { return ++id; },
+            [&](auto n) { return stop.request(n); }, [&](auto n) { stop.cancel(n); }, [&] { return shot; },
+            [&] { return stop.estimated_completion_id(); }, [&](auto n, TriggerTime next) {
+                if (stop.resume_cycle_movement(n, next)) ++resumes;
+                else stop.cancel(n);
+            }, {}, [&](const InputSnapshot& input) { return stop.idle_for_trigger(input); }, {},
+            [&](TriggerTime up, TriggerTime next, const TriggerContext& context) {
+                stop.note_stationary_up(up, next, context.timing_weapon_id, context.trust_generation);
+                first_up = ns(up);
+            });
+        AutoStopConfig sc{true, 5};
+        sc.cycle_enabled = sc.corrected_cycle_timing = sc.use_counterpulse_timing = true;
+        sc.experimental_hud_model = true;
+        sc.cycle_timing = profile;
+        TriggerConfig tc;
+        tc.enabled = tc.require_stop = tc.allow_estimated_stop = tc.cycle_resume_each_shot = true;
+        tc.hold_virtual_key = 5; tc.max_observation_age_ms = 300; tc.fire_delay_ms = 0;
+        mouse->physical(0, false);
+        require(stop.start(sc) && trigger.start(tc), "候选模拟启动失败");
+        until([&] { return mouse->drained() && trigger.snapshot().reason == TriggerReason::RELEASED; });
+        std::uint64_t seq = 0;
+        Clock::time_point next_publish{};
+        const auto publish = [&] {
+            // 低频对照只限制观测发布，输入、停止与超时检查仍按原循环执行。
+            if (sparse) {
+                const auto now = Clock::now();
+                if (now < next_publish) return;
+                next_publish = now + 16667us;
+            }
+            stop.publish_tracking_target(Clock::now() + 300ms);
+            stop.publish_target(Clock::now() + 300ms);
+            trigger.publish(fresh_observation(++seq));
+        };
+        mouse->physical(0, true);
+        until([&] { publish(); return first_up.load() > 0; });
+        const auto edge = first_up.load() + (profile.recovery_wait_ms + 5LL) * 1000000;
+        until([&] { publish(); return ns(Clock::now()) >= edge; }, 1500ms);
+        require(!id && mouse->keyboard_commands().empty() && mouse->downs == 1, "站定首发不得产生方向");
+        const auto start = Clock::now();
+        mouse->physical(static_cast<std::uint8_t>(direction), true);
+        until([&] { publish(); return mouse->downs >= 4 && trigger.firing_signal().confirmed_down; }, 8s);
+        mouse->allow(false);
+        until([&] { return mouse->released() && !trigger.snapshot().button_may_be_down; });
+        trigger.stop(); stop.stop();
+        const auto keys = mouse->keyboard_commands();
+        std::vector<TriggerExecutionEvent> shots;
+        for (const auto& event : trigger.execution_log().events)
+            if (event.backend_called && event.button_action == TriggerButtonAction::DOWN &&
+                event.receipt_status == TriggerReceiptStatus::ACKNOWLEDGED) shots.push_back(event);
+        std::cout << std::setprecision(10) << entry.canonical_id << (direction == 2 ? " A" : " D") << " T=" << shot.fire_interval_ms
+            << " 键盘报告=" << keys.size() << " 归还=" << resumes << " 模拟提交间隔ms";
+        const auto interval = std::chrono::milliseconds(shot.fire_interval_ms);
+        for (std::size_t j = 1; j < shots.size(); ++j) {
+            const auto elapsed = shots[j].call_started_at - shots[j-1].call_started_at;
+            std::cout << " " << std::chrono::duration<double, std::milli>(elapsed).count();
+            // 仍执行下面更严格的生产间隔下界。上限在六组均输出后统一断言。
+            if (j == 1) first_passed += (elapsed >= interval && elapsed <= interval + 35ms);
+            else later_passed += (elapsed >= interval && elapsed <= interval + 10ms);
+        }
+        std::cout << '\n';
+        require(keys.size() == 6 && shots.size() == 4 && resumes == 2 && mouse->downs == mouse->ups &&
+            mouse->released() && !mouse->cleanup_during_shot && !stop.snapshot().cleanup_unknown &&
+            shots[0].snapshot.stop_not_needed && !shots[0].snapshot.estimated_stop_request_id &&
+            keys[0].submitted >= start + std::chrono::milliseconds(profile.first_move_ms),
+            "候选须从站定完成四发、两次归还、三次制动和最后清理");
+        for (std::size_t j = 1; j < shots.size(); ++j) {
+            const auto& reverse = keys[2*j-2];
+            const auto& zero = keys[2*j-1];
+            require(reverse.mask == (direction == 2 ? 8 : 2) && zero.mask == 0 &&
+                zero.submitted >= reverse.acknowledged + std::chrono::milliseconds(
+                    j == 1 ? profile.first_counter_ms : profile.cycle_counter_ms) &&
+                shots[j].call_started_at >= zero.acknowledged + std::chrono::milliseconds(
+                    j == 1 ? profile.first_delay_ms : profile.cycle_delay_ms) &&
+                shots[j].snapshot.estimated_stop_request_id > shots[j-1].snapshot.estimated_stop_request_id &&
+                !shots[j].snapshot.stop_not_needed &&
+                shots[j].call_started_at >= shots[j-1].call_started_at + std::chrono::milliseconds(shot.fire_interval_ms),
+                "每发须重新制动，完成方向归零、等待和最小间隔");
+        }
+    }
+    const auto groups = catalog.profiles.size() * 2;
+    std::cout << "模拟时间窗 首间隔=" << first_passed << "/" << groups
+              << " 后续=" << later_passed << "/" << groups * 2 << '\n';
+    require(first_passed == groups && later_passed == groups * 2, "模拟提交间隔超出候选时间窗");
+}
+void accurate_fire_interval_context() {
+    const auto timing = weapon::default_timing_catalog();
+    const auto intervals = weapon::default_fire_interval_catalog();
+    auto make_weapon = [](const char* id) {
+        const auto now = weapon::Clock::now();
+        weapon::WeaponSnapshot snapshot;
+        snapshot.valid = snapshot.identity_match = snapshot.player_playing = true;
+        snapshot.player_health = 100;
+        snapshot.status = weapon::Status::READY;
+        snapshot.canonical_id = id;
+        snapshot.raw_name = std::string("weapon_") + id;
+        snapshot.weapon_class = weapon::weapon_class_of(id);
+        snapshot.state = weapon::WeaponState::ACTIVE;
+        snapshot.ammo_clip = 30;
+        snapshot.source_epoch = 11;
+        snapshot.control_safety_epoch = 7;
+        snapshot.received_at = now;
+        snapshot.valid_until = now + std::chrono::seconds(1);
+        return snapshot;
+    };
+    runtime::detail::TriggerWeaponContext adapter;
+    auto ak = make_weapon("ak47");
+    auto context = adapter.update(ak, timing, TriggerClock::now(), &intervals);
+    require(context.timing_valid && context.shot_hold_ms == 60 && context.fire_interval_ms == 300,
+        "AK-47点射上下文须采用实测300ms准确单点间隔");
+    ak.canonical_id = "m4a4"; ++ak.source_epoch;
+    context = adapter.update(ak, timing, TriggerClock::now(), &intervals);
+    require(context.timing_valid && context.fire_interval_ms == 260,
+        "M4A4点射上下文须采用实测260ms准确单点间隔而非旧300ms");
+    ak.canonical_id = "galil"; ++ak.source_epoch;
+    context = adapter.update(ak, timing, TriggerClock::now(), &intervals);
+    require(context.timing_valid && context.fire_interval_ms == 280,
+        "Galil点射上下文须采用实测280ms准确单点间隔");
+    ak.canonical_id = "awp"; ++ak.source_epoch;
+    context = adapter.update(ak, timing, TriggerClock::now(), &intervals);
+    require(context.timing_valid && context.fire_interval_ms == 1000,
+        "未实测发弹周期武器须回退共享点射资料而不臆造间隔");
+
+    auto_stop_cycle::Catalog catalog;
+    auto_stop_cycle::WeaponEntry entry;
+    entry.canonical_id = "ak47";
+    entry.a = {150, 46, 18, 170, 45, 18};
+    entry.d = {150, 46, 18, 170, 45, 18};
+    entry.has_a = entry.has_d = true;
+    catalog.profiles.push_back(entry);
+    auto ak2 = make_weapon("ak47");
+    catalog.profiles.front().shot_hold_ms = 25;
+    catalog.profiles.front().fire_interval_ms = 320;
+    context = adapter.update(ak2, timing, TriggerClock::now(), &intervals, &catalog);
+    require(context.timing_valid && context.shot_hold_ms == 25 && context.fire_interval_ms == 320,
+        "武器循环资料应优先于共享保持及实测间隔");
+    const auto stop_context = runtime::detail::auto_stop_weapon_context(
+        ak2, true, &timing, weapon::Clock::now(), &catalog);
+    require(stop_context.valid && stop_context.cycle_timing_a_valid && stop_context.cycle_timing_d_valid &&
+        stop_context.cycle_timing_a.cycle_move_ms == 170 && stop_context.cycle_timing_d.first_counter_ms == 46,
+        "提醒：急停武器上下文须带入可选每武器A/D循环时序");
+    std::cout << "实测发弹间隔与每武器急停时序上下文通过\n";
+}
 } // namespace
 int main(int argc, char** argv) {
     try {
@@ -1138,6 +1583,29 @@ int main(int argc, char** argv) {
             source_change_during_up(false, false);
             source_change_during_up(true, false);
             source_change_during_up(false, true);
+            return 0;
+        }
+        if (argc == 3 && (std::string_view(argv[1]) == "--cycle-catalog" ||
+                          std::string_view(argv[1]) == "--cycle-catalog-sparse")) {
+            check_cycle_catalog(argv[2], std::string_view(argv[1]) == "--cycle-catalog-sparse");
+            return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--stationary-cycle") {
+            for (auto direction : {0, 2, 8}) stationary_to_first_move(static_cast<std::uint8_t>(direction));
+            return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--cycle-focus-release") {
+            corrected_cycle_focus_release();
+            return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--corrected-cycle") {
+            corrected_cycle_timing_integration(false);
+            corrected_cycle_timing_integration(true);
+            corrected_cycle_timing_integration(true, true);
+            return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--accurate-interval") {
+            accurate_fire_interval_context();
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--stationary-owner") {
@@ -1189,7 +1657,15 @@ int main(int argc, char** argv) {
         gsi_trust_breaks_require_release();
         for (const char* transition : {"reloading", "active", "switch"}) gsi_session_recovery(transition);
         stationary_owner_does_not_interrupt_shot();
+        for (auto direction : {0, 2, 8}) stationary_to_first_move(static_cast<std::uint8_t>(direction));
+        corrected_cycle_focus_release();
+        corrected_cycle_timing_integration(false);
+        corrected_cycle_timing_integration(true);
+        corrected_cycle_timing_integration(true, true);
+        accurate_fire_interval_context();
         for (const char* id : {"deagle", "ak47", "awp"}) { run_weapon(id); run_weapon(id, true); }
+        run_weapon("m4a1_s", true);
+        run_weapon("famas", true);
         run_weapon("ak47", true, true);
         run_weapon("ak47", true, true, true);
         run_weapon("ak47", true, false, false, true);

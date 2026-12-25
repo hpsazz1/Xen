@@ -8,7 +8,39 @@
 #include <condition_variable>
 #include <thread>
 
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <mmsystem.h>
+
 namespace {
+// 低频观测时仍依赖可被取消的毫秒轮询。只在纠正循环存活期间申请，
+// 不改协议 ACK、冷却起点、绝对期限和任何唤醒后的安全复验。
+class CycleTimerPeriod final {
+public:
+    explicit CycleTimerPeriod(bool enabled) noexcept {
+        if (!enabled) return;
+        TIMECAPS caps{};
+        acquired_ = timeGetDevCaps(&caps, sizeof(caps)) == TIMERR_NOERROR &&
+            caps.wPeriodMin <= kPeriodMs && kPeriodMs <= caps.wPeriodMax &&
+            timeBeginPeriod(kPeriodMs) == TIMERR_NOERROR;
+        if (!acquired_) LOG_WARN("auto_stop", "无法申请 1 ms 计时分辨率，纠正循环沿用系统调度，需核对实际间隔");
+    }
+    ~CycleTimerPeriod() {
+        if (acquired_ && timeEndPeriod(kPeriodMs) != TIMERR_NOERROR)
+            LOG_WARN("auto_stop", "纠正循环的 1 ms 计时分辨率释放未确认");
+    }
+    CycleTimerPeriod(const CycleTimerPeriod&) = delete;
+    CycleTimerPeriod& operator=(const CycleTimerPeriod&) = delete;
+private:
+    static constexpr UINT kPeriodMs = 1;
+    bool acquired_ = false;
+};
+
 using Clock = std::chrono::steady_clock;
 std::int64_t now_ns() noexcept {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
@@ -16,6 +48,18 @@ std::int64_t now_ns() noexcept {
 std::uint8_t held_wasd(const InputSnapshot& input) noexcept {
     return static_cast<std::uint8_t>((input.virtual_keys['W'] ? 1 : 0) |
         (input.virtual_keys['A'] ? 2 : 0) | (input.virtual_keys['S'] ? 4 : 0) | (input.virtual_keys['D'] ? 8 : 0));
+}
+// 仅当本次释放实际由 AK 标定阈值提前（免反向或提前结束反向）时，估计完成编号还须通过新鲜影子复核。
+// 未使用阈值的旧制动路径与其他武器不追加条件；影子失效、落后于当前输入序号、速度超过本次目标或武器上下文失信时返回假。
+// 该资格只约束自动开火的估计完成编号；retain_for_manual_fire/resume_movement 仅保持或归还键盘所有权，不直接发左键。
+bool ak47_threshold_speed_valid(const AutoStopSnapshot& state, std::uint64_t input_sequence) noexcept {
+    if (!state.ak47_threshold_used) return true;
+    return input_sequence != 0 && input_sequence == state.speed_shadow_input_sequence &&
+        state.speed_shadow_enabled && state.speed_shadow_model_valid && state.ak47_target_speed > 0 &&
+        state.weapon_context.required && state.weapon_context.valid && state.weapon_context.session_trusted &&
+        state.weapon_context.stop_required &&
+        state.weapon_context.canonical_id == "ak47" &&
+        state.speed_shadow_horizontal_speed <= static_cast<double>(state.ak47_target_speed);
 }
 // 检测线程明确报告目标丢失后，已接管的制动在短窗口内保持，避免单帧闪烁反复取消/重启。
 // 只延迟取消和方向归还；目标期限本身不续期，因此不授予估计完成编号或开火资格。
@@ -192,6 +236,12 @@ public:
     std::uint64_t estimated_id = 0, estimated_generation = 0;
     std::uint64_t resume_id = 0, resume_generation = 0;
     Clock::time_point resume_not_before{}, movement_not_before{};
+    bool resume_corrected_cycle = false;
+    Clock::time_point stationary_up{}, stationary_next{};
+    std::uint64_t stationary_generation = 0;
+    // 站定窗口和无请求编号的横移也要记住两次轮询之间的跟踪断点。
+    std::uint64_t tracking_revision = 0;
+    WasdEventCursor stationary_cursor{};
     bool trigger_idle = false;
     WasdEventCursor trigger_idle_cursor;
     std::uint64_t trigger_idle_generation = 0;
@@ -361,6 +411,7 @@ public:
         state.max_ack_wait_ns = std::max(state.max_ack_wait_ns, now_ns() - started);
     }
     void run() noexcept {
+        const CycleTimerPeriod timer_period(config.corrected_cycle_timing);
         std::unique_lock<std::timed_mutex> output(arbiter->mutex_, std::defer_lock);
         WasdInputHistory history;
         WasdMotionIntent intent;
@@ -372,6 +423,8 @@ public:
             std::lock_guard lock(mutex);
             state.hud_velocity = model.velocity; state.hud_plan_ms = model.planned_ms;
             state.hud_seeded = model.seeded;
+            state.ak47_target_speed = model.ak47_target_speed;
+            state.ak47_threshold_used = model.ak47_threshold_used;
         };
         InputSnapshot input;
         std::uint64_t active_id = 0, active_generation = 0, active_input_epoch = 0;
@@ -383,7 +436,19 @@ public:
         bool manual_release = false;
         std::uint8_t release_armed_mask = 0;
         bool mask_only = false, masked_hold = false;
+        std::int64_t masked_zero_ack_ns = 0;
         Clock::time_point lease_end;
+        // 仅 corrected_cycle_timing 使用：MOVING为真实横移（无软件覆盖），COUNTER/ZERO_WAIT为当前请求的固定时序。
+        using CyclePhase = AutoStopCyclePhase;
+        CyclePhase cycle_phase = CyclePhase::NONE;
+        std::uint8_t cycle_dir_mask = 0;
+        AutoStopCycleTiming cycle_profile{};
+        std::uint64_t cycle_phase_request_id = 0;
+        Clock::time_point cycle_deadline{}, cycle_next_shot{};
+        std::uint64_t cycle_generation = 0, cycle_tracking_revision = 0;
+        bool cycle_first_transition = false;
+        // 只有纠正循环自身创建的制动请求可以延续循环段。新激活、切枪或撤销后生成的新编号均从首段开始。
+        std::uint64_t cycle_brake_id = 0;
         const auto make_event = [&](AutoStopExecutionKind kind, const char* reason = "none") {
             AutoStopExecutionEvent event;
             if (!diagnostics_enabled.load(std::memory_order_acquire)) return event;
@@ -495,6 +560,7 @@ public:
         };
         const auto mark_estimated = [&]() {
             if (estimated) return;
+            report_hud();
             estimated = true;
             { std::lock_guard<std::mutex> lock(mutex);
               estimated_id = independent ? active_id : 0;
@@ -575,18 +641,32 @@ public:
                 check_now < target_lost_since + kTrackingTargetHold &&
                 manual_fire_id.load() == 0 && !state.recovery_pending && !fault;
         };
+        const auto clear_cycle_state = [&]() {
+            cycle_phase = CyclePhase::NONE;
+            cycle_phase_request_id = 0;
+            cycle_deadline = {};
+            cycle_next_shot = {};
+            cycle_profile = {};
+            cycle_dir_mask = 0;
+            std::lock_guard<std::mutex> lock(mutex);
+            state.cycle_phase = AutoStopCyclePhase::NONE;
+            state.cycle_move_ms = state.cycle_counter_ms = state.cycle_wait_ms = state.recovery_wait_ms = 0;
+            state.cycle_moving = false;
+        };
         auto cancel_active = [&](bool force_fault, const char* reason, bool normal_activation_release = false,
                                  bool cycle_resume = false, bool manual_finished = false, bool ordinary_transition = false,
                                  bool direction_transition = false, bool rescue_input = false) {
             // 定时制动归还期间也可能正常改向；逐条验证新输入并重建计划，不继承旧完成资格。
             direction_transition = direction_transition || (cycle_resume && config.use_counterpulse_timing && !force_fault);
             ordinary_transition = ordinary_transition || direction_transition;
+            clear_cycle_state();
             const bool session_transition = !force_fault && normal_cancellation();
             if (!force_fault && !stopping.load() && independent && manual_fire_id.load() == 0 &&
                 mouse->left_button_cleanup_required()) {
                 // 松许可/End同样先撤销估计资格，等待Trigger确认UP；未知UP仍由共享故障处理。
                 // 等待时不占仲裁器，否则会阻止负责UP的worker完成清理。
                 { std::lock_guard<std::mutex> lock(mutex); estimated_id = 0; }
+                report_hud();
                 release_reservation();
                 return false;
             }
@@ -676,7 +756,9 @@ public:
                         allowed && allowed() && source_permission() &&
                         !after_cleanup.virtual_keys[0x23] && !movement_blocked() && !paused.load() && !stopping.load() && !arbiter->faulted_.load())
                     {
-                        resumed = controller.restart_after_cleanup(intent, released_at);
+                        const auto zero_ack = direction_transition && mask_only && masked_hold &&
+                            !known_transition && !session_transition ? masked_zero_ack_ns : 0;
+                        resumed = controller.restart_after_cleanup(intent, released_at, zero_ack);
                         if (!resumed && direction_transition && !intent.history_valid) {
                             // 当前仍冲突时只保留连续输入，之后重新核验方向，不伪造运动历史。
                             controller = detail::StopDriver(config);
@@ -715,6 +797,7 @@ public:
                     if (intent.history_valid) controller.observe(intent, now_ns());
                 }
             }
+            report_hud();
             std::lock_guard<std::mutex> lock(mutex);
             if (active_id && !(cycle_resume && resumed) && !manual_finished) ++state.canceled;
             if (!manual_release && !ordinary_transition && ((cycle_resume && !resumed) || (config.cycle_enabled && !normal_activation_release && !cycle_resume)))
@@ -732,59 +815,187 @@ public:
             independent_acquired = false;
             estimated = false;
             mask_only = masked_hold = false;
+            masked_zero_ack_ns = 0;
             if (!retain_release && !resumed && !retain_input) { history.reset(); intent = {}; }
             return resumed;
         };
+        const auto resolve_cycle_timing = [&](std::uint8_t dir_mask, AutoStopCycleTiming& output) noexcept {
+            if (dir_mask != 2 && dir_mask != 8) return false;
+            AutoStopWeaponContext current;
+            { std::lock_guard<std::mutex> lock(mutex); current = state.weapon_context; }
+            const bool use_a = dir_mask == 2;
+            if (use_a && current.cycle_timing_a_valid && valid_auto_stop_cycle_timing(current.cycle_timing_a)) {
+                output = current.cycle_timing_a; return true;
+            }
+            if (!use_a && current.cycle_timing_d_valid && valid_auto_stop_cycle_timing(current.cycle_timing_d)) {
+                output = current.cycle_timing_d; return true;
+            }
+            if (use_a && config.cycle_use_direction_a && valid_auto_stop_cycle_timing(config.cycle_timing_a)) {
+                output = config.cycle_timing_a; return true;
+            }
+            if (!use_a && config.cycle_use_direction_d && valid_auto_stop_cycle_timing(config.cycle_timing_d)) {
+                output = config.cycle_timing_d; return true;
+            }
+            if (!valid_auto_stop_cycle_timing(config.cycle_timing)) return false;
+            output = config.cycle_timing;
+            return true;
+        };
+        // 首次制动和每次归还后的循环制动都须先取得四键屏蔽及连续输入证据。
+        const auto install_masks = [&]() {
+            // 独立锁存覆盖全部WASD，避免完成后换方向键绕过屏蔽。
+            const std::uint8_t mask_to_install = independent ? 15 : original_mask;
+            for (std::uint8_t key = 1; key <= 8; key <<= 1) if (mask_to_install & key) {
+                if (!mouse->poll_input(input) || !permission(input) ||
+                    (independent && !session_permission(false)) || (!independent && !mask_only && held_wasd(input) != original_mask) ||
+                    active_generation != cancel_generation.load() || Clock::now() >= lease_end) { cancel_active(false, "permission_changed_before_mask"); break; }
+                const auto started = now_ns();
+                const auto trace = backend_begin(AutoStopBackendAction::MASK, key, 0, started);
+                const auto result = mouse->set_wasd_mask(key, true);
+                backend_result(trace, result);
+                debt |= result.datagram_sent;
+                receipt(result, started);
+                if (result.disposition != KeyboardDisposition::ACKNOWLEDGED) { cancel_active(true, "mask_not_acknowledged"); break; }
+            }
+            if (active_id && independent) {
+                // 逐键安装不是原子事务；先复核安装窗口，不能把积压的改向/缺口
+                // 当成接管后的健康输入。临时游标不消费正式事件。
+                const auto acquired_at = now_ns();
+                auto acquisition_cursor = cursor;
+                WasdEventBatch acquisition_events;
+                auto acquisition_history = history;
+                bool acquisition_continuous = mouse->read_wasd_events(acquisition_cursor, acquisition_events) &&
+                    acquisition_events.subscribed && !acquisition_events.gap &&
+                    acquisition_cursor.epoch == active_input_epoch &&
+                    acquisition_events.count < acquisition_events.events.size();
+                bool direction_changed = false;
+                auto acquisition_intent = intent;
+                for (std::size_t i = 0; acquisition_continuous && i < acquisition_events.count; ++i) {
+                    const auto& event = acquisition_events.events[i];
+                    trace_wasd(event);
+                    acquisition_intent = acquisition_history.observe(event.held_mask, event.epoch,
+                        event.sequence, event.received_at_steady_ns, event.state_valid);
+                    acquisition_continuous = event.state_valid && event.epoch == active_input_epoch &&
+                        acquisition_intent.input_continuous;
+                    direction_changed |= !mask_only && event.received_at_steady_ns <= acquired_at &&
+                        event.held_mask != original_mask;
+                }
+                if (!acquisition_continuous) cancel_active(false, "input_changed_during_acquisition");
+                else if (direction_changed) {
+                    // 部分屏蔽期间真实换向只撤销旧方向计划，完整ACK归还后重新核验目标和输入。
+                    history = acquisition_history; intent = acquisition_intent; cursor = acquisition_cursor;
+                    const bool retry_allowed = mouse->poll_input(input) && permission(input) && session_permission(false) &&
+                        held_wasd(input) == intent.held_mask && active_generation == cancel_generation.load();
+                    if (retry_allowed) {
+                        cancel_active(false, "direction_changed_during_acquisition", false, false, false, false, true);
+                        { std::lock_guard<std::mutex> lock(mutex); target_until = {}; tracking_target_until = {}; target_lost_since = {}; }
+                        target_consumed = false;
+                    } else cancel_active(false, "permission_changed_during_acquisition");
+                }
+                else {
+                    independent_acquired = true;
+                    LOG_INFO("auto_stop", "请求{}全部WASD屏蔽已确认，模式={}", active_id,
+                        mask_only ? "仅零报告保持，运动模型不可用" : "有限制动后保持至松键");
+                }
+            }
+        };
+        const auto send_cycle_mask = [&](std::uint8_t mask, Clock::time_point& ack_time) -> bool {
+            if (!reserve() || !mouse->poll_input(input) || !permission(input) || !session_permission(false) ||
+                !intent.input_continuous || intent.conflicting || intent.held_mask != original_mask ||
+                held_wasd(input) != original_mask || active_generation != cancel_generation.load() ||
+                Clock::now() >= lease_end) {
+                cancel_active(false, "cycle_permission_before_report");
+                return false;
+            }
+            const auto started = now_ns();
+            if ((software_mask & static_cast<std::uint8_t>(~mask)) != 0) {
+                std::lock_guard<std::mutex> lock(mutex);
+                ++state.release_commands;
+            }
+            const auto trace = backend_begin(AutoStopBackendAction::KEYBOARD, mask, 0, started);
+            const auto result = mouse->set_wasd_keyboard(mask);
+            debt |= result.datagram_sent;
+            receipt(result, started);
+            const auto returned = now_ns();
+            backend_result(trace, result);
+            ack_time = result.protocol_ack_received_at;
+            const auto ack_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                ack_time.time_since_epoch()).count();
+            if (result.disposition != KeyboardDisposition::ACKNOWLEDGED ||
+                ack_time == Clock::time_point{} || ack_ns < started || ack_ns > returned) {
+                cancel_active(true, "cycle_keyboard_not_acknowledged");
+                return false;
+            }
+            software_mask = mask;
+            if (mask == 0) {
+                std::lock_guard<std::mutex> lock(mutex);
+                state.counter_release_ack_ns = ack_ns;
+            }
+            release_reservation();
+            return true;
+        };
+        const bool calibrated = config.experimental_hud_model && config.calibrated_speed_shadow &&
+            config.use_counterpulse_timing && config.ak47_stable_speed > 0;
+        const auto update_shadow = [&](std::int64_t now, bool current_input) {
+            const bool input_ready = input.state_valid &&
+                input.status == InputMonitorStatus::READY;
+            const bool blocked = movement_blocked();
+            HudSpeedShadowContext shadow_context;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                shadow_context.input_valid = input_ready &&
+                    state.source_focused && !state.recovery_pending &&
+                    !blocked && !paused.load(std::memory_order_acquire) &&
+                    !stopping.load(std::memory_order_acquire) &&
+                    !state.cleanup_unknown && state.status != AutoStopStatus::FAULT &&
+                    intent.history_valid;
+                shadow_context.weapon_valid = state.weapon_context.required &&
+                    state.weapon_context.valid && state.weapon_context.session_trusted;
+                if (calibrated) {
+                    shadow_context.weapon = state.weapon_context;
+                    shadow_context.direction_current = current_input && !input.virtual_keys[0x23] &&
+                        !release_key_held(input) && intent.input_continuous &&
+                        intent.epoch == cursor.epoch && intent.sequence == cursor.sequence &&
+                        intent.held_mask == held_wasd(input) && (!active_id || intent.held_mask == original_mask);
+                }
+                shadow_context.walking = input.virtual_keys[0x10];
+                shadow_context.ducking = input.virtual_keys[0x11];
+                shadow_context.jump = input.virtual_keys[0x20];
+                if (shadow_context.weapon_valid) {
+                    shadow_context.max_player_speed =
+                        weapon::max_player_speed(state.weapon_context.canonical_id);
+                    shadow_context.accurate_speed =
+                        weapon::accurate_speed(state.weapon_context.canonical_id);
+                }
+            }
+            controller.update_speed_shadow(shadow_context, now);
+            const auto shadow = controller.speed_shadow_telemetry();
+            std::lock_guard<std::mutex> lock(mutex);
+            state.speed_shadow_enabled = shadow.enabled;
+            state.speed_shadow_model_valid = shadow.model_valid;
+            state.speed_shadow_mode_stable = shadow.mode_stable;
+            state.speed_shadow_would_allow = shadow.would_allow;
+            state.speed_shadow_horizontal_speed = shadow.horizontal_speed;
+            state.speed_shadow_accurate_speed = shadow.accurate_speed;
+            state.speed_shadow_input_sequence = input.sequence;
+        };
         try {
             while (!stopping.load(std::memory_order_acquire)) {
-                if (config.experimental_hud_model && config.calibrated_speed_shadow) {
-                    // 只读影子在每个 worker 轮询上更新；它不改变旧制动模型、ACK、
-                    // Trigger 或 Aim 的任何输出。上下文取上一轮输入快照，允许
-                    // 最多一个 1 ms 轮询周期的滞后再在下一轮修正。
-                    const bool input_ready = input.state_valid &&
-                        input.status == InputMonitorStatus::READY;
-                    const bool blocked = movement_blocked();
-                    HudSpeedShadowContext shadow_context;
-                    {
-                        std::lock_guard<std::mutex> lock(mutex);
-                        shadow_context.input_valid = input_ready &&
-                            state.source_focused && !state.recovery_pending &&
-                            !blocked && !paused.load(std::memory_order_acquire) &&
-                            !stopping.load(std::memory_order_acquire) &&
-                            !state.cleanup_unknown && state.status != AutoStopStatus::FAULT &&
-                            intent.history_valid;
-                        shadow_context.weapon_valid = state.weapon_context.required &&
-                            state.weapon_context.valid && state.weapon_context.session_trusted;
-                        shadow_context.walking = input.virtual_keys[0x10];
-                        shadow_context.ducking = input.virtual_keys[0x11];
-                        shadow_context.jump = input.virtual_keys[0x20];
-                        if (shadow_context.weapon_valid) {
-                            shadow_context.max_player_speed =
-                                weapon::max_player_speed(state.weapon_context.canonical_id);
-                            shadow_context.accurate_speed =
-                                weapon::accurate_speed(state.weapon_context.canonical_id);
-                        }
-                    }
-                    controller.update_speed_shadow(shadow_context, now_ns());
-                    const auto shadow = controller.speed_shadow_telemetry();
-                    std::lock_guard<std::mutex> lock(mutex);
-                    state.speed_shadow_enabled = shadow.enabled;
-                    state.speed_shadow_model_valid = shadow.model_valid;
-                    state.speed_shadow_mode_stable = shadow.mode_stable;
-                    state.speed_shadow_would_allow = shadow.would_allow;
-                    state.speed_shadow_horizontal_speed = shadow.horizontal_speed;
-                    state.speed_shadow_accurate_speed = shadow.accurate_speed;
-                }
+                // 原策略仍按上轮快照更新影子。标定路径在消费本轮输入后积分。
+                if (!calibrated && config.experimental_hud_model && config.calibrated_speed_shadow)
+                    update_shadow(now_ns(), true);
                 if (movement_blocked()) {
+                    if (calibrated) update_shadow(now_ns(), false);
                     std::uint64_t generation;
                     { std::lock_guard lock(mutex); generation = movement_generation; }
                     if (active_id || debt) cancel_active(false, "movement_suspended");
+                    clear_cycle_state();
                     release_reservation();
                     WasdEventBatch discarded;
                     const bool drained = mouse->read_wasd_events(cursor, discarded) && discarded.subscribed &&
                         !discarded.gap && discarded.count < discarded.events.size();
                     history.reset(); intent = {}; release_armed_mask = 0;
                     controller = detail::StopDriver(config); target_consumed = false;
+                    report_hud();
                     {
                         std::unique_lock lock(mutex);
                         pending_id = estimated_id = resume_id = 0;
@@ -813,6 +1024,7 @@ public:
                     { std::lock_guard<std::mutex> lock(mutex); stop_required = state.weapon_context.stop_required; }
                     if (!stop_required) {
                         if (active_id || debt) cancel_active(false, "weapon_without_stop");
+                        clear_cycle_state();
                         release_reservation();
                         target_consumed = false;
                         // 跑打期间仍消费真实WASD事件：保持环形历史连续，切回步枪/手枪时可直接恢复急停。
@@ -835,6 +1047,7 @@ public:
                         if (config.experimental_hud_model && config.calibrated_speed_shadow) {
                             (void)mouse->poll_input(input);
                             (void)source_permission();
+                            if (calibrated) update_shadow(now_ns(), false);
                         }
                         {
                             std::lock_guard<std::mutex> lock(mutex);
@@ -855,6 +1068,7 @@ public:
                 const bool observe_manual_edges = !active_id && !debt && input_ok && manual_permission(input);
                 if (!observe_manual_edges) release_armed_mask = 0;
                 WasdEventBatch batch;
+                const auto before_batch = cursor.sequence;
                 bool events_ok = mouse->read_wasd_events(cursor, batch) && batch.subscribed && !batch.gap;
                 if (!events_ok && diagnostics_enabled.load(std::memory_order_acquire)) {
                     const auto generation = execution_generation.load(std::memory_order_relaxed);
@@ -864,12 +1078,26 @@ public:
                 }
                 previous_input_gap = !events_ok;
                 if (!events_ok) { history.reset(); intent = {}; release_armed_mask = 0; }
+                bool moving_direction_changed = false;
+                bool clean_first_edge = config.corrected_cycle_timing && batch.count > 0 &&
+                    batch.count < batch.events.size() &&
+                    intent.input_continuous && intent.held_mask == 0;
+                std::int64_t first_edge_ns = 0;
+                std::uint8_t edge_mask = 0;
                 if (events_ok) for (std::size_t i = 0; i < batch.count; ++i) {
                     const auto& event = batch.events[i];
                     trace_wasd(event);
                     if (!event.state_valid) { events_ok = false; history.reset(); intent = {}; break; }
                     const auto previous_intent = intent;
                     intent = history.observe(event.held_mask, event.epoch, event.sequence, event.received_at_steady_ns, event.state_valid);
+                    if (config.corrected_cycle_timing && !edge_mask && event.held_mask) {
+                        edge_mask = event.held_mask;
+                        first_edge_ns = event.received_at_steady_ns;
+                    }
+                    clean_first_edge = clean_first_edge && event.held_mask == edge_mask &&
+                        event.sequence == before_batch + i + 1 && event.epoch == cursor.epoch;
+                    if (cycle_phase == CyclePhase::MOVING && event.held_mask != cycle_dir_mask)
+                        moving_direction_changed = true;
                     if (manual_release && event.held_mask != original_mask) manual_input_changed = true;
                     // 只接纳无人接管期间真实的新按下和释放。重复报告不重新武装，清理后不补发旧释放。
                     if (observe_manual_edges && intent.history_valid && previous_intent.history_valid &&
@@ -893,7 +1121,16 @@ public:
                 }
                 // 事件读取晚于快照：真实UP可能刚进入事件流，旧DOWN快照不能吃掉唯一全松边沿。
                 // 仅在该错配发生时刷新；后续许可与发送前事件复核仍拒绝新按下/缺口。
-                if (released_axes && events_ok && intent.held_mask == 0 && held_wasd(input) != 0)
+                // 首移同样可能先取得全松快照再读到真实按下。仅对健康且连续的单方向边沿补采，
+                // 仍须通过后续会话、光标、方向和发送前复验。失败或缺口不重新解释为健康。
+                const bool late_direction = config.corrected_cycle_timing && input_ok && !active_id && !debt &&
+                    clean_first_edge && (edge_mask == 2 || edge_mask == 8) && held_wasd(input) == 0 &&
+                    intent.held_mask == edge_mask && intent.sequence == cursor.sequence &&
+                    !input.virtual_keys[1] && !input.virtual_keys[0x23] && !release_key_held(input) &&
+                    config.activation_virtual_key > 0 && config.activation_virtual_key < 256 &&
+                    input.virtual_keys[config.activation_virtual_key];
+                if (events_ok && (late_direction ||
+                    (released_axes && intent.held_mask == 0 && held_wasd(input) != 0)))
                     input_ok = mouse->poll_input(input) && input.state_valid && input.status == InputMonitorStatus::READY;
                 // 救援只信任本设备的新按键边沿；失联缓存不产生救援动作。
                 bool rescue_pressed = false, only_weapon_keys = true;
@@ -972,6 +1209,7 @@ public:
                 }
                 const bool weapon_ready = weapon_permission();
                 const bool session_ready = allocate_request && session_permission(!independent);
+                if (calibrated) update_shadow(now_ns(), input_ok && events_ok && weapon_ready);
                 const auto recovery_generation = cancel_generation.load();
                 const bool recovery_ready = !active_id && !debt && !latched_fault &&
                     manual_fire_id.load() == 0 && input_ok && events_ok && intent.input_continuous &&
@@ -1189,10 +1427,20 @@ public:
                     cancel_active(false, "source_or_target_revoked");
                 std::uint64_t requested_resume = 0, requested_resume_generation = 0;
                 Clock::time_point requested_not_before;
+                bool requested_resume_corrected = false;
                 {
                     std::lock_guard<std::mutex> lock(mutex);
                     requested_resume = resume_id; requested_resume_generation = resume_generation;
                     requested_not_before = resume_not_before; resume_id = 0;
+                    requested_resume_corrected = resume_corrected_cycle;
+                    resume_corrected_cycle = false;
+                }
+                const bool recovering = cycle_phase == CyclePhase::RECOVERY_WAIT;
+                if (recovering) {
+                    requested_resume = cycle_phase_request_id;
+                    requested_resume_generation = cycle_generation;
+                    requested_not_before = cycle_next_shot;
+                    requested_resume_corrected = true;
                 }
                 if (requested_resume && requested_resume == active_id && manual_fire_id.load() == 0) {
                     {
@@ -1200,11 +1448,41 @@ public:
                         // 与人工接管线性化：接管先成功则丢弃归还，归还先认领则拒绝后来的接管。
                         if (manual_fire_id.load() != 0) continue;
                         estimated_id = 0;
+                        cycle_tracking_revision = tracking_revision;
                     }
                     const bool may_resume = manual_fire_id.load() == 0 && config.cycle_enabled && independent && estimated && software_mask == 0 &&
                         requested_resume_generation == active_generation && active_generation == cancel_generation.load() &&
                         input_ok && events_ok && intent.input_continuous && intent.epoch == active_input_epoch &&
                         permission(input) && session_permission(false);
+                    // 恢复期间保留零输出所有权，每次唤醒重新验证输入和会话。
+                    if (requested_resume_corrected && config.corrected_cycle_timing) {
+                        const auto direction = intent.held_mask;
+                        AutoStopCycleTiming timing;
+                        const bool valid = may_resume && !intent.conflicting && held_wasd(input) == direction &&
+                            resolve_cycle_timing(direction, timing);
+                        if (recovering && (!valid || direction != cycle_dir_mask)) {
+                            cancel_active(false, "recovery_revoked");
+                            continue;
+                        }
+                        if (!recovering && valid && timing.recovery_wait_ms > 0) {
+                            cycle_phase = CyclePhase::RECOVERY_WAIT;
+                            cycle_phase_request_id = requested_resume;
+                            cycle_generation = requested_resume_generation;
+                            cycle_dir_mask = direction;
+                            cycle_next_shot = requested_not_before;
+                            cycle_deadline = Clock::now() + std::chrono::milliseconds(timing.recovery_wait_ms);
+                            std::lock_guard<std::mutex> lock(mutex);
+                            state.cycle_phase = cycle_phase;
+                            state.recovery_wait_ms = timing.recovery_wait_ms;
+                            state.status = AutoStopStatus::MASKED;
+                            state.cycle_moving = false;
+                        }
+                        if (cycle_phase == CyclePhase::RECOVERY_WAIT && Clock::now() < cycle_deadline) {
+                            std::unique_lock<std::mutex> lock(mutex);
+                            wake.wait_for(lock, std::chrono::milliseconds(1));
+                            continue;
+                        }
+                    }
                     // 仅因目标在归还窗口内正常消失导致 session_permission 失效时，走普通目标过渡清理，
                     // 不把正常脱靶误判成需要重新核验的 recovery_pending。
                     const bool resume_target_lost = !may_resume && manual_fire_id.load() == 0 && config.cycle_enabled &&
@@ -1215,8 +1493,46 @@ public:
                     const bool resumed = cancel_active(false, "cycle_resume", false, may_resume, false, resume_target_lost);
                     if (resumed) {
                         target_consumed = false;
-                        if (may_resume)
+                        if (may_resume && requested_resume_corrected && config.corrected_cycle_timing) {
+                            AutoStopCycleTiming timing;
+                            const auto direction = intent.held_mask;
+                            std::uint64_t cycles = 0;
+                            { std::lock_guard<std::mutex> lock(mutex); cycles = state.cycle_count; }
+                            if ((direction == 2 || direction == 8) && intent.input_continuous && !intent.conflicting &&
+                                held_wasd(input) == direction && resolve_cycle_timing(direction, timing)) {
+                                const bool first = requested_resume != cycle_brake_id;
+                                cycle_profile = timing;
+                                cycle_dir_mask = direction;
+                                cycle_phase_request_id = 0;
+                                cycle_next_shot = requested_not_before;
+                                const int move_ms = first ? timing.first_move_ms : timing.cycle_move_ms;
+                                cycle_deadline = Clock::now() + std::chrono::milliseconds(move_ms);
+                                cycle_phase = CyclePhase::MOVING;
+                                movement_not_before = {};
+                                cycle_generation = requested_resume_generation;
+                                cycle_first_transition = first;
+                                const int counter_ms = first ? timing.first_counter_ms : timing.cycle_counter_ms;
+                                const int wait_ms = first ? timing.first_delay_ms : timing.cycle_delay_ms;
+                                {
+                                    std::lock_guard<std::mutex> lock(mutex);
+                                    state.cycle_phase = AutoStopCyclePhase::MOVING;
+                                    state.cycle_move_ms = move_ms;
+                                    state.cycle_counter_ms = counter_ms;
+                                    state.cycle_wait_ms = wait_ms;
+                                    state.cycle_moving = true;
+                                    state.status = paused.load() ? AutoStopStatus::PAUSED : AutoStopStatus::READY;
+                                }
+                                LOG_INFO("auto_stop", "纠正时序循环进入横移：方向mask={}，{}段轮次={}，横移{}ms，反向{}ms，等待{}ms，下一发起始{}ms后",
+                                    unsigned(direction), first ? "首" : "循环", cycles, move_ms, counter_ms, wait_ms,
+                                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                                        requested_not_before - Clock::now()).count());
+                            } else {
+                                // 非纯A/D横移无法映射纠正时序：安全退回既有目标急停路径，不猜测方向。
+                                movement_not_before = Clock::now();
+                            }
+                        } else if (may_resume) {
                             movement_not_before = std::max(requested_not_before, Clock::now() + std::chrono::milliseconds(1));
+                        }
                     } else if (!resumed && !active_id) {
                         // active_id仍在表示等待Trigger确认UP，不是清理失败。
                         std::lock_guard<std::mutex> lock(mutex);
@@ -1229,6 +1545,8 @@ public:
                     (independent && (!intent.input_continuous || intent.epoch != active_input_epoch)) ||
                     (!independent_acquired && !mask_only && !intent.history_valid) || !permission(input) ||
                     (!independent_acquired && !mask_only && held_wasd(input) != original_mask) || active_generation != cancel_generation.load() ||
+                    ((cycle_phase == CyclePhase::COUNTER || cycle_phase == CyclePhase::ZERO_WAIT) &&
+                     (intent.held_mask != original_mask || held_wasd(input) != original_mask)) ||
                     ((!independent || (!estimated && !masked_hold) || software_mask != 0) && Clock::now() >= lease_end))) {
                     const bool normal_release = manual_fire_id.load() == 0 && independent && (estimated || masked_hold) && input_ok && events_ok &&
                         intent.input_continuous && intent.epoch == active_input_epoch &&
@@ -1241,6 +1559,8 @@ public:
                         !independent_acquired && !mask_only && !intent.history_valid ? "history_invalid" : paused.load() ? "paused" :
                         !permission(input) ? (normal_release ? "activation_released" : "permission_revoked") :
                         !independent_acquired && held_wasd(input) != original_mask ? "direction_changed" :
+                        (cycle_phase == CyclePhase::COUNTER || cycle_phase == CyclePhase::ZERO_WAIT) &&
+                            (intent.held_mask != original_mask || held_wasd(input) != original_mask) ? "cycle_direction_released" :
                         active_generation != cancel_generation.load() ? "caller_canceled" : "lease_expired";
                     cancel_active(false, reason, normal_release);
                 }
@@ -1262,19 +1582,144 @@ public:
                     target_consumed = false;
                 }
                 if (latched_fault) {
+                    clear_cycle_state();
                     report_block();
                     std::unique_lock<std::mutex> lock(mutex);
                     wake.wait_for(lock, std::chrono::milliseconds(1));
                     continue;
                 }
-                if (!active_id) {
+                if (config.corrected_cycle_timing && config.cycle_enabled) {
+                    Clock::time_point up{}, next{};
+                    std::uint64_t generation = 0;
+                    {
+                        std::lock_guard lock(mutex);
+                        if (stationary_up != Clock::time_point{}) {
+                            const bool ready = !active_id && !debt && !pending_id && !target_consumed &&
+                                cycle_phase == CyclePhase::NONE && request_eligible && !latched_fault &&
+                                events_ok && intent.input_continuous && !intent.conflicting &&
+                                stationary_generation == cancel_generation.load() &&
+                                stationary_cursor.epoch == cursor.epoch && stationary_cursor.sequence == before_batch &&
+                                !input.virtual_keys[1] && !state.cleanup_unknown && Clock::now() < stationary_next;
+                            if (ready && clean_first_edge && (edge_mask == 2 || edge_mask == 8) &&
+                                intent.held_mask == edge_mask && held_wasd(input) == edge_mask) {
+                                up = stationary_up; next = stationary_next; generation = stationary_generation;
+                                cycle_tracking_revision = tracking_revision;
+                            }
+                            if (!ready || edge_mask || intent.held_mask || held_wasd(input)) stationary_up = {};
+                            else stationary_cursor = cursor;
+                        }
+                    }
+                    AutoStopCycleTiming timing;
+                    if (up != Clock::time_point{} && resolve_cycle_timing(edge_mask, timing)) {
+                        // 物理键已直通，恢复期过早按下不能靠延后计时伪装成站定。退回普通制动。
+                        const auto edge = Clock::time_point(std::chrono::duration_cast<Clock::duration>(
+                            std::chrono::nanoseconds(first_edge_ns)));
+                        if (edge >= up + std::chrono::milliseconds(timing.recovery_wait_ms) &&
+                            edge <= Clock::now() && edge < next && generation == cancel_generation.load()) {
+                            cycle_generation = generation; cycle_profile = timing; cycle_dir_mask = edge_mask;
+                            cycle_first_transition = true; cycle_next_shot = next;
+                            cycle_deadline = edge + std::chrono::milliseconds(timing.first_move_ms);
+                            cycle_phase = CyclePhase::MOVING;
+                            std::lock_guard lock(mutex);
+                            state.cycle_phase = cycle_phase; state.cycle_moving = true;
+                            state.cycle_move_ms = timing.first_move_ms; state.cycle_counter_ms = timing.first_counter_ms;
+                            state.cycle_wait_ms = timing.first_delay_ms;
+                            trigger_idle = false; ++trigger_idle_generation;
+                        }
+                    }
+                }
+                if (cycle_phase == CyclePhase::MOVING && !active_id) {
+                    bool safe = input_ok && events_ok && !moving_direction_changed && !latched_fault && !fault &&
+                        !movement_blocked() && !paused.load() && !stopping.load() && !recovery_pending &&
+                        cycle_generation == cancel_generation.load() &&
+                        (cycle_dir_mask == 2 || cycle_dir_mask == 8) &&
+                        intent.input_continuous && !intent.conflicting && intent.held_mask == cycle_dir_mask &&
+                        held_wasd(input) == cycle_dir_mask && intent.epoch == cursor.epoch &&
+                        intent.sequence == cursor.sequence && !input.virtual_keys[0x23] && !release_key_held(input);
+                    if (safe) safe = permission(input) && session_permission(false);
+                    if (safe) {
+                        std::lock_guard lock(mutex);
+                        safe = cycle_tracking_revision == tracking_revision && cycle_generation == cancel_generation.load();
+                    }
+                    if (!safe) {
+                        clear_cycle_state();
+                    } else if (Clock::now() < cycle_deadline) {
+                        {
+                            std::lock_guard<std::mutex> lock(mutex);
+                            state.status = paused.load() ? AutoStopStatus::PAUSED : AutoStopStatus::READY;
+                            state.cycle_moving = true;
+                        }
+                        release_reservation();
+                        report_block();
+                        std::unique_lock<std::mutex> lock(mutex);
+                        wake.wait_for(lock, std::chrono::milliseconds(1));
+                        continue;
+                    } else {
+                        const auto id = allocate_request();
+                        std::unique_lock transition(mutex);
+                        if (!id || id <= last_request_id || cycle_tracking_revision != tracking_revision ||
+                            cycle_generation != cancel_generation.load() || Clock::now() >= tracking_target_until) {
+                            transition.unlock();
+                            clear_cycle_state();
+                        } else {
+                            active_id = last_request_id = id;
+                            cycle_brake_id = id;
+                            active_generation = cycle_generation;
+                            active_input_epoch = intent.epoch;
+                            original_mask = cycle_dir_mask;
+                            independent = true; independent_acquired = false; estimated = false;
+                            mask_only = false; masked_hold = false; target_consumed = true; manual_release = false;
+                            cycle_phase_request_id = id;
+                            const auto now = Clock::now();
+                            const auto horizon = cycle_next_shot + std::chrono::seconds(1);
+                            lease_end = std::min(std::max(now + std::chrono::seconds(1), horizon),
+                                now + std::chrono::seconds(10));
+                            const bool first = cycle_first_transition;
+                            const int counter_ms = first ? cycle_profile.first_counter_ms : cycle_profile.cycle_counter_ms;
+                            const int wait_ms = first ? cycle_profile.first_delay_ms : cycle_profile.cycle_delay_ms;
+                            // 将分配期间的断点复核与新请求登记放在同一临界区。
+                            state.request_id = tracked_request_id = id;
+                            submitted_generation = active_generation;
+                            active_target_evidence = target_evidence;
+                            ++state.requests;
+                            state.status = AutoStopStatus::BRAKING;
+                            state.counter_release_ack_ns = state.completion_ready_ns = 0;
+                            state.cycle_phase = AutoStopCyclePhase::COUNTER;
+                            state.cycle_move_ms = first ? cycle_profile.first_move_ms : cycle_profile.cycle_move_ms;
+                            state.cycle_counter_ms = counter_ms;
+                            state.cycle_wait_ms = wait_ms;
+                            state.cycle_moving = false;
+                            state.ak47_target_speed = 0;
+                            state.ak47_threshold_used = false;
+                            transition.unlock();
+                            const std::uint8_t counter_mask = cycle_dir_mask == 2 ? 8 : 2;
+                            Clock::time_point ack{};
+                            if (!reserve()) cancel_active(false, "cycle_arbiter_unavailable");
+                            else install_masks();
+                            if (active_id && independent_acquired && send_cycle_mask(counter_mask, ack)) {
+                                cycle_phase = CyclePhase::COUNTER;
+                                cycle_deadline = ack + std::chrono::milliseconds(counter_ms);
+                                std::lock_guard<std::mutex> lock(mutex);
+                                state.cycle_phase = AutoStopCyclePhase::COUNTER;
+                            }
+                            release_reservation();
+                            report_block();
+                            std::unique_lock<std::mutex> lock(mutex);
+                            wake.wait_for(lock, std::chrono::milliseconds(1));
+                            continue;
+                        }
+                    }
+                }
+                if (!active_id && cycle_phase == CyclePhase::NONE) {
                     std::uint64_t requested = 0;
                     {
                         std::lock_guard<std::mutex> lock(mutex);
                         // 准星范围只约束新准入；跟踪人物期限持续约束已接管的键盘责任。
                         if (!pending_id && !target_consumed && request_eligible && events_ok &&
                             intent.input_continuous && intent.held_mask != 0 &&
-                            state.status == AutoStopStatus::READY) {
+                            state.status == AutoStopStatus::READY &&
+                            !(config.experimental_hud_model && !intent.conflicting &&
+                              controller.defer_target_brake(now_ns()))) {
                             const auto id = allocate_request();
                             if (id > last_request_id) {
                                 pending_id = last_request_id = id;
@@ -1328,67 +1773,54 @@ public:
                                     LOG_INFO("auto_stop", "HUD实验请求{}：归一模型纵横=({:.6f},{:.6f})，保守重建={}",
                                         active_id, model.velocity[0], model.velocity[1], model.seeded);
                                 }
-                                // 独立锁存覆盖全部WASD，避免完成后换方向键绕过屏蔽。
-                                const std::uint8_t mask_to_install = independent ? 15 : original_mask;
-                                for (std::uint8_t key = 1; key <= 8; key <<= 1) if (mask_to_install & key) {
-                                    if (!mouse->poll_input(input) || !permission(input) ||
-                                        (independent && !session_permission(false)) || (!independent && !mask_only && held_wasd(input) != original_mask) ||
-                                        active_generation != cancel_generation.load() || Clock::now() >= lease_end) { cancel_active(false, "permission_changed_before_mask"); break; }
-                                    const auto started = now_ns();
-                                    const auto trace = backend_begin(AutoStopBackendAction::MASK, key, 0, started);
-                                    const auto result = mouse->set_wasd_mask(key, true);
-                                    backend_result(trace, result);
-                                    debt |= result.datagram_sent;
-                                    receipt(result, started);
-                                    if (result.disposition != KeyboardDisposition::ACKNOWLEDGED) { cancel_active(true, "mask_not_acknowledged"); break; }
-                                }
-                                if (active_id && independent) {
-                                    // 逐键安装不是原子事务；先复核安装窗口，不能把积压的改向/缺口
-                                    // 当成接管后的健康输入。临时游标不消费正式事件。
-                                    const auto acquired_at = now_ns();
-                                    auto acquisition_cursor = cursor;
-                                    WasdEventBatch acquisition_events;
-                                    auto acquisition_history = history;
-                                    bool acquisition_continuous = mouse->read_wasd_events(acquisition_cursor, acquisition_events) &&
-                                        acquisition_events.subscribed && !acquisition_events.gap &&
-                                        acquisition_cursor.epoch == active_input_epoch &&
-                                        acquisition_events.count < acquisition_events.events.size();
-                                    bool direction_changed = false;
-                                    auto acquisition_intent = intent;
-                                    for (std::size_t i = 0; acquisition_continuous && i < acquisition_events.count; ++i) {
-                                        const auto& event = acquisition_events.events[i];
-                                        trace_wasd(event);
-                                        acquisition_intent = acquisition_history.observe(event.held_mask, event.epoch,
-                                            event.sequence, event.received_at_steady_ns, event.state_valid);
-                                        acquisition_continuous = event.state_valid && event.epoch == active_input_epoch &&
-                                            acquisition_intent.input_continuous;
-                                        direction_changed |= !mask_only && event.received_at_steady_ns <= acquired_at &&
-                                            event.held_mask != original_mask;
-                                    }
-                                    if (!acquisition_continuous) cancel_active(false, "input_changed_during_acquisition");
-                                    else if (direction_changed) {
-                                        // 部分屏蔽期间真实换向只撤销旧方向计划，完整ACK归还后重新核验目标和输入。
-                                        history = acquisition_history; intent = acquisition_intent; cursor = acquisition_cursor;
-                                        const bool retry_allowed = mouse->poll_input(input) && permission(input) && session_permission(false) &&
-                                            held_wasd(input) == intent.held_mask && active_generation == cancel_generation.load();
-                                        if (retry_allowed) {
-                                            cancel_active(false, "direction_changed_during_acquisition", false, false, false, false, true);
-                                            { std::lock_guard<std::mutex> lock(mutex); target_until = {}; tracking_target_until = {}; target_lost_since = {}; }
-                                            target_consumed = false;
-                                        } else cancel_active(false, "permission_changed_during_acquisition");
-                                    }
-                                    else {
-                                        independent_acquired = true;
-                                        LOG_INFO("auto_stop", "请求{}全部WASD屏蔽已确认，模式={}", active_id,
-                                            mask_only ? "仅零报告保持，运动模型不可用" : "有限制动后保持至松键");
-                                    }
-                                }
+                                install_masks();
                             }
                         }
                     } else if (!fault) {
                         publish(config.activation_virtual_key == 0 ? AutoStopStatus::UNBOUND : paused.load() ? AutoStopStatus::PAUSED :
                             (input_ok && events_ok && (allocate_request ? intent.input_continuous : intent.history_valid) ? AutoStopStatus::READY : AutoStopStatus::WAITING_INPUT));
                     }
+                }
+                if (active_id && (cycle_phase == CyclePhase::COUNTER || cycle_phase == CyclePhase::ZERO_WAIT)) {
+                    const auto now = Clock::now();
+                    if (cycle_phase == CyclePhase::COUNTER && now >= cycle_deadline) {
+                        Clock::time_point ack{};
+                        if (send_cycle_mask(0, ack)) {
+                            const int wait_ms = cycle_first_transition ?
+                                cycle_profile.first_delay_ms : cycle_profile.cycle_delay_ms;
+                            cycle_phase = CyclePhase::ZERO_WAIT;
+                            cycle_deadline = ack + std::chrono::milliseconds(wait_ms);
+                            std::lock_guard<std::mutex> lock(mutex);
+                            state.cycle_phase = AutoStopCyclePhase::ZERO_WAIT;
+                        }
+                    } else if (cycle_phase == CyclePhase::ZERO_WAIT && now >= cycle_deadline) {
+                        const auto now_count = now_ns();
+                        const auto target_count = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            cycle_next_shot.time_since_epoch()).count();
+                        const auto overrun = std::max<std::int64_t>(0, now_count - target_count);
+                        mark_estimated();
+                        if (active_id) {
+                            cycle_phase = CyclePhase::NONE;
+                            cycle_phase_request_id = 0;
+                            cycle_deadline = {};
+                            cycle_next_shot = {};
+                            {
+                                std::lock_guard<std::mutex> lock(mutex);
+                                state.cycle_phase = AutoStopCyclePhase::NONE;
+                                state.cycle_moving = false;
+                                state.cycle_last_overrun_ns = overrun;
+                            }
+                            LOG_INFO("auto_stop", "纠正时序循环急停完成{}：方向mask={}，迟到{}ms，等待扳机按武器间隔开火",
+                                active_id, unsigned(cycle_dir_mask),
+                                std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::nanoseconds(overrun)).count());
+                        }
+                    }
+                    release_reservation();
+                    report_block();
+                    std::unique_lock<std::mutex> lock(mutex);
+                    wake.wait_for(lock, std::chrono::milliseconds(1));
+                    continue;
                 }
                 if (active_id && mask_only) {
                     if (!masked_hold) {
@@ -1406,6 +1838,10 @@ public:
                             else {
                                 software_mask = 0;
                                 masked_hold = true;
+                                const auto ack = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                    result.protocol_ack_received_at.time_since_epoch()).count();
+                                if (ack >= started && result.protocol_ack_received_at <= result.backend_completed_at &&
+                                    result.backend_completed_at <= Clock::now()) masked_zero_ack_ns = ack;
                                 publish(AutoStopStatus::MASKED);
                                 LOG_INFO("auto_stop", "请求{}零软件报告已确认，仅屏蔽保持至松键；未估算停稳，未授予开火", active_id);
                                 release_reservation();
@@ -1413,6 +1849,12 @@ public:
                         }
                     }
                 } else if (active_id) {
+                    if (calibrated) {
+                        // tick 前先读取最新输入并刷新影子，防止事件读取后到 tick 之间发生的模式键/方向变化被旧快照掩盖。
+                        input_ok = mouse->poll_input(input) && input.state_valid &&
+                            input.status == InputMonitorStatus::READY;
+                        update_shadow(now_ns(), input_ok && events_ok);
+                    }
                     const auto previous = controller.decision();
                     const auto decision = controller.tick(now_ns());
                     if (decision.phase == AutoStopPhase::INVALID || decision.phase == AutoStopPhase::CANCELLED) cancel_active(false, "controller_canceled");
@@ -1447,6 +1889,14 @@ public:
                                 cancel_active(true, "keyboard_not_acknowledged");
                             else {
                                 software_mask = decision.desired_mask;
+                                if (calibrated) {
+                                    // 发送窗口可能改变模式键、物理方向或输入健康；在应答锚点前重新读取当前输入，
+                                    // 避免把发送前快照回填到 ACK 后误跳过反向。
+                                    input_ok = mouse->poll_input(input) && input.state_valid &&
+                                        input.status == InputMonitorStatus::READY;
+                                }
+                                // 用应答前的有效方向积分到应答，不能把新软件方向回填到此前的时段。
+                                if (calibrated) update_shadow(ack_time, input_ok && events_ok);
                                 const auto completed = controller.acknowledge(active_id, decision.command_id, software_mask,
                                     config.use_counterpulse_timing ? ack_time : returned);
                                 hud_followup_ready = config.experimental_hud_model && software_mask == 0 &&
@@ -1464,6 +1914,8 @@ public:
                                     state.completion_ready_ns = completed.completion_ready_ns;
                                 }
                                 if (completed.phase == AutoStopPhase::COMPLETE_ESTIMATED) mark_estimated();
+                                else if (completed.phase == AutoStopPhase::INVALID || completed.phase == AutoStopPhase::CANCELLED)
+                                    cancel_active(false, "controller_canceled");
                             }
                         }
                     } else if (decision.phase == AutoStopPhase::COMPLETE_ESTIMATED) {
@@ -1535,6 +1987,10 @@ void AutoStopWorker::publish_tracking_target(Clock::time_point valid_until, Auto
         std::lock_guard<std::mutex> lock(impl_->mutex);
         const auto now = Clock::now();
         const bool had_tracking_target = impl_->tracking_target_until != Clock::time_point{};
+        if (had_tracking_target && (impl_->tracking_target_until <= now || valid_until <= now)) {
+            ++impl_->tracking_revision;
+            impl_->stationary_up = {};
+        }
         // 旧期限与新空检测都能撤销旧持有，新帧到达也必须先完成旧请求清理。
         impl_->invalidate_tracking_locked(now);
         if (impl_->movement_blocked()) return;
@@ -1563,19 +2019,30 @@ bool AutoStopWorker::start(const AutoStopConfig& config, int command_timeout_ms)
         impl_->source_seen = false;
         impl_->previous_source = {};
         impl_->resume_id = 0;
+        impl_->resume_corrected_cycle = false;
         impl_->manual_fire_id = 0;
         impl_->tracking_target_until = {};
         impl_->target_lost_since = {};
         impl_->normal_target_generation = 0;
         impl_->tracked_request_id = 0;
         impl_->movement_not_before = {};
+        impl_->stationary_up = impl_->stationary_next = {};
         impl_->state.use_counterpulse_timing = config.use_counterpulse_timing;
         impl_->state.experimental_hud_model = config.experimental_hud_model;
+        impl_->state.cycle_phase = AutoStopCyclePhase::NONE;
+        impl_->state.cycle_last_overrun_ns = 0;
         if (config.use_counterpulse_timing) {
             if (config.counter_hold_ms < 1 || config.counter_hold_ms > 200 ||
                 config.shot_after_release_ms < 0 || config.shot_after_release_ms > 200) return false;
             impl_->state.counter_hold_ms = config.counter_hold_ms;
             impl_->state.shot_after_release_ms = config.shot_after_release_ms;
+        }
+        if (config.corrected_cycle_timing) {
+            if (!config.cycle_enabled || !config.use_counterpulse_timing ||
+                !valid_auto_stop_cycle_timing(config.cycle_timing) ||
+                (config.cycle_use_direction_a && !valid_auto_stop_cycle_timing(config.cycle_timing_a)) ||
+                (config.cycle_use_direction_d && !valid_auto_stop_cycle_timing(config.cycle_timing_d)))
+                return false;
         }
         impl_->state.independent_trigger_enabled = static_cast<bool>(impl_->allocate_request);
         impl_->state.focus_required = impl_->state.independent_trigger_enabled;
@@ -1706,6 +2173,51 @@ bool AutoStopWorker::resume_movement(std::uint64_t request_id, Clock::time_point
         impl_->resume_id = request_id;
         impl_->resume_generation = impl_->estimated_generation;
         impl_->resume_not_before = not_before;
+        impl_->resume_corrected_cycle = false;
+        AutoStopExecutionEvent event; event.kind = AutoStopExecutionKind::RESUME_REQUESTED;
+        impl_->execution_context_locked(event); impl_->record(event);
+        impl_->wake.notify_all();
+        return true;
+    } catch (...) { return false; }
+}
+void AutoStopWorker::note_stationary_up(Clock::time_point completed, Clock::time_point next_down,
+        std::string_view weapon_id, std::uint64_t trust_generation) noexcept {
+    if (!impl_ || weapon_id.empty() || !trust_generation) return;
+    try {
+        std::lock_guard lock(impl_->mutex);
+        const auto now = Clock::now();
+        const auto& w = impl_->state.weapon_context;
+        if (!impl_->running || !impl_->config.corrected_cycle_timing || !impl_->config.cycle_enabled ||
+            !impl_->trigger_idle || !impl_->allocate_request || impl_->fault || impl_->state.cleanup_unknown ||
+            impl_->state.recovery_pending || impl_->pending_id || impl_->estimated_id || impl_->resume_id ||
+            impl_->paused.load() || impl_->stopping.load() || impl_->movement_blocked() ||
+            !w.required || !w.valid || !w.session_trusted || !w.stop_required ||
+            w.canonical_id != weapon_id || w.trust_generation != trust_generation ||
+            impl_->tracking_target_until <= now || completed == Clock::time_point{} || completed > now || next_down <= now ||
+            next_down > now + std::chrono::seconds(10)) return;
+        impl_->stationary_up = completed; impl_->stationary_next = next_down;
+        impl_->stationary_generation = impl_->cancel_generation.load();
+        impl_->stationary_cursor = impl_->trigger_idle_cursor;
+        impl_->wake.notify_all();
+    } catch (...) {}
+}
+bool AutoStopWorker::resume_cycle_movement(std::uint64_t request_id,
+        Clock::time_point next_shot_at) noexcept {
+    if (!impl_ || request_id == 0) return false;
+    try {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        const auto now = Clock::now();
+        if (!impl_->running || impl_->manual_fire_id.load() != 0 || !impl_->config.cycle_enabled ||
+            !impl_->config.corrected_cycle_timing || !impl_->allocate_request || impl_->fault ||
+            impl_->movement_blocked() || impl_->paused.load() || impl_->stopping.load() ||
+            impl_->state.cleanup_unknown || impl_->state.recovery_pending ||
+            impl_->state.status != AutoStopStatus::ESTIMATED || impl_->estimated_id != request_id ||
+            impl_->resume_id != 0 || impl_->estimated_generation != impl_->cancel_generation.load() ||
+            next_shot_at <= now || next_shot_at > now + std::chrono::seconds(10)) return false;
+        impl_->resume_id = request_id;
+        impl_->resume_generation = impl_->estimated_generation;
+        impl_->resume_not_before = next_shot_at;
+        impl_->resume_corrected_cycle = true;
         AutoStopExecutionEvent event; event.kind = AutoStopExecutionKind::RESUME_REQUESTED;
         impl_->execution_context_locked(event); impl_->record(event);
         impl_->wake.notify_all();
@@ -1727,7 +2239,16 @@ void AutoStopWorker::cancel(std::uint64_t request_id) noexcept {
         if ((impl_->normal_weapon_generation != impl_->cancel_generation.load() &&
              impl_->normal_target_generation != impl_->cancel_generation.load()) ||
             impl_->submitted_generation == impl_->cancel_generation.load()) {
-            impl_->cancel_generation.fetch_add(1, std::memory_order_acq_rel);
+            // 显式失去跟踪会先撤销可见资格，随后扳机可能在宽限期内确认UP并取消同一请求。
+            // 立即撤销该请求，保留失去目标的归因。独立安全撤销、人工接管和故障绝不降级。
+            const auto submitted = impl_->submitted_generation;
+            const bool lost = impl_->tracked_request_id == request_id && impl_->estimated_id == request_id &&
+                impl_->target_lost_since != Clock::time_point{} && impl_->tracking_target_until <= Clock::now() &&
+                impl_->manual_fire_id.load() == 0 && !impl_->state.recovery_pending && !impl_->fault &&
+                !impl_->state.cleanup_unknown && !impl_->movement_blocked() && !impl_->paused.load() &&
+                !impl_->stopping.load() && !impl_->arbiter->faulted_.load();
+            const auto previous = impl_->cancel_generation.fetch_add(1, std::memory_order_acq_rel);
+            if (lost && previous == submitted) impl_->normal_target_generation = previous + 1;
             // owner撤销连同旧准入快照失效；保留物理输入历史不能让旧目标立即重入。
             // 后续新帧仍可重新发布目标，已撤销的普通武器/目标过渡保持原恢复分支。
             impl_->estimated_id = 0;
@@ -1870,6 +2391,7 @@ std::uint64_t AutoStopWorker::estimated_completion_id() const noexcept {
         return impl_->running && !impl_->fault && !impl_->state.cleanup_unknown &&
             impl_->state.status == AutoStopStatus::ESTIMATED && impl_->state.source_focused &&
             impl_->estimated_generation == impl_->cancel_generation.load() &&
-            !impl_->movement_blocked() && !impl_->paused.load() && !impl_->stopping.load() ? impl_->estimated_id : 0;
+            !impl_->movement_blocked() && !impl_->paused.load() && !impl_->stopping.load() &&
+            ak47_threshold_speed_valid(impl_->state, input.sequence) ? impl_->estimated_id : 0;
     } catch (...) { return 0; }
 }

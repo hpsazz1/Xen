@@ -19,6 +19,8 @@ public:
     std::function<std::uint64_t()> estimated_stop;
     std::function<bool(const InputSnapshot&)> stop_idle;
     std::function<bool()> speed_gate;
+    std::function<void(TriggerTime, TriggerTime, const TriggerContext&)> stationary_up;
+    bool stationary_down = false;
     // 只在本次LEFT UP确认后通知键盘owner归还；绝不由扳机线程直接操作WASD。
     std::function<void(std::uint64_t, TriggerTime)> resume_movement;
     std::function<bool(std::uint64_t)> retain_manual_stop;
@@ -32,7 +34,13 @@ public:
     std::optional<TriggerDecision> deferred_down;
     std::atomic<bool> stopping{false}, canceled{false};
     mutable std::mutex mutex;
+    // 发布不与执行日志复制争锁。状态先原子发布，再与检查谓词、进入等待的窗口同步。
+    std::mutex wait_mutex;
     std::condition_variable wake;
+    void notify_worker() noexcept {
+        std::lock_guard lock(wait_mutex);
+        wake.notify_one();
+    }
     std::thread thread;
     TriggerSnapshot state;
     TriggerFiringSignal firing;
@@ -298,8 +306,22 @@ public:
             if (receipt.status == TriggerReceiptStatus::NOT_SENT) receipt.completed_at = event.observed_at;
             event.receipt_status = receipt.status;
             record(event);
+            if (down && receipt.status == TriggerReceiptStatus::ACKNOWLEDGED) {
+                const auto& timing = event.snapshot.firing_context;
+                const int effective_interval = timing.timing_required ? timing.fire_interval_ms : config.shot_interval_ms;
+                const int effective_hold = timing.timing_required ? timing.shot_hold_ms : config.press_duration_ms;
+                const auto rtt_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                    event.backend_completed_at - event.call_started_at).count();
+                LOG_INFO("trigger", "开火DOWN确认：cmd={}，武器={}，间隔={}ms，按住={}ms，急停请求={}，静止={}，rtt={}us",
+                    receipt.command_id,
+                    timing.timing_weapon_id.empty() ? "unknown" : timing.timing_weapon_id,
+                    effective_interval, effective_hold,
+                    event.snapshot.estimated_stop_request_id,
+                    event.snapshot.stop_not_needed, rtt_us);
+            }
             if (resume_movement && down && receipt.status == TriggerReceiptStatus::ACKNOWLEDGED) {
                 cycle_stop_id = event.snapshot.estimated_stop_request_id;
+                stationary_down = config.cycle_resume_each_shot && !cycle_stop_id && event.snapshot.stop_not_needed;
                 const auto& timing = event.snapshot.firing_context;
                 cycle_next_down = receipt.submitted_at + std::chrono::milliseconds(
                     timing.timing_required ? timing.fire_interval_ms : config.shot_interval_ms);
@@ -327,6 +349,27 @@ public:
                             receipt.completed_at + std::chrono::milliseconds(
                                 event.snapshot.sampled_release_interval_ms));
                     }
+                    if (stationary_down) {
+                        stationary_down = false;
+                        const auto& shot = event.snapshot.firing_context;
+                        if (stationary_up && event.snapshot.reason == TriggerReason::RELEASED &&
+                            event.snapshot.firing_context_available && shot.required && shot.valid &&
+                            shot.timing_required && shot.timing_valid && shot.session_trusted && shot.trust_generation &&
+                            (shot.weapon_class == weapon::WeaponClass::RIFLE || shot.weapon_class == weapon::WeaponClass::PISTOL)) {
+                            const auto fresh = permit();
+                            const auto& current = fresh.context;
+                            if (fresh.enabled && fresh.healthy && fresh.armed && fresh.held && fresh.focused &&
+                                !fresh.physical_left_down && fresh.stop_not_needed && fresh.speed_gate_allow &&
+                                current.required && current.valid && current.session_trusted &&
+                                current.generation == shot.generation && current.trust_generation == shot.trust_generation &&
+                                current.source_context_epoch == shot.source_context_epoch &&
+                                current.team_filter_required == shot.team_filter_required &&
+                                (!current.team_filter_required || (current.team_filter_valid && current.team_epoch == shot.team_epoch)) &&
+                                current.timing_weapon_id == shot.timing_weapon_id && !controller.snapshot().faulted &&
+                                !stopping.load() && !canceled.load())
+                                stationary_up(receipt.completed_at, cycle_next_down, shot);
+                        }
+                    }
                     if (resume_movement && cycle_stop_id) {
                         const auto id = cycle_stop_id;
                         cycle_stop_id = 0;
@@ -352,16 +395,18 @@ public:
                         const bool manual_retained = retain_manual_stop && fresh.enabled && fresh.healthy &&
                             fresh.armed && fresh.focused && fresh.physical_left_down && same_context &&
                             !stopping.load() && !canceled.load() && !controller.snapshot().faulted && retain_manual_stop(id);
-                        // 自动武器（步枪/冲锋枪/快速手枪，武器间隔300～400ms）连发时保留同一急停，
-                        // 按武器间隔复用，不每发归还方向再重新制动；慢速半自动与霰弹枪仍按原路径归还。
-                        const bool burst_retain = firing_context.timing_required &&
-                            firing_context.fire_interval_ms > 0 && firing_context.fire_interval_ms <= 400;
+                        // 普通循环的两把点射步枪在本发 UP 确认后归还方向，下一发仍需新急停和原冷却。
+                        const auto weapon_id = firing_context.timing_weapon_id;
+                        const bool per_shot_rifle = weapon_id == "ak47" || weapon_id == "m4a1_s";
+                        const bool burst_retain = !config.cycle_resume_each_shot && !per_shot_rifle &&
+                            firing_context.timing_required && firing_context.fire_interval_ms > 0 &&
+                            firing_context.fire_interval_ms <= 400;
                         if (manual_retained) manual_stop_id = id;
                         else if (burst_retain && session_safe && fresh.held && !fresh.physical_left_down &&
                             fresh.estimated_stop_request_id == id) {
                             consumed_cycle_stop_id = 0;
-                            LOG_INFO("trigger", "请求{}软件UP已确认，自动武器复用同一急停，间隔={}ms",
-                                id, firing_context.fire_interval_ms);
+                            LOG_INFO("trigger", "请求{}软件UP已确认，自动武器复用同一急停，武器={}，间隔={}ms",
+                                id, weapon_id.empty() ? "unknown" : weapon_id, firing_context.fire_interval_ms);
                         }
                         else if (recoverable && fresh.enabled && fresh.healthy &&
                             fresh.armed && fresh.held && fresh.focused && !fresh.physical_left_down && same_context &&
@@ -372,11 +417,13 @@ public:
                             // 扳机只清理本发LEFT；局部图像撤销或人工保持未获准不能取消仍按住的独立键盘owner。
                             // 不伪造人工锁存。新有效帧可重新使用原资格，所有者仍独立处理松键和安全撤销。
                             if (observation_released && !fresh.physical_left_down) consumed_cycle_stop_id = 0;
-                            LOG_INFO("trigger", "请求{}软件UP已确认，保留按住急停，扳机原因={}，人工左键={}",
-                                id, TriggerReasonName(event.snapshot.reason), fresh.physical_left_down);
+                            LOG_INFO("trigger", "请求{}软件UP已确认，保留按住急停，武器={}，扳机原因={}，人工左键={}",
+                                id, weapon_id.empty() ? "unknown" : weapon_id,
+                                TriggerReasonName(event.snapshot.reason), fresh.physical_left_down);
                         } else {
-                            LOG_INFO("trigger", "请求{}软件UP已确认，取消急停，扳机原因={}，公共许可={}，允许键={}，人工左键={}",
-                                id, TriggerReasonName(event.snapshot.reason), session_safe, fresh.held, fresh.physical_left_down);
+                            LOG_INFO("trigger", "请求{}软件UP已确认，取消急停，武器={}，扳机原因={}，公共许可={}，允许键={}，人工左键={}",
+                                id, weapon_id.empty() ? "unknown" : weapon_id,
+                                TriggerReasonName(event.snapshot.reason), session_safe, fresh.held, fresh.physical_left_down);
                             cancel_stop(id);
                         }
                     }
@@ -410,7 +457,7 @@ public:
             retry.snapshot = pending;
             execute(retry);
             if (controller.snapshot().button_may_be_down || mouse->left_button_cleanup_required()) {
-                std::unique_lock lock(mutex);
+                std::unique_lock lock(wait_mutex);
                 wake.wait_until(lock, std::min(cleanup_due, cleanup_deadline));
             }
         }
@@ -472,8 +519,14 @@ public:
                     retry.snapshot = current;
                     execute(retry);
                 }
-                std::unique_lock lock(mutex);
-                wake.wait_for(lock, std::chrono::milliseconds(2));
+                // 复验期间换帧时旧命令仍按 NOT_SENT 收尾，下一轮完整重判最新帧。
+                // 没有新帧时保留轮询，以处理外部输入、冷却和清理期限。
+                std::unique_lock lock(wait_mutex);
+                wake.wait_for(lock, std::chrono::milliseconds(2), [&] {
+                    if (stopping.load() || canceled.load()) return true;
+                    const auto pending = latest.load();
+                    return pending && pending != consumed;
+                });
             }
             finish_cleanup();
         } catch (...) {
@@ -496,7 +549,8 @@ TriggerWorker::TriggerWorker(std::shared_ptr<IMouseController> mouse,
     std::function<void(std::uint64_t, TriggerTime)> resume_movement,
     std::function<bool(std::uint64_t)> retain_manual_stop,
     std::function<bool(const InputSnapshot&)> stop_idle,
-    std::function<bool()> speed_gate)
+    std::function<bool()> speed_gate,
+    std::function<void(TriggerTime, TriggerTime, const TriggerContext&)> stationary_up)
     : impl_(std::make_unique<Impl>()) {
     impl_->mouse = std::move(mouse); impl_->arbiter = std::move(arbiter);
     impl_->permission = std::move(permission); impl_->focused = std::move(focused);
@@ -508,6 +562,7 @@ TriggerWorker::TriggerWorker(std::shared_ptr<IMouseController> mouse,
     impl_->retain_manual_stop = std::move(retain_manual_stop);
     impl_->stop_idle = std::move(stop_idle);
     impl_->speed_gate = std::move(speed_gate);
+    impl_->stationary_up = std::move(stationary_up);
 }
 TriggerWorker::~TriggerWorker() { stop(); }
 bool TriggerWorker::start(const TriggerConfig& config, int cleanup_budget_ms) noexcept {
@@ -526,6 +581,7 @@ bool TriggerWorker::start(const TriggerConfig& config, int cleanup_budget_ms) no
         impl_->latest.store({}); impl_->canceled.store(false);
         impl_->evaluated_observation.reset();
         impl_->reserved_stop_id = 0; impl_->cleanup_attempts = 0;
+        impl_->stationary_down = false;
         impl_->cycle_stop_id = impl_->consumed_cycle_stop_id = 0; impl_->cycle_next_down = {};
         impl_->cleanup_active = false; impl_->cleanup_exhausted = false;
         impl_->thread = std::thread([this] { impl_->run(); });
@@ -533,15 +589,15 @@ bool TriggerWorker::start(const TriggerConfig& config, int cleanup_budget_ms) no
     } catch (...) { return false; }
 }
 void TriggerWorker::publish(std::shared_ptr<const TriggerObservation> value) noexcept {
-    impl_->latest.store(std::move(value)); impl_->wake.notify_one();
+    impl_->latest.store(std::move(value)); impl_->notify_worker();
 }
 void TriggerWorker::cancel() noexcept {
     impl_->canceled.store(true);
     { std::lock_guard lock(impl_->mutex); impl_->firing.confirmed_down = false; }
-    impl_->wake.notify_one();
+    impl_->notify_worker();
 }
 void TriggerWorker::stop() noexcept {
-    impl_->stopping.store(true); impl_->wake.notify_one();
+    impl_->stopping.store(true); impl_->notify_worker();
     if (impl_->thread.joinable()) impl_->thread.join();
 }
 TriggerFiringSignal TriggerWorker::firing_signal() const noexcept {

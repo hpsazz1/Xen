@@ -146,6 +146,14 @@ public:
     bool idle_for_trigger(const InputSnapshot& input) const noexcept;
     // 点射UP确认后投递归还请求；只在worker线程操作设备，not_before前保持真实移动。
     bool resume_movement(std::uint64_t request_id, std::chrono::steady_clock::time_point not_before) noexcept;
+    // 纠正时序循环：UP确认后立即归还真实横移，按首移/循环横移→反向脉冲→归零等待调度，
+    // 在next_shot_at前完成估计急停；旧站桩/既有循环不经此入口。
+    bool resume_cycle_movement(std::uint64_t request_id,
+        std::chrono::steady_clock::time_point next_shot_at) noexcept;
+    // 站定首发UP只提供时间窗。方向与资格必须来自之后的真实事件和完整制动。
+    void note_stationary_up(std::chrono::steady_clock::time_point completed,
+        std::chrono::steady_clock::time_point next_down, std::string_view weapon_id,
+        std::uint64_t trust_generation) noexcept;
     // 人工左键接管当前独立估计完成请求；确认后锁存四键保持，不再依赖激活键或左键。
     // 目标失效、武器上下文变化及公共安全撤销仍清理；保持期间拒绝点射归还。
     bool retain_for_manual_fire(std::uint64_t request_id) noexcept;
@@ -164,4 +172,3 @@ private:
 };
 
 #endif
-

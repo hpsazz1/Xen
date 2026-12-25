@@ -3186,7 +3186,7 @@ struct Overlay::Impl {
         if (snapshot.auto_stop.status == AutoStopStatus::FAULT)
             ImGui::TextWrapped("检查设备后停止并重新启动。");
         if (snapshot.auto_stop.speed_shadow_enabled)
-            ImGui::TextWrapped("速度影子：%s，模式%s，速度 %.1f / 阈值 %d u/s，would_allow=%s；只读，不参与开火。",
+            ImGui::TextWrapped("速度影子：%s，模式%s，速度 %.1f / 只读阈值 %d u/s，would_allow=%s；用于 HUD 制动与标定开火前复核，不代表实际停稳。",
                 snapshot.auto_stop.speed_shadow_model_valid ? "有效" : "无效",
                 snapshot.auto_stop.speed_shadow_mode_stable ? "稳定" : "过渡/未同步",
                 snapshot.auto_stop.speed_shadow_horizontal_speed,
@@ -3211,6 +3211,60 @@ struct Overlay::Impl {
                 app_config.trigger.hold_virtual_key = app_config.auto_stop.activation_virtual_key;
                 app_config.gsi.enabled = true;
             }
+            form_row("纠正时序循环（实验）", "按“首移→首停反向脉冲→首停归零等待→循环横移→循环反向→循环归零等待”固定相位调度，并按武器 accurate_tap_interval_ms 卡住相邻点射；默认关闭。关闭本开关或点“恢复旧站桩模式”即回退旧站桩/既有循环，不改动 End、失焦、清理未知与输入释放防线。");
+            if (toggle_switch("##corrected_cycle_timing", &app_config.auto_stop.corrected_cycle_timing) &&
+                app_config.auto_stop.corrected_cycle_timing) {
+                app_config.auto_stop.enabled = app_config.auto_stop.cycle_enabled = true;
+                app_config.trigger.enabled = app_config.trigger.fire_enabled = true;
+                app_config.trigger.require_stop = app_config.trigger.allow_estimated_stop = true;
+                app_config.trigger.fire_mode = TriggerFireMode::SINGLE;
+                app_config.trigger.hold_virtual_key = app_config.auto_stop.activation_virtual_key;
+                app_config.gsi.enabled = true;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("恢复旧站桩模式")) {
+                app_config.auto_stop.corrected_cycle_timing = false;
+                app_config.auto_stop.cycle_enabled = false;
+            }
+            show_help_tooltip("一键关闭纠正时序与移动点射循环，回到旧站桩触发/急停联动；不修改其他安全开关。");
+            if (app_config.auto_stop.corrected_cycle_timing) {
+                form_row("每武器时序资料（可选）", "JSON文件，按武器canonical_id提供a/d方向六段毫秒覆盖；留空仅使用下方通用与A/D档。文件格式与异常会在启动时校验，损坏阻断启动。");
+                ImGui::InputText("##auto_stop_cycle_file", &app_config.auto_stop_cycle_file);
+                static int cycle_profile_choice = 0;
+                form_row("当前编辑的时序档", "通用档用于未覆盖方向；勾选A/D覆盖后该方向优先于通用档，但每武器资料中的对应方向仍最优先。");
+                ImGui::RadioButton("通用", &cycle_profile_choice, 0); ImGui::SameLine();
+                ImGui::RadioButton("A向", &cycle_profile_choice, 1); ImGui::SameLine();
+                ImGui::RadioButton("D向", &cycle_profile_choice, 2);
+                AutoStopCycleTiming* timing = cycle_profile_choice == 1 ? &app_config.auto_stop.cycle_timing_a :
+                    cycle_profile_choice == 2 ? &app_config.auto_stop.cycle_timing_d : &app_config.auto_stop.cycle_timing;
+                if (cycle_profile_choice == 1) {
+                    form_row("启用A向覆盖", "使用A向六段参数替代通用档；跨武器未单独提供A向资料时生效。");
+                    toggle_switch("##cycle_use_direction_a", &app_config.auto_stop.cycle_use_direction_a);
+                } else if (cycle_profile_choice == 2) {
+                    form_row("启用D向覆盖", "使用D向六段参数替代通用档；跨武器未单独提供D向资料时生效。");
+                    toggle_switch("##cycle_use_direction_d", &app_config.auto_stop.cycle_use_direction_d);
+                }
+                form_row("首移 / ms", "首发UP确认并归还横移后，先保持真实方向键的时长；0–800 ms。");
+                slider_int_control("cycle_first_move", &timing->first_move_ms, 0, 800);
+                form_row("首停反向脉冲 / ms", "首移结束后输出相反方向键的保持时长；0–250 ms。");
+                slider_int_control("cycle_first_counter", &timing->first_counter_ms, 0, 250);
+                form_row("首停归零等待 / ms", "首停反向归零后至估计完成的等待；0–400 ms。");
+                slider_int_control("cycle_first_delay", &timing->first_delay_ms, 0, 400);
+                form_row("循环横移 / ms", "后续每发UP确认归还后，保持真实方向键的时长；0–200 ms。");
+                slider_int_control("cycle_move", &timing->cycle_move_ms, 0, 200);
+                form_row("循环反向脉冲 / ms", "循环横移结束后输出相反方向键的保持时长；0–250 ms。");
+                slider_int_control("cycle_counter", &timing->cycle_counter_ms, 0, 250);
+                form_row("射后恢复等待 / ms", "点射释放后保持归零，再归还横移。范围 0–700 ms，0 表示立即归还。");
+                slider_int_control("cycle_recovery", &timing->recovery_wait_ms, 0, kMaxCycleRecoveryWaitMs);
+                form_row("循环归零等待 / ms", "反向归零后的等待。");
+                slider_int_control("cycle_delay", &timing->cycle_delay_ms, 0, 400);
+                if (snapshot.auto_stop.cycle_phase != AutoStopCyclePhase::NONE)
+                    ImGui::Text("纠正循环相位=%s，横移%d / 反向%d / 等待%d ms，最近迟到%d ms",
+                        AutoStopCyclePhaseName(snapshot.auto_stop.cycle_phase),
+                        snapshot.auto_stop.cycle_move_ms, snapshot.auto_stop.cycle_counter_ms,
+                        snapshot.auto_stop.cycle_wait_ms,
+                        static_cast<int>(snapshot.auto_stop.cycle_last_overrun_ns / 1000000));
+            }
             form_row("GSI自动识别", "读取当前武器状态；源端连接在设置页配置。");
             toggle_switch("##auxiliary_gsi_enabled", &app_config.gsi.enabled);
             const int key = app_config.auto_stop.activation_virtual_key;
@@ -3232,10 +3286,20 @@ struct Overlay::Impl {
                 show_help_tooltip("HUD参考实验按输入模型逐轴计算制动时长，此固定参数不参与实验制动。");
             form_row("反向释放后等待 / ms", "从反向释放确认起算；默认 18 ms，仅表示预计完成。");
             slider_int_control("auto_stop_after_release", &app_config.auto_stop.shot_after_release_ms, 0, 200);
-            form_row("速度影子（只读）", "用标定输入模型输出速度阈值资格和模式过渡失效；默认关闭，不改变 Aim、Trigger 或急停输出，仅在 HUD 制动路径有效。");
+            form_row("速度影子", "仅在 HUD 制动路径估算运动速度。单独启用只作显示。扳机复核和 AK 横移标定使用此模型，失信时不能提前松开。");
             ImGui::BeginDisabled(!app_config.auto_stop.experimental_hud_model);
             toggle_switch("##calibrated_speed_shadow", &app_config.auto_stop.calibrated_speed_shadow);
             ImGui::EndDisabled();
+            form_row("AK-47 横移稳定速度", "填入私人训练场测得的稳定速度（u/s），实际制动目标减 5。仅目标触发的普通单轴 A/D 横移，需启用 HUD 和速度影子；人工松开方向键仍走旧时序。启用扳机时还需等待急停；仅标定提前释放的请求会在开火前复核速度，影子失效、落后于当前输入或超过本次目标即拒绝。保存并重启运行后生效。");
+            auto& stable = app_config.auto_stop.ak47_stable_speed;
+            ImGui::SetNextItemWidth(90.0f);
+            ImGui::InputInt("##ak47_stable_speed", &stable, 0, 0);
+            ImGui::SameLine();
+            if (ImGui::Button("恢复旧制动")) stable = 0;
+            show_help_tooltip("设为 0，恢复原 0.08 归一化制动裕度，保留已有扳机和安全设置。");
+            if (snapshot.auto_stop.ak47_target_speed > 0)
+                ImGui::Text("本次目标 %d u/s，已采用%s", snapshot.auto_stop.ak47_target_speed,
+                    snapshot.auto_stop.ak47_threshold_used ? "是" : "否");
             ImGui::EndTable();
         }
         ImGui::EndDisabled();
@@ -3288,6 +3352,8 @@ struct Overlay::Impl {
                 (!app_config.auto_stop.enabled || !app_config.auto_stop.experimental_hud_model ||
                  !app_config.auto_stop.calibrated_speed_shadow))
                 ImGui::TextWrapped("P4-C 需要同时启用自动急停、HUD 急停和 calibrated_speed_shadow；当前依赖未满足，保存会被拒绝。");
+            form_row("发弹周期实测表", "共享九把武器 accurate_tap_interval_ms 来源；默认 assets/weapon_fire_intervals.json，缺失时使用内置同源实测值，自定义路径不存在或损坏会阻止启动。保存并重启后生效。");
+            ImGui::InputText("##weapon_fire_intervals_file", &app_config.weapon_fire_intervals_file);
             form_row("触发范围 / %", "以检测框中心等比缩小宽高，100%为完整目标框；1%到100%，只允许框内触发。随机时序关闭时不追加首发等待，急停联动与有效输入条件仍须满足。停止运行后修改生效。");
             slider_float_control("trigger_range", &trigger.range_percent, 1.0f, 100.0f, "%.0f");
             form_row("随机开火时序", "默认关闭；仅影响自动左键：开火条件满足后随机等待45–65毫秒；释放确认后到下一次按下至少等待120–180毫秒。加入不超过±15毫秒的随机抖动，最终仍在各自区间内。按住时长不变，实际开火仍受目标、武器和急停条件限制；松开许可键、End或故障立即取消等待，不延迟安全释放。停止运行后修改生效。");

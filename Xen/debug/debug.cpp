@@ -356,7 +356,8 @@ std::string auto_stop_metadata_json(const AutoStopConfig& config,
     std::ostringstream output;
     output << "{\"schema\":2,\"enabled\":" << bool_name(config.enabled)
            << ",\"activation_virtual_key\":" << config.activation_virtual_key
-           << ",\"strategy\":\"" << (config.experimental_hud_model ? "HUD_REFERENCE_EXPERIMENT" :
+           << ",\"strategy\":\"" << (config.corrected_cycle_timing ? "CORRECTED_CYCLE_TIMING" :
+                config.experimental_hud_model ? "HUD_REFERENCE_EXPERIMENT" :
                 config.use_counterpulse_timing ? "H40_COUNTERPULSE" : "LEGACY_ESTIMATED") << '"'
            << ",\"hud_seeded\":" << bool_name(snapshot.hud_seeded)
            << ",\"hud_velocity\":[" << snapshot.hud_velocity[0] << ',' << snapshot.hud_velocity[1] << ']'
@@ -409,8 +410,18 @@ std::string auto_stop_metadata_json(const AutoStopConfig& config,
            << ",\"model_valid\":" << bool_name(snapshot.speed_shadow_model_valid)
            << ",\"mode_stable\":" << bool_name(snapshot.speed_shadow_mode_stable)
            << ",\"would_allow\":" << bool_name(snapshot.speed_shadow_would_allow)
+           << ",\"ak47_stable_speed\":" << config.ak47_stable_speed
+           << ",\"ak47_target_speed\":" << snapshot.ak47_target_speed
+           << ",\"ak47_threshold_used\":" << bool_name(snapshot.ak47_threshold_used)
            << ",\"horizontal_speed\":" << snapshot.speed_shadow_horizontal_speed
            << ",\"accurate_speed\":" << snapshot.speed_shadow_accurate_speed << '}';
+    output << ",\"corrected_cycle_timing\":" << bool_name(config.corrected_cycle_timing)
+           << ",\"cycle_phase\":\"" << AutoStopCyclePhaseName(snapshot.cycle_phase) << '"'
+           << ",\"recovery_wait_ms\":" << snapshot.recovery_wait_ms
+           << ",\"cycle_move_ms\":" << snapshot.cycle_move_ms
+           << ",\"cycle_counter_ms\":" << snapshot.cycle_counter_ms
+           << ",\"cycle_wait_ms\":" << snapshot.cycle_wait_ms
+           << ",\"cycle_last_overrun_ns\":" << snapshot.cycle_last_overrun_ns;
     output << '}';
     return output.str();
 }

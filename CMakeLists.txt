@@ -390,8 +390,9 @@ add_library(aim_landmark STATIC
 target_include_directories(aim_landmark PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
 target_link_libraries(aim_landmark PUBLIC aim)
 
-add_library(auto_stop STATIC Xen/auto_stop/auto_stop.cpp)
+add_library(auto_stop STATIC Xen/auto_stop/auto_stop.cpp Xen/auto_stop/cycle_timing_catalog.cpp)
 target_include_directories(auto_stop PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
+target_link_libraries(auto_stop PUBLIC nlohmann_json::nlohmann_json)
 
 # 独立离线比较工具不链接 mouse、worker 或 runtime，参考速度评分不能进入控制链。
 add_library(reference_assessment STATIC Xen/reference_assessment/reference_assessment.cpp)
@@ -417,7 +418,7 @@ target_include_directories(auto_stop_worker PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
 target_link_libraries(auto_stop_worker PUBLIC auto_stop mouse PRIVATE Threads::Threads)
 add_library(hud_stop STATIC Xen/auto_stop/hud_stop.cpp)
 target_link_libraries(hud_stop PUBLIC auto_stop)
-target_link_libraries(auto_stop_worker PRIVATE hud_stop)
+target_link_libraries(auto_stop_worker PRIVATE hud_stop winmm)
 
 add_library(trigger STATIC Xen/trigger/trigger.cpp)
 target_include_directories(trigger PUBLIC ${PROJECT_SOURCE_DIR}/Xen ${OpenCV_INCLUDE_DIRS})
@@ -2308,7 +2309,7 @@ if(BUILD_TESTING)
 
     add_executable(config_tests
         tests/config_tests.cpp)
-    target_link_libraries(config_tests PRIVATE config)
+    target_link_libraries(config_tests PRIVATE config auto_stop)
     add_test(NAME config_tests COMMAND config_tests)
 
     # 独立进程注入配置分配失败；只读写合成 INI，不启动设备或输入输出。

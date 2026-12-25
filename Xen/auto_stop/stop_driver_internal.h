@@ -32,8 +32,11 @@ public:
     AutoStopDecision decision() const noexcept {
         return std::visit([](const auto& value){return value.decision();},driver_);
     }
-    bool restart_after_cleanup(const WasdMotionIntent& input,std::int64_t now) noexcept {
-        return std::visit([&](auto& value){return value.restart_after_cleanup(input,now);},driver_);
+    bool restart_after_cleanup(const WasdMotionIntent& input, std::int64_t now,
+            std::int64_t masked_zero_ack = 0) noexcept {
+        if (auto* hud = std::get_if<HudStopController>(&driver_))
+            return hud->restart_after_cleanup(input, now, masked_zero_ack);
+        return std::get<AutoStopController>(driver_).restart_after_cleanup(input, now);
     }
     bool resume_after_masked_hold(const WasdMotionIntent& input,std::int64_t now) noexcept {
         return std::visit([&](auto& value){return value.resume_after_masked_hold(input,now);},driver_);
@@ -50,6 +53,10 @@ public:
         if (const auto* value = std::get_if<HudStopController>(&driver_))
             return value->speed_shadow_telemetry();
         return {};
+    }
+    bool defer_target_brake(std::int64_t now) const noexcept {
+        const auto* hud = std::get_if<HudStopController>(&driver_);
+        return hud && hud->defer_target_brake(now);
     }
     bool idle_for_trigger(std::int64_t now) const noexcept {
         if (const auto* value=std::get_if<HudStopController>(&driver_)) return value->idle_for_trigger(now);

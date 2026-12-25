@@ -224,7 +224,10 @@ void cycle_resume_after_safe_up() {
         expect(worker.start(config), "循环扳机测试启动");
         expect(until([&] { return worker.snapshot().reason == TriggerReason::RELEASED; }), "等待松键准入");
         mouse->held = true; worker.publish(observation());
-        expect(until([&] { return mouse->count(true) == 1 && worker.firing_signal().confirmed_down; }), "等待循环首DOWN确认");
+        expect(until([&] {
+            return mouse->count(true) == 1 && worker.firing_signal().confirmed_down &&
+                worker.snapshot().button_may_be_down;
+        }), "等待循环首DOWN确认");
         const auto release_interval_ms = worker.snapshot().sampled_release_interval_ms;
         if (mode == 1) worker.cancel();
         if (mode == 2) mouse->physical_left = true;
@@ -569,22 +572,70 @@ void unknown_and_late_ack() {
     expect(late.mouse->count(true)==1, "迟到ACK不能新发down");
     late.worker.stop();
 }
-void final_revalidation() {
+void replacement_before_wait() {
+    // 在取得输出门后的许可复验中同步发布下一帧。每次通知都发生在进入等待之前。
+    // 同一采集时间的有限帧串共享有效期，逐帧再睡一个轮询周期必然过期。
+    constexpr std::uint64_t replacements = 96;
     Fixture f;
+    f.estimated_id = 88;
+    std::uint64_t replaced = 0;
+    auto first = observation();
+    f.estimated_hook = [&] {
+        const auto acquired = f.arbiter->snapshot().sources[
+            static_cast<std::size_t>(OutputArbiterSource::TRIGGER)].acquired;
+        if (acquired <= replaced || replaced == replacements) return;
+        ++replaced;
+        auto next = observation(replaced + 1);
+        next->observed_at = first->observed_at;
+        f.worker.publish(std::move(next));
+    };
+    expect(f.start(true, 120, 1000, 10, true, true), "复验换帧回归启动");
+    first->observed_at = TriggerClock::now();
+    f.mouse->held = true;
+    f.worker.publish(first);
+    const bool fired = until([&] { return f.mouse->count(true) != 0; });
+    f.worker.stop();
+    std::uint64_t refused = 0, submitted = 0;
+    for (const auto& e : f.worker.execution_log().events) {
+        if (e.button_action != TriggerButtonAction::DOWN) continue;
+        if (!e.backend_called && e.receipt_status == TriggerReceiptStatus::NOT_SENT &&
+            std::string_view(e.rejection_reason) == "permission_or_observation_changed") ++refused;
+        if (e.backend_called) submitted = e.snapshot.observation_sequence;
+    }
+    if (!fired) std::cerr << "复验换帧次数=" << replaced << " 旧帧拒绝=" << refused
+        << " 后端提交帧=" << submitted << '\n';
+    expect(replaced == replacements && refused == replacements, "每次复验换帧均须拒绝旧命令");
+    expect(fired && submitted == replacements + 1 && f.mouse->count(true) == 1 &&
+        f.mouse->count(false) == 1 && !f.mouse->dirty, "等待前的新帧须重新决策并且仅末帧可提交一次");
+}
+void final_revalidation() {
+    std::weak_ptr<const TriggerObservation> original;
     std::atomic<bool> replace{false};
+    Fixture f;
     f.focus_hook = [&] {
-        if (replace.exchange(false)) {
+        // 发布端移交唯一强引用。等 latest、工作线程局部观测和 evaluated_observation
+        // 同时持有原观测，再在执行前替换，防止空闲许可轮询提前消耗注入。
+        if (replace.load() && original.use_count() >= 3 && replace.exchange(false)) {
             auto changed = observation(); // 故意同epoch/seq，指针和内容却改变。
             changed->valid=false;
             f.worker.publish(changed);
         }
     };
     expect(f.start(), "重验测试启动");
-    replace=true; f.fire();
+    auto initial = observation();
+    original = initial;
+    f.mouse->held = true;
+    replace = true;
+    f.worker.publish(std::move(initial));
     expect(until([&] {
         const auto reason=f.worker.snapshot().reason;
         return !replace.load() && (reason==TriggerReason::INVALID_OBSERVATION || reason==TriggerReason::NO_CANDIDATE);
     }), "替换观测应被取消");
+    bool rejected = false;
+    for (const auto& event : f.worker.execution_log().events)
+        if (event.button_action == TriggerButtonAction::DOWN && !event.backend_called &&
+            std::string_view(event.rejection_reason) == "permission_or_observation_changed") rejected = true;
+    expect(rejected, "必须观察到旧几何的DOWN在后端前被重验拒绝");
     expect(f.mouse->count(true)==0, "latest改变禁止使用旧几何down");
     f.worker.stop();
 
@@ -1155,6 +1206,7 @@ void exception_uses_bounded_cleanup() {
 
 }
 int main() {
+    replacement_before_wait();
     team_change_at_down_revalidation();
     measurement_epoch_keeps_held_permission();
     deferred_down_revalidates_and_cancels();
