@@ -4,7 +4,6 @@
 #include "auto_stop_probe/counterpulse_hud.h"
 #include "runtime/runtime.h"
 #include "log/log.h"
-#include "recoil/recoil_debug_run.h"
 #include "movement/timeline.h"
 #include "movement/recording.h"
 #include "debug_session/movement_library_internal.h"
@@ -613,18 +612,11 @@ struct Session::Impl {
     void run(Prepared work, bool allow, const std::string& confirmation) {
         if (timeline_mode(work.request.mode)) { run_movement(work); return; }
         if (recoil_mode(work.request.mode)) {
-            update([&](Snapshot& s) { s.state=State::RUNNING;s.report_directory=(work.directory/"run").string();
-                s.message="等待源端聚焦并松开键鼠，然后执行一组；紧急停止键可取消"; });
-            auto result=run_recoil_debug(work.plan,work.context.config,work.context.device,work.directory/"run",canceled,{},
-                [this](const std::string& message){
-                    if(view.load()->message!=message)update([&](Snapshot& s){s.message=message;});
-                });
-            write_document(work.directory/"result-index.json",result);
-            auto completed=std::make_shared<const Json>(std::move(result));
-            update([&](Snapshot& s) {s.result=completed;s.cleanup_unknown=!completed->value("cleanup_known",false);
-                s.state=s.cleanup_unknown?State::CLEANUP_UNKNOWN:canceled?State::CANCELED:
-                    completed->value("success",false)?State::COMPLETED:State::FAILED;
-                s.message=completed->value("message",std::string("本组弹道任务结束；采集与软件回执不代表真实校准通过"));});
+            update([](Snapshot& s) {
+                s.state = State::FAILED;
+                s.cleanup_unknown = false;
+                s.message = "旧墙面标定与调试流程已退役，请使用 recoil_schema3_harness.py";
+            });
             return;
         }
         DebugRunRequest task;
@@ -1549,38 +1541,11 @@ bool Session::dispatch(Action action, const Request& request, const Context& con
             if (action == Action::DERIVE_DEFAULTS) effective.mode = Mode::DERIVE_DEFAULTS;
             if (action == Action::DERIVE_PLAN) effective.mode = Mode::DERIVE_PLAN;
             if (action == Action::REEVALUATE && physical_mode(effective.mode)) throw std::runtime_error("离线重评拒绝物理模式");
-            auto plan = effective.mode==Mode::RECOIL_TEST ?
-                prepare_recoil_debug_plan(std::filesystem::u8path(effective.recoil_profile_path),context.config,
-                    effective.recoil_x_strength,effective.recoil_y_strength) :
-                (effective.mode==Mode::RECOIL_CAPTURE||effective.mode==Mode::RECOIL_CALIBRATE) ?
-                prepare_wall_debug_plan(effective.mode==Mode::RECOIL_CALIBRATE,effective.weapon_id,effective.recoil_duration_ms,
-                    std::filesystem::u8path(effective.recoil_calibration_path),context.config,effective.recoil_follow_crosshair) : request_plan(effective);
-            if(recoil_mode(effective.mode)) {
-                if(effective.recoil_target_shots<1||effective.recoil_target_shots>50||
-                    !std::isfinite(effective.recoil_locked_prefix_ms)||effective.recoil_locked_prefix_ms<0)
-                    throw std::runtime_error("阶段目标须1–50发且锁定前缀时间有效");
-                plan["target_shots"]=effective.recoil_target_shots;
-                if(effective.recoil_follow_crosshair && effective.mode==Mode::RECOIL_CAPTURE && effective.recoil_target_shots>5)
-                    throw std::runtime_error("跟随后坐力准星采集最多5发，请减少本次发数");
-                plan["locked_prefix_ms"]=effective.recoil_locked_prefix_ms;
-                if(effective.mode==Mode::RECOIL_TEST) {
-                    if(effective.recoil_duration_ms<100||effective.recoil_duration_ms>10000)
-                        throw std::runtime_error("测试最长时长须100–10000ms");
-                    plan["duration_ms"]=effective.recoil_duration_ms;
-                    // 阶段延长只扩等待时间，旧曲线尾部不外推，counts额度仍由冻结曲线决定。
-                    const int firing_limit=std::min(60000,effective.recoil_duration_ms+100);
-                    plan["limits"]["firing_ms"]=std::max(plan["limits"]["firing_ms"].get<int>(),firing_limit);
-                    plan["limits"]["session_ms"]=std::min(600000,plan["limits"]["firing_ms"].get<int>()+30000);
-                    plan["measurement_enabled"]=!effective.recoil_calibration_path.empty();
-                    if(!effective.recoil_calibration_path.empty()){
-                        auto calibrated=prepare_wall_debug_plan(false,plan.at("profile").at("weapon_id"),
-                            effective.recoil_duration_ms,std::filesystem::u8path(effective.recoil_calibration_path),context.config,effective.recoil_follow_crosshair);
-                        plan["calibration"]=calibrated.at("calibration");
-                        plan["follow_recoil"]=effective.recoil_follow_crosshair;
-                    }
-                }
+            if (recoil_mode(effective.mode)) {
+                throw std::runtime_error("旧墙面标定与调试流程已退役，请使用 recoil_schema3_harness.py");
             }
-            const auto sampling = recoil_mode(effective.mode)?Json::object():request_sampling(effective);
+            auto plan = request_plan(effective);
+            const auto sampling = request_sampling(effective);
             impl_->update([&](Snapshot& s) { s.plan = plan; s.sampling = sampling; s.result.reset(); });
             if (impl_->canceled) { impl_->update([](Snapshot& s) { s.state = State::CANCELED; }); return; }
             if (action == Action::VALIDATE) {

@@ -11,7 +11,6 @@
     [string]$ManualAcceptancePath = '',
     [string]$SourceContextExecutable = '',
     [switch]$IncludeLauncher,
-    [switch]$IncludeRecoilTools,
     [switch]$IncludeCaptureTools,
     [switch]$IncludeRecoilMigrationScripts,
     [switch]$IncludeSourceSessionScript,
@@ -29,7 +28,7 @@ Set-StrictMode -Version Latest
 $toolsOnly = $ModelDataReviewOnly -or $AimToolsOnly
 if ($AimToolsOnly) {
     if (-not $ChangesOnly -or $ModelDataReviewOnly -or $IncludeLauncher -or
-        $IncludeRecoilTools -or $IncludeCaptureTools -or $ConfigPath -or $WorkspaceSettingsPath -or
+        $IncludeCaptureTools -or $ConfigPath -or $WorkspaceSettingsPath -or
         $SourceContextExecutable -or $IncludeModelDataReview -or $IncludeRecoilMigrationScripts -or
         $IncludeSourceSessionScript -or $IncludeHudAcceptanceScript -or $IncludeSoakAcceptanceTools -or
         $PackageNotesPath -or $ManualAcceptancePath) {
@@ -39,7 +38,7 @@ if ($AimToolsOnly) {
 }
 if ($ModelDataReviewOnly) {
     if ($IncludeAimTools) { throw '仅审核资源模式不能混入 Aim 工具。' }
-    if (-not $ChangesOnly -or $IncludeLauncher -or $IncludeRecoilTools -or $IncludeCaptureTools -or $IncludeRecoilMigrationScripts -or
+    if (-not $ChangesOnly -or $IncludeLauncher -or $IncludeCaptureTools -or $IncludeRecoilMigrationScripts -or
         $IncludeSourceSessionScript -or $IncludeHudAcceptanceScript -or $IncludeSoakAcceptanceTools -or
         $SourceContextExecutable -or $ConfigPath -or $WorkspaceSettingsPath -or $PackageNotesPath -or $ManualAcceptancePath) {
         throw '仅审核资源模式只能生成四项模型工作区资源的差量。'
@@ -265,16 +264,6 @@ if ($IncludeAimTools) {
             $manifest.files = @($manifest.files) + @($record)
             $records[$relative] = $record
         }
-    }
-}
-if ($IncludeRecoilTools) {
-    foreach ($tool in @('xen_recoil_calibration.exe', 'xen_recoil_tuner.exe')) {
-        $relative = "runtimes/$Runtime/$tool"
-        if (-not $records.ContainsKey($relative) -or $records[$relative].runtime -cne $Runtime) {
-            throw "压枪工具必须已存在于当前运行时清单：$relative"
-        }
-        $overrides[$relative] = Resolve-UpdateFile (Join-Path $buildRoot "Release/$tool")
-        $recoilToolHashes[$relative] = (Get-FileHash -LiteralPath $overrides[$relative] -Algorithm SHA256).Hash.ToLowerInvariant()
     }
 }
 $sharedSourceToolNames = @()

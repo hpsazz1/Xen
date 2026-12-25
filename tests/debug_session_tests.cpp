@@ -6,7 +6,6 @@
 #endif
 #include "debug_session/debug_session.h"
 #include "runtime/runtime.h"
-#include "recoil/recoil_debug_run.h"
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -565,139 +564,6 @@ void test_recording_and_replay_failure_status(const std::filesystem::path& root)
     session.request_shutdown(); wait_idle(session);
 }
 
-void test_recoil_freeze_and_admission(const std::filesystem::path& root) {
-    auto device=std::make_shared<FakeDevice>();auto context=context_for(device);
-    context.config.keyboard.debug_test_enabled=true;
-    context.config.keyboard.debug_test_virtual_keys={5};context.config.recoil.sensitivity=1;
-    RecoilProfile profile;profile.id="debug-candidate";profile.weapon_id="ak47";
-    profile.state=RecoilProfileState::SCHEMA_VALID;profile.points={{0,0,0},{100,2,4}};
-    const auto path=root/"recoil-candidate.json";
-    {std::ofstream file(path);file<<serialize_recoil_profile(profile);}
-    {
-        auto confirmed=profile; confirmed.calibration.sensitivity=1;
-        std::string error;
-        require(confirm_recoil_profile(confirmed,error),"测试人工确认弹道构造失败");
-        const auto compact_path=root/"compact-confirmed.json";
-        {std::ofstream file(compact_path);file<<serialize_recoil_profile_storage(confirmed);}
-        const auto prepared=prepare_recoil_debug_plan(compact_path,context.config,1,1);
-        require(prepared.at("source_profile_state")=="USER_CONFIRMED"&&
-            prepared.at("profile").at("state")=="SCHEMA_VALID"&&
-            !prepared.at("profile").contains("execution_phase_budget_ms"),
-            "简版弹道准备须读取真实状态并清除运行许可，不依赖旧JSON字段");
-        require(device->outputs==0,"简版弹道准备不得发送设备输出");
-    }
-    auto calibration=prepare_wall_debug_plan(true,"ak47",1500,{},context.config);
-    calibration["geometry"]={{"input_size",{320,320}},{"processed_size",{320,320}}};
-    calibration["samples"]={{{"counts",{4,0}},{"pixel_delta",{2,0}},{"acknowledged",true},{"evidence_id","x"}},
-        {{"counts",{0,4}},{"pixel_delta",{0,2}},{"acknowledged",true},{"evidence_id","y"}}};
-    const auto calibration_path=root/"recoil-calibration.json";
-    {std::ofstream file(calibration_path);file<<calibration.dump();}
-    for(int failure=0;failure<4;++failure){
-        auto bad=calibration;
-        if(failure==0)bad["samples"][1]["counts"]={8,0};
-        if(failure==1)bad["samples"][1]["acknowledged"]=false;
-        if(failure==2)bad["samples"][1]["evidence_id"]="x";
-        if(failure==3){
-            bad["samples"].push_back({{"counts",{-4,0}},{"pixel_delta",{-0.2,0}},{"acknowledged",true},{"evidence_id","reverse-x"}});
-            bad["samples"].push_back({{"counts",{0,-4}},{"pixel_delta",{0,-2}},{"acknowledged",true},{"evidence_id","reverse-y"}});
-        }
-        {std::ofstream file(calibration_path);file<<bad.dump();}
-        bool rejected=false;try{prepare_wall_debug_plan(false,"ak47",1500,calibration_path,context.config);}catch(...){rejected=true;}
-        require(rejected,"坏标定必须在准备阶段拒绝，不能先射击再分析失败");
-    }
-    {std::ofstream file(calibration_path);file<<calibration.dump();}
-    {
-        bool rejected=false;
-        try{prepare_wall_debug_plan(false,"ak47",1500,calibration_path,context.config,true);}catch(...){rejected=true;}
-        require(rejected,"背景旧标定不能自动授权跟随准星坐标换算");
-        auto follow=calibration;
-        follow["follow_recoil_mouse_invariance_verified"]=true;
-        follow["follow_recoil_receive_alignment"]={{"delay_ms",50},{"uncertainty_ms",15}};
-        {std::ofstream file(calibration_path);file<<follow.dump();}
-        const auto plan=prepare_wall_debug_plan(false,"ak47",1500,calibration_path,context.config,true);
-        require(plan.at("follow_recoil")==true && plan.at("calibration").at("follow_recoil_receive_alignment").at("delay_ms")==50,
-            "准星准备须冻结独立视频对齐标定");
-        {std::ofstream file(calibration_path);file<<calibration.dump();}
-    }
-    Request request;request.mode=Mode::RECOIL_TEST;request.recoil_profile_path=utf8(path);
-    request.recoil_calibration_path=utf8(calibration_path);request.output_root=utf8(root/"recoil-debug");
-    Session session;require(session.dispatch(Action::PREPARE,request,context),"弹道准备接收");wait_idle(session);
-    require(session.snapshot()->repeat_ready,"弹道测试完成准备但未生成快捷键模板");
-    const auto frozen=session.snapshot()->plan;
-    require(frozen.at("limits").at("firing_ms").get<int>()>=request.recoil_duration_ms,
-        "前段短曲线测试更长阶段必须延長会话时间预算");
-    require(frozen.at("limits").at("total_counts").get<int>()==10,
-        "延长阶段不得扩展counts预算或外推旧曲线尾部");
-    require(recoil_debug_geometry_matches(frozen,calibration.at("geometry")),"相同标定画面应通过几何绑定");
-    auto changed_geometry=calibration.at("geometry");changed_geometry["input_size"]={640,640};
-    require(!recoil_debug_geometry_matches(frozen,changed_geometry),"同配置但实际画面尺寸变化必须拒绝");
-    require(!recoil_debug_geometry_matches(Json::object(),calibration.at("geometry")),"缺标定不得通过几何绑定");
-    {std::ofstream file(path);file<<"changed after prepare";}
-    require(session.snapshot()->plan==frozen&&frozen.at("profile").at("points").size()==2,"准备曲线未被冻结");
-    require(device->opens==0&&device->outputs==0&&device->closes==0,"准备不得输出或重建设备");
-    context.runtime_idle=false;require(!session.repeat(context),"Runtime运行时不得弹道测试");context.runtime_idle=true;
-    context.config.keyboard.debug_test_virtual_keys={6};require(!session.repeat(context),"变更键绑定须重新准备");
-    session.cancel();require(!session.snapshot()->repeat_ready,"取消必须撤销弹道模板");
-    request.mode=Mode::RECOIL_CALIBRATE;request.weapon_id="ak47";request.recoil_target_shots=0;
-    require(session.dispatch(Action::PREPARE,request,context),"无效分段准备应返回后台错误");wait_idle(session);
-    require(session.snapshot()->state==State::FAILED&&!session.snapshot()->repeat_ready,"阶段0发不得生成测试模板");
-    request.recoil_target_shots=5;request.mode=Mode::RECOIL_CAPTURE;
-    request.recoil_calibration_path=utf8(root/"missing.json");
-    require(session.dispatch(Action::PREPARE,request,context),"缺标定请求接收");wait_idle(session);
-    require(session.snapshot()->state==State::FAILED,"无画面标定不能准备counts采集");
-    const auto failed_message=session.snapshot()->message;
-    require(!session.repeat(context),"失败后按键不得执行无效模板");
-    require(session.snapshot()->message.find(failed_message)!=std::string::npos &&
-        session.snapshot()->message.find("没有有效测试模板")==std::string::npos,
-        "失败后再次按键必须保留具体失败原因，不能用无模板覆盖");
-    // 冻结首组许可在启动时消费，不依赖后续UI渲染或执行成功才撤销。
-    for(const auto mode:{Mode::RECOIL_CALIBRATE,Mode::RECOIL_CAPTURE}){
-        Session one_shot;request.mode=mode;request.recoil_calibration_path=utf8(calibration_path);
-        context.config.source_context.enabled=true;
-        context.config.source_context.host.clear();context.config.source_context.port=0;
-        require(one_shot.dispatch(Action::PREPARE,request,context),"单次采集准备接收");wait_idle(one_shot);
-        require(one_shot.snapshot()->repeat_ready,"单次采集也须先提供一次前台许可");
-        device->hold_background_owner=true;
-        require(one_shot.repeat(context),"首次标定或采集按键应被接收");
-        const bool consumed=!one_shot.snapshot()->repeat_ready;
-        one_shot.cancel();device->hold_background_owner=false;wait_idle(one_shot);
-        require(consumed,"初始标定和采集模板必须在首次启动时消费，不能重复采集同一前段");
-    }
-    require(device->outputs==0&&device->closes==0,"拒绝和取消不得操作借用设备");
-}
-void test_recoil_existing_curve_without_measurement(const std::filesystem::path& root) {
-    auto device=std::make_shared<FakeDevice>();auto context=context_for(device);
-    context.config.keyboard.debug_test_enabled=true;context.config.keyboard.debug_test_virtual_keys={5};
-    context.config.recoil.sensitivity=1;
-    RecoilProfile imported;imported.id="imported-existing";imported.weapon_id="ak47";
-    imported.state=RecoilProfileState::IMPORTED;imported.points={{0,0,0},{100,2,4}};
-    const auto path=root/"existing-imported.json";const auto original=serialize_recoil_profile(imported);
-    {std::ofstream file(path);file<<original;}
-    Session session;Request request;request.mode=Mode::RECOIL_TEST;
-    request.recoil_profile_path=utf8(path);request.output_root=utf8(root/"existing-no-measurement");
-    require(session.dispatch(Action::PREPARE,request,context),"已有导入曲线验证准备请求接收");wait_idle(session);
-    const auto plan=session.snapshot()->plan;
-    require(session.snapshot()->repeat_ready,"结构有效IMPORTED曲线应可不经画面标定准备验证");
-    require(!plan.value("measurement_enabled",true)&&!plan.contains("calibration"),"无标定验证不得宣称启用画面测量");
-    require(plan.at("source_profile_state")=="IMPORTED"&&plan.at("profile").at("state")=="SCHEMA_VALID",
-        "仅本次冻结副本获得结构验证状态，原始来源身份须保留");
-    require(read_json(path).at("state")=="IMPORTED"&&read_json(path)==Json::parse(original),"验证准备不得改写源文件校准状态");
-    require(recoil_debug_geometry_matches(plan,{{"input_size",{320,320}}}),"仅人工观察无需先有画面标定");
-    context.runtime_idle=false;require(!session.repeat(context),"直接验证仍须Runtime停止独占设备");
-    context.runtime_idle=true;session.cancel();require(!session.snapshot()->repeat_ready,"取消仍撤销直接验证许可");
-    request.recoil_calibration_path=utf8(root/"not-found.json");
-    require(session.dispatch(Action::PREPARE,request,context),"显式坏标定请求接收");wait_idle(session);
-    require(session.snapshot()->state==State::FAILED&&!session.snapshot()->repeat_ready,"显式坏标定不得静默降级为人工观察");
-    request.recoil_calibration_path.clear();request.recoil_duration_ms=0;
-    require(session.dispatch(Action::PREPARE,request,context),"无标定零时长请求接收");wait_idle(session);
-    require(session.snapshot()->state==State::FAILED,"无标定仍须验证有界时长");
-    request.recoil_duration_ms=1500;
-    auto invalid=Json::parse(original);invalid["points"][1][0]=0;
-    {std::ofstream file(path);file<<invalid.dump();}
-    require(session.dispatch(Action::PREPARE,request,context),"无效导入曲线请求接收");wait_idle(session);
-    require(session.snapshot()->state==State::FAILED&&!session.snapshot()->repeat_ready,"IMPORTED仍须真实节点结构校验");
-    require(device->outputs==0&&device->opens==0&&device->closes==0,"纯准备与拒绝不得设备输出或重建设备");
-}
 }
 int main() {
     const auto root = std::filesystem::temp_directory_path() /
@@ -727,26 +593,6 @@ int main() {
                 "尚未输出的失败必须显示具体源配置原因");
             require(device->outputs == 0 && device->opens == 0 && device->closes == 0,
                 "无源配置且取消的测试不得真实输出或重建设备");
-        }
-        test_recoil_freeze_and_admission(root);
-        test_recoil_existing_curve_without_measurement(root);
-        {
-            // 关闭 source_context 时 run_recoil_debug 不得因“源焦点接收器启动失败”早退，应进入正常 GSI 检查路径。
-            auto device = std::make_shared<FakeDevice>();
-            auto context = context_for(device);
-            context.config.source_context.enabled = false;
-            context.config.source_context.host.clear();
-            context.config.source_context.port = 0;
-            context.config.gsi.enabled = false; // 触发下游 GSI 未启用失败，以证明已越过源焦点阶段且未触碰设备输出。
-            context.config.keyboard.debug_test_virtual_keys = {5};
-            context.config.recoil.sensitivity = 1;
-            const auto plan = prepare_wall_debug_plan(true, "ak47", 500, {}, context.config, false);
-            std::atomic<bool> canceled{false};
-            const auto result = run_recoil_debug(plan, context.config, device, root / "recoil-no-source", canceled);
-            require(result.value("message", std::string{}).find("源焦点") == std::string::npos &&
-                result.value("message", std::string{}).find("GSI") != std::string::npos &&
-                device->outputs == 0,
-                "关闭源焦点时压枪调试不得因源焦点启动失败阻断");
         }
         test_idle_hud_show();
         test_save_weapon_timing(root);

@@ -27,6 +27,7 @@ struct RecoilCalibrationManifest {
 // 摘要不包含秘密明文；调用失败抛异常，由离线入口统一收敛。
 std::string recoil_calibration_sha256(std::string_view bytes);
 std::string recoil_calibration_environment_fingerprint(const RecoilCalibrationEnvironment&);
+std::string recoil_profile_environment_fingerprint(const RecoilProfile&);
 bool validate_recoil_calibration_manifest(const RecoilCalibrationManifest&,
     const RecoilProfile&, std::string& error) noexcept;
 

@@ -27,7 +27,7 @@ if ($packet.PSObject.Properties.Name -contains 'model_data_review_only') {
     if ($packet.model_data_review_only -isnot [bool]) { throw '审核资源差量标志无效。' }
     $reviewOnly = $packet.model_data_review_only
 }
-$recoilTools = @("runtimes/$($packet.runtime)/xen_recoil_calibration.exe", "runtimes/$($packet.runtime)/xen_recoil_tuner.exe")
+$recoilTools = @()
 $sourceTools = @('tools/source/XenSender.exe')
 $modelReviewFiles = @('tools/model-data/model_data_pipeline.py', 'tools/model-data/model_data_review.html',
     'tools/model-data/model_training_environment.py', 'tools/model-data/model_training_requirements.txt')

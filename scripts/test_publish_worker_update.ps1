@@ -82,9 +82,6 @@ try {
     Write-UpdateFixture (Join-Path $buildRoot 'Release\Xen.exe') 'updated-worker-fixture'
     Write-UpdateFixture (Join-Path $buildRoot 'Release\xen_source_context.exe') 'updated-source-context-fixture'
     Write-UpdateFixture (Join-Path $buildRoot 'Release\XenLauncher.exe') 'new-launcher-with-current-config'
-    foreach ($tool in @('xen_recoil_calibration.exe', 'xen_recoil_tuner.exe')) {
-        Write-UpdateFixture (Join-Path $buildRoot "Release/$tool") "updated-$tool"
-    }
     foreach ($tool in $sharedSourceToolNames) {
         Write-UpdateFixture (Join-Path $buildRoot "Release/$tool") "updated-$tool"
     }
@@ -104,9 +101,6 @@ try {
     foreach ($runtime in @('nvidia', 'directml', 'openvino')) {
         $relative = "runtimes/$runtime/Xen.exe"
         Write-UpdateFixture (Join-Path $baseRoot $relative) "old-$runtime-worker"
-        foreach ($tool in @('xen_recoil_calibration.exe', 'xen_recoil_tuner.exe')) {
-            Write-UpdateFixture (Join-Path $baseRoot "runtimes/$runtime/$tool") "old-$runtime-$tool"
-        }
         $backends = if ($runtime -eq 'nvidia') { @('cpu', 'cuda', 'tensorrt') } else { @($runtime) }
         $routes += [ordered]@{ id = $runtime; executable = $relative; backends = @($backends) }
     }
@@ -328,7 +322,6 @@ try {
     $deltaParameters.IncludeModelDataReview = $true
     $deltaParameters.ChangesOnly = $true
     $deltaParameters.SourceContextExecutable = Join-Path $buildRoot 'Release\xen_source_context.exe'
-    $deltaParameters.IncludeRecoilTools = $true
     $deltaParameters.IncludeCaptureTools = $true
     $deltaParameters.IncludeRecoilMigrationScripts = $true
     $deltaParameters.IncludeSoakAcceptanceTools = $true
@@ -354,19 +347,6 @@ try {
         & $git -C $sourceRoot checkout --quiet $commit
         $identity.git_commit = $commit
         Write-UpdateFixture $identityPath ($identity | ConvertTo-Json)
-    }
-    foreach ($tool in @('xen_recoil_calibration.exe', 'xen_recoil_tuner.exe')) {
-        $missingTool = $deltaParameters.Clone()
-        $missingTool.OutputDirectory = Join-Path $runRoot "missing-$tool"
-        $toolPath = Join-Path $buildRoot "Release/$tool"
-        Remove-Item -LiteralPath $toolPath
-        Assert-UpdateReject $missingTool "启用压枪工具时缺少 $tool 必须拒绝"
-        Write-UpdateFixture $toolPath "updated-$tool"
-        $missingRecord = $baseJson | ConvertFrom-Json
-        $missingRecord.files = @($missingRecord.files | Where-Object { $_.path -cne "runtimes/nvidia/$tool" })
-        Write-UpdateFixture $baseManifestPath ($missingRecord | ConvertTo-Json -Depth 10)
-        Assert-UpdateReject $missingTool "基包清单不存在 $tool 时不可扩充载荷"
-        Write-UpdateFixture $baseManifestPath $baseJson
     }
     foreach ($tool in $sharedSourceToolNames) {
         $missingTool = $deltaParameters.Clone()
@@ -394,7 +374,7 @@ try {
     # 锁住未选 Worker，证明差量生成不会读取或重哈希继承二进制。
     $inheritedGuard = [IO.File]::Open((Join-Path $baseRoot 'runtimes/directml/Xen.exe'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
     try { & $publisher @deltaParameters } finally { $inheritedGuard.Dispose() }
-    Assert-UpdateTest (@(Get-ChildItem -LiteralPath $deltaOutput -Recurse -File).Count -eq 18) '差量只生成选定Worker/工具、模型四资源、长稳依赖、来源证据和清单'
+    Assert-UpdateTest (@(Get-ChildItem -LiteralPath $deltaOutput -Recurse -File).Count -eq 16) '差量只生成选定Worker/工具、模型四资源、长稳依赖、来源证据和清单'
     $captureEvidence = Get-Content -LiteralPath (Join-Path $deltaOutput $evidenceRelative) -Raw | ConvertFrom-Json
     Assert-UpdateTest (-not $captureEvidence.inherited_payload_hashes_verified) '采集工具差量不虚称继承文件已重哈希'
     $captureManifest = Get-Content -LiteralPath (Join-Path $deltaOutput 'manifest.json') -Raw | ConvertFrom-Json
@@ -422,10 +402,10 @@ try {
     $deltaStage = Join-Path $baseRoot $deltaName
     [IO.Directory]::Move($deltaOutput, $deltaStage)
     $deltaEntries = @()
-    foreach ($relative in @('runtimes/nvidia/Xen.exe', 'runtimes/nvidia/xen_recoil_calibration.exe',
+    foreach ($relative in @('runtimes/nvidia/Xen.exe',
         'tools/model-data/model_data_pipeline.py', 'tools/model-data/model_data_review.html',
         'tools/model-data/model_training_environment.py', 'tools/model-data/model_training_requirements.txt',
-        'runtimes/nvidia/xen_recoil_tuner.exe', 'tools/source/xen_source_context.exe', 'tools/source/start_source_context_session.ps1',
+        'tools/source/xen_source_context.exe', 'tools/source/start_source_context_session.ps1',
         'tools/source/XenSender.exe',
         'tools/recoil/import_recoil_profiles.py', 'tools/recoil/migrate_legacy_recoil_profiles.py', 'tools/recoil/invoke_recoil_legacy_acceptance.ps1',
         'tools/acceptance/invoke_hud_stop_acceptance.ps1', 'tools/acceptance/measure_process_resources.ps1',
@@ -472,18 +452,6 @@ try {
         $runningRejected = $_.Exception.Message -match 'XEN_WORKER_RUNNING'
     }
     Assert-UpdateTest $runningRejected '路径不可读的 Xen 进程保守拒绝'
-    foreach ($tool in @('xen_recoil_calibration', 'xen_recoil_tuner')) {
-        $runningRecoilTool = $tool
-        Set-Item Function:Get-Process -Value ({
-            param($Name, $ErrorAction)
-            if ($runningRecoilTool -in $Name) { [pscustomobject]@{ Path = $null } }
-        }.GetNewClosure())
-        $runningRejected = $false
-        try { & $apply -PackageRoot $baseRoot -StageName $deltaName -CheckOnly } catch {
-            $runningRejected = $_.Exception.Message -match 'XEN_WORKER_RUNNING'
-        }
-        Assert-UpdateTest $runningRejected "选中压枪工具运行时拒绝 $tool"
-    }
     foreach ($tool in $sharedSourceToolNames) {
         $runningCaptureTool = [IO.Path]::GetFileNameWithoutExtension($tool)
         Set-Item Function:Get-Process -Value ({
@@ -619,14 +587,6 @@ try {
     }
     $toolIdentity = @($deltaEvidence.updated_components | Where-Object { $_.path -ceq 'tools/source/xen_source_context.exe' })
     Assert-UpdateTest ($toolIdentity.Count -eq 1 -and $toolIdentity[0].git_commit -ceq $commit) '桥接工具绑定同提交身份'
-    foreach ($tool in @('xen_recoil_calibration.exe', 'xen_recoil_tuner.exe')) {
-        $relative = "runtimes/nvidia/$tool"
-        Assert-UpdateTest ((Get-Content -LiteralPath (Join-Path $baseRoot $relative) -Raw) -ceq "updated-$tool") "选中压枪工具已更新 $tool"
-        $toolIdentity = @($deltaEvidence.updated_components | Where-Object { $_.path -ceq $relative })
-        Assert-UpdateTest ($toolIdentity.Count -eq 1 -and $toolIdentity[0].git_commit -ceq $commit) "压枪工具绑定同提交身份 $tool"
-        $record = @((Get-Content -LiteralPath $baseManifestPath -Raw | ConvertFrom-Json).files | Where-Object { $_.path -ceq $relative })[0]
-        Assert-UpdateTest ($record.source.EndsWith("@$commit")) "压枪工具清单来源绑定提交 $tool"
-    }
     $captureDefault = $deltaParameters.Clone()
     $captureDefault.Remove('IncludeCaptureTools')
     $captureDefault.Remove('IncludeModelDataReview')

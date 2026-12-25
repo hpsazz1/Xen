@@ -41,6 +41,17 @@ std::string recoil_calibration_environment_fingerprint(const RecoilCalibrationEn
     return recoil_calibration_sha256(nlohmann::json{{"weapon_id",e.weapon_id},{"game_build",e.game_build},
         {"input_path",e.input_path},{"conditions",e.conditions},{"sensitivity",e.sensitivity}}.dump());
 }
+std::string recoil_profile_environment_fingerprint(const RecoilProfile& p) {
+    using Json = nlohmann::json;
+    return Json{{"schema_version", 1}, {"weapon_id", p.weapon_id}, {"profile_id", p.id},
+        {"unit", p.unit}, {"sample_semantics", p.sample_semantics}, {"fire_mode", p.fire_mode},
+        {"game_build", p.calibration.game_build}, {"input_path", p.calibration.input_path},
+        {"conditions", p.calibration.conditions},
+        {"sensitivity", p.calibration.sensitivity ? Json(*p.calibration.sensitivity) : Json(nullptr)},
+        {"source_sha256", p.source.sha256},
+        {"phase_tolerance_ms", p.phase_tolerance_ms ? Json(*p.phase_tolerance_ms) : Json(nullptr)},
+        {"recovery_ms", p.recovery_ms ? Json(*p.recovery_ms) : Json(nullptr)}}.dump();
+}
 bool validate_recoil_calibration_manifest(const RecoilCalibrationManifest& m, const RecoilProfile& p, std::string& error) noexcept {
     try {
         if(!validate_recoil_profile(p,error))return false;

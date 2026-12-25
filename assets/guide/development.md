@@ -141,8 +141,6 @@ Xen-unified-<版本>/
 | `xen_source_context` | `xen_source_context.exe` | 源机前台与焦点桥接进程 |
 | `xen_sender` | `XenSender.exe` | DXGI → XUDP 发送端 |
 | `xen_video_collect` | `xen_video_collect.exe` | 将已录制视频按中心 ROI 离线送检，导出与 `data_collection` 同构的采集会话 |
-| `xen_recoil_calibration` | `xen_recoil_calibration.exe` | 弹道校准准备、校验与有界执行；实际输出须明确授权 |
-| `xen_recoil_tuner` | `xen_recoil_tuner.exe` | 弹道离线优化与评价 |
 | `xen_benchmark` | `XenBenchmark.exe` | 无界面 Runtime 基准 |
 | `camera_motion_benchmark` | `camera_motion_benchmark.exe` | 原图离线背景运动与 Detector/Aim 比较 |
 | `xen_mouse_benchmark` | `XenMouseBenchmark.exe` | 鼠标后端性能与协议验证 |

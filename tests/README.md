@@ -13,11 +13,6 @@
 - OBS菜单的分组和站位图来源可运行 `node tests/grenade_menu_tests.cjs`：直接执行 `Xen/grenade_web/page.html` 的真实JS函数，DOM仅作替身，不启动HTTP或游戏输入；覆盖自定义首token站位、完整落点、无空格独立分组、当前站位优先和既有出生点共图。文字换行与首屏布局另用实际浏览器检查。
 - `ndi_runtime_stress_tests` 在外部SDK替身供帧下执行真实NDI采集池与Runtime队列，检查固定槽、在途引用、重复启停及暖机后的私有提交量/句柄/线程趋势；`grenade_web_resource_stress_tests` 重复请求合成全屏双图，核对响应、资源和停服回收。两项均为隔离进程测试，不连接真实NDI源、模型或设备，不能替代游戏长时验收。可用 `ctest --test-dir build/nvidia -C Release -R '^(ndi_runtime_stress_tests|grenade_web_resource_stress_tests)$' --output-on-failure` 运行。
 
-## 夹具说明
-
-- [弹道扩展夹具](fixtures/recoil_extension/README.md)
-- [弹道登记夹具](fixtures/recoil_registration/README.md)
-
 ## 按主题查历史报告
 
 以下文件保留原任务、日期、基线、命令和失败记录。原文的“当前分支”“未合并”“下一步”指写作时点；相关源码现已汇入 main，旧分支名只用于追溯。重跑时必须核对当前 CMake/CLI，使用自己的独立输出目录，不直接照搬历史机器路径。修复已被后续提交覆盖时，以对应后续记录为准，不回填旧测试身份。

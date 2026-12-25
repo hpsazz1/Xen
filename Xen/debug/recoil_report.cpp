@@ -1,6 +1,6 @@
 #include "debug/recoil_report.h"
 #include "debug/auxiliary_report.h"
-#include "recoil_tuner/recoil_tuner.h"
+#include "recoil/recoil_calibration.h"
 #include <nlohmann/json.hpp>
 #include <set>
 
@@ -38,7 +38,7 @@ std::string recoil_metadata_json(const RecoilConfig& config, const RuntimeSnapsh
             const std::string profile_key = record.profile ? record.profile->id + ":" + std::to_string(record.profile->revision) : "";
             if (record.profile && seen.insert(profile_key).second) {
                 auto profile = Json::parse(serialize_recoil_profile(*record.profile));
-                profile["environment_fingerprint"] = recoil_tuner::environment_fingerprint(*record.profile);
+                profile["environment_fingerprint"] = recoil_profile_environment_fingerprint(*record.profile);
                 profiles.push_back(std::move(profile));
             }
             records.push_back({{"command_id",intent.command_id},{"firing_id",intent.session_id},

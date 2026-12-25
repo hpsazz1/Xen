@@ -400,15 +400,8 @@ target_include_directories(recoil PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
 target_link_libraries(recoil PUBLIC nlohmann_json::nlohmann_json PRIVATE bcrypt)
 add_library(recoil_worker STATIC Xen/recoil/recoil_worker.cpp)
 target_link_libraries(recoil_worker PUBLIC recoil trigger_worker mouse PRIVATE Threads::Threads)
-add_library(recoil_tuner STATIC Xen/recoil_tuner/recoil_tuner.cpp Xen/recoil_tuner/recoil_tuner_io.cpp Xen/recoil_tuner/image_measurement.cpp
-    Xen/recoil_tuner/wall_capture_analysis.cpp)
-target_include_directories(recoil_tuner PUBLIC ${PROJECT_SOURCE_DIR}/Xen ${OpenCV_INCLUDE_DIRS})
-target_link_libraries(recoil_tuner PUBLIC recoil nlohmann_json::nlohmann_json ${OpenCV_LIBS})
-add_executable(xen_recoil_tuner Xen/recoil_tuner_cli/main.cpp)
-target_link_libraries(xen_recoil_tuner PRIVATE recoil_tuner recoil weapon)
-xen_deploy_runtime_dlls(xen_recoil_tuner OPENCV)
 add_library(recoil_archive STATIC Xen/recoil/recoil_archive.cpp)
-target_link_libraries(recoil_archive PUBLIC recoil_worker PRIVATE recoil_tuner Threads::Threads)
+target_link_libraries(recoil_archive PUBLIC recoil_worker PRIVATE Threads::Threads)
 add_library(keyboard STATIC
     Xen/keyboard/keyboard.cpp)
 target_include_directories(keyboard PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
@@ -423,12 +416,6 @@ target_include_directories(config
     PRIVATE
         ${XEN_SIMPLEINI_INCLUDE_DIR})
 target_link_libraries(config PUBLIC log trigger source_context weapon recoil movement)
-add_library(recoil_calibration_io STATIC Xen/recoil/recoil_calibration_io.cpp)
-target_link_libraries(recoil_calibration_io PUBLIC recoil config)
-add_executable(xen_recoil_calibration Xen/recoil_calibration_cli/main.cpp)
-target_link_libraries(xen_recoil_calibration PRIVATE recoil_calibration_io recoil_worker recoil_archive weapon source_context)
-xen_deploy_runtime_dlls(xen_recoil_calibration OPENCV)
-
 add_library(app_release STATIC
     Xen/app/release_contract.cpp)
 target_include_directories(app_release PUBLIC
@@ -485,7 +472,7 @@ add_library(xen_debug STATIC
 target_include_directories(xen_debug PUBLIC
     ${PROJECT_SOURCE_DIR}/Xen
     ${OpenCV_INCLUDE_DIRS})
-target_link_libraries(xen_debug PUBLIC log aim mouse auto_stop auto_stop_worker trigger recoil weapon recoil_tuner)
+target_link_libraries(xen_debug PUBLIC log aim mouse auto_stop auto_stop_worker trigger recoil weapon)
 
 add_library(benchmark STATIC
     Xen/benchmark/benchmark.cpp)
@@ -506,8 +493,7 @@ add_library(debug_runner STATIC Xen/auto_stop_probe/debug_runner.cpp
 target_include_directories(debug_runner PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
 target_link_libraries(debug_runner PUBLIC config mouse capture source_context input_training nlohmann_json::nlohmann_json
     PRIVATE user32 gdi32)
-add_library(debug_session STATIC Xen/debug_session/debug_session.cpp Xen/debug_session/movement_library_internal.cpp Xen/recoil/recoil_debug_run.cpp
-    Xen/recoil_tuner/wall_capture_run.cpp)
+add_library(debug_session STATIC Xen/debug_session/debug_session.cpp Xen/debug_session/movement_library_internal.cpp)
 add_library(grenade_alignment STATIC Xen/grenade_alignment/grenade_alignment.cpp Xen/grenade_alignment/reference.cpp Xen/grenade_alignment/waitable_timer.cpp)
 target_include_directories(grenade_alignment PUBLIC ${PROJECT_SOURCE_DIR}/Xen ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(grenade_alignment PUBLIC capture movement source_context mouse nlohmann_json::nlohmann_json
@@ -525,7 +511,7 @@ target_link_libraries(movement_radar_assist PUBLIC movement radar weapon config
     PRIVATE log Threads::Threads)
 target_include_directories(debug_session PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
 target_link_libraries(debug_session PUBLIC runtime weapon nlohmann_json::nlohmann_json
-    PRIVATE debug_runner grenade_alignment radar recoil_archive recoil_calibration_io recoil_tuner capture log Threads::Threads)
+    PRIVATE debug_runner grenade_alignment radar recoil_archive capture log Threads::Threads)
 target_compile_definitions(debug_session PRIVATE
     XEN_DEBUG_BUILD_COMMIT="${XEN_BUILD_GIT_COMMIT}"
     XEN_DEBUG_BUILD_DIRTY=${XEN_BUILD_GIT_DIRTY}
@@ -547,14 +533,13 @@ add_library(overlay STATIC
 target_include_directories(overlay PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
 target_link_libraries(overlay
     PUBLIC runtime config model_workspace debug_session
-    PRIVATE imgui recoil_tuner recoil recoil_calibration_io d3d11 dxgi dwmapi shell32)
+    PRIVATE imgui recoil d3d11 dxgi dwmapi shell32)
 
 add_executable(xen_app WIN32
     Xen/app/main.cpp
     Xen/app/model_catalog.cpp
     Xen/app/xen.rc)
 set_target_properties(xen_app PROPERTIES OUTPUT_NAME Xen)
-add_dependencies(xen_app xen_recoil_calibration xen_recoil_tuner)
 set(XEN_MODEL_TOOLS_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}")
 if(CMAKE_CONFIGURATION_TYPES)
     string(APPEND XEN_MODEL_TOOLS_OUTPUT "/$<CONFIG>")
@@ -726,32 +711,10 @@ if(BUILD_TESTING)
         --store-test "$<TARGET_FILE:recoil_store_tests>")
     target_link_libraries(recoil_worker_tests PRIVATE recoil_worker)
     add_test(NAME recoil_worker_tests COMMAND recoil_worker_tests)
-    add_executable(recoil_calibration_tests tests/recoil_calibration_tests.cpp)
-    target_link_libraries(recoil_calibration_tests PRIVATE recoil_calibration_io)
-    xen_deploy_runtime_dlls(recoil_calibration_tests OPENCV)
-    add_test(NAME recoil_calibration_tests COMMAND recoil_calibration_tests)
     add_executable(recoil_archive_tests tests/recoil_archive_tests.cpp)
     target_link_libraries(recoil_archive_tests PRIVATE recoil_archive)
     xen_deploy_runtime_dlls(recoil_archive_tests OPENCV)
     add_test(NAME recoil_archive_tests COMMAND recoil_archive_tests)
-    add_executable(recoil_tuner_tests tests/recoil_tuner_tests.cpp)
-    target_link_libraries(recoil_tuner_tests PRIVATE recoil_tuner recoil)
-    xen_deploy_runtime_dlls(recoil_tuner_tests OPENCV)
-    add_test(NAME recoil_tuner_tests COMMAND recoil_tuner_tests)
-    # 合成热点计时需显式运行，不将机器速度作为 CTest 门禁。
-    add_executable(recoil_tuner_phase_benchmark tests/recoil_tuner_phase_benchmark.cpp)
-    target_link_libraries(recoil_tuner_phase_benchmark PRIVATE recoil_tuner recoil)
-    xen_deploy_runtime_dlls(recoil_tuner_phase_benchmark OPENCV)
-    add_test(NAME recoil_tuner_phase_compare_tests
-        COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
-            "${PROJECT_SOURCE_DIR}/tests/recoil_tuner_phase_compare.py" --self-test)
-    add_executable(motion_ledger_benchmark
-        tests/motion_ledger_benchmark.cpp Xen/recoil/motion_ledger.cpp)
-    target_include_directories(motion_ledger_benchmark PRIVATE Xen)
-    add_executable(recoil_wall_analysis_tests tests/recoil_wall_analysis_tests.cpp)
-    target_link_libraries(recoil_wall_analysis_tests PRIVATE recoil_tuner)
-    xen_deploy_runtime_dlls(recoil_wall_analysis_tests OPENCV)
-    add_test(NAME recoil_wall_analysis_tests COMMAND recoil_wall_analysis_tests)
     add_executable(recoil_config_tests tests/recoil_config_tests.cpp)
     target_link_libraries(recoil_config_tests PRIVATE config)
     xen_deploy_runtime_dlls(recoil_config_tests OPENCV)
@@ -807,10 +770,6 @@ if(BUILD_TESTING)
         COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8 "${PROJECT_SOURCE_DIR}/tests/recoil_batch_dataset_tests.py")
     add_test(NAME recoil_archive_dataset_tests
         COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8 "${PROJECT_SOURCE_DIR}/tests/recoil_archive_dataset_tests.py" "$<TARGET_FILE:recoil_archive_tests>")
-    add_test(NAME recoil_calibration_cli_tests
-        COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8 "${PROJECT_SOURCE_DIR}/tests/recoil_calibration_cli_tests.py" "$<TARGET_FILE:xen_recoil_calibration>")
-    add_test(NAME recoil_cli_tests
-        COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8 "${PROJECT_SOURCE_DIR}/tests/recoil_cli_tests.py" "$<TARGET_FILE:xen_recoil_tuner>")
     add_executable(log_tests
         tests/log_tests.cpp)
     # 生产消费者只依赖 log.h；本测试额外验证 Xen 不触碰外部 spdlog registry。
@@ -1354,15 +1313,6 @@ if(BUILD_TESTING)
     set_tests_properties(debug_cleanup_result_tests PROPERTIES TIMEOUT 30)
     target_link_libraries(debug_session_tests PRIVATE debug_session)
     add_test(NAME debug_session_tests COMMAND debug_session_tests)
-    add_executable(recoil_source_epoch_tests tests/recoil_source_epoch_tests.cpp)
-    target_link_libraries(recoil_source_epoch_tests PRIVATE debug_session)
-    xen_deploy_runtime_dlls(recoil_source_epoch_tests OPENCV ORT NDI)
-    add_test(NAME recoil_source_epoch_tests COMMAND recoil_source_epoch_tests)
-    set_tests_properties(recoil_source_epoch_tests PROPERTIES TIMEOUT 30)
-    add_executable(wall_capture_run_tests tests/wall_capture_run_tests.cpp)
-    target_link_libraries(wall_capture_run_tests PRIVATE debug_session)
-    xen_deploy_runtime_dlls(wall_capture_run_tests OPENCV ORT NDI)
-    add_test(NAME wall_capture_run_tests COMMAND wall_capture_run_tests)
     xen_deploy_runtime_dlls(debug_session_tests OPENCV ORT NDI)
     set_tests_properties(debug_session_tests PROPERTIES TIMEOUT 30)
     add_executable(debug_panel_tests tests/debug_panel_tests.cpp Xen/overlay/debug_panel.cpp)
@@ -1578,18 +1528,13 @@ if(BUILD_TESTING)
     add_executable(model_workspace_ui_preview tests/model_workspace_ui_preview.cpp)
     target_link_libraries(model_workspace_ui_preview PRIVATE overlay imgui ${OpenCV_LIBS} log)
     xen_deploy_runtime_dlls(model_workspace_ui_preview OPENCV ORT NDI)
-    add_executable(debug_workspace_ui_preview tests/debug_workspace_ui_preview.cpp)
-    target_link_libraries(debug_workspace_ui_preview PRIVATE overlay imgui ${OpenCV_LIBS} log)
-    xen_deploy_runtime_dlls(debug_workspace_ui_preview OPENCV ORT NDI)
-
     # 通过生产 wWinMain 验证完整退出屏障；测试入口只驱动界面并观察回收。
     add_executable(app_file_dialog_shutdown_tests
         tests/app_file_dialog_shutdown_tests.cpp
         Xen/app/main.cpp
         Xen/app/model_catalog.cpp
         Xen/app/xen.rc)
-    add_dependencies(app_file_dialog_shutdown_tests
-        xen_recoil_calibration xen_recoil_tuner model_workspace_tools)
+    add_dependencies(app_file_dialog_shutdown_tests model_workspace_tools)
     target_link_libraries(app_file_dialog_shutdown_tests PRIVATE
         overlay app_input app_startup runtime xen_debug config crash log app_release imgui)
     xen_deploy_runtime_dlls(app_file_dialog_shutdown_tests OPENCV ORT NDI)
@@ -2015,7 +1960,7 @@ if(BUILD_TESTING)
         --powershell-executable "${XEN_WINDOWS_POWERSHELL}")
     # 同一专项一次构建依赖图，避免逐目标重复运行运行库部署前置步骤。
     add_custom_target(debug_workspace_validation DEPENDS xen_app auto_stop_counterpulse
-        debug_workspace_ui_preview debug_runner_tests debug_session_tests debug_panel_tests recoil_editor_job_tests
+        debug_runner_tests debug_session_tests debug_panel_tests recoil_editor_job_tests
         overlay_tests input_training_panel_tests runtime_input_training_tests input_training_tests input_safety_tests io_tests
         auto_stop_counterpulse_tests auto_stop_sampling_analysis_tests auto_stop_counterpulse_hud_tests
         auto_stop_manual_sampling_tests auto_stop_manual_monitor_tests auto_stop_manual_finalize_tests

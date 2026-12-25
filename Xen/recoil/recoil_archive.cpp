@@ -1,5 +1,5 @@
 #include "recoil/recoil_archive.h"
-#include "recoil_tuner/recoil_tuner.h"
+#include "recoil/recoil_calibration.h"
 #include <nlohmann/json.hpp>
 #include <atomic>
 #include <condition_variable>
@@ -72,7 +72,7 @@ public:
         Json profiles=Json::array();
         if(begin->profile) {
             auto profile=Json::parse(serialize_recoil_profile(*begin->profile));
-            profile["environment_fingerprint"]=recoil_tuner::environment_fingerprint(*begin->profile);
+            profile["environment_fingerprint"]=recoil_profile_environment_fingerprint(*begin->profile);
             profiles.push_back(std::move(profile));
         } else damage("PROFILE_MISSING");
         const auto profile_key=begin->profile ? Json(begin->profile->id+":"+std::to_string(begin->profile->revision)) : Json(nullptr);

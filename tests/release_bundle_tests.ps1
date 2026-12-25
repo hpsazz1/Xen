@@ -45,11 +45,8 @@ function New-FakeBuild(
     Write-Utf8 (Join-Path $release "Xen.exe") "worker-$Runtime"
     Write-Utf8 (Join-Path $release "XenLauncher.exe") "launcher"
     # 这里只验证发布脚本合同，文本 EXE 仅存在于 owner 隔离夹具；正式组包使用真实构建。
-    foreach ($name in @("xen_recoil_tuner.exe", "xen_source_context.exe", "XenSender.exe")) {
+    foreach ($name in @("xen_source_context.exe", "XenSender.exe")) {
         Write-Utf8 (Join-Path $release $name) "tool-$Runtime-$name"
-    }
-    if ($IncludeCalibration) {
-        Write-Utf8 (Join-Path $release "xen_recoil_calibration.exe") "calibration-$Runtime"
     }
     foreach ($artifact in Get-ChildItem -LiteralPath $release -Filter '*.exe') {
         [ordered]@{ schema = 1; source_root = $repository; git_commit = $Commit; git_dirty = $false;
@@ -249,8 +246,6 @@ try {
         @{ build = $directml; name = 'Xen.exe' },
         @{ build = $openvino; name = 'Xen.exe' },
         @{ build = $nvidia; name = 'XenLauncher.exe' },
-        @{ build = $directml; name = 'xen_recoil_calibration.exe' },
-        @{ build = $openvino; name = 'xen_recoil_tuner.exe' },
         @{ build = $nvidia; name = 'xen_source_context.exe' },
         @{ build = $nvidia; name = 'XenSender.exe' })) {
         $stampPath = Join-Path $case.build ("Release/$($case.name).identity.json")
@@ -302,14 +297,6 @@ try {
             Assert-PreflightFailure "empty-$id" "ordinary non-empty file"
         } finally { [IO.File]::WriteAllBytes($path, $originalBytes) }
     }
-    foreach ($build in @($nvidia, $directml, $openvino)) {
-        $path = Join-Path $build "Release/xen_recoil_tuner.exe"
-        $originalBytes = [IO.File]::ReadAllBytes($path)
-        try {
-            Remove-Item -LiteralPath $path
-            Assert-PreflightFailure "missing-tuner-$(Split-Path -Leaf $build)" "xen_recoil_tuner.exe"
-        } finally { [IO.File]::WriteAllBytes($path, $originalBytes) }
-    }
     foreach ($relative in @("tools/model-data/model_data_pipeline.py",
             "tools/source/start_source_context_session.ps1")) {
         $payloadPath = Join-Path $nvidia "Release/$relative"
@@ -346,48 +333,6 @@ try {
         Write-Utf8 $crtPath "source changed after runtime deployment"
         Assert-PreflightFailure "changed-crt-source" "官方 CRT 来源与部署报告哈希不一致"
     } finally { [IO.File]::WriteAllBytes($crtPath, $crtBytes) }
-
-    # 使用独立合成构建目录制造缺失，避免改动真实构建或删除既有夹具。
-    foreach ($runtime in @("nvidia", "directml", "openvino")) {
-        $originalBuild = switch ($runtime) {
-            "nvidia" { $nvidia }
-            "directml" { $directml }
-            "openvino" { $openvino }
-        }
-        $originalIdentity = Get-Content -LiteralPath (Join-Path $originalBuild "xen-build-identity.json") -Raw | ConvertFrom-Json
-        $originalDeployment = Get-Content -LiteralPath (Join-Path $originalBuild "Release/xen-runtime-deployment.json") -Raw | ConvertFrom-Json
-        $missingBuild = Join-Path $root "missing-calibration-$runtime"
-        New-FakeBuild $missingBuild $runtime $commit @($originalDeployment.files | ForEach-Object { $_.name }) `
-            @($originalIdentity.components) $false
-        $invalidParent = Join-Path $root "calibration-invalid-$runtime"
-        $arguments = @{
-            NvidiaBuildDirectory = $nvidia
-            DirectMlBuildDirectory = $directml
-            OpenVinoBuildDirectory = $openvino
-            ModelPath = $model
-            LicenseEvidence = $licenseEvidence
-            RepositoryRoot = $repository
-            GitExecutable = $GitExecutable
-            OutputDirectory = (Join-Path $invalidParent "Xen-release")
-        }
-        $key = switch ($runtime) {
-            "nvidia" { "NvidiaBuildDirectory" }
-            "directml" { "DirectMlBuildDirectory" }
-            "openvino" { "OpenVinoBuildDirectory" }
-        }
-        $arguments[$key] = $missingBuild
-        $missingResult = Invoke-Publisher $arguments
-        if ($missingResult.ExitCode -eq 0 -or $missingResult.Output -notmatch "xen_recoil_calibration.exe" -or
-            (Test-Path -LiteralPath $invalidParent)) {
-            throw "缺失校准工具必须在创建发布目录前拒绝：$runtime；$($missingResult.Output)"
-        }
-        [IO.File]::WriteAllBytes((Join-Path $missingBuild "Release/xen_recoil_calibration.exe"), [byte[]]@())
-        $emptyResult = Invoke-Publisher $arguments
-        if ($emptyResult.ExitCode -eq 0 -or $emptyResult.Output -notmatch "ordinary non-empty file" -or
-            (Test-Path -LiteralPath $invalidParent)) {
-            throw "空校准工具必须在创建发布目录前拒绝：$runtime；$($emptyResult.Output)"
-        }
-    }
 
     $nvidiaReportPath = Join-Path $nvidia `
         "Release\xen-runtime-deployment.json"
@@ -648,23 +593,6 @@ try {
         if ($relative -notlike "runtimes/*" -and
             (Split-Path -Leaf $relative) -match '^(onnxruntime|nvinfer|nvonnxparser|cudnn|cublas|cufft|cudart|DirectML|openvino|tbb12).*\.dll$') {
             throw "Provider 文件越出所属 runtime：$relative"
-        }
-    }
-    foreach ($runtime in @("nvidia", "directml", "openvino")) {
-        $relative = "runtimes/$runtime/xen_recoil_calibration.exe"
-        $records = @($manifest.files | Where-Object { $_.path -eq $relative })
-        $packed = Join-Path $output $relative
-        if ($records.Count -ne 1 -or -not (Test-Path -LiteralPath $packed -PathType Leaf) -or
-            $records[0].runtime -ne $runtime -or
-            (Get-FileHash -LiteralPath $packed -Algorithm SHA256).Hash -ne $records[0].sha256 -or
-            (Get-Content -LiteralPath $packed -Raw).Trim() -ne "calibration-$runtime") {
-            throw "各runtime必须在Worker同目录包含对应校准工具及准确清单：$runtime"
-        }
-        $tunerPath = "runtimes/$runtime/xen_recoil_tuner.exe"
-        $tunerRecords = @($manifest.files | Where-Object { $_.path -eq $tunerPath })
-        if ($tunerRecords.Count -ne 1 -or $tunerRecords[0].runtime -ne $runtime -or
-            (Get-FileHash -LiteralPath (Join-Path $output $tunerPath) -Algorithm SHA256).Hash -ne $tunerRecords[0].sha256) {
-            throw "各 runtime 必须包含同构建调优工具及准确清单：$runtime"
         }
     }
     if ($manifest.schema -ne 1 -or $manifest.git_commit -ne $commit -or

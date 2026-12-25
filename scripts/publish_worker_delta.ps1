@@ -9,7 +9,6 @@
     [string]$PackageNotesPath = '',
     [string]$ManualAcceptancePath = '',
     [switch]$IncludeLauncher,
-    [switch]$IncludeRecoilTools,
     [switch]$IncludeCaptureTools,
     [switch]$IncludeRecoilMigrationScripts,
     [switch]$IncludeSourceSessionScript,
@@ -94,7 +93,7 @@ try {
         -BuildDirectory $BuildDirectory -Runtime $Runtime -OutputDirectory $generated `
         -RepositoryRoot $RepositoryRoot -GitExecutable $GitExecutable -ChangesOnly `
         -PackageNotesPath $PackageNotesPath -ManualAcceptancePath $ManualAcceptancePath `
-        -SourceContextExecutable $SourceContextExecutable -IncludeLauncher:$IncludeLauncher -IncludeRecoilTools:$IncludeRecoilTools `
+        -SourceContextExecutable $SourceContextExecutable -IncludeLauncher:$IncludeLauncher `
         -IncludeCaptureTools:$IncludeCaptureTools `
         -IncludeRecoilMigrationScripts:$IncludeRecoilMigrationScripts `
         -IncludeSourceSessionScript:$IncludeSourceSessionScript `
@@ -114,9 +113,6 @@ try {
             'tools/aim_control_diagnostics.ps1', 'tools/aim_fixed_scene_analysis.ps1')
     }
     if ($IncludeLauncher) { $relativeFiles += 'XenLauncher.exe' }
-    if ($IncludeRecoilTools) {
-        $relativeFiles += @("runtimes/$Runtime/xen_recoil_calibration.exe", "runtimes/$Runtime/xen_recoil_tuner.exe")
-    }
     if ($IncludeCaptureTools) {
         $relativeFiles += @('tools/source/XenSender.exe')
     }
