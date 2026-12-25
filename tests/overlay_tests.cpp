@@ -655,15 +655,25 @@ toggle_switch(
 }
 
 void test_delay_compensation_tooltip_states_new_app_default() {
-    const auto source_path = std::filesystem::path(__FILE__)
+    const auto overlay_dir = std::filesystem::path(__FILE__)
                                  .parent_path()
                                  .parent_path() /
-                             "Xen/overlay/overlay.cpp";
-    std::ifstream input(source_path, std::ios::binary);
-    const bool source_opened = input.is_open();
-    const std::string source{
-        std::istreambuf_iterator<char>(input),
-        std::istreambuf_iterator<char>()};
+                             "Xen/overlay";
+    std::string source;
+    bool source_opened = true;
+    for (const char* filename : {
+             "overlay.cpp",
+             "overlay_overview.cpp",
+             "overlay_aim_input_page.cpp"}) {
+        std::ifstream input(overlay_dir / filename, std::ios::binary);
+        if (!input.is_open()) {
+            source_opened = false;
+            break;
+        }
+        source.append(std::istreambuf_iterator<char>(input),
+                      std::istreambuf_iterator<char>());
+        source.push_back('\n');
+    }
     expect(source_opened && delay_compensation_tooltip_contract(source),
            "延迟补偿 tooltip 必须说明新生成的 App 配置默认开启，"
            "且不得继续声称默认关闭");

@@ -402,7 +402,9 @@ target_include_directories(keyboard PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
 target_link_libraries(keyboard PUBLIC log PRIVATE user32)
 
 add_library(config STATIC
-    Xen/config/config.cpp)
+    Xen/config/config.cpp
+    Xen/config/config_load.cpp
+    Xen/config/config_validate.cpp)
 target_include_directories(config
     PUBLIC
         ${PROJECT_SOURCE_DIR}/Xen
@@ -523,7 +525,11 @@ target_include_directories(grenade_web PUBLIC ${PROJECT_SOURCE_DIR}/Xen
 target_link_libraries(grenade_web PUBLIC weapon PRIVATE debug_session grenade_alignment radar movement nlohmann_json::nlohmann_json ${OpenCV_LIBS} ws2_32 iphlpapi bcrypt log)
 
 add_library(overlay STATIC
-    Xen/overlay/overlay.cpp Xen/overlay/recoil_panel.cpp Xen/overlay/input_training_panel.cpp Xen/overlay/debug_panel.cpp Xen/overlay/movement_panel.cpp Xen/overlay/movement_hud.cpp)
+    Xen/overlay/overlay.cpp Xen/overlay/overlay_theme.cpp Xen/overlay/overlay_overview.cpp
+    Xen/overlay/overlay_detection_page.cpp Xen/overlay/overlay_aim_input_page.cpp
+    Xen/overlay/overlay_auxiliary_page.cpp Xen/overlay/overlay_workspace_page.cpp
+    Xen/overlay/recoil_panel.cpp Xen/overlay/input_training_panel.cpp
+    Xen/overlay/debug_panel.cpp Xen/overlay/movement_panel.cpp Xen/overlay/movement_hud.cpp)
 target_include_directories(overlay PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
 target_link_libraries(overlay
     PUBLIC runtime config model_workspace debug_session
