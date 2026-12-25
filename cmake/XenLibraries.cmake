@@ -258,7 +258,14 @@ target_include_directories(app_input PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
 target_link_libraries(app_input PUBLIC runtime)
 
 add_library(xen_debug STATIC
-    Xen/debug/debug.cpp Xen/debug/recoil_report.cpp Xen/debug/auxiliary_report.cpp
+    Xen/debug/debug.cpp
+    Xen/debug/debug_summary.cpp
+    Xen/debug/debug_formatters.cpp
+    Xen/debug/debug_report_csv.cpp
+    Xen/debug/debug_report_json.cpp
+    Xen/debug/debug_publish.cpp
+    Xen/debug/recoil_report.cpp
+    Xen/debug/auxiliary_report.cpp
     Xen/debug/session_archive.cpp)
 target_include_directories(xen_debug PUBLIC
     ${PROJECT_SOURCE_DIR}/Xen
@@ -266,7 +273,10 @@ target_include_directories(xen_debug PUBLIC
 target_link_libraries(xen_debug PUBLIC log aim mouse auto_stop auto_stop_worker trigger recoil weapon)
 
 add_library(benchmark STATIC
-    Xen/benchmark/benchmark.cpp)
+    Xen/benchmark/benchmark.cpp
+    Xen/benchmark/benchmark_options.cpp
+    Xen/benchmark/benchmark_validation.cpp
+    Xen/benchmark/benchmark_publish.cpp)
 target_include_directories(benchmark PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
 target_link_libraries(benchmark
     PUBLIC runtime xen_debug
@@ -284,7 +294,12 @@ add_library(debug_runner STATIC Xen/auto_stop_probe/debug_runner.cpp
 target_include_directories(debug_runner PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
 target_link_libraries(debug_runner PUBLIC config mouse capture input_training nlohmann_json::nlohmann_json
     PRIVATE user32 gdi32)
-add_library(debug_session STATIC Xen/debug_session/debug_session.cpp Xen/debug_session/movement_library_internal.cpp)
+add_library(debug_session STATIC
+    Xen/debug_session/debug_session.cpp
+    Xen/debug_session/debug_session_helpers.cpp
+    Xen/debug_session/debug_session_workers.cpp
+    Xen/debug_session/debug_session_grenade.cpp
+    Xen/debug_session/movement_library_internal.cpp)
 add_library(grenade_alignment STATIC Xen/grenade_alignment/grenade_alignment.cpp Xen/grenade_alignment/reference.cpp Xen/grenade_alignment/waitable_timer.cpp)
 target_include_directories(grenade_alignment PUBLIC ${PROJECT_SOURCE_DIR}/Xen ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(grenade_alignment PUBLIC capture movement mouse nlohmann_json::nlohmann_json
