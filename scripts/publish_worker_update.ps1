@@ -13,7 +13,6 @@
     [switch]$IncludeLauncher,
     [switch]$IncludeRecoilTools,
     [switch]$IncludeCaptureTools,
-    [switch]$IncludeClockSource,
     [switch]$IncludeRecoilMigrationScripts,
     [switch]$IncludeSourceSessionScript,
     [switch]$IncludeHudAcceptanceScript,
@@ -30,7 +29,7 @@ Set-StrictMode -Version Latest
 $toolsOnly = $ModelDataReviewOnly -or $AimToolsOnly
 if ($AimToolsOnly) {
     if (-not $ChangesOnly -or $ModelDataReviewOnly -or $IncludeLauncher -or
-        $IncludeRecoilTools -or $IncludeCaptureTools -or $IncludeClockSource -or $ConfigPath -or $WorkspaceSettingsPath -or
+        $IncludeRecoilTools -or $IncludeCaptureTools -or $ConfigPath -or $WorkspaceSettingsPath -or
         $SourceContextExecutable -or $IncludeModelDataReview -or $IncludeRecoilMigrationScripts -or
         $IncludeSourceSessionScript -or $IncludeHudAcceptanceScript -or $IncludeSoakAcceptanceTools -or
         $PackageNotesPath -or $ManualAcceptancePath) {
@@ -40,7 +39,7 @@ if ($AimToolsOnly) {
 }
 if ($ModelDataReviewOnly) {
     if ($IncludeAimTools) { throw '仅审核资源模式不能混入 Aim 工具。' }
-    if (-not $ChangesOnly -or $IncludeLauncher -or $IncludeRecoilTools -or $IncludeCaptureTools -or $IncludeClockSource -or $IncludeRecoilMigrationScripts -or
+    if (-not $ChangesOnly -or $IncludeLauncher -or $IncludeRecoilTools -or $IncludeCaptureTools -or $IncludeRecoilMigrationScripts -or
         $IncludeSourceSessionScript -or $IncludeHudAcceptanceScript -or $IncludeSoakAcceptanceTools -or
         $SourceContextExecutable -or $ConfigPath -or $WorkspaceSettingsPath -or $PackageNotesPath -or $ManualAcceptancePath) {
         throw '仅审核资源模式只能生成四项模型工作区资源的差量。'
@@ -257,7 +256,7 @@ if ($IncludeRecoilMigrationScripts) {
     }
 }
 if ($IncludeAimTools) {
-    foreach ($tool in @('invoke_aim_manual_acceptance.ps1', 'aim_report.ps1',
+    foreach ($tool in @('aim_report.ps1',
         'aim_control_diagnostics.ps1', 'aim_fixed_scene_analysis.ps1')) {
         $relative = "tools/$tool"
         $overrides[$relative] = Resolve-UpdateFile (Join-Path $sourceRoot "scripts/$tool")
@@ -279,8 +278,7 @@ if ($IncludeRecoilTools) {
     }
 }
 $sharedSourceToolNames = @()
-if ($IncludeCaptureTools) { $sharedSourceToolNames += @('XenSender.exe', 'XenCaptureEvidence.exe', 'XenAutoStopCapture.exe') }
-if ($IncludeClockSource) { $sharedSourceToolNames += 'XenClockSource.exe' }
+if ($IncludeCaptureTools) { $sharedSourceToolNames += @('XenSender.exe') }
 foreach ($tool in $sharedSourceToolNames) {
     $relative = "tools/source/$tool"
     if (-not $records.ContainsKey($relative) -or $records[$relative].runtime -cne '') {

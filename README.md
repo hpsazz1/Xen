@@ -271,7 +271,6 @@ cmake --build $buildDirectory --config Release --target xen_app --parallel
 | [OBS 道具菜单与找点](assets/guide/grenades.md) | 主机 OBS 菜单、雷达锁色、站位推荐、24 套投法与 PgUp/PgDn 采图。 |
 | [录制、分析与实验工具](assets/guide/tools.md) | 输入评价、有界设备探针、离线复盘与双机验证命令参数。 |
 | [构建与开发](assets/guide/development.md) | 依赖配置、可执行目标、脚本导航、发布布局与诊断。 |
-| [独立参考评估](assets/reference_assessment/GUIDE.md) | 参考评分与 Xen 输入评估并列比较。 |
 | [更新记录](assets/guide/releases/2026-12-26.md) · [测试报告索引](tests/README.md) | 近期主线演进与各日期历史专项验证记录。 |
 
 ## 反馈与贡献
@@ -288,6 +287,6 @@ cmake --build $buildDirectory --config Release --target xen_app --parallel
 
 ## 致谢与许可说明
 
-感谢 ONNX Runtime、OpenCV、Dear ImGui、spdlog、SimpleIni、nlohmann/json 及相关开源项目。独立输入评估参考的 cs-match-hud 许可与来源保存于 [reference_assessment](assets/reference_assessment/)。
+感谢 ONNX Runtime、OpenCV、Dear ImGui、spdlog、SimpleIni、nlohmann/json 及相关开源项目。
 
 Xen 原创源码及随附文档采用 [MIT License](LICENSE)；第三方依赖、SDK、模型权重及独立目录（如 `tools/obs_grenade_overlay`、`tools/recorder` 的 GPL-2.0-or-later）继续遵循各自许可证。

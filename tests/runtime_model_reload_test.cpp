@@ -527,7 +527,6 @@ int main(int argc, char** argv) {
         expect(wait_until([&] { return diagnostic_archive.submit(profile_samples, runtime.snapshot()); }, 2s),
                "开启后实际逐帧数据提交归档");
         std::vector<double> successful_total_ms;
-        bool landmark_contract_valid = true;
         bool processed_timing_valid = true;
         for (const auto& sample : profile_samples) {
             if (sample.detection_status == DetectionStatus::SUCCESS &&
@@ -543,15 +542,8 @@ int main(int argc, char** argv) {
                     std::fabs(static_cast<double>(
                         timing.control_steady_ns - timing.capture_steady_ns) /
                             1000000.0 - sample.profile.capture_to_control_ms) < 1e-6;
-                landmark_contract_valid = landmark_contract_valid &&
-                    sample.aim_landmark.sequence == sample.sequence &&
-                    sample.aim_landmark.status !=
-                        aim_landmark::Status::INVALID_INPUT &&
-                    !sample.aim_landmark.control_eligible;
             }
         }
-        expect(landmark_contract_valid,
-               "Runtime 成功样本必须发布同 sequence 且不可接控制的 landmark");
         expect(processed_timing_valid,
                "关闭输出的UDP真实Pipeline必须保存同帧Capture/Aim时间，缺少源时钟时保持无效");
         expect(successful_total_ms.size() >= 128,

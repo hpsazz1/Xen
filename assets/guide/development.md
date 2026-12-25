@@ -41,8 +41,7 @@ SDK 后沿用旧构建目录。
 解析和部署规则见 [ORT 解析器](../../scripts/resolve_onnxruntime.cmake) 与
 [运行库元数据生成器](../../scripts/runtime_metadata.cmake)。后端归属按选定 SDK 判定，不能只通过修改构建目录名切换。
 
-Windows PowerShell 5.1 默认用系统代码页读取无签名脚本。含中文的发布、维护和测试入口及导入模块请保留 UTF-8 BOM。
-[宿主专项](../../tests/powershell_host_contract_tests.ps1)检查受影响入口的编码和语法。纯 ASCII 脚本可省略签名。
+Windows PowerShell 5.1 默认用系统代码页读取无签名脚本。含中文的发布、维护和测试入口及导入模块请保留 UTF-8 BOM。纯 ASCII 脚本可省略签名。
 
 测试配置会先解析解释器，再用同一个 Python 实际导入 NumPy/`cv2`；缺失或加载失败会明确终止配置。
 需要指定解释器时传入 `-DXEN_PYTHON_EXECUTABLE="C:\path\to\python.exe"`，测试使用该绝对路径。
@@ -67,9 +66,7 @@ cmake --build $buildDirectory --config Release --target xen_app --parallel
 
 日常开发固定复用 `build/nvidia`、`build/directml`、`build/openvino` 中对应后端的目录；
 一次性试验与临时产物集中到 `temp/<任务ID>/`，任务结束后清理。干净重建在固定目录原位完成，
-不按提交号另建构建树。轻量 NVIDIA 构建和 NDI 时钟源脚本默认使用 `build/nvidia`；
-`publish_aim_worker_delta.ps1` 必须显式传入 `PackageRoot`、`DestinationRoot` 和 `RemotePackageRoot`，
-避免复用已经清理的旧包路径。
+不按提交号另建构建树。轻量 NVIDIA 构建默认使用 `build/nvidia`。
 
 需要执行当前配置的完整构建、clean `PATH` 测试和运行库来源检查时，使用正式脚本：
 
@@ -81,8 +78,7 @@ cmake --build $buildDirectory --config Release --target xen_app --parallel
 
 GPU 或 NDI 构建再按脚本参数传入对应 SDK 根目录。正式脚本按 ORT 发行包默认使用
 `build/nvidia`、`build/directml`、`build/openvino`，也可通过 `-BuildDirectory` 指定独立目录。
-clean `PATH` 测试使用配置阶段解析的工具绝对路径，并向子进程透传；独立对照打包入口
-`package_reference_compare.ps1` 与 Runtime/网络接收基准脚本均可用 `-GitExecutable` 指定 Git，标注 ROI 测试可用
+clean `PATH` 测试使用配置阶段解析的工具绝对路径，并向子进程透传；Runtime/网络接收基准脚本均可用 `-GitExecutable` 指定 Git，标注 ROI 测试可用
 `--powershell-executable` 指定 PowerShell，无需将工具或 SDK 目录加入测试 PATH。
 VC CRT 从所用 Visual Studio 的官方 Redist 目录解析；可用 `-MsvcRedistRoot` 明确指定，
 不从系统目录补拷 DLL。
@@ -144,22 +140,14 @@ Xen-unified-<版本>/
 | `xen_launcher` | `XenLauncher.exe` | 正式包 Provider 路由入口 |
 | `xen_source_context` | `xen_source_context.exe` | 源机前台与焦点桥接进程 |
 | `xen_sender` | `XenSender.exe` | DXGI → XUDP 发送端 |
-| `xen_clock_source` | `XenClockSource.exe` | NDI 源机四时间戳旁路；不接触图像或输入设备 |
-| `xen_capture_evidence` | `XenCaptureEvidence.exe` | 不可武装的 Capture/NDI 像素证据录制入口 |
 | `xen_video_collect` | `xen_video_collect.exe` | 将已录制视频按中心 ROI 离线送检，导出与 `data_collection` 同构的采集会话 |
-| `xen_auto_stop_capture` | `XenAutoStopCapture.exe` | 本机 DXGI/HUD 画面取证，不发送输入 |
 | `xen_recoil_calibration` | `xen_recoil_calibration.exe` | 弹道校准准备、校验与有界执行；实际输出须明确授权 |
 | `xen_recoil_tuner` | `xen_recoil_tuner.exe` | 弹道离线优化与评价 |
-| `xen_reference_compare` | `XenReferenceCompare.exe` | 输入轨迹与参考数据的离线比较 |
 | `xen_benchmark` | `XenBenchmark.exe` | 无界面 Runtime 基准 |
 | `camera_motion_benchmark` | `camera_motion_benchmark.exe` | 原图离线背景运动与 Detector/Aim 比较 |
-| `xen_aim_production_red_producer` | `xen_aim_production_red_producer.exe` | 无物理输出能力的 Aim 诊断证据生成 |
 | `xen_mouse_benchmark` | `XenMouseBenchmark.exe` | 鼠标后端性能与协议验证 |
 | `auto_stop_probe` | `auto_stop_probe.exe` | 独立有界 WASD 设备探针；实际输出须明确授权 |
 | `auto_stop_counterpulse` | `auto_stop_counterpulse.exe` | 独立反向脉冲标定；与 Runtime 互斥，实际输出须明确授权 |
-| `xen_mouse_effect_probe` | `XenMouseEffectProbe.exe` | source-frame 驱动的 X-only 实际命令/背景响应证据入口；Physical 需要明确输出确认参数 |
-| `xen_mouse_effect_probe_sequence` | `XenMouseEffectProbeSequence.exe` | 离线生成平衡净零的 A/A2 序列；S1 活性 profile 以固定 source-frame cadence 生成 X-only 回锚挑战，基线保持零命令 |
-| `xen_mouse_effect_probe_composite_seal` | `XenMouseEffectProbeCompositeSeal.exe` | 无设备定时预检与 plan 封存 |
 
 上表列出生产与诊断可执行目标，不表示每个发布包都携带这些工具。测试和界面预览目标另由
 `BUILD_TESTING` 控制；输出名称以 [CMakeLists.txt](../../CMakeLists.txt) 为准。
@@ -180,11 +168,6 @@ Xen-unified-<版本>/
 | [scripts/publish_worker_update.ps1](../../scripts/publish_worker_update.ps1) | 从已有基包准备单 Worker 继承包或变化载荷 |
 | [scripts/publish_worker_delta.ps1](../../scripts/publish_worker_delta.ps1) | 向既有主辅包应用固定范围差量，逐端保护配置 |
 | [scripts/transfer_release_bundle.ps1](../../scripts/transfer_release_bundle.ps1) | 完整包跨机复制与清单校验 |
-| [scripts/invoke_aim_manual_acceptance.ps1](../../scripts/invoke_aim_manual_acceptance.ps1) | 生成并执行受控 Aim 人工 Run |
-| [scripts/run_ndi_clock_source.ps1](../../scripts/run_ndi_clock_source.ps1) | 在 NDI 源机前台启动时钟旁路；不会访问 KMBOX |
-| [scripts/run_mouse_effect_probe_output_off.ps1](../../scripts/run_mouse_effect_probe_output_off.ps1) | 以零 Mouse 能力排练 probe/source/sidecar/像素绑定 |
-| [scripts/prepare_mouse_effect_probe_a.ps1](../../scripts/prepare_mouse_effect_probe_a.ps1) | 固化 A 级 X-only Physical Run；只 Prepare，不启动设备或 sidecar |
-| [scripts/prepare_mouse_effect_probe_a2_s1.ps1](../../scripts/prepare_mouse_effect_probe_a2_s1.ps1) | 固化 A2 S1 的自动 KMBOX 活性括号与零命令基线；只 Prepare，不执行 Physical Launch |
 | [scripts/benchmark_runtime.ps1](../../scripts/benchmark_runtime.ps1) | Runtime 正式基准与原子报告 |
 | [scripts/measure_process_resources.ps1](../../scripts/measure_process_resources.ps1) | 绑定既有进程身份，只读采集 CPU、内存、句柄和线程趋势 |
 | [scripts/test_tensorrt.ps1](../../scripts/test_tensorrt.ps1) | TensorRT 专项正确性与变化输入验证 |

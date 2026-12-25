@@ -385,22 +385,6 @@ RuntimePipelineSample make_sample(
         sample.aim_command.sequence = sequence;
         sample.aim_command.dx_counts = 20;
         sample.aim_command.dy_counts = -10;
-        sample.aim_landmark.status = aim_landmark::Status::VALID;
-        sample.aim_landmark.semantic_kind =
-            aim_landmark::SemanticKind::HEAD_BOX_CENTER;
-        sample.aim_landmark.sequence = sequence;
-        sample.aim_landmark.track_id = 7;
-        sample.aim_landmark.candidate_count = 1;
-        sample.aim_landmark.valid = true;
-        sample.aim_landmark.fresh = true;
-        sample.aim_landmark.x = 190.0f;
-        sample.aim_landmark.y = 112.0f;
-        sample.aim_landmark.x1 = 180.0f;
-        sample.aim_landmark.y1 = 102.0f;
-        sample.aim_landmark.x2 = 200.0f;
-        sample.aim_landmark.y2 = 122.0f;
-        sample.aim_landmark.confidence = 0.871f;
-        sample.aim_landmark.class_id = 1;
     }
     sample.person_detection_count = 1;
     sample.head_detection_count = 2;
@@ -588,12 +572,6 @@ void test_report_summary_and_atomic_files() {
                      std::string::npos &&
                  csv_text.find("aim_matched_observation_aim_from_head") !=
                      std::string::npos &&
-                 csv_text.find(
-                     "aim_landmark_status,aim_landmark_semantic_kind") !=
-                     std::string::npos &&
-                 csv_text.find(
-                     "VALID,HEAD_BOX_CENTER,4,7,1,true,true,false,false") !=
-                     std::string::npos &&
                 csv_text.find("mouse_sent,aim_lock_active") !=
                     std::string::npos &&
                 csv_text.find("aim_control_evaluated,aim_controller_dt_ms") !=
@@ -708,13 +686,6 @@ void test_report_summary_and_atomic_files() {
                  json_text.find("\"aim_matched_observation_box\"") !=
                      std::string::npos &&
                  json_text.find("\"aim_matched_observation_aim_from_head\"") !=
-                     std::string::npos &&
-                 json_text.find("\"aim_landmark_status\": \"VALID\"") !=
-                     std::string::npos &&
-                 json_text.find(
-                     "\"aim_landmark_semantic_kind\": \"HEAD_BOX_CENTER\"") !=
-                     std::string::npos &&
-                 json_text.find("\"aim_landmark_control_eligible\": false") !=
                      std::string::npos &&
                  json_text.find("\"aim_lead_active\": true") !=
                      std::string::npos &&

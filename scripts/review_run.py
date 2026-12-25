@@ -57,7 +57,7 @@ def review(run):
         config['status'] = 'verified' if config['sha256'].lower() == str(config['expected_sha256']).lower() else 'mismatch'
     if config['status'] in ('unknown', 'mismatch'):
         issues.append({'file': 'config.ini', 'reason': 'config_' + config['status']})
-    # 复用 capture_evidence 的 PNG 哈希合同；绝不按不同进程的 sequence 猜测关联。
+    # 核对 PNG 文件 SHA-256 哈希，不按不同进程的 sequence 猜测关联。
     for name, document in documents.items():
         if not isinstance(document, dict) or not isinstance(document.get('frames'), list):
             continue

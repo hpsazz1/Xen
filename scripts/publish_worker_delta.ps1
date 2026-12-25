@@ -11,7 +11,6 @@
     [switch]$IncludeLauncher,
     [switch]$IncludeRecoilTools,
     [switch]$IncludeCaptureTools,
-    [switch]$IncludeClockSource,
     [switch]$IncludeRecoilMigrationScripts,
     [switch]$IncludeSourceSessionScript,
     [switch]$IncludeHudAcceptanceScript,
@@ -29,7 +28,6 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($ModelDataReviewOnly -and $IncludeCaptureTools) { throw '仅审核资源模式不能更新采集工具。' }
-if ($ModelDataReviewOnly -and $IncludeClockSource) { throw '仅审核资源模式不能更新时钟源工具。' }
 if ($ModelDataReviewOnly) { $IncludeModelDataReview = $true }
 if ($IncludeSoakAcceptanceTools) {
     $IncludeHudAcceptanceScript = $true
@@ -97,7 +95,7 @@ try {
         -RepositoryRoot $RepositoryRoot -GitExecutable $GitExecutable -ChangesOnly `
         -PackageNotesPath $PackageNotesPath -ManualAcceptancePath $ManualAcceptancePath `
         -SourceContextExecutable $SourceContextExecutable -IncludeLauncher:$IncludeLauncher -IncludeRecoilTools:$IncludeRecoilTools `
-        -IncludeCaptureTools:$IncludeCaptureTools -IncludeClockSource:$IncludeClockSource `
+        -IncludeCaptureTools:$IncludeCaptureTools `
         -IncludeRecoilMigrationScripts:$IncludeRecoilMigrationScripts `
         -IncludeSourceSessionScript:$IncludeSourceSessionScript `
         -IncludeHudAcceptanceScript:$IncludeHudAcceptanceScript `
@@ -112,7 +110,7 @@ try {
     if ($ModelDataReviewOnly) { $relativeFiles = @('manifest.json') }
     if ($AimToolsOnly) { $relativeFiles = @('manifest.json'); $IncludeAimTools = $true }
     if ($IncludeAimTools) {
-        $relativeFiles += @('tools/invoke_aim_manual_acceptance.ps1', 'tools/aim_report.ps1',
+        $relativeFiles += @('tools/aim_report.ps1',
             'tools/aim_control_diagnostics.ps1', 'tools/aim_fixed_scene_analysis.ps1')
     }
     if ($IncludeLauncher) { $relativeFiles += 'XenLauncher.exe' }
@@ -120,9 +118,8 @@ try {
         $relativeFiles += @("runtimes/$Runtime/xen_recoil_calibration.exe", "runtimes/$Runtime/xen_recoil_tuner.exe")
     }
     if ($IncludeCaptureTools) {
-        $relativeFiles += @('tools/source/XenSender.exe', 'tools/source/XenCaptureEvidence.exe', 'tools/source/XenAutoStopCapture.exe')
+        $relativeFiles += @('tools/source/XenSender.exe')
     }
-    if ($IncludeClockSource) { $relativeFiles += 'tools/source/XenClockSource.exe' }
     if ($IncludeRecoilMigrationScripts) {
         $relativeFiles += @('tools/recoil/import_recoil_profiles.py', 'tools/recoil/migrate_legacy_recoil_profiles.py',
             'tools/recoil/invoke_recoil_legacy_acceptance.ps1')

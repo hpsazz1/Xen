@@ -1,5 +1,5 @@
 #include "auto_stop/hud_stop.h"
-#include "reference_assessment/basic_motion_internal.h"
+#include "auto_stop/basic_motion_internal.h"
 #include "weapon/weapon_movement.h"
 
 #include <algorithm>
@@ -189,7 +189,7 @@ bool HudStopController::advance(std::int64_t now) noexcept {
         const auto target = axes(output_started_ ? applied_mask_ : input_.held_mask);
         const double dt = double(now - time_ns_) / 1e9;
         for (unsigned axis = 0; axis < 2; ++axis)
-            xen::reference_assessment::detail::advance_axis(telemetry_.velocity[axis], target[axis], dt);
+            xen::auto_stop::detail::advance_axis(telemetry_.velocity[axis], target[axis], dt);
         // 对应 Source/CS2 WalkMove 单位方向向量约束：斜向双轴同时输入时总速度幅值不超过 1.0（单轴约 1/sqrt(2)），
         // 避免斜向急停按每轴 1.0 满速多拉约 21ms。
         if (!output_started_ && target[0] != 0 && target[1] != 0) {

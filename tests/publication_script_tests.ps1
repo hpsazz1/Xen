@@ -97,65 +97,8 @@ try {
     }
     $script:parallelCsvChange = $false
     Write-Host 'F18 recovery preserves concurrent CSV change PASS'
-    Import-Functions (Join-Path $RepositoryRoot 'scripts/publish_aim_worker_delta.ps1')
-    $local = Join-Path $root 'local'; $remote = Join-Path $root 'remote'
-    foreach ($directory in @($local, $remote)) { New-Item -ItemType Directory -Path $directory | Out-Null }
-    foreach ($name in @('config.ini', 'manifest.json')) {
-        [IO.File]::WriteAllText((Join-Path $local $name), "old-$name")
-        [IO.File]::WriteAllText((Join-Path $remote $name), "new-$name")
-    }
-    @{ files = @(@{ path = 'config.ini'; sha256 = (Get-FileHash (Join-Path $remote 'config.ini')).Hash.ToLowerInvariant() }) } |
-        ConvertTo-Json -Depth 8 | Set-Content (Join-Path $remote 'manifest.json')
-    $script:failed = $false
-    $script:prepareManifest = Join-Path $local 'manifest.json'
-    function global:Replace-FileAtomically([string]$Pending, [string]$Target) {
-        if ($Target -eq $script:prepareManifest -and -not $script:failed) {
-            if ($script:parallelPrepareChange) { [IO.File]::WriteAllText($script:prepareConfig, 'parallel-config') }
-            $script:failed = $true; throw 'injected Prepare manifest failure'
-        }
-        if (Test-Path -LiteralPath $Target) {
-            $backup = $Target + '.mock-backup-' + [guid]::NewGuid().ToString('N')
-            [IO.File]::Replace($Pending, $Target, $backup)
-            Remove-Item -LiteralPath $backup -Force
-        }
-        else { [IO.File]::Move($Pending, $Target) }
-    }
-    try {
-        if (Get-Command Copy-AimPrepareTransaction -ErrorAction SilentlyContinue) {
-            Copy-AimPrepareTransaction $remote $local
-        } else {
-            Copy-Atomic (Join-Path $remote 'config.ini') (Join-Path $local 'config.ini')
-            Copy-Atomic (Join-Path $remote 'manifest.json') (Join-Path $local 'manifest.json')
-        }
-        throw 'Expected Prepare failure'
-    } catch { if ($_.Exception.Message -eq 'Expected Prepare failure') { throw } }
-    if (-not $script:failed) { throw 'Prepare regression must reach the injected second-file failure' }
-    foreach ($name in @('config.ini', 'manifest.json')) {
-        if ([IO.File]::ReadAllText((Join-Path $local $name)) -ne "old-$name") {
-            throw 'F15 Prepare failure left local configuration and manifest inconsistent'
-        }
-    }
-    Write-Host 'F15 Prepare pair rollback PASS'
-    [IO.File]::WriteAllText((Join-Path $remote 'config.ini'), 'changed-config-after-manifest')
-    $rejected = $false
-    try { Copy-AimPrepareTransaction $remote $local } catch { $rejected = $true }
-    if (-not $rejected -or [IO.File]::ReadAllText((Join-Path $local 'config.ini')) -ne 'old-config.ini') {
-        throw 'F15 mismatched Prepare snapshot must be rejected before publishing'
-    }
-    Write-Host 'F15 Prepare frozen manifest binding PASS'
-    [IO.File]::WriteAllText((Join-Path $remote 'config.ini'), 'new-config.ini')
-    $script:failed = $false; $script:parallelPrepareChange = $true
-    $script:prepareConfig = Join-Path $local 'config.ini'
-    $rejected = $false
-    try { Copy-AimPrepareTransaction $remote $local } catch { $rejected = $true }
-    if (-not $rejected -or [IO.File]::ReadAllText($script:prepareConfig) -ne 'parallel-config' -or
-        @(Get-ChildItem $local -Filter '.prepare-copy-*' -Directory).Count -ne 1) {
-        throw 'F15 Prepare recovery must preserve concurrent configuration and backup'
-    }
-    $script:parallelPrepareChange = $false
-    Write-Host 'F15 Prepare recovery preserves concurrent config PASS'
     $applyScript = Join-Path $RepositoryRoot 'scripts/apply_worker_delta.ps1'
-    $tools = @('tools/invoke_aim_manual_acceptance.ps1', 'tools/aim_report.ps1',
+    $tools = @('tools/aim_report.ps1',
         'tools/aim_control_diagnostics.ps1', 'tools/aim_fixed_scene_analysis.ps1')
     function New-DeltaFixture([string]$Name) {
         $package = Join-Path $root $Name
@@ -214,7 +157,7 @@ try {
     try { & $applyScript @parameters } catch { $rejected = $true } finally { $handle.Dispose() }
     if (-not $rejected) { throw 'Expected locked manifest rejection' }
     $journal = Get-Content (Join-Path $parameters.PackageRoot "$($parameters.StageName)/rollback.json") -Raw | ConvertFrom-Json
-    if (@($journal.entries).Count -ne 5) { throw 'Manifest failure must occur after all four tool replacements' }
+    if (@($journal.entries).Count -ne 4) { throw 'Manifest failure must occur after all three tool replacements' }
     Assert-DeltaRestored $parameters
     Write-Host 'F15 locked manifest rolls back already replaced tools PASS'
     $parameters = New-DeltaFixture 'concurrent-publisher'
@@ -243,13 +186,6 @@ try {
     $rejection = ''
     try { Publish-BenchmarkReport $pending $csv @{ report = @{} } $json } catch { $rejection = $_.Exception.Message }
     if ($rejection -notmatch 'reparse point') { throw 'F18 lock reparse leaf must be rejected by path contract' }
-    [IO.Directory]::Delete($lockPath)
-    $lockPath = Join-Path $local '.worker-delta.lock'
-    Remove-Item -LiteralPath $lockPath -Force
-    New-Item -ItemType Junction -Path $lockPath -Target $outside | Out-Null
-    $rejection = ''
-    try { Copy-AimPrepareTransaction $remote $local } catch { $rejection = $_.Exception.Message }
-    if ($rejection -notmatch 'reparse point') { throw 'F15 Prepare lock reparse leaf must be rejected by path contract' }
     [IO.Directory]::Delete($lockPath)
     Write-Host 'F15/F18 lock reparse leaf rejection PASS'
     $parameters = New-DeltaFixture 'changed-after-apply'

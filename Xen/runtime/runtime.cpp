@@ -830,8 +830,6 @@ struct Runtime::Impl {
             sample.aim_target = aim_result.target;
             sample.aim_control = aim_result.control;
             sample.aim_command = aim_result.command;
-            sample.aim_landmark = aim_landmark::inspect_head_landmark(
-                frame.timing.sequence, detections, config.aim, aim_result);
             if (aim_result.has_target) {
                 sample.aim_base_point_inside_box =
                     aim_result.target.base_aim_x >= aim_result.target.x1 &&

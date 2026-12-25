@@ -16,15 +16,11 @@ set(XEN_RUNTIME_USES_MSVC TRUE)
 include("${XEN_SOURCE_DIR}/scripts/runtime_metadata.cmake")
 
 # 仅提供真实部署函数需要的目标属性，不复制白名单、身份序列化或分组生成逻辑。
-foreach(runtime_target IN ITEMS xen_app xen_launcher xen_source_context
-        xen_clock_source xen_sender xen_capture_evidence xen_auto_stop_capture)
+foreach(runtime_target IN ITEMS xen_app xen_launcher xen_source_context xen_sender)
     add_custom_target(${runtime_target})
 endforeach()
 xen_deploy_runtime_dlls(xen_app OPENCV ORT)
 xen_deploy_runtime_dlls(xen_launcher)
 xen_deploy_runtime_dlls(xen_source_context)
-xen_deploy_runtime_dlls(xen_clock_source)
 xen_deploy_runtime_dlls(xen_sender OPENCV)
-xen_deploy_runtime_dlls(xen_capture_evidence OPENCV)
-xen_deploy_runtime_dlls(xen_auto_stop_capture OPENCV)
 xen_generate_runtime_metadata(fixture_targets fixture_manifest)

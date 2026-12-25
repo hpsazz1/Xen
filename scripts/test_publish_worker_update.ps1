@@ -5,8 +5,8 @@ Import-Module (Join-Path $PSScriptRoot 'path_safety.psm1') -Force
 $ownedTest = New-XenOwnedTestDirectory -BasePath $TestRoot -RepositoryRoot (Split-Path -Parent $PSScriptRoot)
 $runRoot = $ownedTest.RootPath
 $publisher = Join-Path $PSScriptRoot 'publish_worker_update.ps1'
-$captureToolNames = @('XenSender.exe', 'XenCaptureEvidence.exe', 'XenAutoStopCapture.exe')
-$sharedSourceToolNames = $captureToolNames + @('XenClockSource.exe')
+$captureToolNames = @('XenSender.exe')
+$sharedSourceToolNames = $captureToolNames
 $modelReviewNames = @('model_data_pipeline.py', 'model_data_review.html',
     'model_training_environment.py', 'model_training_requirements.txt')
 $script:passed = 0
@@ -57,7 +57,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'fixture git init failed' }
     Write-UpdateFixture (Join-Path $sourceRoot 'fixture.txt') 'worker source'
     foreach ($tool in ($modelReviewNames + @(
-        'invoke_aim_manual_acceptance.ps1', 'aim_report.ps1', 'aim_control_diagnostics.ps1', 'aim_fixed_scene_analysis.ps1'))) {
+        'aim_report.ps1', 'aim_control_diagnostics.ps1', 'aim_fixed_scene_analysis.ps1'))) {
         Write-UpdateFixture (Join-Path $sourceRoot "scripts/$tool") "updated-$tool"
     }
     Write-UpdateFixture (Join-Path $sourceRoot 'scripts/start_source_context_session.ps1') 'updated-source-session-script'
@@ -71,7 +71,7 @@ try {
     & $git -C $sourceRoot add fixture.txt scripts/start_source_context_session.ps1
     & $git -C $sourceRoot add scripts/model_data_pipeline.py scripts/model_data_review.html
     & $git -C $sourceRoot add scripts/model_training_environment.py scripts/model_training_requirements.txt
-    & $git -C $sourceRoot add scripts/invoke_aim_manual_acceptance.ps1 scripts/aim_report.ps1 scripts/aim_control_diagnostics.ps1 scripts/aim_fixed_scene_analysis.ps1
+    & $git -C $sourceRoot add scripts/aim_report.ps1 scripts/aim_control_diagnostics.ps1 scripts/aim_fixed_scene_analysis.ps1
     & $git -C $sourceRoot add scripts/invoke_hud_stop_acceptance.ps1
     & $git -C $sourceRoot add scripts/measure_process_resources.ps1 scripts/soak_acceptance_support.ps1
     & $git -C $sourceRoot add scripts/import_recoil_profiles.py scripts/migrate_legacy_recoil_profiles.py scripts/invoke_recoil_legacy_acceptance.ps1
@@ -161,33 +161,13 @@ try {
     Write-UpdateFixture $staleParameters.SourceContextExecutable 'replaced-after-link'
     Assert-UpdateReject $changedArtifact 'F04 artifact payload must match linked SHA'
     Write-UpdateFixture $staleParameters.SourceContextExecutable $artifactOriginal
-    $clockParameters = $parameters.Clone()
-    $clockParameters.IncludeClockSource = $true
-    $clockParameters.OutputDirectory = Join-Path $runRoot 'clock-invalid-identity'
-    $clockPath = Join-Path $buildRoot 'Release/XenClockSource.exe'
-    $clockStampPath = $clockPath + '.identity.json'
-    $validClockStamp = [IO.File]::ReadAllText($clockStampPath)
-    foreach ($invalidField in @('git_commit', 'runtime', 'artifact', 'sha256')) {
-        $badClockStamp = $validClockStamp | ConvertFrom-Json
-        $badClockStamp.$invalidField = switch ($invalidField) {
-            'git_commit' { 'b' * 40 }
-            'runtime' { 'directml' }
-            'artifact' { 'XenSender.exe' }
-            'sha256' { '0' * 64 }
-        }
-        Write-UpdateFixture $clockStampPath ($badClockStamp | ConvertTo-Json)
-        Assert-UpdateReject $clockParameters "时钟工具拒绝错误链接身份 $invalidField" 'Linked artifact identity'
-    }
-    Remove-Item -LiteralPath $clockStampPath
-    Assert-UpdateReject $clockParameters '时钟工具缺少链接身份时拒绝' 'linked artifact identity'
-    Write-UpdateFixture $clockStampPath $validClockStamp
     $aimOnly = $parameters.Clone()
     $aimOnly.AimToolsOnly = $true; $aimOnly.ChangesOnly = $true
     $aimOnly.OutputDirectory = Join-Path $runRoot 'aim-tools-only'
     & $publisher @aimOnly
     $aimManifest = Get-Content -LiteralPath (Join-Path $aimOnly.OutputDirectory 'manifest.json') -Raw | ConvertFrom-Json
     Assert-UpdateTest (-not (Test-Path (Join-Path $aimOnly.OutputDirectory 'runtimes/nvidia/Xen.exe'))) 'F15 Aim tools-only does not copy Worker'
-    foreach ($tool in @('invoke_aim_manual_acceptance.ps1', 'aim_report.ps1', 'aim_control_diagnostics.ps1', 'aim_fixed_scene_analysis.ps1')) {
+    foreach ($tool in @('aim_report.ps1', 'aim_control_diagnostics.ps1', 'aim_fixed_scene_analysis.ps1')) {
         Assert-UpdateTest (Test-Path (Join-Path $aimOnly.OutputDirectory "tools/$tool")) 'F15 Aim tools-only contains fixed tool closure'
         $aimRecord = @($aimManifest.files | Where-Object { $_.path -ceq "tools/$tool" })
         Assert-UpdateTest ($aimRecord.Count -eq 1 -and $aimRecord[0].sha256 -ieq
@@ -350,7 +330,6 @@ try {
     $deltaParameters.SourceContextExecutable = Join-Path $buildRoot 'Release\xen_source_context.exe'
     $deltaParameters.IncludeRecoilTools = $true
     $deltaParameters.IncludeCaptureTools = $true
-    $deltaParameters.IncludeClockSource = $true
     $deltaParameters.IncludeRecoilMigrationScripts = $true
     $deltaParameters.IncludeSoakAcceptanceTools = $true
     $legacyReview = @{ BasePackagePath = $baseRoot; Runtime = 'nvidia'; RepositoryRoot = $sourceRoot
@@ -415,7 +394,7 @@ try {
     # 锁住未选 Worker，证明差量生成不会读取或重哈希继承二进制。
     $inheritedGuard = [IO.File]::Open((Join-Path $baseRoot 'runtimes/directml/Xen.exe'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
     try { & $publisher @deltaParameters } finally { $inheritedGuard.Dispose() }
-    Assert-UpdateTest (@(Get-ChildItem -LiteralPath $deltaOutput -Recurse -File).Count -eq 21) '差量只生成选定Worker/工具、模型四资源、长稳依赖、来源证据和清单'
+    Assert-UpdateTest (@(Get-ChildItem -LiteralPath $deltaOutput -Recurse -File).Count -eq 18) '差量只生成选定Worker/工具、模型四资源、长稳依赖、来源证据和清单'
     $captureEvidence = Get-Content -LiteralPath (Join-Path $deltaOutput $evidenceRelative) -Raw | ConvertFrom-Json
     Assert-UpdateTest (-not $captureEvidence.inherited_payload_hashes_verified) '采集工具差量不虚称继承文件已重哈希'
     $captureManifest = Get-Content -LiteralPath (Join-Path $deltaOutput 'manifest.json') -Raw | ConvertFrom-Json
@@ -447,8 +426,7 @@ try {
         'tools/model-data/model_data_pipeline.py', 'tools/model-data/model_data_review.html',
         'tools/model-data/model_training_environment.py', 'tools/model-data/model_training_requirements.txt',
         'runtimes/nvidia/xen_recoil_tuner.exe', 'tools/source/xen_source_context.exe', 'tools/source/start_source_context_session.ps1',
-        'tools/source/XenSender.exe', 'tools/source/XenCaptureEvidence.exe', 'tools/source/XenAutoStopCapture.exe',
-        'tools/source/XenClockSource.exe',
+        'tools/source/XenSender.exe',
         'tools/recoil/import_recoil_profiles.py', 'tools/recoil/migrate_legacy_recoil_profiles.py', 'tools/recoil/invoke_recoil_legacy_acceptance.ps1',
         'tools/acceptance/invoke_hud_stop_acceptance.ps1', 'tools/acceptance/measure_process_resources.ps1',
         'tools/acceptance/soak_acceptance_support.ps1', 'tools/acceptance/WORKER-UPDATE.json', 'manifest.json')) {
@@ -573,25 +551,12 @@ try {
     $forbiddenReview = $reviewParameters.Clone()
     $forbiddenReview.IncludeCaptureTools = $true
     Assert-UpdateReject $forbiddenReview '仅审核资源模式拒绝混入采集工具'
-    $forbiddenReview = $reviewParameters.Clone()
-    $forbiddenReview.IncludeClockSource = $true
-    Assert-UpdateReject $forbiddenReview '仅审核资源模式拒绝混入时钟源工具'
-    $forbiddenAim = $aimOnly.Clone()
-    $forbiddenAim.OutputDirectory = Join-Path $runRoot 'aim-with-clock'
-    $forbiddenAim.IncludeClockSource = $true
-    Assert-UpdateReject $forbiddenAim '仅Aim工具模式拒绝混入时钟源工具'
     $deltaMixedRejected = $false
     try {
         & (Join-Path $PSScriptRoot 'publish_worker_delta.ps1') -PackageRoot 'unused' -Runtime nvidia `
             -DestinationRoot 'unused' -RemotePackageRoot 'unused' -ModelDataReviewOnly -IncludeCaptureTools
     } catch { $deltaMixedRejected = $_.Exception.Message -match '仅审核资源模式不能更新采集工具' }
     Assert-UpdateTest $deltaMixedRejected '远程差量入口在接触路径和网络前拒绝资源模式混入采集工具'
-    $deltaClockMixedRejected = $false
-    try {
-        & (Join-Path $PSScriptRoot 'publish_worker_delta.ps1') -PackageRoot 'unused' -Runtime nvidia `
-            -DestinationRoot 'unused' -RemotePackageRoot 'unused' -ModelDataReviewOnly -IncludeClockSource
-    } catch { $deltaClockMixedRejected = $_.Exception.Message -match '仅审核资源模式不能更新时钟源工具' }
-    Assert-UpdateTest $deltaClockMixedRejected '远程差量入口在接触路径和网络前拒绝资源模式混入时钟源工具'
     # 资源-only不校验构建身份；保持干净源码，逐项证明拒绝的确来自缺失资源。
     foreach ($tool in $modelReviewNames) {
         & $git -C $sourceRoot rm --quiet "scripts/$tool"
@@ -664,6 +629,7 @@ try {
     }
     $captureDefault = $deltaParameters.Clone()
     $captureDefault.Remove('IncludeCaptureTools')
+    $captureDefault.Remove('IncludeModelDataReview')
     $captureDefault.OutputDirectory = Join-Path $runRoot 'capture-default-omitted'
     & $publisher @captureDefault
     foreach ($tool in $captureToolNames) {
@@ -671,19 +637,8 @@ try {
         Assert-UpdateTest ((Get-Content -LiteralPath (Join-Path $baseRoot $relative) -Raw) -ceq "updated-$tool") "选中采集工具已原子更新 $tool"
         Assert-UpdateTest (-not (Test-Path -LiteralPath (Join-Path $captureDefault.OutputDirectory $relative))) "未选采集工具不进入差量 $tool"
     }
-    Assert-UpdateTest (Test-Path -LiteralPath (Join-Path $captureDefault.OutputDirectory 'tools/source/XenClockSource.exe')) '时钟开关独立于采集工具开关'
-    $clockDefault = $deltaParameters.Clone()
-    $clockDefault.Remove('IncludeClockSource')
-    $clockDefault.Remove('IncludeModelDataReview')
-    $clockDefault.OutputDirectory = Join-Path $runRoot 'clock-and-model-default-omitted'
-    & $publisher @clockDefault
-    Assert-UpdateTest (-not (Test-Path -LiteralPath (Join-Path $clockDefault.OutputDirectory 'tools/source/XenClockSource.exe'))) '未选时钟工具不进入差量'
-    Assert-UpdateTest ((Get-Content -LiteralPath (Join-Path $baseRoot 'tools/source/XenClockSource.exe') -Raw) -ceq 'updated-XenClockSource.exe') '选中时钟工具已原子更新'
-    foreach ($tool in $captureToolNames) {
-        Assert-UpdateTest (Test-Path -LiteralPath (Join-Path $clockDefault.OutputDirectory "tools/source/$tool")) '采集工具开关独立于时钟开关'
-    }
     foreach ($tool in $modelReviewNames) {
-        Assert-UpdateTest (-not (Test-Path -LiteralPath (Join-Path $clockDefault.OutputDirectory "tools/model-data/$tool"))) "未选模型资源不进入差量 $tool"
+        Assert-UpdateTest (-not (Test-Path -LiteralPath (Join-Path $captureDefault.OutputDirectory "tools/model-data/$tool"))) "未选模型资源不进入差量 $tool"
     }
     foreach ($entry in $protected) {
         Assert-UpdateTest ((Get-FileHash -LiteralPath (Join-Path $baseRoot $entry.path)).Hash.ToLowerInvariant() -ceq $entry.sha256) '差量后用户配置原字节保留'

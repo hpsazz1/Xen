@@ -28,11 +28,10 @@ if ($packet.PSObject.Properties.Name -contains 'model_data_review_only') {
     $reviewOnly = $packet.model_data_review_only
 }
 $recoilTools = @("runtimes/$($packet.runtime)/xen_recoil_calibration.exe", "runtimes/$($packet.runtime)/xen_recoil_tuner.exe")
-$sourceTools = @('tools/source/XenSender.exe', 'tools/source/XenCaptureEvidence.exe',
-    'tools/source/XenAutoStopCapture.exe', 'tools/source/XenClockSource.exe')
+$sourceTools = @('tools/source/XenSender.exe')
 $modelReviewFiles = @('tools/model-data/model_data_pipeline.py', 'tools/model-data/model_data_review.html',
     'tools/model-data/model_training_environment.py', 'tools/model-data/model_training_requirements.txt')
-$aimTools = @('tools/invoke_aim_manual_acceptance.ps1', 'tools/aim_report.ps1',
+$aimTools = @('tools/aim_report.ps1',
     'tools/aim_control_diagnostics.ps1', 'tools/aim_fixed_scene_analysis.ps1')
 $allowed = @($workerRelative, 'tools/acceptance/WORKER-UPDATE.json',
     'tools/acceptance/PACKAGE-NOTES.md', 'tools/acceptance/MANUAL-ACCEPTANCE.md',

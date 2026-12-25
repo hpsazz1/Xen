@@ -342,15 +342,6 @@ else()
     target_compile_definitions(capture PUBLIC XEN_HAS_NDI=0)
 endif()
 
-add_library(capture_evidence STATIC
-    Xen/capture_evidence/capture_evidence.cpp)
-target_include_directories(capture_evidence PUBLIC
-    ${PROJECT_SOURCE_DIR}/Xen
-    ${OpenCV_INCLUDE_DIRS})
-target_link_libraries(capture_evidence
-    PUBLIC capture ${OpenCV_LIBS}
-    PRIVATE nlohmann_json::nlohmann_json bcrypt)
-
 add_library(sender STATIC
     Xen/sender/sender.cpp
     Xen/sender/report.cpp)
@@ -369,38 +360,9 @@ target_include_directories(aim PUBLIC
     ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(aim PUBLIC log ${OpenCV_LIBS})
 
-# Production red producer 只运行公开 Aim 接口和确定性模拟 backend/plant；
-# 构建图刻意不链接 mouse，保证工具本身不具备物理输出能力。
-add_library(aim_production_red STATIC
-    Xen/aim_production_red/aim_production_red.cpp)
-target_include_directories(aim_production_red PUBLIC
-    ${PROJECT_SOURCE_DIR}/Xen)
-target_link_libraries(aim_production_red
-    PUBLIC aim
-    PRIVATE config nlohmann_json::nlohmann_json bcrypt)
-
-add_executable(xen_aim_production_red_producer
-    Xen/aim_production_red/main.cpp)
-target_link_libraries(xen_aim_production_red_producer PRIVATE
-    aim_production_red)
-xen_deploy_runtime_dlls(xen_aim_production_red_producer OPENCV)
-
-add_library(aim_landmark STATIC
-    Xen/aim_landmark/aim_landmark.cpp)
-target_include_directories(aim_landmark PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
-target_link_libraries(aim_landmark PUBLIC aim)
-
 add_library(auto_stop STATIC Xen/auto_stop/auto_stop.cpp Xen/auto_stop/cycle_timing_catalog.cpp)
 target_include_directories(auto_stop PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
 target_link_libraries(auto_stop PUBLIC nlohmann_json::nlohmann_json)
-
-# 独立离线比较工具不链接 mouse、worker 或 runtime，参考速度评分不能进入控制链。
-add_library(reference_assessment STATIC Xen/reference_assessment/reference_assessment.cpp)
-target_include_directories(reference_assessment PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
-add_executable(xen_reference_compare Xen/reference_assessment/main.cpp)
-set_target_properties(xen_reference_compare PROPERTIES OUTPUT_NAME XenReferenceCompare)
-target_link_libraries(xen_reference_compare PRIVATE reference_assessment input_training auto_stop nlohmann_json::nlohmann_json)
-xen_deploy_runtime_dlls(xen_reference_compare)
 
 add_library(mouse STATIC
     Xen/mouse/mouse.cpp
@@ -509,7 +471,7 @@ add_library(runtime STATIC
     Xen/runtime/camera_motion.cpp)
 target_include_directories(runtime PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
 target_link_libraries(runtime
-    PUBLIC detector capture aim aim_landmark auto_stop auto_stop_worker trigger_worker source_context recoil_worker recoil_archive weapon mouse keyboard config log data_collection input_training movement
+    PUBLIC detector capture aim auto_stop auto_stop_worker trigger_worker source_context recoil_worker recoil_archive weapon mouse keyboard config log data_collection input_training movement
     PRIVATE Threads::Threads)
 
 add_library(app_input STATIC
@@ -523,7 +485,7 @@ add_library(xen_debug STATIC
 target_include_directories(xen_debug PUBLIC
     ${PROJECT_SOURCE_DIR}/Xen
     ${OpenCV_INCLUDE_DIRS})
-target_link_libraries(xen_debug PUBLIC log aim aim_landmark mouse auto_stop auto_stop_worker trigger recoil weapon recoil_tuner)
+target_link_libraries(xen_debug PUBLIC log aim mouse auto_stop auto_stop_worker trigger recoil weapon recoil_tuner)
 
 add_library(benchmark STATIC
     Xen/benchmark/benchmark.cpp)
@@ -538,26 +500,6 @@ target_include_directories(mouse_benchmark PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
 target_link_libraries(mouse_benchmark
     PUBLIC mouse
     PRIVATE crash log)
-
-add_library(mouse_effect_probe_report_validation STATIC
-    Xen/mouse_effect_probe/report_validation.cpp)
-target_include_directories(mouse_effect_probe_report_validation PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
-target_link_libraries(mouse_effect_probe_report_validation PUBLIC nlohmann_json::nlohmann_json)
-
-add_library(mouse_effect_probe STATIC
-    Xen/mouse_effect_probe/mouse_effect_probe.cpp)
-target_include_directories(mouse_effect_probe PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
-target_link_libraries(mouse_effect_probe
-    PUBLIC mouse
-    PRIVATE mouse_effect_probe_report_validation nlohmann_json::nlohmann_json bcrypt)
-
-add_library(mouse_effect_probe_runner STATIC
-    Xen/mouse_effect_probe_runner/mouse_effect_probe_runner.cpp)
-target_include_directories(mouse_effect_probe_runner
-    PUBLIC ${PROJECT_SOURCE_DIR}/Xen ${OpenCV_INCLUDE_DIRS})
-target_link_libraries(mouse_effect_probe_runner
-    PUBLIC mouse_effect_probe capture
-    PRIVATE config nlohmann_json::nlohmann_json bcrypt)
 
 add_library(debug_runner STATIC Xen/auto_stop_probe/debug_runner.cpp
     Xen/auto_stop_probe/counterpulse_hud.cpp)
@@ -677,23 +619,6 @@ if(WIN32)
     xen_deploy_runtime_dlls(xen_sender OPENCV NDI)
 endif()
 
-add_executable(xen_clock_source
-    Xen/clock_source/main.cpp)
-set_target_properties(xen_clock_source PROPERTIES OUTPUT_NAME XenClockSource)
-target_link_libraries(xen_clock_source PRIVATE clock_sync)
-xen_deploy_runtime_dlls(xen_clock_source)
-
-# 证据入口只链接 Capture 链；不链接 Runtime、Aim、Mouse 或 Keyboard，因而
-# 不具备武装或发送真实输入的能力。
-add_executable(xen_capture_evidence
-    Xen/capture_evidence/main.cpp)
-set_target_properties(
-    xen_capture_evidence PROPERTIES OUTPUT_NAME XenCaptureEvidence)
-target_link_libraries(xen_capture_evidence PRIVATE capture_evidence)
-if(WIN32)
-    xen_deploy_runtime_dlls(xen_capture_evidence OPENCV NDI)
-endif()
-
 add_executable(xen_benchmark
     Xen/benchmark/main.cpp)
 
@@ -737,42 +662,9 @@ if(WIN32)
     xen_deploy_runtime_dlls(auto_stop_counterpulse OPENCV NDI)
 endif()
 
-# 本机 HUD 观测入口只连接 DXGI，不具备任何输入能力。
-add_executable(xen_auto_stop_capture Xen/auto_stop_capture/main.cpp)
-set_target_properties(xen_auto_stop_capture PROPERTIES OUTPUT_NAME XenAutoStopCapture)
-target_link_libraries(xen_auto_stop_capture PRIVATE capture)
-if(WIN32)
-    xen_deploy_runtime_dlls(xen_auto_stop_capture OPENCV NDI)
-endif()
 set_target_properties(
     xen_mouse_benchmark PROPERTIES OUTPUT_NAME XenMouseBenchmark)
 target_link_libraries(xen_mouse_benchmark PRIVATE mouse_benchmark)
-
-add_executable(xen_mouse_effect_probe
-    Xen/mouse_effect_probe_runner/main.cpp)
-set_target_properties(
-    xen_mouse_effect_probe PROPERTIES OUTPUT_NAME XenMouseEffectProbe)
-target_link_libraries(xen_mouse_effect_probe
-    PRIVATE mouse_effect_probe_runner)
-if(WIN32)
-    xen_deploy_runtime_dlls(xen_mouse_effect_probe OPENCV NDI)
-endif()
-
-add_executable(xen_mouse_effect_probe_sequence
-    Xen/mouse_effect_probe_sequence/main.cpp)
-set_target_properties(xen_mouse_effect_probe_sequence
-    PROPERTIES OUTPUT_NAME XenMouseEffectProbeSequence)
-target_link_libraries(xen_mouse_effect_probe_sequence
-    PRIVATE mouse_effect_probe)
-
-# 只执行 QPC/one-shot timer preflight 并封存 plan；不链接 Capture、
-# Runtime、Aim、Mouse 或 Keyboard，因而不具备发送真实输入的能力。
-add_executable(xen_mouse_effect_probe_composite_seal
-    Xen/mouse_effect_probe_composite_seal/main.cpp)
-set_target_properties(xen_mouse_effect_probe_composite_seal PROPERTIES
-    OUTPUT_NAME XenMouseEffectProbeCompositeSeal)
-target_link_libraries(xen_mouse_effect_probe_composite_seal PRIVATE
-    mouse_effect_probe_report_validation nlohmann_json::nlohmann_json bcrypt)
 
 # ─── 测试 ───────────────────────────────────────────────
 
@@ -1122,21 +1014,6 @@ if(BUILD_TESTING)
     xen_deploy_runtime_dlls(mouse_benchmark_close_tests)
     add_test(NAME mouse_benchmark_close_tests COMMAND mouse_benchmark_close_tests)
 
-    add_executable(auto_stop_capture_finalize_tests tests/auto_stop_capture_finalize_tests.cpp)
-    target_link_libraries(auto_stop_capture_finalize_tests PRIVATE capture)
-    xen_deploy_runtime_dlls(auto_stop_capture_finalize_tests OPENCV NDI)
-    add_test(NAME auto_stop_capture_finalize_tests COMMAND auto_stop_capture_finalize_tests)
-
-    add_executable(capture_evidence_tests
-        tests/capture_evidence_tests.cpp)
-    target_link_libraries(capture_evidence_tests PRIVATE capture_evidence)
-    xen_deploy_runtime_dlls(capture_evidence_tests OPENCV NDI)
-    add_test(NAME capture_evidence_tests COMMAND capture_evidence_tests)
-    set_tests_properties(capture_evidence_tests PROPERTIES RUN_SERIAL TRUE)
-    add_executable(capture_evidence_producer_fixture tests/capture_evidence_producer_fixture.cpp)
-    target_link_libraries(capture_evidence_producer_fixture PRIVATE capture_evidence nlohmann_json::nlohmann_json)
-    xen_deploy_runtime_dlls(capture_evidence_producer_fixture OPENCV NDI)
-
     add_executable(aim_tests
         tests/aim_tests.cpp
         tests/aim_feedback_budget_tests.cpp
@@ -1149,47 +1026,6 @@ if(BUILD_TESTING)
     target_link_libraries(aim_transition_smoothing_tests PRIVATE aim log)
     xen_deploy_runtime_dlls(aim_transition_smoothing_tests OPENCV)
     add_test(NAME aim_transition_smoothing_tests COMMAND aim_transition_smoothing_tests)
-
-    add_executable(aim_production_red_producer_tests
-        tests/aim_production_red_producer_tests.cpp)
-    target_link_libraries(aim_production_red_producer_tests PRIVATE
-        aim_production_red config nlohmann_json::nlohmann_json)
-    xen_deploy_runtime_dlls(aim_production_red_producer_tests OPENCV)
-    add_test(NAME aim_production_red_producer_tests
-        COMMAND aim_production_red_producer_tests)
-    add_test(NAME aim_production_red_producer_integration_tests
-        COMMAND "${XEN_PYTHON_EXECUTABLE}"
-            "${PROJECT_SOURCE_DIR}/tests/aim_production_red_producer_integration_tests.py"
-            --producer "$<TARGET_FILE:xen_aim_production_red_producer>"
-            --evaluator "${PROJECT_SOURCE_DIR}/scripts/evaluate_aim_production_red.py"
-            --powershell-executable "${XEN_POWERSHELL7_EXECUTABLE}"
-            --test-root "${CMAKE_BINARY_DIR}/aim-production-red-producer-integration")
-    add_test(NAME producer_integer_bounds_tests
-        COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
-            "${PROJECT_SOURCE_DIR}/tests/producer_integer_bounds_tests.py"
-            --producer "$<TARGET_FILE:xen_aim_production_red_producer>"
-            --output-root "${CMAKE_BINARY_DIR}/producer-integer-fixtures")
-    add_test(NAME windows_long_path_cli_tests
-        COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
-            "${PROJECT_SOURCE_DIR}/tests/windows_long_path_cli_tests.py"
-            --producer "$<TARGET_FILE:xen_aim_production_red_producer>"
-            --sequence "$<TARGET_FILE:xen_mouse_effect_probe_sequence>"
-            --evaluator "${PROJECT_SOURCE_DIR}/scripts/evaluate_aim_production_red.py"
-            --powershell-executable "${XEN_POWERSHELL7_EXECUTABLE}"
-            --test-root "${CMAKE_BINARY_DIR}/windows-long-path-cli-tests")
-    set_tests_properties(windows_long_path_cli_tests PROPERTIES TIMEOUT 120)
-    set_tests_properties(producer_integer_bounds_tests PROPERTIES TIMEOUT 90)
-    add_test(NAME producer_completion_overflow_tests
-        COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
-            "${PROJECT_SOURCE_DIR}/tests/producer_completion_overflow_tests.py"
-            --producer "$<TARGET_FILE:xen_aim_production_red_producer>"
-            --output-root "${CMAKE_BINARY_DIR}/producer-completion-fixtures")
-    set_tests_properties(producer_completion_overflow_tests PROPERTIES TIMEOUT 60)
-
-    add_executable(aim_landmark_tests
-        tests/aim_landmark_tests.cpp)
-    target_link_libraries(aim_landmark_tests PRIVATE aim_landmark)
-    add_test(NAME aim_landmark_tests COMMAND aim_landmark_tests)
 
     # Aim 真实视频真值解析和追踪指标保持为离线纯算法测试，不加载 ORT Session。
     add_executable(aim_evaluation_tests
@@ -1386,13 +1222,6 @@ if(BUILD_TESTING)
     target_link_libraries(auto_stop_tests PRIVATE auto_stop)
     add_test(NAME auto_stop_tests COMMAND auto_stop_tests)
 
-    add_executable(reference_assessment_tests tests/reference_assessment_tests.cpp)
-    target_link_libraries(reference_assessment_tests PRIVATE reference_assessment)
-    add_test(NAME reference_assessment_tests COMMAND reference_assessment_tests)
-    add_executable(reference_compare_close_tests tests/reference_compare_close_tests.cpp)
-    target_link_libraries(reference_compare_close_tests PRIVATE reference_assessment input_training auto_stop nlohmann_json::nlohmann_json)
-    xen_deploy_runtime_dlls(reference_compare_close_tests)
-    add_test(NAME reference_compare_close_tests COMMAND reference_compare_close_tests)
     add_executable(hud_stop_tests tests/hud_stop_tests.cpp)
     target_link_libraries(hud_stop_tests PRIVATE hud_stop)
     add_test(NAME hud_stop_tests COMMAND hud_stop_tests)
@@ -1403,10 +1232,6 @@ if(BUILD_TESTING)
         "${PROJECT_SOURCE_DIR}/tests/live_game_data_root_tests.py")
     add_test(NAME hud_stop_acceptance_tests COMMAND "${XEN_PYTHON_EXECUTABLE}"
         "${PROJECT_SOURCE_DIR}/tests/hud_stop_acceptance_tests.py")
-    add_test(NAME reference_compare_cli_tests COMMAND "${XEN_PYTHON_EXECUTABLE}"
-        "${PROJECT_SOURCE_DIR}/tests/reference_compare_cli_tests.py"
-        "$<TARGET_FILE:xen_reference_compare>" "${PROJECT_SOURCE_DIR}/assets/reference_assessment/example.json")
-
     add_executable(auto_stop_worker_tests tests/auto_stop_worker_tests.cpp)
     target_link_libraries(auto_stop_worker_tests PRIVATE auto_stop_worker movement)
     add_test(NAME auto_stop_worker_tests COMMAND auto_stop_worker_tests)
@@ -1511,28 +1336,6 @@ if(BUILD_TESTING)
     target_link_libraries(mouse_benchmark_tests PRIVATE
         mouse_benchmark ws2_32)
     add_test(NAME mouse_benchmark_tests COMMAND mouse_benchmark_tests)
-
-    add_executable(mouse_effect_probe_tests
-        tests/mouse_effect_probe_tests.cpp)
-    target_link_libraries(mouse_effect_probe_tests PRIVATE mouse_effect_probe nlohmann_json::nlohmann_json)
-    add_test(NAME mouse_effect_probe_tests COMMAND mouse_effect_probe_tests)
-    add_executable(sequence_file_budget_tests tests/sequence_file_budget_tests.cpp)
-    target_link_libraries(sequence_file_budget_tests PRIVATE mouse_effect_probe)
-    add_test(NAME sequence_file_budget_tests COMMAND sequence_file_budget_tests)
-    set_tests_properties(sequence_file_budget_tests PROPERTIES RUN_SERIAL TRUE)
-
-    add_executable(mouse_effect_probe_plan_tests tests/mouse_effect_probe_plan_tests.cpp)
-    target_link_libraries(mouse_effect_probe_plan_tests
-        PRIVATE mouse_effect_probe_runner config nlohmann_json::nlohmann_json bcrypt)
-    add_test(NAME mouse_effect_probe_plan_tests COMMAND mouse_effect_probe_plan_tests)
-    set_tests_properties(mouse_effect_probe_plan_tests PROPERTIES TIMEOUT 30)
-
-    add_executable(mouse_effect_probe_runner_tests
-        tests/mouse_effect_probe_runner_tests.cpp)
-    target_link_libraries(mouse_effect_probe_runner_tests
-        PRIVATE mouse_effect_probe_runner)
-    add_test(NAME mouse_effect_probe_runner_tests
-        COMMAND mouse_effect_probe_runner_tests)
 
     add_executable(debug_runner_tests tests/debug_runner_tests.cpp)
     add_executable(debug_source_epoch_tests tests/debug_source_epoch_tests.cpp)
@@ -1722,16 +1525,9 @@ if(BUILD_TESTING)
     xen_deploy_runtime_dlls(model_workspace_status_tests OPENCV)
     add_test(NAME model_workspace_status_tests COMMAND model_workspace_status_tests
         "${XEN_PYTHON_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/model_workspace_status_fixture.py")
-    add_test(NAME evidence_publication_tests
-        COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
-        "${PROJECT_SOURCE_DIR}/tests/evidence_publication_tests.py")
     add_test(NAME publication_script_tests
         COMMAND "${XEN_POWERSHELL7_EXECUTABLE}" -NoProfile -ExecutionPolicy Bypass
         -File "${PROJECT_SOURCE_DIR}/tests/publication_script_tests.ps1")
-    add_test(NAME reference_compare_package_tests
-        COMMAND "${XEN_POWERSHELL7_EXECUTABLE}" -NoProfile -ExecutionPolicy Bypass
-        -File "${PROJECT_SOURCE_DIR}/tests/reference_compare_package_tests.ps1"
-        -GitExecutable "${GIT_EXECUTABLE}")
     add_test(NAME annotation_roi_tests
         COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
         "${PROJECT_SOURCE_DIR}/tests/annotation_roi_tests.py"
@@ -1881,151 +1677,6 @@ if(BUILD_TESTING)
     target_link_libraries(app_startup_tests PRIVATE app_startup)
     add_test(NAME app_startup_tests COMMAND app_startup_tests)
 
-    add_test(NAME mouse_effect_probe_prbs_design_tests
-        COMMAND "${XEN_PYTHON_EXECUTABLE}"
-            "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_prbs_design_tests.py")
-    add_test(NAME mouse_effect_probe_b_analysis_tests
-        COMMAND "${XEN_PYTHON_EXECUTABLE}"
-            "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_b_analysis_tests.py")
-    add_test(NAME mouse_effect_probe_b_holdout_analysis_tests
-        COMMAND "${XEN_PYTHON_EXECUTABLE}"
-            "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_b_holdout_analysis_tests.py")
-    # 只分析合成数组和本轮 fixture；禁写源码缓存，统一 CTest 管道中的中文编码。
-    add_test(NAME mouse_effect_probe_a2_calibration_tests
-        COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
-            "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_a2_calibration_tests.py")
-    add_test(NAME mouse_effect_probe_a2_physical_analysis_tests
-        COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
-            "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_a2_physical_analysis_tests.py")
-    add_test(NAME mouse_effect_probe_physical_analysis_tests
-        COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
-            "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_physical_analysis_tests.py")
-    add_test(NAME mouse_effect_probe_pixel_analysis_tests
-        COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
-            "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_pixel_analysis_tests.py")
-    # Production red evaluator 只消费 hash-bound 离线 trace；不加载 Aim、
-    # Mouse 或任何真实输出后端。
-    add_test(NAME aim_production_red_evaluator_tests
-        COMMAND "${XEN_PYTHON_EXECUTABLE}"
-            "${PROJECT_SOURCE_DIR}/tests/aim_production_red_evaluator_tests.py")
-    add_test(NAME evaluator_time_contract_tests
-        COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
-            "${PROJECT_SOURCE_DIR}/tests/evaluator_time_contract_tests.py"
-            --output-root "${CMAKE_BINARY_DIR}/evaluator-time-fixtures")
-    set_tests_properties(evaluator_time_contract_tests PROPERTIES TIMEOUT 30)
-    add_test(NAME aim_production_red_plan_builder_tests
-        COMMAND "${XEN_PYTHON_EXECUTABLE}"
-            "${PROJECT_SOURCE_DIR}/tests/aim_production_red_plan_builder_tests.py"
-            --builder
-                "${PROJECT_SOURCE_DIR}/scripts/build_aim_production_red_dbed788b_plan.py"
-            --fixture-header
-                "${PROJECT_SOURCE_DIR}/tests/aim_x_latest_pixel_holdout_fixture.h"
-            --powershell-executable "${XEN_POWERSHELL7_EXECUTABLE}"
-            --test-root
-                "${CMAKE_BINARY_DIR}/aim-production-red-plan-builder-tests")
-    add_test(NAME aim_production_red_fidelity_plan_builder_tests
-        COMMAND "${XEN_PYTHON_EXECUTABLE}"
-            "${PROJECT_SOURCE_DIR}/tests/aim_production_red_fidelity_plan_builder_tests.py"
-            --builder
-                "${PROJECT_SOURCE_DIR}/scripts/build_aim_production_red_dbed788b_fidelity_plan.py"
-            --powershell-executable "${XEN_POWERSHELL7_EXECUTABLE}"
-            --test-root
-                "${CMAKE_BINARY_DIR}/aim-production-red-fidelity-plan-builder-tests")
-    add_test(NAME mouse_effect_probe_a2_magnitude_domain_tests
-        COMMAND "${XEN_PYTHON_EXECUTABLE}"
-            "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_a2_magnitude_domain_tests.py"
-            --analyzer
-                "${PROJECT_SOURCE_DIR}/scripts/analyze_mouse_effect_probe_a2_magnitude_domain.py")
-    add_test(NAME mouse_effect_probe_b_command_magnitude_analysis_tests
-        COMMAND "${XEN_PYTHON_EXECUTABLE}"
-            "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_b_command_magnitude_analysis_tests.py"
-            --analyzer
-                "${PROJECT_SOURCE_DIR}/scripts/analyze_mouse_effect_probe_b_command_magnitude.py")
-    add_test(NAME mouse_effect_probe_b_completion_phase_analysis_tests
-        COMMAND "${XEN_PYTHON_EXECUTABLE}"
-            "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_b_completion_phase_analysis_tests.py"
-            --analyzer
-                "${PROJECT_SOURCE_DIR}/scripts/analyze_mouse_effect_probe_b_completion_phase.py")
-    add_test(NAME mouse_effect_probe_b_composite_phase_evaluator_tests
-        COMMAND "${XEN_PYTHON_EXECUTABLE}"
-            "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_b_composite_phase_evaluator_tests.py"
-            --evaluator
-                "${PROJECT_SOURCE_DIR}/scripts/evaluate_mouse_effect_probe_b_composite_phase.py")
-    add_test(NAME mouse_effect_probe_b_composite_phase_binder_tests
-        COMMAND "${XEN_PYTHON_EXECUTABLE}"
-            "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_b_composite_phase_binder_tests.py"
-            --binder
-                "${PROJECT_SOURCE_DIR}/scripts/bind_mouse_effect_probe_b_composite_phase_calibration.py"
-            --evaluator
-                "${PROJECT_SOURCE_DIR}/scripts/evaluate_mouse_effect_probe_b_composite_phase.py")
-    add_test(NAME mouse_effect_probe_b_composite_phase_plan_tests
-        COMMAND "${XEN_PYTHON_EXECUTABLE}"
-            "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_b_composite_phase_plan_tests.py"
-            --generator
-                "${PROJECT_SOURCE_DIR}/scripts/freeze_mouse_effect_probe_b_composite_phase_plan.py"
-            --sequence-executable
-                "$<TARGET_FILE:xen_mouse_effect_probe_sequence>"
-            --binder
-                "${PROJECT_SOURCE_DIR}/scripts/bind_mouse_effect_probe_b_composite_phase_calibration.py"
-            --evaluator
-                "${PROJECT_SOURCE_DIR}/scripts/evaluate_mouse_effect_probe_b_composite_phase.py"
-            --producer
-                "${PROJECT_SOURCE_DIR}/scripts/produce_mouse_effect_probe_b_composite_phase_ledgers.py"
-            --seal-executable
-                "$<TARGET_FILE:xen_mouse_effect_probe_composite_seal>")
-    add_executable(mouse_effect_probe_scheduler_study_tests
-        tests/mouse_effect_probe_scheduler_study_tests.cpp)
-    target_include_directories(mouse_effect_probe_scheduler_study_tests PRIVATE
-        "${PROJECT_SOURCE_DIR}/Xen")
-    target_link_libraries(mouse_effect_probe_scheduler_study_tests PRIVATE
-        nlohmann_json::nlohmann_json)
-    add_test(NAME mouse_effect_probe_scheduler_study_tests
-        COMMAND mouse_effect_probe_scheduler_study_tests)
-    add_executable(mouse_effect_probe_scheduler_study_driver_tests
-        tests/mouse_effect_probe_scheduler_study_driver_tests.cpp)
-    target_include_directories(mouse_effect_probe_scheduler_study_driver_tests PRIVATE
-        "${PROJECT_SOURCE_DIR}/Xen")
-    # 测试包含真实 Seal 入口，必须同步链接其无设备报告校验依赖。
-    target_link_libraries(mouse_effect_probe_scheduler_study_driver_tests PRIVATE
-        mouse_effect_probe_report_validation nlohmann_json::nlohmann_json bcrypt)
-    add_test(NAME mouse_effect_probe_scheduler_study_driver_tests
-        COMMAND mouse_effect_probe_scheduler_study_driver_tests)
-    add_test(NAME mouse_effect_probe_scheduler_study_cli_tests
-        COMMAND "${XEN_PYTHON_EXECUTABLE}"
-            "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_scheduler_study_cli_tests.py"
-            --seal-executable "$<TARGET_FILE:xen_mouse_effect_probe_composite_seal>"
-            --selector-executable "$<TARGET_FILE:mouse_effect_probe_scheduler_study_tests>"
-            --evidence-root "${CMAKE_BINARY_DIR}/scheduler-study-test-evidence")
-    foreach(report_case semantics frozen-report)
-        add_test(NAME composite_report_${report_case}
-            COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
-                "${PROJECT_SOURCE_DIR}/tests/composite_report_validation_tests.py"
-                --seal-executable "$<TARGET_FILE:xen_mouse_effect_probe_composite_seal>"
-                --case "${report_case}")
-        set_tests_properties(composite_report_${report_case} PROPERTIES TIMEOUT 60)
-    endforeach()
-    add_test(NAME composite_input_snapshot_tests
-        COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
-            "${PROJECT_SOURCE_DIR}/tests/composite_input_snapshot_tests.py"
-            --seal-executable "$<TARGET_FILE:xen_mouse_effect_probe_composite_seal>")
-    set_tests_properties(composite_input_snapshot_tests PROPERTIES TIMEOUT 60)
-    add_test(NAME composite_sidecar_binding_tests
-        COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
-            "${PROJECT_SOURCE_DIR}/tests/composite_sidecar_binding_tests.py"
-            --seal-executable "$<TARGET_FILE:xen_mouse_effect_probe_composite_seal>"
-            --recorder-fixture "$<TARGET_FILE:capture_evidence_producer_fixture>")
-    set_tests_properties(composite_sidecar_binding_tests PROPERTIES TIMEOUT 60)
-    add_test(NAME mouse_effect_probe_b_composite_phase_producer_tests
-        COMMAND "${XEN_PYTHON_EXECUTABLE}"
-            "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_b_composite_phase_producer_tests.py"
-            --producer
-                "${PROJECT_SOURCE_DIR}/scripts/produce_mouse_effect_probe_b_composite_phase_ledgers.py"
-            --binder
-                "${PROJECT_SOURCE_DIR}/scripts/bind_mouse_effect_probe_b_composite_phase_calibration.py"
-            --evaluator
-                "${PROJECT_SOURCE_DIR}/scripts/evaluate_mouse_effect_probe_b_composite_phase.py"
-            --report-verifier
-                "$<TARGET_FILE:xen_mouse_effect_probe_composite_seal>")
     # 固定 powershell.exe 仍会继承调用方的 PSModulePath。统一清除该变量，
     # 让 Windows PowerShell 5 按自身 PSHOME 重建系统模块路径；cmake -E env
     # 只改变测试子进程，不修改调用 CTest 的父环境。
@@ -2050,25 +1701,6 @@ if(BUILD_TESTING)
         COMMAND "${XEN_POWERSHELL7_EXECUTABLE}" -NoProfile -ExecutionPolicy Bypass
             -File "${PROJECT_SOURCE_DIR}/tests/gsi_realtime_config_tests.ps1")
 
-    add_test(NAME test_root_owner_cli_tests
-        COMMAND "${CMAKE_COMMAND}" -E env --unset=PSModulePath --
-            "${XEN_POWERSHELL7_EXECUTABLE}"
-            -NoProfile -ExecutionPolicy Bypass
-            -File "${PROJECT_SOURCE_DIR}/tests/test_root_owner_cli_tests.ps1"
-            -PythonExecutable "${XEN_PYTHON_EXECUTABLE}"
-            -PowerShellExecutable "${XEN_POWERSHELL7_EXECUTABLE}"
-            -ProducerExecutable "$<TARGET_FILE:xen_aim_production_red_producer>"
-            -SequenceExecutable "$<TARGET_FILE:xen_mouse_effect_probe_sequence>"
-            -GitExecutable "${GIT_EXECUTABLE}"
-            -PublisherTestsScript
-                "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_b_publish_tests.ps1"
-            -PublishScript "${PROJECT_SOURCE_DIR}/scripts/publish_mouse_effect_probe_b.ps1"
-            -TestRoot "${CMAKE_BINARY_DIR}/test-root-owner-cli-tests")
-
-    xen_add_windows_powershell_test(probe_native_process_tests
-        "${PROJECT_SOURCE_DIR}/tests/probe_native_process_tests.ps1"
-        -SequenceExecutable "$<TARGET_FILE:xen_mouse_effect_probe_sequence>"
-        -TestRoot "${CMAKE_BINARY_DIR}/probe-native-process-tests")
     xen_add_windows_powershell_test(powershell_module_path_tests
         "${PROJECT_SOURCE_DIR}/tests/powershell_module_path_tests.ps1"
         -CMakeCommand "${CMAKE_COMMAND}"
@@ -2085,145 +1717,14 @@ if(BUILD_TESTING)
         "${PROJECT_SOURCE_DIR}/tests/transfer_directory_ownership_tests.ps1")
     xen_add_windows_powershell_test(receiver_run_id_tests
         "${PROJECT_SOURCE_DIR}/tests/receiver_run_id_tests.ps1")
-    xen_add_windows_powershell_test(prepare_commit_accounting_tests
-        "${PROJECT_SOURCE_DIR}/tests/prepare_commit_accounting_tests.ps1")
-    xen_add_windows_powershell_test(prepare_activation_pair_tests
-        "${PROJECT_SOURCE_DIR}/tests/prepare_activation_pair_tests.ps1")
     xen_add_windows_powershell_test(benchmark_mouse_script_tests
         "${PROJECT_SOURCE_DIR}/tests/benchmark_mouse_script_tests.ps1"
         -BuildDirectory "${CMAKE_BINARY_DIR}"
         -GitExecutable "${GIT_EXECUTABLE}")
-    xen_add_windows_powershell_test(mouse_effect_probe_script_contract_tests
-        "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_script_contract_tests.ps1"
-        -PrepareScript
-            "${PROJECT_SOURCE_DIR}/scripts/prepare_mouse_effect_probe_a.ps1"
-        -LaunchScript
-            "${PROJECT_SOURCE_DIR}/scripts/launch_mouse_effect_probe_a.ps1")
-    xen_add_windows_powershell_test(
-        mouse_effect_probe_a2_s1_script_contract_tests
-        "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_a2_s1_script_contract_tests.ps1"
-        -CaptureScript
-            "${PROJECT_SOURCE_DIR}/scripts/capture_mouse_effect_probe_a2_s1.ps1")
-    xen_add_windows_powershell_test(
-        mouse_effect_probe_a2_s1_prepare_contract_tests
-        "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_a2_s1_prepare_contract_tests.ps1"
-        -PrepareScript
-            "${PROJECT_SOURCE_DIR}/scripts/prepare_mouse_effect_probe_a2_s1.ps1"
-        -LaunchScript
-            "${PROJECT_SOURCE_DIR}/scripts/launch_mouse_effect_probe_a.ps1")
-    xen_add_windows_powershell_test(
-        mouse_effect_probe_a2_s1_prepare_integration_tests
-        "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_a2_s1_prepare_integration_tests.ps1"
-        -PrepareScript
-            "${PROJECT_SOURCE_DIR}/scripts/prepare_mouse_effect_probe_a2_s1.ps1"
-        -ToolRoot "$<TARGET_FILE_DIR:xen_mouse_effect_probe>"
-        -TestRoot
-            "${CMAKE_BINARY_DIR}/mouse-effect-probe-a2-s1-prepare-integration-tests")
-    xen_add_windows_powershell_test(
-        mouse_effect_probe_a2_prepare_contract_tests
-        "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_a2_prepare_contract_tests.ps1"
-        -PrepareScript
-            "${PROJECT_SOURCE_DIR}/scripts/prepare_mouse_effect_probe_a2.ps1"
-        -LaunchScript
-            "${PROJECT_SOURCE_DIR}/scripts/launch_mouse_effect_probe_a.ps1")
-    xen_add_windows_powershell_test(
-        mouse_effect_probe_a2_prepare_integration_tests
-        "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_a2_prepare_integration_tests.ps1"
-        -PrepareScript
-            "${PROJECT_SOURCE_DIR}/scripts/prepare_mouse_effect_probe_a2.ps1"
-        -ToolRoot "$<TARGET_FILE_DIR:xen_mouse_effect_probe>"
-        -TestRoot
-            "${CMAKE_BINARY_DIR}/mouse-effect-probe-a2-prepare-integration-tests")
-    xen_add_windows_powershell_test(
-        mouse_effect_probe_b_prepare_contract_tests
-        "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_b_prepare_contract_tests.ps1"
-        -PrepareScript
-            "${PROJECT_SOURCE_DIR}/scripts/prepare_mouse_effect_probe_b.ps1"
-        -LaunchScript
-            "${PROJECT_SOURCE_DIR}/scripts/launch_mouse_effect_probe_a.ps1")
-    xen_add_windows_powershell_test(
-        mouse_effect_probe_b_prepare_integration_tests
-        "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_b_prepare_integration_tests.ps1"
-        -PrepareScript
-            "${PROJECT_SOURCE_DIR}/scripts/prepare_mouse_effect_probe_b.ps1"
-        -ToolRoot "$<TARGET_FILE_DIR:xen_mouse_effect_probe>"
-        -PythonExecutable "${XEN_PYTHON_EXECUTABLE}"
-        -DesignerScript
-            "${PROJECT_SOURCE_DIR}/scripts/design_mouse_effect_probe_prbs.py"
-        -AnalyzerScript
-            "${PROJECT_SOURCE_DIR}/scripts/analyze_mouse_effect_probe_b.py"
-        -TestRoot
-            "${CMAKE_BINARY_DIR}/mouse-effect-probe-b-prepare-integration-tests")
-    add_test(NAME mouse_effect_probe_b_holdout_prepare_integration_tests
-        COMMAND "${XEN_PYTHON_EXECUTABLE}"
-            "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_b_holdout_prepare_integration_tests.py"
-            --prepare-script
-                "${PROJECT_SOURCE_DIR}/scripts/prepare_mouse_effect_probe_b_holdout.ps1"
-            --tool-root "$<TARGET_FILE_DIR:xen_mouse_effect_probe>"
-            --python "${XEN_PYTHON_EXECUTABLE}"
-            --powershell "${XEN_WINDOWS_POWERSHELL}"
-            --test-root
-                "${CMAKE_BINARY_DIR}/mouse-effect-probe-b-holdout-prepare-integration-tests")
-    xen_add_windows_powershell_test(
-        mouse_effect_probe_b_holdout_script_contract_tests
-        "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_b_holdout_script_contract_tests.ps1"
-        -PrepareScript
-            "${PROJECT_SOURCE_DIR}/scripts/prepare_mouse_effect_probe_b_holdout.ps1"
-        -LaunchScript
-            "${PROJECT_SOURCE_DIR}/scripts/launch_mouse_effect_probe_a.ps1")
-    xen_add_windows_powershell_test(
-        mouse_effect_probe_b_command_magnitude_script_contract_tests
-        "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_b_command_magnitude_script_contract_tests.ps1"
-        -PrepareScript
-            "${PROJECT_SOURCE_DIR}/scripts/prepare_mouse_effect_probe_b_command_magnitude.ps1"
-        -LaunchScript
-            "${PROJECT_SOURCE_DIR}/scripts/launch_mouse_effect_probe_a.ps1")
-    xen_add_windows_powershell_test(
-        mouse_effect_probe_b_command_magnitude_prepare_integration_tests
-        "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_b_command_magnitude_prepare_integration_tests.ps1"
-        -PrepareScript
-            "${PROJECT_SOURCE_DIR}/scripts/prepare_mouse_effect_probe_b_command_magnitude.ps1"
-        -ToolRoot "$<TARGET_FILE_DIR:xen_mouse_effect_probe>"
-        -TestRoot
-            "${CMAKE_BINARY_DIR}/mouse-effect-probe-b-command-magnitude-prepare-integration-tests")
-    xen_add_windows_powershell_test(
-        mouse_effect_probe_b_composite_phase_script_contract_tests
-        "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_b_composite_phase_script_contract_tests.ps1"
-        -PrepareScript
-            "${PROJECT_SOURCE_DIR}/scripts/prepare_mouse_effect_probe_b_composite_phase.ps1"
-        -LaunchScript
-            "${PROJECT_SOURCE_DIR}/scripts/launch_mouse_effect_probe_a.ps1")
-    xen_add_windows_powershell_test(
-        mouse_effect_probe_b_composite_phase_prepare_integration_tests
-        "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_b_composite_phase_prepare_integration_tests.ps1"
-        -PrepareScript
-            "${PROJECT_SOURCE_DIR}/scripts/prepare_mouse_effect_probe_b_composite_phase.ps1"
-        -ToolRoot "$<TARGET_FILE_DIR:xen_mouse_effect_probe>"
-        -PythonExecutable "${XEN_PYTHON_EXECUTABLE}"
-        -TestRoot
-            "${CMAKE_BINARY_DIR}/probe-b-composite-prepare")
-    xen_add_windows_powershell_test(
-        mouse_effect_probe_b_publish_tests
-        "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_b_publish_tests.ps1"
-        -PublishScript
-            "${PROJECT_SOURCE_DIR}/scripts/publish_mouse_effect_probe_b.ps1"
-        -TestRoot
-            "${CMAKE_BINARY_DIR}/mouse-effect-probe-b-publish-tests"
-        -GitExecutable "${GIT_EXECUTABLE}")
-    xen_add_windows_powershell_test(
-        mouse_effect_probe_sequence_cli_tests
-        "${PROJECT_SOURCE_DIR}/tests/mouse_effect_probe_sequence_cli_tests.ps1"
-        -Executable "$<TARGET_FILE:xen_mouse_effect_probe_sequence>"
-        -TestRoot
-            "${CMAKE_BINARY_DIR}/mouse-effect-probe-sequence-cli-tests")
     xen_add_windows_powershell_test(obs_capture_binding_tests
         "${PROJECT_SOURCE_DIR}/tests/obs_capture_binding_tests.ps1"
         -BindingScript "${PROJECT_SOURCE_DIR}/scripts/export_obs_capture_binding.ps1"
         -TestRoot "${CMAKE_BINARY_DIR}/obs-capture-binding-tests")
-    xen_add_windows_powershell_test(capture_evidence_cli_tests
-        "${PROJECT_SOURCE_DIR}/tests/capture_evidence_cli_tests.ps1"
-        -Executable "$<TARGET_FILE:xen_capture_evidence>"
-        -TestRoot "${CMAKE_BINARY_DIR}/capture-evidence-cli-tests")
     xen_add_windows_powershell_test(sender_cli_tests
         "${PROJECT_SOURCE_DIR}/tests/sender_cli_tests.ps1"
         -Executable "$<TARGET_FILE:xen_sender>"
@@ -2252,16 +1753,6 @@ if(BUILD_TESTING)
     xen_add_windows_powershell_test(aim_analysis_import_scope_tests
         "${PROJECT_SOURCE_DIR}/tests/aim_analysis_import_scope_tests.ps1"
         -ScriptsRoot "${PROJECT_SOURCE_DIR}/scripts")
-    xen_add_windows_powershell_test(aim_marker_snapshot_tests
-        "${PROJECT_SOURCE_DIR}/scripts/test_aim_marker_snapshot.ps1"
-        -SourcePath "${PROJECT_SOURCE_DIR}/scripts/invoke_aim_manual_acceptance.ps1"
-        -TestRoot "${CMAKE_BINARY_DIR}/aim-marker-snapshot-tests")
-    xen_add_windows_powershell_test(powershell_host_contract_tests
-        "${PROJECT_SOURCE_DIR}/tests/powershell_host_contract_tests.ps1"
-        -PowerShell7Executable "${XEN_POWERSHELL7_EXECUTABLE}"
-        -WorkflowScript
-            "${PROJECT_SOURCE_DIR}/scripts/test_release_transfer_and_aim_manual.ps1")
-
     xen_add_windows_powershell_test(auxiliary_powershell_tests
         "${PROJECT_SOURCE_DIR}/scripts/test_auxiliary_powershell.ps1"
         -PowerShellExecutable "${XEN_WINDOWS_POWERSHELL}")
@@ -2303,7 +1794,7 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME benchmark_tests COMMAND benchmark_tests)
     add_executable(report_close_tests tests/report_close_tests.cpp)
-    target_link_libraries(report_close_tests PRIVATE benchmark sender mouse_effect_probe)
+    target_link_libraries(report_close_tests PRIVATE benchmark sender)
     xen_deploy_runtime_dlls(report_close_tests OPENCV ORT NDI)
     add_test(NAME report_close_tests COMMAND report_close_tests)
 
@@ -2435,7 +1926,7 @@ if(BUILD_TESTING)
             tests/detector_model_test.cpp
             Xen/detector/video_visibility.cpp)
         target_link_libraries(detector_model_test
-            PRIVATE detector aim aim_landmark config xen_debug bcrypt)
+            PRIVATE detector aim config xen_debug bcrypt)
         if(WIN32)
             xen_deploy_runtime_dlls(detector_model_test OPENCV ORT)
         endif()
@@ -2538,6 +2029,4 @@ endif()
 if(WIN32)
     xen_finalize_runtime_deployment()
     xen_record_artifact_identity(xen_mouse_benchmark)
-    xen_record_artifact_identity(xen_mouse_effect_probe_sequence)
-    xen_record_artifact_identity(xen_mouse_effect_probe_composite_seal)
 endif()

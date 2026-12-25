@@ -12,7 +12,6 @@
 - [人工输入记录与回看](#人工输入记录与回看)
 - [急停与射击命令行](#急停与射击命令行)
 - [录制、HUD与离线重评](#录制hud与离线重评)
-- [独立参考比较](#独立参考比较)
 - [有界设备实验与画面取证](#有界设备实验与画面取证)
 - [长稳与资源采样](#长稳与资源采样)
 - [无输出调度诊断](#无输出调度诊断)
@@ -185,22 +184,6 @@ HUD急停面板显示最近偏差、平均快慢、优秀率、波动、最快/�
 关闭移动模型HUD，不把按住次数当子弹数或把模型零速当后座恢复。每组保留在当前准备目录下的 `runs/` 子目录，
 修改只影响下一组。80/800是观察用工程起点，不是人类反应常数或任何武器的已验证恢复值。
 当前测试阶段不添加随机范围或自动等待补偿；保持固定参数便于对照。
-
-## 独立参考比较
-
-`xen_reference_compare` 生成 `XenReferenceCompare.exe`，只读输入训练归档或合成事件，
-并列展示 cs-match-hud 固定提交的 Basic 评分与现有 Xen 输入评估；另可显示当前 H40 纯状态机的假 ACK 计划。
-它不连接设备、不修改生产急停/扳机、不代表完整控制策略 A/B 或游戏实际停稳。
-参考来源、MIT 许可、参数和完整用法见 [独立工具说明](../../assets/reference_assessment/GUIDE.md)。
-
-```powershell
-$buildDirectory = "build/nvidia" # 与已配置后端一致，也可为 build/directml 或 build/openvino
-cmake --build $buildDirectory --config Release --target xen_reference_compare reference_assessment_tests
-ctest --test-dir $buildDirectory -C Release -R '^(reference_assessment_tests|reference_compare_cli_tests)$' --output-on-failure
-& "$buildDirectory/Release/XenReferenceCompare.exe" --events .\assets\reference_assessment\example.json --output .\cache\reference-report-1
-```
-
-构建目录须先按项目依赖完成 CMake 配置。独立打包使用 `scripts/package_reference_compare.ps1 -BuildDirectory <构建目录> -OutputDirectory <全新目录>`；它要求当前干净提交及与之匹配的 EXE 构建身份，只创建新目录，保留原发布入口。普通完整包与独立参考工具包的入口不同，以各自文件清单为准。
 
 ## 有界设备实验与画面取证
 

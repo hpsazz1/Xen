@@ -45,8 +45,7 @@ function New-FakeBuild(
     Write-Utf8 (Join-Path $release "Xen.exe") "worker-$Runtime"
     Write-Utf8 (Join-Path $release "XenLauncher.exe") "launcher"
     # 这里只验证发布脚本合同，文本 EXE 仅存在于 owner 隔离夹具；正式组包使用真实构建。
-    foreach ($name in @("xen_recoil_tuner.exe", "xen_source_context.exe", "XenClockSource.exe",
-            "XenSender.exe", "XenCaptureEvidence.exe", "XenAutoStopCapture.exe")) {
+    foreach ($name in @("xen_recoil_tuner.exe", "xen_source_context.exe", "XenSender.exe")) {
         Write-Utf8 (Join-Path $release $name) "tool-$Runtime-$name"
     }
     if ($IncludeCalibration) {
@@ -253,10 +252,7 @@ try {
         @{ build = $directml; name = 'xen_recoil_calibration.exe' },
         @{ build = $openvino; name = 'xen_recoil_tuner.exe' },
         @{ build = $nvidia; name = 'xen_source_context.exe' },
-        @{ build = $nvidia; name = 'XenClockSource.exe' },
-        @{ build = $nvidia; name = 'XenSender.exe' },
-        @{ build = $nvidia; name = 'XenCaptureEvidence.exe' },
-        @{ build = $nvidia; name = 'XenAutoStopCapture.exe' })) {
+        @{ build = $nvidia; name = 'XenSender.exe' })) {
         $stampPath = Join-Path $case.build ("Release/$($case.name).identity.json")
         $validStamp = [IO.File]::ReadAllText($stampPath)
         try {
@@ -266,7 +262,7 @@ try {
             Assert-PreflightFailure ("stale-linked-" + (Split-Path -Leaf $case.build) + '-' + $case.name) 'Linked artifact identity'
         } finally { Write-Utf8 $stampPath $validStamp }
     }
-    $artifactPath = Join-Path $nvidia 'Release/XenCaptureEvidence.exe'
+    $artifactPath = Join-Path $nvidia 'Release/XenSender.exe'
     $stampPath = $artifactPath + '.identity.json'
     $validStamp = [IO.File]::ReadAllText($stampPath)
     $artifactBytes = [IO.File]::ReadAllBytes($artifactPath)
@@ -293,8 +289,7 @@ try {
     }
     $requiredFiles = @(
         "Xen.exe", "XenLauncher.exe",
-        "xen_source_context.exe", "XenClockSource.exe", "XenSender.exe",
-        "XenCaptureEvidence.exe", "XenAutoStopCapture.exe", "xen-release-layout.json"
+        "xen_source_context.exe", "XenSender.exe", "xen-release-layout.json"
     ) + @($fixturePayload.Keys)
     foreach ($relative in $requiredFiles) {
         $path = Join-Path $nvidia "Release/$relative"
@@ -600,9 +595,7 @@ try {
         ([string]$_.path) -like 'licenses/*'
     })
     foreach ($relative in @($fixturePayload.Keys) + @(
-            "tools/source/xen_source_context.exe", "tools/source/XenClockSource.exe",
-            "tools/source/XenSender.exe", "tools/source/XenCaptureEvidence.exe",
-            "tools/source/XenAutoStopCapture.exe")) {
+            "tools/source/xen_source_context.exe", "tools/source/XenSender.exe")) {
         $record = @($manifest.files | Where-Object { $_.path -eq $relative })
         if ($record.Count -ne 1 -or -not (Test-Path -LiteralPath (Join-Path $output $relative) -PathType Leaf)) {
             throw "必需工具/资源没有唯一进入完整发布清单：$relative"
