@@ -1,8 +1,13 @@
-# 项目开发规范仅保留在本地，不提交到远端仓库。
+# 项目开发规范与 Antigravity 本地配置仅保留在本地，不提交到远端仓库。
 AGENTS.md
+.agents/
 
 # 设计文档和待办清单仅保留在本地。
 docs/
+
+# Ultralytics 本地运行缓存与训练输出目录。
+Ultralytics/
+runs/
 
 # CMake 本地构建产物。
 build/
