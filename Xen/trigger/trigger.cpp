@@ -83,6 +83,9 @@ bool valid_trigger_config(const TriggerConfig& c) noexcept {
         c.fire_delay_ms < 0 || c.fire_delay_ms > 1000 || c.shot_interval_ms < 1 || c.shot_interval_ms > 2000 ||
         c.press_duration_ms < 1 || c.press_duration_ms > 500 || c.max_hold_ms < 1 || c.max_hold_ms > 1000 ||
         c.max_observation_age_ms < 1 || c.max_observation_age_ms > 5000 ||
+        !std::isfinite(c.sniper_body_aim_height_ratio) ||
+        c.sniper_body_aim_height_ratio < 0.0f || c.sniper_body_aim_height_ratio > 1.0f ||
+        !std::isfinite(c.lead_gate_ms) || c.lead_gate_ms < 0.0f || c.lead_gate_ms > 20.0f ||
         (c.fire_mode != TriggerFireMode::SINGLE && c.fire_mode != TriggerFireMode::AUTOMATIC) ||
         (c.fire_mode == TriggerFireMode::SINGLE && c.shot_interval_ms < c.press_duration_ms)) return false;
     for (const auto* ids : {&c.person_class_ids, &c.head_class_ids, &c.general_class_ids,
@@ -122,6 +125,7 @@ bool TriggerController::configure(const TriggerConfig& config) noexcept {
     } catch (...) { config_valid_ = false; return false; }
     config_valid_ = true;
     candidate_valid_ = false;
+    anchor_track_id_ = 0;
     release_seen_ = false;
     observation_failure_ = TriggerReason::NONE;
     state_.sampled_fire_delay_ms = config.fire_delay_ms;
@@ -152,6 +156,7 @@ TriggerDecision TriggerController::result(TriggerTime now) const noexcept {
 
 TriggerDecision TriggerController::release(TriggerReason reason, TriggerTime now) noexcept {
     candidate_valid_ = false;
+    anchor_track_id_ = 0;
     stop_wait_started_ = {};
     state_.stop_wait_started_at = {};
     state_.stop_wait_ms = -1;
@@ -247,6 +252,30 @@ bool TriggerController::select_candidate(const TriggerObservation& observation, 
     const TriggerRegion preferred = preferred_region(state_.context.weapon_class);
     std::size_t preferred_selected = observation.detections.size();
     float preferred_margin = -1.0f, preferred_confidence = -1.0f;
+    const bool has_aim_track = observation.aim_track_id != 0 &&
+        !observation.aim_target_predicted &&
+        std::isfinite(observation.aim_target_x1) && std::isfinite(observation.aim_target_y1) &&
+        std::isfinite(observation.aim_target_x2) && std::isfinite(observation.aim_target_y2) &&
+        observation.aim_target_x2 > observation.aim_target_x1 &&
+        observation.aim_target_y2 > observation.aim_target_y1;
+    const Detection aim_box{
+        observation.aim_target_x1, observation.aim_target_y1,
+        observation.aim_target_x2, observation.aim_target_y2, 1.0f, 0};
+    const auto matched_aim_track_id = [&](const Detection& box) noexcept -> std::uint64_t {
+        if (!has_aim_track) return 0;
+        if (iou(box, aim_box) > 0.35f) return observation.aim_track_id;
+        const float cx = 0.5f * (box.x1 + box.x2);
+        const float cy = 0.5f * (box.y1 + box.y2);
+        if (cx >= aim_box.x1 && cx <= aim_box.x2 && cy >= aim_box.y1 && cy <= aim_box.y2) {
+            return observation.aim_track_id;
+        }
+        return 0;
+    };
+    const bool lead_gate_ready = has_aim_track &&
+        config_.lead_gate_ms > 0.0f &&
+        observation.aim_target_confirmed &&
+        std::isfinite(observation.aim_velocity_x) &&
+        std::isfinite(observation.aim_velocity_y);
     const auto phantom_head_at = [&](std::size_t index) noexcept {
         return detector::detail::is_giant_phantom_head(
             observation.detections[index], index, observation.detections,
@@ -275,23 +304,52 @@ bool TriggerController::select_candidate(const TriggerObservation& observation, 
             region == TriggerRegion::BODY ? config_.body_width_percent : config_.general_width_percent;
         const float height = region == TriggerRegion::HEAD ? config_.head_height_percent :
             region == TriggerRegion::BODY ? config_.body_height_percent : config_.general_height_percent;
-        // 狙击枪的“身体”是上半身瞄准点，不是整条身体框；否则准星落在腿脚
-        // 也会被当作有效身体而开火。0.16 与 Aim 的身体瞄点默认比例一致。
+        // 狙击枪的“身体”是上半身瞄准点，与 AimConfig::body_aim_height_ratio 联动（默认 0.16）。
         const double body_center_y =
             region == TriggerRegion::BODY &&
                     state_.context.weapon_class == weapon::WeaponClass::SNIPER
                 ? static_cast<double>(box.y1) +
-                      (static_cast<double>(box.y2) - box.y1) * 0.16
+                      (static_cast<double>(box.y2) - box.y1) *
+                          static_cast<double>(config_.sniper_body_aim_height_ratio)
                 : (static_cast<double>(box.y1) + box.y2) / 2.0;
+        const double box_center_x = (static_cast<double>(box.x1) + box.x2) / 2.0;
         const double scale = config_.range_percent / 100.0;
-        const double dx = (observation.center_x - (static_cast<double>(box.x1) + box.x2) / 2.0) /
-            ((static_cast<double>(box.x2) - box.x1) * width * scale / 200.0);
-        const double dy = (observation.center_y - body_center_y) /
-            ((static_cast<double>(box.y2) - box.y1) * height * scale / 200.0);
+        const double half_w = (static_cast<double>(box.x2) - box.x1) * width * scale / 200.0;
+        const double half_h = (static_cast<double>(box.y2) - box.y1) * height * scale / 200.0;
+        const double dx = (observation.center_x - box_center_x) / half_w;
+        const double dy = (observation.center_y - body_center_y) / half_h;
         // 围绕检测框中心等比缩小；100%沿用完整矩形，不扩大到框外。
         const double distance = std::max(std::abs(dx), std::abs(dy));
-        if (distance > 1.0) continue;
-        const float margin = static_cast<float>(1.0 - distance);
+        float margin = -1.0f;
+        if (distance <= 1.0) {
+            margin = static_cast<float>(1.0 - distance);
+        } else if (lead_gate_ready) {
+            const std::size_t cand_anchor = anchor_index(config_, observation, i);
+            if (matched_aim_track_id(observation.detections[cand_anchor]) != 0 ||
+                matched_aim_track_id(box) != 0) {
+                const double dt = std::min(static_cast<double>(config_.lead_gate_ms), 20.0) / 1000.0;
+                const double box_w = static_cast<double>(box.x2) - box.x1;
+                const double box_h = static_cast<double>(box.y2) - box.y1;
+                const double shift_x = std::clamp(
+                    static_cast<double>(observation.aim_velocity_x) * dt,
+                    -box_w * 0.35, box_w * 0.35);
+                const double shift_y = std::clamp(
+                    static_cast<double>(observation.aim_velocity_y) * dt,
+                    -box_h * 0.35, box_h * 0.35);
+                const double toward_dot =
+                    shift_x * (static_cast<double>(observation.center_x) - box_center_x) +
+                    shift_y * (static_cast<double>(observation.center_y) - body_center_y);
+                if (toward_dot > 0.0) {
+                    const double lead_dx = (observation.center_x - (box_center_x + shift_x)) / half_w;
+                    const double lead_dy = (observation.center_y - (body_center_y + shift_y)) / half_h;
+                    const double lead_distance = std::max(std::abs(lead_dx), std::abs(lead_dy));
+                    if (lead_distance <= 1.0) {
+                        margin = static_cast<float>(std::max(0.0, 1.0 - lead_distance) * 0.5);
+                    }
+                }
+            }
+        }
+        if (margin < 0.0f) continue;
         if (margin > best_margin || (margin == best_margin && box.confidence > best_confidence)) {
             selected = i; best_margin = margin; best_confidence = box.confidence;
         }
@@ -317,7 +375,9 @@ bool TriggerController::select_candidate(const TriggerObservation& observation, 
                 (role(config_, box.class_id) == TriggerRegion::HEAD && phantom_head_at(i)) ||
                 (role(config_, box.class_id) == TriggerRegion::BODY && phantom_body_at(i)) ||
                 anchor_index(config_, observation, i) != i) continue;
-            if (role(config_, box.class_id) == anchor_region_ && iou(anchor_, box) > 0.5f) {
+            const bool id_match = anchor_track_id_ != 0 &&
+                matched_aim_track_id(box) == anchor_track_id_;
+            if (role(config_, box.class_id) == anchor_region_ && (id_match || iou(anchor_, box) > 0.5f)) {
                 ++matches;
                 matched_anchor = i;
             }
@@ -329,6 +389,7 @@ bool TriggerController::select_candidate(const TriggerObservation& observation, 
         if (config_.fire_mode != TriggerFireMode::SINGLE || state_.phase != TriggerPhase::HELD ||
             pending_ != TriggerButtonAction::NONE || !candidate_valid_ || matches != 1) return false;
         anchor_ = observation.detections[matched_anchor];
+        anchor_track_id_ = matched_aim_track_id(anchor_);
         state_.region = TriggerRegion::NONE;
         state_.normalized_margin = 0.0f;
         return true;
@@ -336,7 +397,11 @@ bool TriggerController::select_candidate(const TriggerObservation& observation, 
     const std::size_t selected_anchor = anchor_index(config_, observation, selected);
     const auto& next_anchor = observation.detections[selected_anchor];
     const auto next_region = role(config_, next_anchor.class_id);
-    const bool same = candidate_valid_ && matches == 1 && next_region == anchor_region_ && iou(anchor_, next_anchor) > 0.5f;
+    const std::uint64_t next_track_id = matched_aim_track_id(next_anchor);
+    const bool same = candidate_valid_ && next_region == anchor_region_ &&
+        ((anchor_track_id_ != 0 && next_track_id != 0)
+            ? (anchor_track_id_ == next_track_id)
+            : (matches == 1 && iou(anchor_, next_anchor) > 0.5f));
     if (!same) {
         if (next_candidate_id_ == std::numeric_limits<std::uint64_t>::max()) return false;
         state_.candidate_id = ++next_candidate_id_;
@@ -347,6 +412,7 @@ bool TriggerController::select_candidate(const TriggerObservation& observation, 
     }
     anchor_ = next_anchor;
     anchor_region_ = next_region;
+    anchor_track_id_ = next_track_id;
     state_.region = role(config_, observation.detections[selected].class_id);
     state_.normalized_margin = best_margin;
     candidate_valid_ = true;
@@ -387,7 +453,10 @@ TriggerDecision TriggerController::observe(const TriggerObservation& observation
     const bool rebuilt_epoch = !same_epoch && state_.observation_epoch != 0;
     const auto previous_id = state_.candidate_id;
     const bool had_candidate = candidate_valid_;
-    if (!same_epoch || geometry_changed || now >= observation_expires_) candidate_valid_ = false;
+    if (!same_epoch || geometry_changed || now >= observation_expires_) {
+        candidate_valid_ = false;
+        anchor_track_id_ = 0;
+    }
     state_.observation_epoch = observation.epoch;
     state_.observation_sequence = observation.sequence;
     center_x_ = observation.center_x; center_y_ = observation.center_y;

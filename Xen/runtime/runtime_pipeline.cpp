@@ -480,37 +480,6 @@ void Runtime::Impl::pipeline_loop() noexcept {
                 config.aim, aim_frame.roi_width, aim_frame.roi_height,
                 pipeline_started, last_aim_target_track_id);
             profile.background_motion_ms = prepared.background_motion_ms;
-            if (auto trigger = trigger_worker.load()) {
-                auto observation = std::make_shared<TriggerObservation>();
-                observation->detections = aim_frame.detections;
-                observation->center_x = aim_frame.control_center_x;
-                observation->center_y = aim_frame.control_center_y;
-                observation->roi_width = aim_frame.roi_width;
-                observation->roi_height = aim_frame.roi_height;
-                observation->epoch = aim_frame.observation_epoch;
-                observation->team_epoch = frame_weapon_session.team_epoch;
-                observation->sequence = aim_frame.sequence;
-                const bool clock_sync_expected =
-                    (config.capture.backend != CaptureBackend::NDI &&
-                     config.capture.backend != CaptureBackend::XUDP_JPEG) ||
-                    !config.capture.ndi_clock_sync_url.empty();
-                const bool use_source_time = frame->timing.source_time_timing_valid &&
-                    clock_sync_expected;
-                if (use_source_time) {
-                    observation->observed_at = frame->timing.source_time_at;
-                    observation->timing_valid = std::isfinite(frame->timing.source_clock_uncertainty_ms) &&
-                        frame->timing.source_clock_uncertainty_ms >= 0.0 &&
-                        frame->timing.source_clock_uncertainty_ms <= config.trigger.max_observation_age_ms;
-                    if (observation->timing_valid) observation->uncertainty = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                        std::chrono::duration<double, std::milli>(frame->timing.source_clock_uncertainty_ms));
-                } else {
-                    observation->observed_at = frame->timing.captured_at;
-                    observation->uncertainty = std::chrono::nanoseconds::zero();
-                    observation->timing_valid = frame->timing.captured_at != std::chrono::steady_clock::time_point{};
-                }
-                observation->valid = true;
-                trigger->publish(std::move(observation));
-            }
             if (config.recoil.enabled && !config.recoil.mixed_aim) aim_frame.lock_active = false;
             // 在计算前等待正在执行的短事务；辅助动作计时不占通道。
             // 不先算好命令再等锁，也不把正常短事务竞争当作零执行继续推进控制。
@@ -557,6 +526,49 @@ void Runtime::Impl::pipeline_loop() noexcept {
             aim_result = aim->process(aim_frame);
             last_aim_target_track_id = aim_result.has_target ? aim_result.target.track_id : 0;
             profile.aim = aim_result.profile;
+            // 主链顺序重排：在 Aim::process 之后发布 TriggerObservation，共享同帧 Track::id 与相对速度。
+            if (auto trigger = trigger_worker.load()) {
+                auto observation = std::make_shared<TriggerObservation>();
+                observation->detections = aim_frame.detections;
+                observation->center_x = aim_frame.control_center_x;
+                observation->center_y = aim_frame.control_center_y;
+                observation->roi_width = aim_frame.roi_width;
+                observation->roi_height = aim_frame.roi_height;
+                observation->epoch = aim_frame.observation_epoch;
+                observation->team_epoch = frame_weapon_session.team_epoch;
+                observation->sequence = aim_frame.sequence;
+                if (aim_result.status == AimStatus::SUCCESS && aim_result.has_target) {
+                    observation->aim_track_id = aim_result.target.track_id;
+                    observation->aim_target_x1 = aim_result.target.x1;
+                    observation->aim_target_y1 = aim_result.target.y1;
+                    observation->aim_target_x2 = aim_result.target.x2;
+                    observation->aim_target_y2 = aim_result.target.y2;
+                    observation->aim_velocity_x = aim_result.target.velocity_x;
+                    observation->aim_velocity_y = aim_result.target.velocity_y;
+                    observation->aim_target_confirmed = aim_result.target.state == TrackState::CONFIRMED;
+                    observation->aim_target_predicted = aim_result.target.predicted;
+                }
+                const bool clock_sync_expected =
+                    (config.capture.backend != CaptureBackend::NDI &&
+                     config.capture.backend != CaptureBackend::XUDP_JPEG) ||
+                    !config.capture.ndi_clock_sync_url.empty();
+                const bool use_source_time = frame->timing.source_time_timing_valid &&
+                    clock_sync_expected;
+                if (use_source_time) {
+                    observation->observed_at = frame->timing.source_time_at;
+                    observation->timing_valid = std::isfinite(frame->timing.source_clock_uncertainty_ms) &&
+                        frame->timing.source_clock_uncertainty_ms >= 0.0 &&
+                        frame->timing.source_clock_uncertainty_ms <= config.trigger.max_observation_age_ms;
+                    if (observation->timing_valid) observation->uncertainty = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::duration<double, std::milli>(frame->timing.source_clock_uncertainty_ms));
+                } else {
+                    observation->observed_at = frame->timing.captured_at;
+                    observation->uncertainty = std::chrono::nanoseconds::zero();
+                    observation->timing_valid = frame->timing.captured_at != std::chrono::steady_clock::time_point{};
+                }
+                observation->valid = true;
+                trigger->publish(std::move(observation));
+            }
             if (auto stop = auto_stop_worker.load()) {
                 // 同帧选中目标决定准入和保持；不以原始集合中的任意残留框延续旧接管。
                 const auto permits = runtime::detail::auto_stop_target_permits(

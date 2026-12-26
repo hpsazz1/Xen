@@ -1038,7 +1038,129 @@ void giant_phantom_head_guard() {
     }
 }
 
+void phase4_aim_track_lead_gate_and_sniper_anchor() {
+    // 1. 狙击枪身体锚点与 AimConfig::body_aim_height_ratio 联动。
+    {
+        auto cfg = config();
+        cfg.fire_delay_ms = 0;
+        cfg.body_width_percent = 80.0f;
+        cfg.body_height_percent = 20.0f; // 高度 100 的身体框 -> 有效垂直半宽 10 px
+        cfg.sniper_body_aim_height_ratio = 0.35f;
+        TriggerController c;
+        arm(c, cfg);
+        auto p = permit();
+        p.context.weapon_class = weapon::WeaponClass::SNIPER;
+        TriggerObservation obs = frame(1);
+        obs.roi_width = obs.roi_height = 320;
+        obs.center_x = 160.0f;
+        obs.center_y = 135.0f; // 身体框 y=[100,200]，0.35 -> y=135（0.16 时为 y=116，半宽10不会命中135）
+        obs.detections = {{140.0f, 100.0f, 180.0f, 200.0f, 0.95f, 0}};
+        const auto hit = c.observe(obs, p, at(1));
+        expect(hit.button_action == TriggerButtonAction::DOWN,
+               "狙击枪身体锚点联动 0.35 比例后必须在 y=135 处命中开火");
+
+        cfg.sniper_body_aim_height_ratio = 0.16f;
+        TriggerController c_default;
+        arm(c_default, cfg);
+        const auto miss = c_default.observe(obs, p, at(1));
+        expect(miss.button_action == TriggerButtonAction::NONE &&
+                   miss.snapshot.reason == TriggerReason::NO_CANDIDATE,
+               "狙击枪身体锚点 0.16 比例不得在 y=135 处误判命中");
+    }
+
+    // 2. 共享 Aim Track::id 跨帧关联：高速位移单帧 IoU < 0.5 但 track_id 相同不重置延迟；
+    //    反之 track_id 切换立即触发 TARGET_CHANGED。
+    {
+        auto cfg = config();
+        cfg.fire_delay_ms = 20;
+        cfg.body_width_percent = 100.0f;
+        cfg.body_height_percent = 100.0f;
+        TriggerController c;
+        arm(c, cfg);
+        TriggerObservation o1 = frame(10, 1);
+        o1.roi_width = o1.roi_height = 320;
+        o1.center_x = 160.0f; o1.center_y = 160.0f;
+        o1.detections = {{145.0f, 130.0f, 175.0f, 190.0f, 0.95f, 0}};
+        o1.aim_track_id = 42;
+        o1.aim_target_x1 = 145.0f; o1.aim_target_y1 = 130.0f;
+        o1.aim_target_x2 = 175.0f; o1.aim_target_y2 = 190.0f;
+        o1.aim_target_confirmed = true;
+        const auto d1 = c.observe(o1, permit(), at(10));
+        expect(d1.snapshot.phase == TriggerPhase::QUALIFYING, "首帧应进入 QUALIFYING");
+        const auto id1 = d1.snapshot.candidate_id;
+
+        // 第二帧位移 12 px（IoU < 0.5，仍覆盖中心 160），同 track_id=42 不得重置 candidate_id。
+        TriggerObservation o2 = frame(31, 2);
+        o2.roi_width = o2.roi_height = 320;
+        o2.center_x = 160.0f; o2.center_y = 160.0f;
+        o2.detections = {{157.0f, 130.0f, 187.0f, 190.0f, 0.95f, 0}};
+        o2.aim_track_id = 42;
+        o2.aim_target_x1 = 157.0f; o2.aim_target_y1 = 130.0f;
+        o2.aim_target_x2 = 187.0f; o2.aim_target_y2 = 190.0f;
+        o2.aim_target_confirmed = true;
+        const auto d2 = c.observe(o2, permit(), at(31));
+        expect(d2.snapshot.candidate_id == id1 && d2.button_action == TriggerButtonAction::DOWN,
+               "同 Aim Track::id 即使单帧低 IoU 也必须保持候选并按原 fire_delay 触发");
+
+        // 另一组测试：高 IoU 但 track_id 变更必须重置 candidate_id。
+        TriggerController c2;
+        arm(c2, cfg);
+        const auto s1 = c2.observe(o1, permit(), at(10));
+        auto o_switch = o1;
+        o_switch.sequence = 2;
+        o_switch.observed_at = at(31);
+        o_switch.aim_track_id = 99;
+        const auto s2 = c2.observe(o_switch, permit(), at(31));
+        expect(s2.snapshot.candidate_id != s1.snapshot.candidate_id &&
+                   s2.button_action == TriggerButtonAction::NONE,
+               "Aim Track::id 切换时即使检测框重叠也必须视为换目标并重置延迟");
+    }
+
+    // 3. 受控 1 步穿心预判（Lead Gate）：朝准星高速靠近提前触发；远离、predicted 或关闭时不触发。
+    {
+        auto cfg = config();
+        cfg.fire_delay_ms = 0;
+        cfg.body_width_percent = 50.0f; // 宽 40 框 -> 半宽 10 px
+        cfg.body_height_percent = 60.0f;
+        cfg.lead_gate_ms = 12.0f;
+        TriggerController c;
+        arm(c, cfg);
+        TriggerObservation obs = frame(1);
+        obs.roi_width = obs.roi_height = 320;
+        obs.center_x = 160.0f; obs.center_y = 160.0f;
+        // 框中心 145（距准星 15px > 半宽 10px），向右以 600 px/s 靠近 -> 12ms 移动 7.2px -> 152.2（距准星 7.8 <= 10px）
+        obs.detections = {{125.0f, 120.0f, 165.0f, 200.0f, 0.95f, 0}};
+        obs.aim_track_id = 7;
+        obs.aim_target_x1 = 125.0f; obs.aim_target_y1 = 120.0f;
+        obs.aim_target_x2 = 165.0f; obs.aim_target_y2 = 200.0f;
+        obs.aim_velocity_x = 600.0f;
+        obs.aim_velocity_y = 0.0f;
+        obs.aim_target_confirmed = true;
+        obs.aim_target_predicted = false;
+        const auto lead_hit = c.observe(obs, permit(), at(1));
+        expect(lead_hit.button_action == TriggerButtonAction::DOWN,
+               "确认目标朝准星高速靠近且 1 步预判穿心时应触发 Lead Gate");
+
+        // 远离准星（vx = -600）不得触发。
+        TriggerController c_away;
+        arm(c_away, cfg);
+        auto away = obs;
+        away.aim_velocity_x = -600.0f;
+        expect(c_away.observe(away, permit(), at(1)).button_action == TriggerButtonAction::NONE,
+               "目标远离准星时 Lead Gate 绝不得触发");
+
+        // predicted 目标不得触发 Lead Gate。
+        TriggerController c_pred;
+        arm(c_pred, cfg);
+        auto pred = obs;
+        pred.aim_target_predicted = true;
+        expect(c_pred.observe(pred, permit(), at(1)).button_action == TriggerButtonAction::NONE,
+               "缺失预测帧（aim_target_predicted）不得触发 Lead Gate");
+    }
+}
+
 int main() {
+    phase4_aim_track_lead_gate_and_sniper_anchor();
     giant_phantom_head_guard();
     context_outage_while_released_rearms_on_fresh_press();
     weapon_class_region_preference();

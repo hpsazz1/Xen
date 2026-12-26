@@ -49,6 +49,10 @@ struct TriggerConfig {
     bool calibrated_speed_allow = false;
     // 纠正后的循环时序要求每发UP后归还横移并重新急停，不复用同一站定保持。
     bool cycle_resume_each_shot = false;
+    // 狙击枪身体锚点纵向比例；联动 AimConfig::body_aim_height_ratio（默认 0.16f）。
+    float sniper_body_aim_height_ratio = 0.16f;
+    // 受控 1 步穿心预判（Lead Gate）提前量上限（ms，0 表示关闭，上限 20ms）。
+    float lead_gate_ms = 0.0f;
     TriggerFireMode fire_mode = TriggerFireMode::SINGLE;
     std::vector<int> person_class_ids{0}, head_class_ids{1}, general_class_ids;
     std::vector<int> ct_class_ids, t_class_ids;
@@ -66,6 +70,13 @@ struct TriggerObservation {
     std::chrono::nanoseconds uncertainty{};
     bool valid = false, timing_valid = false;
     std::uint64_t team_epoch = 0;
+    // 同帧 Aim 共享轨迹信息（可选；aim_track_id == 0 表示无共享轨迹，退回纯 IoU 关联）。
+    std::uint64_t aim_track_id = 0;
+    float aim_target_x1 = 0.0f, aim_target_y1 = 0.0f;
+    float aim_target_x2 = 0.0f, aim_target_y2 = 0.0f;
+    float aim_velocity_x = 0.0f, aim_velocity_y = 0.0f;
+    bool aim_target_confirmed = false;
+    bool aim_target_predicted = false;
 };
 
 // 可选的持续上下文；generation 由来源 owner 在身份/连续性/有效性变化时递增。
@@ -179,6 +190,7 @@ private:
     TriggerSnapshot state_;
     Detection anchor_;
     TriggerRegion anchor_region_ = TriggerRegion::NONE;
+    std::uint64_t anchor_track_id_ = 0;
     TriggerTime qualified_at_{}, observation_expires_{}, held_until_{}, cooldown_until_{}, pending_at_{}, last_now_{};
     TriggerTime stop_expires_{}, stop_release_deadline_{}, stop_wait_started_{};
     std::uint64_t next_command_id_ = 0, next_candidate_id_ = 0, last_stop_id_ = 0;
