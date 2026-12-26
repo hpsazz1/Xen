@@ -496,7 +496,9 @@ bool Server::Impl::handle(SOCKET client) {
                     if (!captured.empty())
                         std::from_chars(captured.data(),captured.data() + captured.size(),metadata.captured_at_ns);
                     const bool keep_alive = request_wants_keep_alive(request);
-                    const bool async_mode = (metadata.request_id == 0 && query_value(target,"async") == "1");
+                    const bool async_mode = metadata.request_id == 0 &&
+                        (query_value(target,"async") == "1" ||
+                         (keep_alive && query_value(target,"sync") != "1"));
                     std::vector<std::uint8_t> jpeg(body.begin(),body.end());
                     const auto reply = async_mode
                         ? radar->submit_frame_async(std::move(jpeg),std::move(metadata),Clock::now())

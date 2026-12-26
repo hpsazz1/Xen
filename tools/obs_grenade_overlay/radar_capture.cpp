@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // 雷达抓帧、WIC JPEG 编码与私网 HTTP 上传；不依赖 OpenCV，也不进入 OBS 渲染线程。
 #include "radar_capture.h"
+#include "common/winhttp_client.h"
 
 #include <windows.h>
 #include <wincodec.h>
@@ -44,15 +45,8 @@ private:
     T* pointer_ = nullptr;
 };
 
-struct InternetHandle {
-    HINTERNET value = nullptr;
-    explicit InternetHandle(HINTERNET handle = nullptr) noexcept : value(handle) {}
-    ~InternetHandle() {
-        if (value) WinHttpCloseHandle(value);
-    }
-    InternetHandle(const InternetHandle&) = delete;
-    InternetHandle& operator=(const InternetHandle&) = delete;
-};
+using xen::common::winhttp::InternetHandle;
+using xen::common::winhttp::win32_error;
 
 struct ScreenDc {
     HDC value = nullptr;
@@ -97,13 +91,6 @@ struct ComInitialization {
     ComInitialization() = default;
 };
 
-std::string win32_error(const char* message) {
-    char suffix[64]{};
-    std::snprintf(suffix, sizeof(suffix), "（Win32错误 %lu）",
-                  static_cast<unsigned long>(GetLastError()));
-    return std::string(message) + suffix;
-}
-
 std::string hresult_error(const char* message, HRESULT result) {
     char suffix[64]{};
     std::snprintf(suffix, sizeof(suffix), "（HRESULT 0x%08lX）",
@@ -112,26 +99,7 @@ std::string hresult_error(const char* message, HRESULT result) {
 }
 
 bool to_wide(const std::string& value, std::wstring& result, std::string& error) {
-    result.clear();
-    if (value.empty()) return true;
-    if (value.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
-        error = "雷达请求文本过长";
-        return false;
-    }
-    const int length = static_cast<int>(value.size());
-    const int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.data(), length,
-                                          nullptr, 0);
-    if (count <= 0) {
-        error = "雷达请求文本不是有效的 UTF-8";
-        return false;
-    }
-    result.resize(static_cast<std::size_t>(count));
-    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.data(), length, result.data(),
-                            count) != count) {
-        error = "雷达请求文本转换失败";
-        return false;
-    }
-    return true;
+    return xen::common::winhttp::utf8_to_wide(value, result, error);
 }
 
 std::string with_captured_at(const std::string& query, std::int64_t captured_at_ns) {
@@ -675,15 +643,9 @@ bool RadarUploader::post_jpeg(const std::string& base_url, const std::string& qu
                 error = win32_error("雷达上传请求创建失败");
                 return false;
             }
-            DWORD redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-            if (!WinHttpSetOption(request.value, WINHTTP_OPTION_REDIRECT_POLICY, &redirect_policy,
-                                  sizeof(redirect_policy))) {
-                error = win32_error("雷达上传禁止重定向设置失败");
+            if (!xen::common::winhttp::disable_redirects_and_cookies(request.value, error)) {
                 return false;
             }
-            DWORD disable_cookies = WINHTTP_DISABLE_COOKIES;
-            WinHttpSetOption(request.value, WINHTTP_OPTION_DISABLE_FEATURE, &disable_cookies,
-                             sizeof(disable_cookies));
             if (!WinHttpSendRequest(request.value,
                                     L"Content-Type: image/jpeg\r\nConnection: keep-alive\r\n",
                                     DWORD(-1),
@@ -710,29 +672,8 @@ bool RadarUploader::post_jpeg(const std::string& base_url, const std::string& qu
                 error = "雷达帧上传返回 HTTP 状态 " + std::to_string(status);
                 return false;
             }
-            for (;;) {
-                if (reply.size() >= 4096) break;
-                DWORD available = 0;
-                if (!WinHttpQueryDataAvailable(request.value, &available)) {
-                    error = win32_error("读取雷达上传响应失败");
-                    return false;
-                }
-                if (available == 0) break;
-                const DWORD wanted = static_cast<DWORD>(
-                    std::min<std::size_t>(available, 4096 - reply.size()));
-                if (wanted == 0) break;
-                const std::size_t offset = reply.size();
-                reply.resize(offset + wanted);
-                DWORD received = 0;
-                if (!WinHttpReadData(request.value, reply.data() + offset, wanted, &received)) {
-                    reply.resize(offset);
-                    error = win32_error("读取雷达上传响应失败");
-                    return false;
-                }
-                reply.resize(offset + received);
-                if (received == 0) break;
-            }
-            return true;
+            return xen::common::winhttp::read_response_body(
+                request.value, 4096, false, reply, error);
         };
 
         // 复用长连接遇到对端关闭时自动重建连接重试一次。

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "sync_log.h"
+#include "common/winhttp_client.h"
 #include <windows.h>
 #include <winhttp.h>
 #include <chrono>
@@ -51,40 +52,25 @@ Json clock_mapping(std::int64_t sent, std::int64_t received,
         {"uncertainty_scope","network_exchange_only; video_sampling_and_game_response_excluded"}};
 }
 namespace {
-std::wstring widen(const std::string& text) {
-    const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(),
-        static_cast<int>(text.size()), nullptr, 0);
-    if (!length && !text.empty()) throw std::runtime_error("URL不是有效UTF-8");
-    std::wstring result(length, L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), result.data(), length);
-    return result;
-}
-struct InternetHandle {
-    HINTERNET value = nullptr;
-    ~InternetHandle() { if (value) WinHttpCloseHandle(value); }
-};
+using xen::common::winhttp::InternetHandle;
 struct Reply { Json body; DWORD status = 0; std::int64_t received = 0; };
 Reply post(const std::string& base, const Json& document) {
-    auto url = widen(base + "/sync-marker.json");
-    URL_COMPONENTS parts{}; parts.dwStructSize = sizeof(parts);
-    parts.dwHostNameLength = parts.dwUrlPathLength = static_cast<DWORD>(-1);
-    if (!WinHttpCrackUrl(url.c_str(), 0, 0, &parts) ||
-        (parts.nScheme != INTERNET_SCHEME_HTTP && parts.nScheme != INTERNET_SCHEME_HTTPS))
+    xen::common::winhttp::ParsedUrl parsed;
+    std::string error;
+    if (!xen::common::winhttp::parse_http_url(base + "/sync-marker.json", true, false, parsed, error))
         throw std::runtime_error("辅机URL无效");
-    const std::wstring host(parts.lpszHostName, parts.dwHostNameLength);
-    const std::wstring path(parts.lpszUrlPath, parts.dwUrlPathLength);
     InternetHandle session{WinHttpOpen(L"XenRecorder/1",WINHTTP_ACCESS_TYPE_NO_PROXY,
         WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0)};
     if (!session.value) throw std::runtime_error("HTTP会话创建失败");
     WinHttpSetTimeouts(session.value,500,500,500,500);
-    InternetHandle connection{WinHttpConnect(session.value,host.c_str(),parts.nPort,0)};
+    InternetHandle connection{WinHttpConnect(session.value,parsed.host.c_str(),parsed.port,0)};
     if (!connection.value) throw std::runtime_error("辅机连接失败");
-    InternetHandle request{WinHttpOpenRequest(connection.value,L"POST",path.c_str(),nullptr,
+    InternetHandle request{WinHttpOpenRequest(connection.value,L"POST",parsed.path.c_str(),nullptr,
         WINHTTP_NO_REFERER,WINHTTP_DEFAULT_ACCEPT_TYPES,
-        parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)};
+        parsed.scheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)};
     if (!request.value) throw std::runtime_error("同步请求创建失败");
-    DWORD redirect = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-    WinHttpSetOption(request.value,WINHTTP_OPTION_REDIRECT_POLICY,&redirect,sizeof(redirect));
+    if (!xen::common::winhttp::disable_redirects_and_cookies(request.value, error))
+        throw std::runtime_error(error);
     const auto body = document.dump();
     if (!WinHttpSendRequest(request.value,L"Content-Type: application/json\r\n",static_cast<DWORD>(-1),
         const_cast<char*>(body.data()),static_cast<DWORD>(body.size()),static_cast<DWORD>(body.size()),0) ||
@@ -95,13 +81,8 @@ Reply post(const std::string& base, const Json& document) {
         WINHTTP_HEADER_NAME_BY_INDEX,&reply.status,&size,WINHTTP_NO_HEADER_INDEX))
         throw std::runtime_error("同步响应状态读取失败");
     std::string response;
-    char buffer[2048]; DWORD read = 0;
-    do {
-        if (!WinHttpReadData(request.value,buffer,sizeof(buffer),&read))
-            throw std::runtime_error("同步响应读取失败");
-        response.append(buffer,read);
-        if (response.size() > 8192) throw std::runtime_error("同步响应过大");
-    } while (read);
+    if (!xen::common::winhttp::read_response_body(request.value, 8192, true, response, error))
+        throw std::runtime_error(error);
     reply.received = steady_ns();
     reply.body = Json::parse(response);
     return reply;

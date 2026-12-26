@@ -48,6 +48,14 @@ struct Snapshot {
 // 发送方向键、水平位移及可选Left Ctrl短按；跳跃由用户物理触发及游戏绑定产生。
 class Worker final {
 public:
+    // 当与其他模块共享物理输出时，通过可选 OutputLease 借用独占输出租约，
+    // 并在身法清理完成后自动归还；未配置时沿用既有 output_permission 语义。
+    struct OutputLease {
+        std::function<bool()> valid;
+        std::function<void(bool cleanup_known)> finish;
+    };
+    using OutputLeaseAcquirer = std::function<OutputLease(std::string&)>;
+
     // Long Jump固定先A左转再D右转；旋转跳仍由物理A/D选侧。
     // 暂停回调true请求瞬停让出键盘并返回清理确认；false在保护结束后允许重建输入基线。
     Worker(std::shared_ptr<IMouseController> mouse, std::function<bool()> output_permission,
@@ -55,6 +63,7 @@ public:
     ~Worker();
     Worker(const Worker&) = delete;
     Worker& operator=(const Worker&) = delete;
+    void set_output_lease_acquirer(OutputLeaseAcquirer acquirer) noexcept;
     bool start(const Config& config) noexcept;
     void configure(const Config& config) noexcept;
     void cancel() noexcept;

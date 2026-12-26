@@ -71,6 +71,9 @@ public:
     std::shared_ptr<IMouseController> mouse;
     std::function<bool()> output_permission;
     std::function<bool(bool)> counter_strafe_suspension;
+    OutputLeaseAcquirer output_lease_acquirer;
+    OutputLease active_lease;
+    bool lease_acquired = false;
     bool counter_strafe_suspended = false, counter_strafe_ready = true;
     mutable std::mutex mutex;
     std::condition_variable wake;
@@ -120,7 +123,34 @@ public:
         { std::lock_guard lock(mutex); view.state = State::FAULT; view.error = error; }
         LOG_ERROR("movement", "{}", error);
     }
-    bool cleanup() {
+    // === 第三层：设备输出与安全清理层 ===
+    bool acquire_output_lease() {
+        OutputLeaseAcquirer acquirer;
+        { std::lock_guard lock(mutex); acquirer = output_lease_acquirer; }
+        if (!acquirer) return true;
+        std::string reason;
+        OutputLease lease;
+        try { lease = acquirer(reason); } catch (...) { return false; }
+        if (!lease.valid || !lease.valid()) {
+            LOG_WARN("movement", "身法输出租约获取被拒绝: {}", reason.empty() ? "busy" : reason);
+            return false;
+        }
+        active_lease = std::move(lease);
+        lease_acquired = true;
+        return true;
+    }
+    bool lease_still_valid() const noexcept {
+        if (!lease_acquired) return true;
+        try { return active_lease.valid && active_lease.valid(); } catch (...) { return false; }
+    }
+    void release_output_lease(bool cleanup_known) noexcept {
+        if (!lease_acquired) return;
+        auto finish_fn = std::move(active_lease.finish);
+        active_lease = {};
+        lease_acquired = false;
+        try { if (finish_fn) finish_fn(cleanup_known); } catch (...) {}
+    }
+    bool execute_cleanup() {
         if (!debt) return true;
         set_state(State::CLEANING);
         // 一次有界尝试；未知 ACK 保留责任，禁止继续下一动作。
@@ -140,7 +170,8 @@ public:
     void finish(bool completed) {
         mark(completed ? "finish_requested" : "cancel_requested");
         active = false;
-        const bool cleaned = cleanup();
+        const bool cleaned = execute_cleanup();
+        release_output_lease(cleaned);
         // 丢弃执行和清理期间的尾水位，不将延迟滚轮排队为第二个动作。
         InputReportBatch tail;
         if (!mouse->read_movement_reports(cursor, tail)) fail("身法输入尾水位读取失败");
@@ -165,13 +196,27 @@ public:
         bool enabled;
         { std::lock_guard lock(mutex);
           enabled = config.enabled && (action_mode == Mode::SPIN ? config.spin_enabled : config.large_enabled); }
-        return !stopping.load() && enabled && permitted() &&
+        return !stopping.load() && enabled && permitted() && lease_still_valid() &&
             action_cancel_generation == cancel_generation.load();
     }
-    bool command_ok(const KeyboardReceipt& result, const char* error) {
+    bool send_keyboard_checked(const KeyboardReceipt& result, const char* error) {
         if (acknowledged(result)) return true;
         fail(error);
         return false;
+    }
+    bool send_mouse_step(int signed_dx) {
+        const auto move_started = Clock::now();
+        const bool moved = mouse->move({signed_dx, 0});
+        if (phase_sent == 0 || !moved) {
+            LOG_INFO("movement", "首位移 id={} type={} phase={} start_us={} end_us={} dx={} ok={} since_begin_us={}",
+                diagnostic_action_id, mode_name(), phase, stamp(move_started), stamp(), signed_dx,
+                moved, stamp(move_started)-stamp(diagnostic_begin));
+        }
+        if (!moved) {
+            fail("身法鼠标发送失败，已锁定输出");
+            return false;
+        }
+        return true;
     }
     bool suspend_counter_strafe() {
         counter_strafe_suspended = true;
@@ -183,6 +228,11 @@ public:
         if (counter_strafe_suspension) counter_strafe_suspension(false);
         counter_strafe_suspended = false;
     }
+    // === 第二层：运动控制规划层 ===
+    static int plan_action_counts(const Config& current, Mode mode) noexcept {
+        const double angle = mode == Mode::SPIN ? current.spin_angle_degrees : current.large_angle_degrees;
+        return static_cast<int>(std::llround(angle / (current.sensitivity * current.yaw_degrees_per_count)));
+    }
     bool advance_ctrl() {
         if (action_mode != Mode::LARGE_JUMP || !action_config.large_ctrl_enabled) return true;
         const auto now = Clock::now();
@@ -190,18 +240,18 @@ public:
             debt = true;
             const auto receipt = mouse->set_left_ctrl_key(true);
             keyboard_timing("ctrl_down", now, receipt);
-            if (!command_ok(receipt, "身法Left Ctrl按下未确认")) { finish(false); return false; }
+            if (!send_keyboard_checked(receipt, "身法Left Ctrl按下未确认")) { finish(false); return false; }
             ctrl_phase = 1;
             ctrl_release_at = Clock::now() + std::chrono::milliseconds(action_config.large_ctrl_hold_ms);
         } else if (ctrl_phase == 1 && now >= ctrl_release_at) {
             const auto receipt = mouse->set_left_ctrl_key(false);
             keyboard_timing("ctrl_up", now, receipt);
-            if (!command_ok(receipt, "身法Left Ctrl释放未确认")) { finish(false); return false; }
+            if (!send_keyboard_checked(receipt, "身法Left Ctrl释放未确认")) { finish(false); return false; }
             ctrl_phase = 2;
         }
         return true;
     }
-    void advance() {
+    void advance_motion() {
         if (!active) return;
         if (!action_allowed()) { finish(false); return; }
         if (phase == -1) {
@@ -226,7 +276,7 @@ public:
                 const auto started = Clock::now();
                 const auto receipt = mouse->set_wasd_mask(key, true);
                 keyboard_timing(key == 1 ? "mask_W" : key == 2 ? "mask_A" : "mask_D", started, receipt);
-                if (!command_ok(receipt, "身法屏蔽方向键未确认")) { finish(false); return; }
+                if (!send_keyboard_checked(receipt, "身法屏蔽方向键未确认")) { finish(false); return; }
             }
             if (!action_allowed()) { finish(false); return; }
             mark("masks_done");
@@ -246,7 +296,7 @@ public:
             const auto started = Clock::now();
             const auto receipt = mouse->set_wasd_keyboard(left ? 2 : 8);
             keyboard_timing(left ? "key_A" : "key_D", started, receipt);
-            if (!command_ok(receipt, "身法方向键未确认")) { finish(false); return; }
+            if (!send_keyboard_checked(receipt, "身法方向键未确认")) { finish(false); return; }
             phase_key_sent = true;
             // Long Jump每侧保留完整转动窗口，旧owner/mask/方向ACK不吞掉有效时长。
             // 旋转跳继续沿用原触发时钟；协议确认不证明游戏已经施加方向键。
@@ -264,16 +314,7 @@ public:
         if (remaining) {
             // 后端使用有符号16位位移；慢 ACK 时只补当前累计目标，不溢出协议字段。
             const int step = std::min(remaining, 32767);
-            const auto move_started = Clock::now();
-            const bool moved = mouse->move({left ? -step : step, 0});
-            if (phase_sent == 0 || !moved) {
-                LOG_INFO("movement", "首位移 id={} type={} phase={} start_us={} end_us={} dx={} ok={} since_begin_us={}",
-                    diagnostic_action_id, mode_name(), phase, stamp(move_started), stamp(), left ? -step : step,
-                    moved, stamp(move_started)-stamp(diagnostic_begin));
-            }
-            if (!moved) {
-                fail("身法鼠标发送失败，已锁定输出"); finish(false); return;
-            }
+            if (!send_mouse_step(left ? -step : step)) { finish(false); return; }
             phase_sent += step;
             { std::lock_guard lock(mutex); view.sent_dx += left ? -step : step; }
         }
@@ -287,7 +328,7 @@ public:
             const auto started = Clock::now();
             const auto receipt = mouse->set_wasd_keyboard(0);
             keyboard_timing("turn_keys_up", started, receipt);
-            if (!command_ok(receipt, "身法转向键释放未确认")) { finish(false); return; }
+            if (!send_keyboard_checked(receipt, "身法转向键释放未确认")) { finish(false); return; }
             phase = 3; set_state(State::CTRL_PENDING); mark("ctrl_pending");
         } else finish(true);
     }
@@ -296,6 +337,7 @@ public:
         if (mode == Mode::LARGE_JUMP && current.large_ctrl_enabled && !mouse->supports_left_ctrl_key()) {
             fail("当前后端不支持Left Ctrl，Long Jump未执行"); return;
         }
+        if (!acquire_output_lease()) return;
         trigger_received = Clock::time_point(std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(received_ns)));
         ctrl_phase = 0;
         ++diagnostic_action_id;
@@ -304,8 +346,7 @@ public:
         action_mode = mode;
         action_cancel_generation = cancel_generation.load();
         action_start = Clock::now(); phase = mode == Mode::SPIN ? -1 : 0; phase_sent = 0; phase_key_sent = false;
-        const double angle = mode == Mode::SPIN ? current.spin_angle_degrees : current.large_angle_degrees;
-        phase_counts = static_cast<int>(std::llround(angle / (current.sensitivity * current.yaw_degrees_per_count)));
+        phase_counts = plan_action_counts(current, mode);
         if (mode == Mode::LARGE_JUMP) direction = Direction::LEFT;
         active = true;
         mark("begin");
@@ -319,35 +360,40 @@ public:
         mark(counter_strafe_ready ? "owner_ready" : "owner_wait");
         { std::lock_guard lock(mutex); view.state = phase == -1 ? State::WAITING_DIRECTION : State::DELAY; view.direction = direction; view.sent_dx = 0; ++view.started; }
     }
-    void observe(const InputReportEvent& event, const Config& current, bool allow_begin) {
+    // === 第一层：输入观察层 ===
+    static int decode_wheel_delta(const InputReportEvent& event, const InputReportEvent& prev,
+                                  ReportMode mode) noexcept {
+        if (mode == ReportMode::CUMULATIVE) {
+            return wrapped_delta(event.raw_wheel, prev.raw_wheel);
+        }
+        if (event.raw_x != prev.raw_x || event.raw_y != prev.raw_y ||
+            event.raw_wheel != prev.raw_wheel) {
+            return event.raw_wheel;
+        }
+        return 0;
+    }
+    static bool key_down_in_report(const InputReportEvent& report, int key) noexcept {
+        if (key <= 0 || key > 255) return false;
+        std::array<bool, 256> keys{};
+        mouse::detail::apply_hid_keyboard_report(report.keyboard_modifiers,
+            report.keyboard_usages.data(), report.keyboard_usages.size(), keys);
+        keys[0x01] = (report.mouse_buttons & 1) != 0;
+        keys[0x02] = (report.mouse_buttons & 2) != 0;
+        keys[0x04] = (report.mouse_buttons & 4) != 0;
+        keys[0x05] = (report.mouse_buttons & 8) != 0;
+        keys[0x06] = (report.mouse_buttons & 16) != 0;
+        return keys[static_cast<std::size_t>(key)];
+    }
+    void observe_report(const InputReportEvent& event, const Config& current, bool allow_begin) {
         if (baseline && event.epoch == previous.epoch && event.sequence <= previous.sequence) return;
         if (!event.state_valid) { reset_input(); if (active) finish(false); return; }
         if (!baseline || event.epoch != previous.epoch) {
             if (active) finish(false);
             reset_input(); previous = event; baseline = true; return;
         }
-        int wheel = 0;
-        if (current.report_mode == ReportMode::CUMULATIVE) {
-            wheel = wrapped_delta(event.raw_wheel, previous.raw_wheel);
-        } else if (event.raw_x != previous.raw_x || event.raw_y != previous.raw_y ||
-                   event.raw_wheel != previous.raw_wheel) {
-            // 键盘包可能复带鼠标字段；重复字段不当作新的相对运动或滚轮。
-            wheel = event.raw_wheel;
-        }
-        const auto key_down = [](const InputReportEvent& report, int key) {
-            if (key <= 0 || key > 255) return false;
-            std::array<bool, 256> keys{};
-            mouse::detail::apply_hid_keyboard_report(report.keyboard_modifiers,
-                report.keyboard_usages.data(), report.keyboard_usages.size(), keys);
-            keys[0x01] = (report.mouse_buttons & 1) != 0;
-            keys[0x02] = (report.mouse_buttons & 2) != 0;
-            keys[0x04] = (report.mouse_buttons & 4) != 0;
-            keys[0x05] = (report.mouse_buttons & 8) != 0;
-            keys[0x06] = (report.mouse_buttons & 16) != 0;
-            return keys[static_cast<std::size_t>(key)];
-        };
+        const int wheel = decode_wheel_delta(event, previous, current.report_mode);
         const auto triggered = [&](Trigger trigger, int key) {
-            if (trigger == Trigger::KEY) return key_down(event, key) && !key_down(previous, key);
+            if (trigger == Trigger::KEY) return key_down_in_report(event, key) && !key_down_in_report(previous, key);
             const bool down = current.wheel_down_positive ? wheel > 0 : wheel < 0;
             return wheel != 0 && (trigger == Trigger::WHEEL_DOWN ? down : !down);
         };
@@ -374,7 +420,7 @@ public:
             begin(current, spin ? Mode::SPIN : Mode::LARGE_JUMP, event.received_at_steady_ns);
         if (!active || phase != -1) return;
         if (Clock::now() >= action_start + 1s) { mark("direction_timeout"); finish(false); return; }
-        const bool left = key_down(event, 'A'), right = key_down(event, 'D');
+        const bool left = key_down_in_report(event, 'A'), right = key_down_in_report(event, 'D');
         if (left == right) return;
         // 本动作尚未发软件方向键；选侧后整个周期不再读取方向，避免自身输出反馈。
         direction = left ? Direction::LEFT : Direction::RIGHT;
@@ -383,7 +429,6 @@ public:
             diagnostic_action_id, event.epoch, event.sequence, event.received_at_steady_ns/1000,
             direction == Direction::LEFT ? "A" : "D");
         { std::lock_guard lock(mutex); view.direction = direction; view.state = State::DELAY; }
-
     }
     void run() noexcept {
         try {
@@ -409,11 +454,11 @@ public:
                 } else {
                     bool consumed_action = active;
                     for (std::size_t i = 0; i < batch.count; ++i) {
-                        observe(batch.events[i], active ? action_config : current, !consumed_action && !fault && valid_config(current));
+                        observe_report(batch.events[i], active ? action_config : current, !consumed_action && !fault && valid_config(current));
                         consumed_action = consumed_action || active;
                     }
                 }
-                advance();
+                advance_motion();
                 if (!active && !fault && std::chrono::duration_cast<std::chrono::nanoseconds>(
                         Clock::now().time_since_epoch()).count() >= trigger_guard_until_ns) {
                     resume_counter_strafe();
@@ -424,10 +469,11 @@ public:
                 wake.wait_for(lock, 1ms);
             }
             if (active) finish(false);
-            else if (debt) cleanup();
+            else if (debt) release_output_lease(execute_cleanup());
+            else release_output_lease(true);
             resume_counter_strafe();
         } catch (...) {
-            try { fail("身法执行异常"); active = false; cleanup(); resume_counter_strafe(); } catch (...) {}
+            try { fail("身法执行异常"); active = false; release_output_lease(execute_cleanup()); resume_counter_strafe(); } catch (...) {}
         }
         mouse->set_movement_report_subscription(false);
         std::lock_guard lock(mutex);
@@ -440,6 +486,9 @@ Worker::Worker(std::shared_ptr<IMouseController> mouse, std::function<bool()> pe
     : impl_(std::make_unique<Impl>(std::move(mouse), std::move(permission),
                                   std::move(counter_strafe_suspension))) {}
 Worker::~Worker() { stop(); }
+void Worker::set_output_lease_acquirer(OutputLeaseAcquirer acquirer) noexcept {
+    try { std::lock_guard lock(impl_->mutex); impl_->output_lease_acquirer = std::move(acquirer); } catch (...) {}
+}
 bool Worker::start(const Config& config) noexcept {
     try {
         if (!valid_config(config) || !impl_->mouse || !impl_->mouse->supports_wasd_keyboard() ||

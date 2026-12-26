@@ -1019,6 +1019,40 @@ void observation_diagnostic(std::string_view mode) {
     dump_observations();
     worker.stop();
 }
+void output_lease_acquire_revoke_and_release() {
+    auto fake = std::make_shared<Fake>();
+    std::atomic<int> acquired{0}, released{0}, cleaned_ok{0};
+    std::atomic<bool> allow_lease{true};
+    movement::Worker worker(fake, [] { return true; });
+    worker.set_output_lease_acquirer([&](std::string& reason) -> movement::Worker::OutputLease {
+        if (!allow_lease.load()) {
+            reason = "busy";
+            return {};
+        }
+        acquired.fetch_add(1);
+        return {
+            [&] { return allow_lease.load(); },
+            [&](bool cleanup_known) {
+                released.fetch_add(1);
+                if (cleanup_known) cleaned_ok.fetch_add(1);
+            }};
+    });
+    require(worker.start(config()), "OutputLease 身法启动失败");
+    WorkerObservation observation(*fake, worker);
+
+    // 1. 正常完成动作：获取并归还租约且 cleanup_known == true。
+    trigger(fake, -10);
+    wait_for([&] { return worker.snapshot().completed == 1 && released.load() == 1; });
+    require(acquired.load() == 1 && cleaned_ok.load() == 1, "正常完成后必须确认归还 OutputLease");
+
+    // 2. 租约拒绝期间触发：零输出且不启动动作。
+    allow_lease.store(false);
+    fake->report(0, 2, true, 0x04);
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    require(worker.snapshot().started == 1 && acquired.load() == 1, "租约拒绝期间不得启动身法输出");
+
+    worker.stop();
+}
 }
 int main(int argc, char** argv) {
     if (argc == 2 && std::string_view(argv[1]) == "--hot-config-cancel") {
@@ -1073,6 +1107,7 @@ int main(int argc, char** argv) {
         timed_ctrl_lifecycle(); long_ctrl_hold_lifecycle(); relative_field_and_wait_expiry(); guard_boundary_and_packets(); guard_consumes_all_triggers(); waiting_guard_key_and_epoch(); wheel_mapping_default_regression(); spin_and_symmetric_large(); disabled_has_no_output(); cancel_and_permission(); fault_latches(); wrap_and_relative_dedup(); running_config_is_frozen(); epoch_and_delay_cancel(); mouse_failure_and_polarity(); shared_trigger_clock(); long_jump_ack_does_not_consume_turn(); disabling_active_item_cleans_up(); latest_direction_and_independent_triggers(); key_trigger_and_stale_direction();
         keyboard_direction(); waiting_and_rearm(); fixed_large_and_tail(); cancellation_and_faults(); reports_and_restart(); config_delay_and_fail_move();
         hot_config_crosses_cancel_and_ack();
+        output_lease_acquire_revoke_and_release();
         std::cout << "身法专项通过\n"; return 0;
     } catch(const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

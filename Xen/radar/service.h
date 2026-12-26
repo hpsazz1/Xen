@@ -142,11 +142,17 @@ private:
     void save_calibrations_locked() const;
     void reset_self_color_locked();
     void load_cached_background_locked(const std::string& map_key);
-    void save_cached_background_locked(const std::string& map_key, const cv::Mat& bg) const;
+    void save_cached_background_file(const std::string& map_key, const cv::Mat& bg) const;
     bool needs_background_sample_locked(const std::string& map_key, const cv::Size& size,
                                         std::chrono::steady_clock::time_point now) const;
-    void update_background_sample_locked(const std::string& map_key, const cv::Mat& gray,
-                                         std::chrono::steady_clock::time_point now);
+    bool prepare_background_samples_locked(const std::string& map_key, const cv::Mat& gray,
+                                           std::chrono::steady_clock::time_point now,
+                                           std::vector<cv::Mat>& samples_out,
+                                           bool& should_save_out);
+    static cv::Mat compute_p25_background(const std::vector<cv::Mat>& samples);
+    void update_background_sample(const std::string& map_key, const cv::Mat& gray,
+                                  std::chrono::steady_clock::time_point now);
+    void publish_latest_snapshot_locked() noexcept;
     void record_self_color_vote_locked(int b, int g, int r);
     void observe_alternate_color_locked(int b, int g, int r);
     void observe_freeze_spawn_locked(const cv::Mat& frame, const Position& position,
@@ -188,6 +194,14 @@ private:
     std::uint64_t frame_sequence_ = 0;
     std::vector<std::uint8_t> last_frame_;
     bool has_latest_ = false;
+    struct LatestSnapshot {
+        Position position;
+        std::chrono::steady_clock::time_point received_at{};
+        bool has_latest = false;
+        std::string map;
+        std::string team;
+    };
+    std::atomic<std::shared_ptr<const LatestSnapshot>> latest_snapshot_;
 
     // 多玩家局内静态底图（按地图独立维护）与自身颜色自动锁定状态。
     struct ColorVoteCluster {

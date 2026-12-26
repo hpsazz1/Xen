@@ -1,5 +1,6 @@
 #include "grenade_web/server_internal.h"
 #include "config/config.h"
+#include "config/hotkey_config_internal.h"
 #include "movement/timeline.h"
 #include "log/log.h"
 
@@ -12,20 +13,7 @@
 namespace grenade_web::detail {
 
 bool capture_hotkey_conflicts(const AppConfig& config, int virtual_key) {
-    const auto contains = [virtual_key](const auto& keys) { return std::find(keys.begin(),keys.end(),virtual_key) != keys.end(); };
-    const auto& key = config.keyboard;
-    if (contains(key.aim_hold_virtual_keys) || contains(key.emergency_virtual_keys) ||
-        contains(key.runtime_toggle_virtual_keys) ||
-        contains(key.anomaly_mark_virtual_keys) ||
-        (key.debug_test_enabled && contains(key.debug_test_virtual_keys))) return true;
-    if (key.grenade_assist_enabled && (contains(key.grenade_menu_virtual_keys) || contains(key.grenade_align_virtual_keys) ||
-        contains(key.grenade_throw_virtual_keys) || contains(key.grenade_cancel_virtual_keys))) return true;
-    return (config.trigger.enabled && config.trigger.fire_enabled && config.trigger.hold_virtual_key == virtual_key) ||
-        (config.recoil.enabled && config.recoil.hold_virtual_key == virtual_key) ||
-        (config.auto_stop.enabled && (config.auto_stop.activation_virtual_key == virtual_key || contains(config.auto_stop.release_virtual_keys))) ||
-        (config.movement.enabled && ((config.movement.spin_enabled && config.movement.spin_trigger == movement::Trigger::KEY &&
-            config.movement.spin_virtual_key == virtual_key) || (config.movement.large_enabled &&
-            config.movement.large_trigger == movement::Trigger::KEY && config.movement.large_virtual_key == virtual_key)));
+    return config::detail::hotkey_used_by_app_controls(config, virtual_key);
 }
 
 std::int64_t sync_steady_ns() noexcept {

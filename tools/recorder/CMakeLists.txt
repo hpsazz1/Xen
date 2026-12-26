@@ -27,7 +27,7 @@ file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/default_obs_root.h"
 
 add_library(recorder_common INTERFACE)
 target_include_directories(recorder_common INTERFACE "${OBS_SDK_ROOT}/source/libobs"
-  "${CMAKE_CURRENT_BINARY_DIR}/generated" "${XEN_JSON_INCLUDE}")
+  "${CMAKE_CURRENT_BINARY_DIR}/generated" "${XEN_JSON_INCLUDE}" "${CMAKE_CURRENT_SOURCE_DIR}/../../Xen")
 target_compile_definitions(recorder_common INTERFACE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 target_compile_options(recorder_common INTERFACE /utf-8 /W4 /permissive-)
 add_library(recorder_marker STATIC marker.cpp)

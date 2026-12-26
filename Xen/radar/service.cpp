@@ -170,6 +170,7 @@ bool Service::set_self_color(std::string_view color) {
     last_frame_.clear();
     has_latest_=false;
     latest_request_id_=0;
+    publish_latest_snapshot_locked();
     condition_.notify_all();
     LOG_INFO("radar", "雷达本人颜色模式切换 {}->{} rev={} locked={}",
              previous, self_color_mode_, color_revision_.load(), self_color_locked_);
@@ -408,6 +409,7 @@ UploadReply Service::process_frame(const std::vector<std::uint8_t>& jpeg, const 
         latest_received_ = now;
         latest_request_id_ = metadata.request_id;
         has_latest_ = true;
+        publish_latest_snapshot_locked();
         condition_.notify_all();
         reply.reason = latest_.reason;
         return reply;
@@ -460,9 +462,9 @@ UploadReply Service::process_frame(const std::vector<std::uint8_t>& jpeg, const 
     if (need_bg_sample) {
         cv::Mat frame_gray;
         cv::cvtColor(frame, frame_gray, cv::COLOR_BGR2GRAY);
+        if (!eff_map.empty()) update_background_sample(eff_map, frame_gray, now);
         std::lock_guard lock(mutex_);
         if (revision!=color_revision_) return superseded();
-        if (!eff_map.empty()) update_background_sample_locked(eff_map, frame_gray, now);
         if (!bg_gray_.empty() && bg_gray_.size() == frame.size()) bg_snapshot = bg_gray_;
     }
     if (!bg_snapshot.empty()) detect_options.background_gray = &bg_snapshot;
@@ -577,6 +579,7 @@ UploadReply Service::process_frame(const std::vector<std::uint8_t>& jpeg, const 
         latest_received_ = now;
         latest_request_id_ = metadata.request_id;
         has_latest_ = true;
+        publish_latest_snapshot_locked();
         condition_.notify_all();
         reply.reason = latest_.reason;
         return reply;
@@ -624,6 +627,7 @@ UploadReply Service::process_frame(const std::vector<std::uint8_t>& jpeg, const 
         latest_received_ = now;
         latest_request_id_ = metadata.request_id;
         has_latest_ = true;
+        publish_latest_snapshot_locked();
         condition_.notify_all();
         reply.reason = latest_.reason;
         return reply;
@@ -636,6 +640,7 @@ UploadReply Service::process_frame(const std::vector<std::uint8_t>& jpeg, const 
         latest_received_ = now;
         latest_request_id_ = metadata.request_id;
         has_latest_ = true;
+        publish_latest_snapshot_locked();
         condition_.notify_all();
         reply.reason = latest_.reason;
         return reply;
@@ -671,8 +676,20 @@ UploadReply Service::process_frame(const std::vector<std::uint8_t>& jpeg, const 
     latest_received_ = now;
     latest_request_id_ = metadata.request_id;
     has_latest_ = true;
+    publish_latest_snapshot_locked();
     condition_.notify_all();
     return reply;
+}
+void Service::publish_latest_snapshot_locked() noexcept {
+    try {
+        auto snap = std::make_shared<LatestSnapshot>();
+        snap->position = latest_;
+        snap->received_at = latest_received_;
+        snap->has_latest = has_latest_;
+        snap->map = map_;
+        snap->team = team_;
+        latest_snapshot_.store(std::move(snap), std::memory_order_release);
+    } catch (...) {}
 }
 std::optional<Position> Service::latest_locked(Clock::time_point now) const {
     if (!has_latest_) {
@@ -692,6 +709,23 @@ std::optional<Position> Service::latest_locked(Clock::time_point now) const {
     return result;
 }
 std::optional<Position> Service::latest(Clock::time_point now) const {
+    if (const auto snap = latest_snapshot_.load(std::memory_order_acquire)) {
+        if (!snap->has_latest) {
+            Position empty;
+            empty.map = snap->map;
+            empty.team = snap->team;
+            empty.reason = "尚无雷达位置，等待本人确认";
+            return empty;
+        }
+        auto result = snap->position;
+        result.age_ms = std::max<std::int64_t>(0,
+            std::chrono::duration_cast<std::chrono::milliseconds>(now - snap->received_at).count());
+        if (result.valid && result.age_ms > config_.position_max_age_ms) {
+            result.valid = false;
+            result.reason = "雷达位置已过期，请重新抓帧";
+        }
+        return result;
+    }
     std::lock_guard lock(mutex_);
     return latest_locked(now);
 }
@@ -757,9 +791,7 @@ std::string Service::context_json(Clock::time_point now) {
         {"enabled",config_.enabled}}.dump();
 }
 std::optional<YawReading> Service::latest_yaw() {
-    const auto now = Clock::now();
-    std::lock_guard lock(mutex_);
-    const auto position = latest_locked(now);
+    const auto position = latest(Clock::now());
     if (!position || !position->valid) return std::nullopt;
     return YawReading{position->yaw_screen_deg,position->yaw_game_deg,position->map,
         position->team,position->age_ms};

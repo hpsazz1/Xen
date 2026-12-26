@@ -92,7 +92,7 @@ void Service::load_cached_background_locked(const std::string& map_key) {
         }
     } catch (...) {}
 }
-void Service::save_cached_background_locked(const std::string& map_key, const cv::Mat& bg) const {
+void Service::save_cached_background_file(const std::string& map_key, const cv::Mat& bg) const {
     if (map_key.empty() || config_.cache_root.empty() || bg.empty() || bg.type() != CV_8U) return;
     try {
         const auto dir = std::filesystem::u8path(config_.cache_root) / "backgrounds";
@@ -119,9 +119,13 @@ bool Service::needs_background_sample_locked(const std::string& map_key, const c
         (bg_samples_.size() < 15 ? 1200 : 4000);
     return elapsed_ms >= min_interval_ms;
 }
-void Service::update_background_sample_locked(const std::string& map_key, const cv::Mat& gray,
-                                              Clock::time_point now) {
-    if (map_key.empty() || gray.empty() || gray.type() != CV_8U) return;
+bool Service::prepare_background_samples_locked(const std::string& map_key, const cv::Mat& gray,
+                                                Clock::time_point now,
+                                                std::vector<cv::Mat>& samples_out,
+                                                bool& should_save_out) {
+    samples_out.clear();
+    should_save_out = false;
+    if (map_key.empty() || gray.empty() || gray.type() != CV_8U) return false;
     if (bg_map_ != map_key) {
         bg_samples_.clear();
         bg_gray_.release();
@@ -135,17 +139,12 @@ void Service::update_background_sample_locked(const std::string& map_key, const 
         bg_gray_.release();
         bg_saved_to_disk_ = false;
     }
-    // 跳过黑屏、购买菜单或计分板遮挡帧（正常小地图非黑像素占比约 0.20..0.82）。
-    const double nonblack = static_cast<double>(cv::countNonZero(gray > 20)) /
-        static_cast<double>(std::max(1, gray.rows * gray.cols));
-    if (nonblack < 0.15 || nonblack > 0.85) return;
-
     const auto elapsed_ms = last_bg_sample_time_ == Clock::time_point{}
         ? std::int64_t{100000}
         : std::chrono::duration_cast<std::chrono::milliseconds>(now - last_bg_sample_time_).count();
     const std::int64_t min_interval_ms = bg_samples_.size() < 5 ? 350 :
         (bg_samples_.size() < 15 ? 1200 : 4000);
-    if (elapsed_ms < min_interval_ms) return;
+    if (elapsed_ms < min_interval_ms) return false;
 
     if (!bg_samples_.empty()) {
         if (bg_samples_.back().size() != gray.size()) {
@@ -156,31 +155,57 @@ void Service::update_background_sample_locked(const std::string& map_key, const 
             const double changed = static_cast<double>(cv::countNonZero(diff > 10)) /
                 static_cast<double>(std::max(1, gray.rows * gray.cols));
             // 画面几乎完全静止时避免把同一静止光锥重复塞入缓冲洗掉底图；仅在初始不足 3 帧超时才放行。
-            if (changed < 0.004 && !(bg_samples_.size() < 3 && elapsed_ms >= 2500)) return;
+            if (changed < 0.004 && !(bg_samples_.size() < 3 && elapsed_ms >= 2500)) return false;
         }
     }
     bg_samples_.push_back(gray.clone());
     if (bg_samples_.size() > 15) bg_samples_.pop_front();
     last_bg_sample_time_ = now;
-    if (bg_samples_.size() < 3) return;
+    if (bg_samples_.size() < 3) return false;
 
-    // 计算逐像素 P25 低分位底图：CS2 FOV 视野光锥永远正向增亮，P25 比中位数更快抹平光锥，同时抗单帧暗点噪声。
-    const std::size_t n = bg_samples_.size();
+    samples_out.assign(bg_samples_.begin(), bg_samples_.end());
+    should_save_out = !bg_saved_to_disk_ && samples_out.size() >= 9;
+    return true;
+}
+cv::Mat Service::compute_p25_background(const std::vector<cv::Mat>& samples) {
+    if (samples.empty()) return {};
+    const cv::Size size = samples.front().size();
+    const std::size_t n = samples.size();
     const std::size_t rank = n / 4;
-    cv::Mat next_bg(gray.size(), CV_8U);
+    cv::Mat next_bg(size, CV_8U);
     std::vector<unsigned char> buf(n);
-    for (int y = 0; y < gray.rows; ++y) {
+    for (int y = 0; y < size.height; ++y) {
         auto* dst = next_bg.ptr<unsigned char>(y);
-        for (int x = 0; x < gray.cols; ++x) {
-            for (std::size_t k = 0; k < n; ++k) buf[k] = bg_samples_[k].ptr<unsigned char>(y)[x];
+        for (int x = 0; x < size.width; ++x) {
+            for (std::size_t k = 0; k < n; ++k) buf[k] = samples[k].ptr<unsigned char>(y)[x];
             std::nth_element(buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>(rank), buf.end());
             dst[x] = buf[rank];
         }
     }
-    bg_gray_ = std::move(next_bg);
-    if (!bg_saved_to_disk_ && n >= 9) {
-        save_cached_background_locked(map_key, bg_gray_);
-        bg_saved_to_disk_ = true;
+    return next_bg;
+}
+void Service::update_background_sample(const std::string& map_key, const cv::Mat& gray,
+                                       Clock::time_point now) {
+    if (map_key.empty() || gray.empty() || gray.type() != CV_8U) return;
+    // 跳过黑屏、购买菜单或计分板遮挡帧（正常小地图非黑像素占比约 0.20..0.82），在锁外完成统计。
+    const double nonblack = static_cast<double>(cv::countNonZero(gray > 20)) /
+        static_cast<double>(std::max(1, gray.rows * gray.cols));
+    if (nonblack < 0.15 || nonblack > 0.85) return;
+
+    std::vector<cv::Mat> samples;
+    bool should_save = false;
+    {
+        std::lock_guard lock(mutex_);
+        if (!prepare_background_samples_locked(map_key, gray, now, samples, should_save)) return;
+    }
+    // 全图 P25 低分位底图计算与磁盘 PNG 落盘全部移出 mutex_ 锁外。
+    cv::Mat next_bg = compute_p25_background(samples);
+    if (next_bg.empty()) return;
+    if (should_save) save_cached_background_file(map_key, next_bg);
+    std::lock_guard lock(mutex_);
+    if (bg_map_ == map_key) {
+        bg_gray_ = std::move(next_bg);
+        if (should_save) bg_saved_to_disk_ = true;
     }
 }
 std::string Service::station_radar_json() const {

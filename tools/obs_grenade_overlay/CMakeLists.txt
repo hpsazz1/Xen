@@ -27,7 +27,7 @@ target_include_directories(xen_obs_overlay_model PUBLIC "${CMAKE_CURRENT_SOURCE_
 target_compile_options(xen_obs_overlay_model PRIVATE /utf-8 /W4 /permissive-)
 
 add_library(xen_obs_radar_capture STATIC radar_capture.cpp)
-target_include_directories(xen_obs_radar_capture PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_include_directories(xen_obs_radar_capture PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../../Xen")
 target_compile_definitions(xen_obs_radar_capture PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 target_compile_options(xen_obs_radar_capture PRIVATE /utf-8 /W4 /permissive-)
 target_link_libraries(xen_obs_radar_capture PUBLIC windowscodecs winhttp gdi32 user32 ole32)

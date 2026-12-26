@@ -98,6 +98,23 @@ inline bool movement_hotkeys_conflict(const AppConfig& config) noexcept {
         hotkey_binding_conflicts(config, HotkeyTarget::MOVEMENT_LARGE, config.movement.large_virtual_key);
 }
 
+// 统一热键冲突仲裁：检查外部采集/打点快捷键是否与 Xen 已启用的任意控制热键冲突。
+inline bool hotkey_used_by_app_controls(const AppConfig& config, int virtual_key) noexcept {
+    if (virtual_key <= 0 || virtual_key > 255) return false;
+    const auto contains = [virtual_key](std::span<const int> keys) noexcept {
+        return std::find(keys.begin(), keys.end(), virtual_key) != keys.end();
+    };
+    for (const auto& binding : hotkey_bindings(config)) {
+        if (!binding.enabled) continue;
+        if (binding.target == HotkeyTarget::TRIGGER && !config.trigger.fire_enabled) continue;
+        if (contains(binding.keys)) return true;
+    }
+    if (config.keyboard.grenade_assist_enabled &&
+        contains(config.keyboard.grenade_menu_virtual_keys)) return true;
+    if (config.recoil.enabled && config.recoil.hold_virtual_key == virtual_key) return true;
+    return false;
+}
+
 // 默认布局设置上/下/方向左与小键盘左；右键菜单由主机OBS插件持有。
 // 先验证整组再写回，不覆盖其他功能。
 // 普通开关传 false，仅恢复已保存的自定义布局，数字区捕获不会被再次改回方向区。
