@@ -65,6 +65,7 @@ void Aim::Impl::reset_all() noexcept {
     prediction_policy_track_id = 0;
     prediction_policy_epoch = 0;
     tracks.clear();
+    collapsed_zones.clear();
     next_track_id = 1;
     last_sequence = 0;
     last_captured_at = {};

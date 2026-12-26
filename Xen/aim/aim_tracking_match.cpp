@@ -794,4 +794,75 @@ void Aim::Impl::update_matched_track(
     track.lost_frames = 0;
     ++track.hits;
     if (track.hits >= config.min_confirmed_hits) track.state = TrackState::CONFIRMED;
+
+    // 倒地尸体持续塌缩抑制：区别于走远（等比缓缩）、蹲姿（~75% 稳定停住）与掩体瞬间半身裁切（单步跳变后高度稳定），
+    // 仅当同一目标经历连续多次单调高度缩水（>=3 个下降台阶）且累计骤缩至 <=72%（变扁 >=0.56）或 <=62% 时切断锁定。
+    if (!observation.head_only) {
+        constexpr float kCollapseMinReferenceHeight = 36.0f;
+        constexpr float kCollapseStartRatio = 0.90f;
+        constexpr float kCollapseHardHeightRatio = 0.62f;
+        constexpr float kCollapseWideHeightRatio = 0.72f;
+        constexpr float kCollapseWideAspectRatio = 0.56f;
+        constexpr float kCollapseRecoverHeightRatio = 0.84f;
+        constexpr float kCollapseRecoverAspectRatio = 0.54f;
+        constexpr float kReferenceHeightDecayTauSeconds = 0.50f;
+        const float obs_aspect_ratio = obs_w / std::max(1.0f, obs_h);
+        if (track.reference_body_height <= 0.0f) {
+            track.reference_body_height = obs_h;
+        } else if (obs_h >= track.reference_body_height) {
+            track.reference_body_height = obs_h;
+        } else if (obs_aspect_ratio < kCollapseWideAspectRatio &&
+                   obs_h >= track.reference_body_height * kCollapseWideHeightRatio &&
+                   track.collapse_steps < 2) {
+            const float decay_dt = clamp_delta_seconds(track.prediction_dt);
+            const float decay_alpha = std::min(1.0f, decay_dt / kReferenceHeightDecayTauSeconds);
+            track.reference_body_height += (obs_h - track.reference_body_height) * decay_alpha;
+        }
+        const float height_ratio = track.reference_body_height > 0.0f
+            ? obs_h / track.reference_body_height : 1.0f;
+        if (!track.collapsed) {
+            if (track.hits >= 3 && track.reference_body_height >= kCollapseMinReferenceHeight &&
+                height_ratio <= kCollapseStartRatio) {
+                const float min_drop = std::max(1.5f, track.reference_body_height * 0.03f);
+                const float min_rise = std::max(2.0f, track.reference_body_height * 0.04f);
+                if (track.collapse_last_height <= 0.0f) {
+                    track.collapse_last_height = obs_h;
+                    track.collapse_steps = 1;
+                } else if (obs_h <= track.collapse_last_height - min_drop) {
+                    track.collapse_last_height = obs_h;
+                    ++track.collapse_steps;
+                } else if (obs_h >= track.collapse_last_height + min_rise) {
+                    track.collapse_last_height = 0.0f;
+                    track.collapse_steps = 0;
+                }
+                const bool collapsed_now =
+                    track.collapse_steps >= 3 &&
+                    (height_ratio <= kCollapseHardHeightRatio ||
+                     (height_ratio <= kCollapseWideHeightRatio &&
+                      obs_aspect_ratio >= kCollapseWideAspectRatio));
+                if (collapsed_now) {
+                    track.collapsed = true;
+                    const float pad_x = obs_w * 0.25f + 12.0f;
+                    const float pad_y = obs_h * 0.25f + 12.0f;
+                    collapsed_zones.push_back({
+                        observation.x1 - pad_x,
+                        observation.y1 - pad_y,
+                        observation.x2 + pad_x,
+                        observation.y2 + pad_y,
+                        frame.captured_at + std::chrono::milliseconds(450)});
+                    if (collapsed_zones.size() > 8) {
+                        collapsed_zones.erase(collapsed_zones.begin());
+                    }
+                }
+            } else {
+                track.collapse_last_height = 0.0f;
+                track.collapse_steps = 0;
+            }
+        } else if (height_ratio >= kCollapseRecoverHeightRatio &&
+                   obs_aspect_ratio <= kCollapseRecoverAspectRatio) {
+            track.collapsed = false;
+            track.collapse_last_height = 0.0f;
+            track.collapse_steps = 0;
+        }
+    }
 }

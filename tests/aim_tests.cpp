@@ -18119,6 +18119,62 @@ void test_opposite_strafe_single_frame_inconsistent_bg_avoids_reverse_kick() {
                std::to_string(gap_dx) + "，recover_dx=" + std::to_string(recover_dx));
 }
 
+void test_corpse_collapse_releases_lock_without_affecting_crouch() {
+    AimConfig config;
+    config.min_confirmed_hits = 2;
+    config.max_lost_frames = 4;
+    config.acquisition_range_percent = 100.0f;
+    config.enable_prediction = false;
+    config.enable_delay_compensation = false;
+    Aim aim(config);
+    const auto t0 = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    std::uint64_t seq = 1;
+    const auto step = [&](float cx, float cy, float w, float h, float conf = 0.90f) {
+        AimFrame frame = make_frame(seq, t0 + std::chrono::milliseconds(static_cast<int>(seq * 4)));
+        frame.control_at = frame.captured_at + std::chrono::milliseconds(1);
+        frame.lock_active = true;
+        Detection det;
+        det.class_id = 0;
+        det.confidence = conf;
+        det.x1 = cx - w * 0.5f;
+        det.y1 = cy - h * 0.5f;
+        det.x2 = cx + w * 0.5f;
+        det.y2 = cy + h * 0.5f;
+        frame.detections = {det};
+        ++seq;
+        return aim.process(frame);
+    };
+
+    // 1. 站立活人稳定锁定
+    AimResult standing;
+    for (int i = 0; i < 5; ++i) standing = step(165.0f, 180.0f, 40.0f, 100.0f);
+    expect(standing.has_target, "站立活人目标应正常锁定");
+
+    // 2. 蹲姿（高度 76%，宽高比 0.53）保持锁定，不得误判倒地
+    AimResult crouched;
+    for (int i = 0; i < 5; ++i) crouched = step(165.0f, 192.0f, 40.0f, 76.0f);
+    expect(crouched.has_target, "蹲姿活人（高度约 75%）不得被倒地塌缩抑制误解除锁定");
+
+    // 3. 中弹倒地持续塌缩（连续多帧单调缩水 88 -> 78 -> 68 -> 58）后立刻解除锁定
+    (void)step(165.0f, 186.0f, 40.0f, 88.0f, 0.85f);
+    (void)step(165.0f, 192.0f, 40.0f, 78.0f, 0.80f);
+    (void)step(165.0f, 198.0f, 40.0f, 68.0f, 0.72f);
+    const AimResult collapsed = step(165.0f, 204.0f, 40.0f, 58.0f, 0.65f);
+    expect(!collapsed.has_target, "倒地尸体连续单调高度塌缩后必须立刻释放目标锁定");
+
+    // 4. 原地短期内冒出的扁平/低置信度尸体残影新 Track 不得被重锁
+    for (int i = 0; i < 6; ++i) {
+        AimFrame empty = make_frame(seq, t0 + std::chrono::milliseconds(static_cast<int>(seq * 4)));
+        empty.control_at = empty.captured_at + std::chrono::milliseconds(1);
+        empty.lock_active = true;
+        ++seq;
+        (void)aim.process(empty);
+    }
+    AimResult corpse_respawn;
+    for (int i = 0; i < 3; ++i) corpse_respawn = step(168.0f, 204.0f, 44.0f, 54.0f, 0.52f);
+    expect(!corpse_respawn.has_target, "倒地抑制期内原地扁平低置信度尸体残影不得被重新锁定");
+}
+
 int main() {
     test_weapon_class_head_preference();
     test_delayed_tracking_original_half_gain_conservation();
@@ -18285,6 +18341,7 @@ int main() {
     test_calibrated_vertical_plant_prevents_large_diagonal_overshoot_and_starvation();
     test_prediction_single_frame_inconsistent_bg_preserves_moving_residual();
     test_opposite_strafe_single_frame_inconsistent_bg_avoids_reverse_kick();
+    test_corpse_collapse_releases_lock_without_affecting_crouch();
 
     Log::shutdown();
     if (failures != 0) {

@@ -64,7 +64,7 @@ void Overlay::Impl::render_auxiliary_config(
         if (enable_cycle) {
             app_config.trigger.enabled = app_config.trigger.fire_enabled = true;
             app_config.trigger.require_stop = app_config.trigger.allow_estimated_stop = true;
-            app_config.trigger.calibrated_speed_allow = true;
+            app_config.trigger.calibrated_speed_allow = false;
             app_config.trigger.fire_mode = TriggerFireMode::SINGLE;
             app_config.trigger.hold_virtual_key = app_config.auto_stop.activation_virtual_key;
         }

@@ -244,6 +244,10 @@ void Aim::Impl::update_tracks(const std::vector<Observation>& observations, cons
     const float diagonal = std::hypot(
         static_cast<float>(frame.roi_width), static_cast<float>(frame.roi_height));
     const float roi_width = std::max(1.0f, static_cast<float>(frame.roi_width));
+    collapsed_zones.erase(
+        std::remove_if(collapsed_zones.begin(), collapsed_zones.end(),
+            [&](const CollapsedZone& zone) { return frame.captured_at >= zone.expires_at; }),
+        collapsed_zones.end());
     predict_tracks(frame.captured_at, diagonal);
     std::vector<bool> track_matched(tracks.size(), false);
     std::vector<bool> observation_matched(observations.size(), false);
@@ -309,6 +313,28 @@ void Aim::Impl::update_tracks(const std::vector<Observation>& observations, cons
         imm_kalman_init(created_track.imm_y, (observation.y1 + observation.y2) * 0.5f, 0.0f);
         created_track.filtered_width = observation.x2 - observation.x1;
         created_track.filtered_height = observation.y2 - observation.y1;
+        if (!observation.head_only) {
+            created_track.reference_body_height = created_track.filtered_height;
+        }
+        // 刚倒地位置 450ms 内冒出的扁平/低置信度尸体残影不立即重新锁定（正常高置信度站立活人不受影响）。
+        if (!collapsed_zones.empty()) {
+            const float cx = (observation.x1 + observation.x2) * 0.5f;
+            const float cy = (observation.y1 + observation.y2) * 0.5f;
+            const float obs_w = observation.x2 - observation.x1;
+            const float obs_h = std::max(1.0f, observation.y2 - observation.y1);
+            const float aspect_ratio = obs_w / obs_h;
+            const bool flat_or_weak =
+                (!observation.head_only && aspect_ratio >= 0.65f) ||
+                observation.confidence < 0.70f;
+            if (flat_or_weak) {
+                for (const auto& zone : collapsed_zones) {
+                    if (cx >= zone.x1 && cx <= zone.x2 && cy >= zone.y1 && cy <= zone.y2) {
+                        created_track.collapsed = true;
+                        break;
+                    }
+                }
+            }
+        }
         if (!observation.head_only) {
             append_horizontal_trend(
                 created_track, frame.captured_at,
@@ -389,7 +415,7 @@ Track* Aim::Impl::select_target(const AimFrame& frame) noexcept {
 
     Track* current = nullptr;
     for (auto& track : tracks) {
-        if (track.id == selected_track_id && track.state != TrackState::TENTATIVE) {
+        if (track.id == selected_track_id && track.state != TrackState::TENTATIVE && !track.collapsed) {
             current = &track;
             break;
         }
@@ -410,7 +436,7 @@ Track* Aim::Impl::select_target(const AimFrame& frame) noexcept {
     float current_score = current ? score(*current) : std::numeric_limits<float>::max();
     float best_score = std::numeric_limits<float>::max();
     for (auto& track : tracks) {
-        if (track.state == TrackState::TENTATIVE) continue;
+        if (track.state == TrackState::TENTATIVE || track.collapsed) continue;
         const float value = score(track);
         if (!track.predicted && within_active_range(track) && value < best_score) {
             best = &track;

@@ -247,6 +247,10 @@ struct Track {
     AxisImmKalman imm_y{};
     float filtered_width = 0.0f;
     float filtered_height = 0.0f;
+    float reference_body_height = 0.0f;
+    float collapse_last_height = 0.0f;
+    int collapse_steps = 0;
+    bool collapsed = false;
 };
 
 struct IssuedCommand {
@@ -524,7 +528,15 @@ struct Aim::Impl {
     AimConfig config;
 
     // --- TrackerState ---
+    struct CollapsedZone {
+        float x1 = 0.0f;
+        float y1 = 0.0f;
+        float x2 = 0.0f;
+        float y2 = 0.0f;
+        std::chrono::steady_clock::time_point expires_at{};
+    };
     std::vector<aim::detail::Track> tracks;
+    std::vector<CollapsedZone> collapsed_zones;
     std::uint64_t next_track_id = 1;
     std::uint64_t last_sequence = 0;
     std::chrono::steady_clock::time_point last_captured_at{};
