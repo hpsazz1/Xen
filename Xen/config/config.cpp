@@ -364,6 +364,7 @@ ConfigWriteResult save_config_file(const std::string& path,
         XEN_WRITE_AIM_FLOAT(smoothing);
         XEN_WRITE_AIM_FLOAT(counts_per_pixel_x);
         XEN_WRITE_AIM_FLOAT(counts_per_pixel_y);
+        XEN_WRITE_AIM_FLOAT(plant_source_pixels_per_count_y);
         XEN_WRITE_AIM_FLOAT(max_counts_per_frame);
         XEN_WRITE_AIM_FLOAT(output_slew_counts_per_second);
         XEN_WRITE_AIM_FLOAT(target_transition_ms);

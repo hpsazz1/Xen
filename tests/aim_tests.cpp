@@ -17834,6 +17834,234 @@ void test_phase3_compressed_establishment_dual_track_and_vertical_prediction() {
            "Phase3 开放 Y 轴有界预测且压枪接管 Y 后必须立即冻结归零");
 }
 
+void test_preview_unlock_takeover_clears_negative_residual_and_avoids_startup_lag() {
+    AimConfig config;
+    config.min_confirmed_hits = 1;
+    config.deadzone_pixels = 1.5f;
+    config.smoothing = 0.65f;
+    config.counts_per_pixel_x = 0.425f;
+    config.counts_per_pixel_y = 0.400f;
+    config.max_counts_per_frame = 14.0f;
+    config.enable_delay_compensation = true;
+    config.control_delay_ms = 22.0f;
+    config.max_delay_compensation_ms = 50.0f;
+    config.target_transition_ms = 20.0f;
+    Aim aim(config);
+    const auto base = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    int first8_sum = 0;
+    float takeover_residual = 999.0f;
+    for (int i = 0; i < 36; ++i) {
+        AimFrame f;
+        f.sequence = static_cast<std::uint64_t>(i + 1);
+        f.observation_epoch = 1;
+        f.captured_at = base + std::chrono::nanoseconds(static_cast<long long>(i) * 4166667LL);
+        f.control_at = f.captured_at + std::chrono::milliseconds(6);
+        f.roi_width = f.roi_height = 320;
+        f.control_center_x = f.control_center_y = 160.0f;
+        f.lock_active = (i >= 20);
+        f.ease_first_activation = true;
+        f.detections = {{224.0f, 136.0f, 256.0f, 216.0f, 0.95f, 0}};
+        if (i > 0) {
+            f.background_motion_x = {AimBackgroundMotionStatus::VALID,
+                static_cast<std::uint64_t>(i), f.sequence,
+                base + std::chrono::nanoseconds(static_cast<long long>(i - 1) * 4166667LL),
+                f.captured_at, 1, 0.0f, 0.95f, 0.0f, 2};
+        }
+        const auto r = aim.process(f);
+        expect(r.status == AimStatus::SUCCESS && r.has_target, "预览接管回归必须保留目标");
+        if (r.has_command && f.lock_active) {
+            aim.record_backend_completed_command(f.sequence, f.control_at,
+                r.command.dx_counts, r.command.dy_counts);
+        }
+        if (i == 20) takeover_residual = r.control.feedforward_x_counts;
+        if (i >= 20 && i < 28) first8_sum += std::abs(r.command.dx_counts);
+    }
+    expect(std::fabs(takeover_residual) <= 0.001f && first8_sum >= 25,
+           "松键大误差预览后接管必须清零残差并迅速起手，residual=" +
+               std::to_string(takeover_residual) + "，first8_sum=" + std::to_string(first8_sum));
+}
+
+void test_prediction_bridges_intermittent_edge_jitter_dips() {
+    AimConfig config;
+    config.min_confirmed_hits = 1;
+    config.deadzone_pixels = 1.5f;
+    config.smoothing = 0.65f;
+    config.counts_per_pixel_x = 0.425f;
+    config.counts_per_pixel_y = 0.400f;
+    config.max_counts_per_frame = 14.0f;
+    config.enable_delay_compensation = true;
+    config.control_delay_ms = 22.0f;
+    config.max_delay_compensation_ms = 50.0f;
+    config.max_delay_compensation_percent = 30.0f;
+    config.enable_prediction = true;
+    config.max_prediction_lead_percent = 40.0f;
+    config.prediction_establishment_ms = 30.0f;
+    config.max_prediction_horizon_ms = 50.0f;
+    Aim aim(config);
+    const auto base = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+    int eval_frames = 0, active_frames = 0;
+    float lead_at_120ms = 0.0f;
+    for (int i = 0; i < 120; ++i) {
+        AimFrame f;
+        f.sequence = static_cast<std::uint64_t>(i + 1);
+        f.observation_epoch = 1;
+        f.captured_at = base + std::chrono::nanoseconds(static_cast<long long>(i) * 4166667LL);
+        f.control_at = f.captured_at + std::chrono::milliseconds(6);
+        f.roi_width = f.roi_height = 320;
+        f.control_center_x = f.control_center_y = 160.0f;
+        f.lock_active = true;
+        // 240 px/s (1.0 px/frame)，每 5 帧出现 1 帧单边微抖导致单帧 common_edge_motion=0
+        const float cx = 140.0f + 1.0f * i;
+        const float half_w = 16.0f + ((i % 5 == 4) ? -1.1f : 0.0f);
+        f.detections = {{cx - half_w, 122.0f, cx + half_w, 198.0f, 0.95f, 0}};
+        if (i > 0) {
+            f.background_motion_x = {AimBackgroundMotionStatus::VALID,
+                static_cast<std::uint64_t>(i), f.sequence,
+                base + std::chrono::nanoseconds(static_cast<long long>(i - 1) * 4166667LL),
+                f.captured_at, 1, 0.0f, 0.95f, 0.0f, 2};
+        }
+        const auto r = aim.process(f);
+        expect(r.status == AimStatus::SUCCESS && r.has_target, "边界抖动桥接回归必须保留目标");
+        if (i >= 24) {
+            ++eval_frames;
+            if (r.target.lead_active && r.target.lead_x > 1.0f) ++active_frames;
+        }
+        if (i == 29) lead_at_120ms = r.target.lead_x;
+    }
+    expect(active_frames * 10 >= eval_frames * 9 && lead_at_120ms >= 7.0f,
+           "间歇单帧边界抖动下预测不得掉线且 120ms 内须充分建立，active=" +
+               std::to_string(active_frames) + "/" + std::to_string(eval_frames) +
+               "，lead@120ms=" + std::to_string(lead_at_120ms));
+}
+
+void test_calibrated_vertical_plant_prevents_large_diagonal_overshoot_and_starvation() {
+    AimConfig config;
+    config.min_confirmed_hits = 1;
+    config.body_aim_height_ratio = 0.30f;
+    config.deadzone_pixels = 1.5f;
+    config.smoothing = 0.65f;
+    config.counts_per_pixel_x = 0.425f;
+    config.counts_per_pixel_y = 0.400f;
+    config.plant_source_pixels_per_count_y = 0.5215f;
+    config.max_counts_per_frame = 14.0f;
+    config.enable_delay_compensation = true;
+    config.control_delay_ms = 22.0f;
+    config.max_delay_compensation_ms = 50.0f;
+    config.target_transition_ms = 20.0f;
+    Aim aim(config);
+    constexpr double plant = 0.5215;
+    constexpr double obs_age = 0.0065;
+    constexpr double delay_s = 0.022;
+    double cam_x = 0.0, cam_y = 0.0, prev_cam_x = 0.0;
+    struct Pending { double t; int dx; int dy; };
+    std::vector<Pending> cmds;
+    std::size_t applied = 0;
+    const auto base = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    int first8_dx = 0;
+    double overshoot_y = 0.0;
+    for (int i = 0; i < 80; ++i) {
+        const long long t_ns = static_cast<long long>(i) * 4166667LL;
+        const double t = t_ns * 1e-9;
+        while (applied < cmds.size() && cmds[applied].t <= t) {
+            cam_x += cmds[applied].dx * plant;
+            cam_y += cmds[applied].dy * plant;
+            ++applied;
+        }
+        const float cx = 160.0f + 80.0f - static_cast<float>(cam_x);
+        const float cy = 160.0f + 30.0f - static_cast<float>(cam_y);
+        const bool locked = i >= 10;
+        AimFrame f;
+        f.sequence = static_cast<std::uint64_t>(i + 1);
+        f.observation_epoch = 1;
+        f.captured_at = base + std::chrono::nanoseconds(t_ns);
+        f.control_at = f.captured_at + std::chrono::nanoseconds(static_cast<long long>(obs_age * 1e9));
+        f.roi_width = f.roi_height = 320;
+        f.control_center_x = f.control_center_y = 160.0f;
+        f.lock_active = locked;
+        f.ease_first_activation = true;
+        f.detections = {{cx - 16.0f, cy - 24.0f, cx + 16.0f, cy + 56.0f, 0.95f, 0}};
+        if (i > 0) {
+            f.background_motion_x = {AimBackgroundMotionStatus::VALID,
+                static_cast<std::uint64_t>(i), f.sequence,
+                base + std::chrono::nanoseconds(static_cast<long long>(i - 1) * 4166667LL),
+                f.captured_at, 1, static_cast<float>(-(cam_x - prev_cam_x)), 1.0f, 0.0f, 2};
+        }
+        prev_cam_x = cam_x;
+        const auto r = aim.process(f);
+        expect(r.status == AimStatus::SUCCESS && r.has_target, "标定Y闭环回归必须保留目标");
+        if (r.has_command && locked) {
+            aim.record_backend_completed_command(f.sequence, f.control_at,
+                r.command.dx_counts, r.command.dy_counts);
+            cmds.push_back({t + obs_age + delay_s, r.command.dx_counts, r.command.dy_counts});
+        }
+        if (locked) {
+            const int k = i - 10;
+            if (k < 8) first8_dx += std::abs(r.command.dx_counts);
+            if (cy - 160.0f < 0.0f) overshoot_y = std::max(overshoot_y, static_cast<double>(160.0f - cy));
+        }
+    }
+    expect(overshoot_y <= 2.0 && first8_dx >= 50,
+           "启用标定Y闭环后大斜向Y过冲须<=2px且前8帧X起手>=50，ov_y=" +
+               std::to_string(overshoot_y) + "，first8_dx=" + std::to_string(first8_dx));
+}
+
+void test_prediction_single_frame_inconsistent_bg_preserves_moving_residual() {
+    AimConfig config;
+    config.min_confirmed_hits = 1;
+    config.deadzone_pixels = 1.5f;
+    config.smoothing = 0.65f;
+    config.counts_per_pixel_x = 0.425f;
+    config.counts_per_pixel_y = 0.400f;
+    config.max_counts_per_frame = 14.0f;
+    config.enable_delay_compensation = true;
+    config.control_delay_ms = 22.0f;
+    config.max_delay_compensation_ms = 50.0f;
+    config.max_delay_compensation_percent = 30.0f;
+    config.enable_prediction = true;
+    config.max_prediction_lead_percent = 40.0f;
+    config.prediction_establishment_ms = 30.0f;
+    config.max_prediction_horizon_ms = 50.0f;
+    Aim aim(config);
+    const auto base = std::chrono::steady_clock::now() + std::chrono::seconds(6);
+    bool checked_gap = false;
+    bool preserved_lead = false;
+    int gap_dx = 0;
+    for (int i = 0; i < 60; ++i) {
+        AimFrame f;
+        f.sequence = static_cast<std::uint64_t>(i + 1);
+        f.observation_epoch = 1;
+        f.captured_at = base + std::chrono::nanoseconds(static_cast<long long>(i) * 4166667LL);
+        f.control_at = f.captured_at + std::chrono::milliseconds(6);
+        f.roi_width = f.roi_height = 320;
+        f.control_center_x = f.control_center_y = 160.0f;
+        f.lock_active = true;
+        const float cx = 145.0f + 1.2f * i;
+        f.detections = {{cx - 18.0f, 122.0f, cx + 18.0f, 198.0f, 0.95f, 0}};
+        if (i > 0) {
+            const bool is_gap = (i == 40);
+            f.background_motion_x = {
+                is_gap ? AimBackgroundMotionStatus::INCONSISTENT : AimBackgroundMotionStatus::VALID,
+                static_cast<std::uint64_t>(i), f.sequence,
+                base + std::chrono::nanoseconds(static_cast<long long>(i - 1) * 4166667LL),
+                f.captured_at, 1, 0.0f, 0.95f, 0.0f, is_gap ? 0 : 2};
+        }
+        const auto r = aim.process(f);
+        expect(r.status == AimStatus::SUCCESS && r.has_target, "单帧INCONSISTENT回归必须保留目标");
+        if (r.has_command) {
+            aim.record_backend_completed_command(f.sequence, f.control_at,
+                r.command.dx_counts, r.command.dy_counts);
+        }
+        if (i == 40) {
+            checked_gap = true;
+            preserved_lead = r.target.lead_active && r.target.lead_x > 1.0f;
+            gap_dx = r.command.dx_counts;
+        }
+    }
+    expect(checked_gap && preserved_lead && gap_dx >= 0,
+           "移动靶预测激活期间单帧INCONSISTENT不得掉线或反向反抽，preserved=" +
+               std::to_string(preserved_lead) + "，gap_dx=" + std::to_string(gap_dx));
+}
+
 int main() {
     test_weapon_class_head_preference();
     test_delayed_tracking_original_half_gain_conservation();
@@ -17995,6 +18223,10 @@ int main() {
     test_prediction_layer_keeps_base_tracking_hold_continuous();
     test_prediction_adds_continuous_delay_derived_lead();
     test_phase3_compressed_establishment_dual_track_and_vertical_prediction();
+    test_preview_unlock_takeover_clears_negative_residual_and_avoids_startup_lag();
+    test_prediction_bridges_intermittent_edge_jitter_dips();
+    test_calibrated_vertical_plant_prevents_large_diagonal_overshoot_and_starvation();
+    test_prediction_single_frame_inconsistent_bg_preserves_moving_residual();
 
     Log::shutdown();
     if (failures != 0) {

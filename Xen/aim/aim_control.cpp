@@ -77,6 +77,22 @@ void Aim::Impl::compute_tracking_demand(
     std::chrono::steady_clock::time_point current_controller_at,
     TrackingControlStage& stage,
     AimControlDiagnostics& diagnostics) noexcept {
+    const bool taking_control_edge =
+        frame.lock_active && !controller_lock_active && controller_has_history;
+    if (taking_control_edge) {
+        model_residual_x = {};
+        feedforward_x = 0.0f;
+        feedforward_y = 0.0f;
+        filtered_x = 0.0f;
+        filtered_y = 0.0f;
+        shaped_x = 0.0f;
+        shaped_y = 0.0f;
+        tracking_filtered_integral_x = 0.0f;
+        tracking_filtered_proportional_x = 0.0f;
+        residual_x = 0.0f;
+        residual_y = 0.0f;
+        quantization_request_direction_x = 0;
+    }
     stage.error_x = (feedback_target_x - frame.control_center_x) *
         frame.source_pixels_per_roi_pixel_x;
     stage.error_y = frame.recoil_y_owned ? 0.0f :
@@ -184,6 +200,7 @@ void Aim::Impl::compute_tracking_demand(
     double proposed_position_request = stage.proportional_x;
     double diagnostic_world_preview = 0.0;
     double diagnostic_unseen = 0.0;
+    double unseen_y_counts = 0.0;
     {
         const double delay_seconds = static_cast<double>(config.control_delay_ms) / 1000.0;
         const double horizon_seconds = delay_seconds + std::max(0.0,
@@ -196,10 +213,15 @@ void Aim::Impl::compute_tracking_demand(
                 1U - offset) % issued_commands.size()];
             const auto effective_at = entry.issued_at;
             if (effective_at <= cutoff) continue;
-            if (effective_at <= current_controller_at) unseen_counts += entry.dx_counts;
+            if (effective_at <= current_controller_at) {
+                unseen_counts += entry.dx_counts;
+                unseen_y_counts += entry.dy_counts;
+            }
         }
-        if (const auto external = external_motion_issued_sum(frame.external_motion, cutoff, current_controller_at))
+        if (const auto external = external_motion_issued_sum(frame.external_motion, cutoff, current_controller_at)) {
             unseen_counts += external->first;
+            unseen_y_counts += external->second;
+        }
         diagnostic_world_preview = config.enable_delay_compensation && stage.background_role
             ? static_cast<double>(tracking_target_velocity_counts_per_second_x) * horizon_seconds : 0.0;
         diagnostic_unseen = unseen_counts;
@@ -213,16 +235,30 @@ void Aim::Impl::compute_tracking_demand(
     }
     const double mapped_total = static_cast<double>(transition_snapshot) +
         static_cast<double>(stage.proportional_x) - model_residual_x.previous_source_p;
+    const double min_residual_driver_x =
+        static_cast<double>(config.deadzone_pixels) * config.counts_per_pixel_x;
+    const double residual_integral_driver_x =
+        stage.background_role
+        ? (static_cast<double>(stage.proportional_x) * proposed_position_request < 0.0
+            ? 0.0
+            : std::copysign(
+                  std::min(std::fabs(static_cast<double>(stage.proportional_x)),
+                           std::max(std::fabs(proposed_position_request), min_residual_driver_x)),
+                  static_cast<double>(stage.proportional_x)))
+        : static_cast<double>(stage.proportional_x);
     stage.proposed_residual_counts = model_residual_x.active && !source_role_changed
         ? static_cast<double>(model_residual_x.counts) +
-            static_cast<double>(stage.proportional_x) * kTrackingIntegralGainPerSecond * stage.controller_dt
+            residual_integral_driver_x * kTrackingIntegralGainPerSecond * stage.controller_dt
         : (model_residual_x.active
             ? mapped_total - proposed_position_request - proposed_m
             : static_cast<double>(transition_snapshot) -
                 model_residual_x.float_position_counts - proposed_m);
+    const bool moving_supported_residual =
+        stage.proposed_residual_counts * static_cast<double>(tracking_target_velocity_counts_per_second_x) > 0.0;
     if (!stage.background_role &&
         static_cast<double>(stage.error_x) * stage.proposed_residual_counts <= 0.0 &&
-        stage.x_error_magnitude > config.deadzone_pixels) {
+        stage.x_error_magnitude > config.deadzone_pixels &&
+        !(lead_active && moving_supported_residual)) {
         stage.proposed_residual_counts = 0.0;
     }
     if (std::isfinite(stage.proposed_residual_counts)) {
@@ -272,6 +308,24 @@ void Aim::Impl::compute_tracking_demand(
     if (feedforward_y != 0.0f && stage.error_y * feedforward_y <= 0.0f) {
         feedforward_y = 0.0f;
     }
+    const bool use_vertical_plant = config.plant_source_pixels_per_count_y > 0.0f &&
+        config.enable_delay_compensation && config.control_delay_ms > 0.0f;
+    const double execution_error_y = use_vertical_plant
+        ? static_cast<double>(stage.error_y) - unseen_y_counts * config.plant_source_pixels_per_count_y
+        : static_cast<double>(stage.error_y);
+    float execution_proportional_y = stage.proportional_y;
+    if (use_vertical_plant) {
+        const double exec_mag_y = std::fabs(execution_error_y);
+        const double exec_scale_y = exec_mag_y > 0.0
+            ? std::max(0.0, 1.0 - static_cast<double>(config.deadzone_pixels) / exec_mag_y) : 0.0;
+        const double exec_reg_y = exec_scale_y * exec_scale_y * exec_scale_y;
+        const double raw_exec_prop_y = execution_error_y * exec_reg_y * config.counts_per_pixel_y;
+        execution_proportional_y = static_cast<double>(stage.error_y) * execution_error_y > 0.0
+            ? static_cast<float>(std::copysign(
+                  std::min(std::fabs(static_cast<double>(stage.proportional_y)), std::fabs(raw_exec_prop_y)),
+                  stage.proportional_y))
+            : 0.0f;
+    }
     const float integral_leak = std::exp(-kTrackingIntegralLeakPerSecond * stage.controller_dt);
     const float x_integral_leak = integral_leak;
     const float x_integral_dt = stage.controller_dt;
@@ -280,8 +334,16 @@ void Aim::Impl::compute_tracking_demand(
         feedforward_x = feedforward_x * x_integral_leak +
             integral_driver_x * kTrackingIntegralGainPerSecond * x_integral_dt;
     }
+    const float integral_driver_y = use_vertical_plant &&
+        (static_cast<double>(stage.error_y) * execution_error_y <= 0.0 ||
+         std::fabs(execution_error_y) <= static_cast<double>(config.deadzone_pixels))
+        ? 0.0f
+        : execution_proportional_y;
     feedforward_y = feedforward_y * integral_leak +
-        stage.proportional_y * kTrackingIntegralGainPerSecond * stage.controller_dt;
+        integral_driver_y * kTrackingIntegralGainPerSecond * stage.controller_dt;
+    if (use_vertical_plant && static_cast<double>(stage.error_y) * execution_error_y <= 0.0) {
+        feedforward_y = 0.0f;
+    }
     feedforward_x = std::clamp(feedforward_x, -config.max_counts_per_frame, config.max_counts_per_frame);
     feedforward_y = std::clamp(feedforward_y, -kTrackingVerticalIntegralMaximumCounts,
                                kTrackingVerticalIntegralMaximumCounts);
@@ -305,7 +367,7 @@ void Aim::Impl::compute_tracking_demand(
     stage.residual_pi_request = stage.residual_position_request + model_residual_x.counts;
     const float unconstrained_x = stage.residual_role ? stage.residual_pi_request :
         stage.proportional_x + feedforward_x + source_phase_request_x;
-    const float unconstrained_y = stage.proportional_y + feedforward_y;
+    const float unconstrained_y = execution_proportional_y + feedforward_y;
     stage.desired_x = unconstrained_x;
     stage.desired_y = unconstrained_y;
     limit_tracking_vector_stage(stage.coordinated_path, stage.desired_x, stage.desired_y, config.max_counts_per_frame);
@@ -398,9 +460,9 @@ void Aim::Impl::filter_and_shape_tracking(
         target_transition_weight = target_transition_seconds / transition_duration;
         const float original_x = stage.desired_x;
         const float original_y = stage.desired_y;
-        limit_tracking_vector_stage(stage.coordinated_path, stage.desired_x, stage.desired_y, config.max_counts_per_frame);
         stage.desired_x *= target_transition_weight;
         stage.desired_y *= target_transition_weight;
+        limit_tracking_vector_stage(stage.coordinated_path, stage.desired_x, stage.desired_y, config.max_counts_per_frame);
         if (original_x != 0.0f) {
             stage.tracking_integral_input_x *= stage.desired_x / original_x;
             stage.tracking_proportional_input_x *= stage.desired_x / original_x;
@@ -607,9 +669,11 @@ void Aim::Impl::filter_and_shape_tracking(
         if (const auto external = external_motion_issued_sum(frame.external_motion, cutoff, current_controller_at))
             unseen_y += static_cast<float>(external->second);
         const float direction_y = stage.error_y > 0.0f ? 1.0f : -1.0f;
+        const float total_y_budget_counts = config.plant_source_pixels_per_count_y > 0.0f
+            ? std::fabs(stage.error_y) / config.plant_source_pixels_per_count_y
+            : std::fabs(stage.error_y) * config.counts_per_pixel_y / kControllerPendingCommandResponse;
         const float remaining_y_counts = std::max(0.0f,
-            std::fabs(stage.error_y) * config.counts_per_pixel_y / kControllerPendingCommandResponse -
-            std::max(0.0f, direction_y * unseen_y));
+            total_y_budget_counts - std::max(0.0f, direction_y * unseen_y));
         const float constrained_y = direction_y * std::min(std::fabs(motion_compensated_y), remaining_y_counts);
         feedforward_y = std::clamp(feedforward_y + (constrained_y - motion_compensated_y) * stage.anti_windup_alpha,
             -kTrackingVerticalIntegralMaximumCounts, kTrackingVerticalIntegralMaximumCounts);
@@ -750,11 +814,17 @@ void Aim::Impl::filter_and_shape_tracking(
     if (stage.residual_role) {
         const float accepted_m = accepted_soft_maintenance;
         const float accepted_pi = shaped_x - accepted_m;
+        const double raw_aw_delta = (stage.background_role
+            ? static_cast<double>(accepted_pi) - accepted_position_x - stage.proposed_residual_counts
+            : static_cast<double>(accepted_pi) - stage.residual_pi_request) * stage.anti_windup_alpha;
+        double next_residual = static_cast<double>(model_residual_x.counts) + raw_aw_delta;
+        if (frame.lock_active && target_transition_active &&
+            static_cast<double>(stage.error_x) * next_residual < 0.0 &&
+            static_cast<double>(stage.error_x) * static_cast<double>(model_residual_x.counts) >= 0.0) {
+            next_residual = 0.0;
+        }
         model_residual_x.counts = static_cast<float>(std::clamp(
-            static_cast<double>(model_residual_x.counts) +
-                (stage.background_role
-                    ? static_cast<double>(accepted_pi) - accepted_position_x - stage.proposed_residual_counts
-                    : static_cast<double>(accepted_pi) - stage.residual_pi_request) * stage.anti_windup_alpha,
+            next_residual,
             -static_cast<double>(config.max_counts_per_frame),
             static_cast<double>(config.max_counts_per_frame)));
         model_residual_x.float_total_rate = shaped_x / stage.controller_dt;

@@ -80,6 +80,9 @@ Aim::Impl::LeadProjection Aim::Impl::projected_aim_point(
         prediction_world_interval_evidence = {};
         prediction_world_interval_position = 0.0f;
         prediction_world_interval_velocity = 0.0f;
+        prediction_filtered_left_vel_roi = 0.0f;
+        prediction_filtered_right_vel_roi = 0.0f;
+        prediction_recent_raw_common_hits = 0;
         prediction_external_motion_evidence_y = false;
         prediction_offset_x = 0.0f;
         prediction_offset_y = 0.0f;
@@ -111,6 +114,9 @@ Aim::Impl::LeadProjection Aim::Impl::projected_aim_point(
         prediction_world_interval_evidence = {};
         prediction_world_interval_position = 0.0f;
         prediction_world_interval_velocity = 0.0f;
+        prediction_filtered_left_vel_roi = 0.0f;
+        prediction_filtered_right_vel_roi = 0.0f;
+        prediction_recent_raw_common_hits = 0;
         prediction_external_motion_evidence_y = false;
         prediction_offset_x = 0.0f;
         prediction_offset_y = 0.0f;
@@ -145,6 +151,9 @@ Aim::Impl::LeadProjection Aim::Impl::projected_aim_point(
         prediction_world_interval_evidence = {};
         prediction_world_interval_position = 0.0f;
         prediction_world_interval_velocity = 0.0f;
+        prediction_filtered_left_vel_roi = 0.0f;
+        prediction_filtered_right_vel_roi = 0.0f;
+        prediction_recent_raw_common_hits = 0;
         prediction_external_motion_evidence_y = false;
         prediction_offset_x = 0.0f;
         prediction_offset_y = 0.0f;
@@ -339,9 +348,15 @@ Aim::Impl::LeadProjection Aim::Impl::projected_aim_point(
         lead_direction_x = world_velocity_x / world_velocity_magnitude;
         lead_direction_y = world_velocity_y / world_velocity_magnitude;
         delay_lead_scale = std::min(1.0f, delay_lead_scale + kPredictionLeadRampPerSecond * track.prediction_dt);
+        const float supported_interval_vel = common_edge_motion(
+            prediction_filtered_left_vel_roi, prediction_filtered_right_vel_roi);
+        const float best_supported_vel = std::fabs(supported_interval_vel) >
+                std::fabs(prediction_world_interval_velocity) &&
+            supported_interval_vel * world_velocity_x > 0.0f
+            ? supported_interval_vel : prediction_world_interval_velocity;
         const float current_supported_velocity_x = std::copysign(
             std::min(std::fabs(world_velocity_x),
-                std::max(0.0f, std::copysign(1.0f, world_velocity_x) * prediction_world_interval_velocity)),
+                std::max(0.0f, std::copysign(1.0f, world_velocity_x) * best_supported_vel)),
             world_velocity_x);
         float forecast_x = current_supported_velocity_x * horizon_seconds * delay_lead_scale;
         float forecast_y = world_velocity_y * horizon_seconds * delay_lead_scale;

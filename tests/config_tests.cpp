@@ -1518,6 +1518,7 @@ void test_feature_combinations_round_trip() {
             // 模拟独立调参，关闭功能的保存值仍应保留供下次开启。
             source.aim.counts_per_pixel_x = 0.375f;
             source.aim.counts_per_pixel_y = 0.525f;
+            source.aim.plant_source_pixels_per_count_y = 0.5215f;
             source.aim.smoothing = 0.625f;
             std::string error;
             expect(save_app_config(path.string(), source, error),
@@ -1528,6 +1529,7 @@ void test_feature_combinations_round_trip() {
                        loaded.aim.enable_prediction == prediction &&
                        loaded.aim.counts_per_pixel_x == 0.375f &&
                        loaded.aim.counts_per_pixel_y == 0.525f &&
+                       std::fabs(loaded.aim.plant_source_pixels_per_count_y - 0.5215f) < 0.0001f &&
                        loaded.aim.smoothing == 0.625f &&
                        loaded.aim.control_delay_ms == 15.0f &&
                        loaded.aim.max_prediction_lead_percent == 35.0f,

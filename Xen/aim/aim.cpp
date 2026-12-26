@@ -98,6 +98,9 @@ void Aim::Impl::reset_all() noexcept {
     prediction_world_interval_evidence = {};
     prediction_world_interval_position = 0.0f;
     prediction_world_interval_velocity = 0.0f;
+    prediction_filtered_left_vel_roi = 0.0f;
+    prediction_filtered_right_vel_roi = 0.0f;
+    prediction_recent_raw_common_hits = 0;
     prediction_external_motion_evidence_y = false;
     prediction_offset_x = 0.0f;
     prediction_offset_y = 0.0f;

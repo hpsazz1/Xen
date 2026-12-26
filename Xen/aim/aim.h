@@ -91,6 +91,8 @@ struct AimConfig {
     float predicted_gain = 0.50f;
     // 1 count 对应的主机像素数；0 表示按 1/counts_per_pixel_x 自动推导，默认 0.5215 兼容既有标定。
     float plant_source_pixels_per_count_x = 0.5215f;
+    // Y 轴 1 count 对应的主机像素数；0 表示延续既有垂直 pending 模型，正数启用 Y 执行误差闭环。
+    float plant_source_pixels_per_count_y = 0.0f;
     // 启用基于可靠背景光流的在线植物尺度自适应估计。
     bool adapt_plant_scale = false;
     // 按需开启 Y 轴有界预测（压枪持 Y 期间自动冻结为 0）。

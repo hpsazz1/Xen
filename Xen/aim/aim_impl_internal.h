@@ -86,7 +86,7 @@ inline constexpr float kPredictionDirectFeedforwardScale = 1.10f;
 inline constexpr int kPredictionOppositePublicBrakeMaximumFrames = 0;
 inline constexpr float kPredictionAdditionalHorizonScale = 1.50f;
 inline constexpr float kGeometricProjectionMaximumSeconds = 0.032f;
-inline constexpr float kPredictionWorldMotionGainPerSecond = 2.0f;
+inline constexpr float kPredictionWorldMotionGainPerSecond = 18.0f;
 inline constexpr float kPredictionWorldMotionReleasePerSecond = 120.0f;
 inline constexpr float kPredictionOffsetMaximumSlewDiagonalsPerSecond = 1.5f;
 inline constexpr float kPredictionPullbackHoldTimeoutSeconds = 0.30f;
@@ -98,7 +98,7 @@ inline constexpr float kPredictionVerticalMotionEstablishmentSeconds = 0.080f;
 inline constexpr int kPredictionEstablishmentLowMotionGraceFrames = 1;
 inline constexpr auto kPredictionLeadReentryDuration = std::chrono::milliseconds(40);
 inline constexpr auto kPredictionLeadRearmCenteredDuration = std::chrono::milliseconds(50);
-inline constexpr float kPredictionLeadRampPerSecond = 30.0f;
+inline constexpr float kPredictionLeadRampPerSecond = 50.0f;
 inline constexpr float kImmMahalanobisGateChi2 = 16.0f;
 
 struct Observation {
@@ -625,6 +625,9 @@ struct Aim::Impl {
     aim::detail::AxisMotionEvidence prediction_world_interval_evidence{};
     float prediction_world_interval_position = 0.0f;
     float prediction_world_interval_velocity = 0.0f;
+    float prediction_filtered_left_vel_roi = 0.0f;
+    float prediction_filtered_right_vel_roi = 0.0f;
+    int prediction_recent_raw_common_hits = 0;
     float prediction_motion_candidate_x_seconds = 0.0f;
     float prediction_motion_candidate_y_seconds = 0.0f;
     int prediction_candidate_low_motion_x_frames = 0;

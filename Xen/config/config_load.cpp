@@ -431,6 +431,9 @@ bool load_app_config(const std::string& path,
         XEN_READ_AIM_FLOAT(smoothing);
         XEN_READ_AIM_FLOAT(counts_per_pixel_x);
         XEN_READ_AIM_FLOAT(counts_per_pixel_y);
+        candidate.aim.plant_source_pixels_per_count_y = static_cast<float>(ini.GetDoubleValue(
+            "aim", "plant_source_pixels_per_count_y",
+            AimConfig{}.plant_source_pixels_per_count_y));
         XEN_READ_AIM_FLOAT(max_counts_per_frame);
         // 旧配置缺键时保持关闭，不继承上次加载的斜坡设置。
         candidate.aim.output_slew_counts_per_second = static_cast<float>(ini.GetDoubleValue(

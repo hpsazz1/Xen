@@ -199,6 +199,9 @@ std::pair<float, float> Aim::Impl::stable_prediction_world_velocity(
         prediction_world_interval_evidence = {};
         prediction_world_interval_position = 0.0f;
         prediction_world_interval_velocity = 0.0f;
+        prediction_filtered_left_vel_roi = 0.0f;
+        prediction_filtered_right_vel_roi = 0.0f;
+        prediction_recent_raw_common_hits = 0;
         prediction_external_motion_evidence_y = false;
         prediction_forecast_applied = false;
         prediction_offset_x = 0.0f;
@@ -243,6 +246,9 @@ std::pair<float, float> Aim::Impl::stable_prediction_world_velocity(
                 prediction_world_interval_velocity = 0.0f;
                 prediction_world_interval_position = 0.0f;
                 prediction_world_interval_evidence = {};
+                prediction_filtered_left_vel_roi = 0.0f;
+                prediction_filtered_right_vel_roi = 0.0f;
+                prediction_recent_raw_common_hits = 0;
                 return;
             }
             if (candidate_seconds * evidence.direction < 0.0f) candidate_seconds = 0.0f;
@@ -264,7 +270,6 @@ std::pair<float, float> Aim::Impl::stable_prediction_world_velocity(
                 prediction_velocity = static_cast<float>(qualified_seed);
                 candidate_low_motion_frames = 0;
                 low_motion_frames = 0;
-                return;
             }
             candidate_low_motion_frames = 0;
             low_motion_frames = 0;
@@ -321,11 +326,44 @@ std::pair<float, float> Aim::Impl::stable_prediction_world_velocity(
     if (background_pair.valid &&
         std::isfinite(prediction_counts_per_roi_pixel_x) &&
         prediction_counts_per_roi_pixel_x > 0.0f) {
-        const float world_dx_roi = common_edge_motion(
+        const float safe_pair_dt = std::max(background_pair.source_dt, 0.001f);
+        const float left_vel_roi = background_pair.world_left_dx_roi / safe_pair_dt;
+        const float right_vel_roi = background_pair.world_right_dx_roi / safe_pair_dt;
+        const float edge_alpha = safe_pair_dt / (0.016f + safe_pair_dt);
+        if (std::isfinite(left_vel_roi) && std::isfinite(right_vel_roi)) {
+            prediction_filtered_left_vel_roi +=
+                (left_vel_roi - prediction_filtered_left_vel_roi) * edge_alpha;
+            prediction_filtered_right_vel_roi +=
+                (right_vel_roi - prediction_filtered_right_vel_roi) * edge_alpha;
+        }
+        float world_dx_roi = common_edge_motion(
             background_pair.world_left_dx_roi, background_pair.world_right_dx_roi);
+        if (world_dx_roi != 0.0f) {
+            prediction_recent_raw_common_hits = std::min(prediction_recent_raw_common_hits + 2, 6);
+        } else {
+            prediction_recent_raw_common_hits = std::max(prediction_recent_raw_common_hits - 1, 0);
+            const float min_abs = std::min(
+                std::fabs(prediction_filtered_left_vel_roi),
+                std::fabs(prediction_filtered_right_vel_roi));
+            const float max_abs = std::max(
+                std::fabs(prediction_filtered_left_vel_roi),
+                std::fabs(prediction_filtered_right_vel_roi));
+            const float filtered_common_vel = common_edge_motion(
+                prediction_filtered_left_vel_roi, prediction_filtered_right_vel_roi);
+            const bool recent_bridge = prediction_recent_raw_common_hits > 0 &&
+                filtered_common_vel != 0.0f && max_abs > 0.0f && min_abs >= 0.35f * max_abs;
+            const bool jitter_bridge = prediction_recent_raw_common_hits > 0 &&
+                filtered_common_vel != 0.0f && max_abs > 15.0f &&
+                min_abs >= 0.60f * max_abs &&
+                std::fabs(background_pair.world_left_dx_roi + background_pair.world_right_dx_roi) >
+                    0.15f * std::fabs(filtered_common_vel) * safe_pair_dt;
+            if (recent_bridge || jitter_bridge) {
+                world_dx_roi = filtered_common_vel * background_pair.source_dt;
+            }
+        }
         const float measurement_counts = world_dx_roi * prediction_counts_per_roi_pixel_x;
         if (std::isfinite(measurement_counts) &&
-            std::isfinite(measurement_counts / std::max(background_pair.source_dt, 0.001f))) {
+            std::isfinite(measurement_counts / safe_pair_dt)) {
             precise_background_x = true;
             prediction_measurement_x = measurement_counts;
             prediction_feedforward_x = measurement_counts;
@@ -385,9 +423,9 @@ std::pair<float, float> Aim::Impl::stable_prediction_world_velocity(
                     prediction_world_interval_position,
                     frame.background_motion_x.previous_captured_at);
             }
-            prediction_world_interval_position += common_edge_motion(
-                background_pair.world_left_dx_roi,
-                background_pair.world_right_dx_roi) / roi_width;
+            const float interval_dx_roi = prediction_measurement_x /
+                prediction_counts_per_roi_pixel_x;
+            prediction_world_interval_position += interval_dx_roi / roi_width;
             update_axis_motion_evidence(prediction_world_interval_evidence,
                 prediction_world_interval_position, frame.captured_at);
             prediction_feedforward_x = observed_counts;
@@ -469,6 +507,9 @@ void Aim::Impl::reset_controller() noexcept {
     prediction_world_interval_evidence = {};
     prediction_world_interval_position = 0.0f;
     prediction_world_interval_velocity = 0.0f;
+    prediction_filtered_left_vel_roi = 0.0f;
+    prediction_filtered_right_vel_roi = 0.0f;
+    prediction_recent_raw_common_hits = 0;
     prediction_external_motion_evidence_y = false;
     prediction_offset_x = 0.0f;
     prediction_offset_y = 0.0f;
@@ -522,6 +563,9 @@ void Aim::Impl::clear_prediction_policy_state() noexcept {
     prediction_world_interval_evidence = {};
     prediction_world_interval_position = 0.0f;
     prediction_world_interval_velocity = 0.0f;
+    prediction_filtered_left_vel_roi = 0.0f;
+    prediction_filtered_right_vel_roi = 0.0f;
+    prediction_recent_raw_common_hits = 0;
     prediction_external_motion_evidence_y = false;
     prediction_offset_x = 0.0f;
     prediction_offset_y = 0.0f;
@@ -560,6 +604,13 @@ void Aim::Impl::prepare_prediction_policy(const AimFrame& frame, const Track& tr
     const float source_gap_seconds = std::chrono::duration<float>(
         frame.captured_at - prediction_last_valid_source_at).count();
     const float establishment_seconds = config.prediction_establishment_ms / 1000.0f;
+    const float filtered_common_vel = common_edge_motion(
+        prediction_filtered_left_vel_roi, prediction_filtered_right_vel_roi);
+    const bool duplicate_frame_bridge =
+        background_pair.world_left_dx_roi == 0.0f &&
+        background_pair.world_right_dx_roi == 0.0f &&
+        filtered_common_vel * lead_direction_x > 0.0f &&
+        std::fabs(filtered_common_vel) > 15.0f;
     const bool preserve_source_state = !lifecycle_changed &&
         config.enable_prediction && config.control_delay_ms > 0.0f &&
         frame.lock_active && !track.predicted && lead_active &&
@@ -567,9 +618,10 @@ void Aim::Impl::prepare_prediction_policy(const AimFrame& frame, const Track& tr
         prediction_last_valid_source_at != std::chrono::steady_clock::time_point{} &&
         source_gap_seconds > 0.0f &&
         source_gap_seconds < kPredictionStaticReleaseConfirmSeconds &&
-        (!enabled || (was_source_gap &&
-            background_pair.world_left_dx_roi * lead_direction_x > 0.0f &&
-            background_pair.world_right_dx_roi * lead_direction_x > 0.0f));
+        ((!enabled && recoverable_bg_gap) || (enabled && was_source_gap &&
+            ((background_pair.world_left_dx_roi * lead_direction_x > 0.0f &&
+              background_pair.world_right_dx_roi * lead_direction_x > 0.0f) ||
+             duplicate_frame_bridge)));
     if (((enabled != frame_prediction_enabled || was_source_gap) &&
          !preserve_source_state) || lifecycle_changed ||
         (config.enable_delay_compensation && !frame.lock_active)) {

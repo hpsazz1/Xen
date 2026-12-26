@@ -68,6 +68,9 @@ inline bool valid_aim_config(const AimConfig& config) noexcept {
            std::isfinite(config.plant_source_pixels_per_count_x) &&
            config.plant_source_pixels_per_count_x >= 0.0f &&
            config.plant_source_pixels_per_count_x <= 20.0f &&
+           std::isfinite(config.plant_source_pixels_per_count_y) &&
+           config.plant_source_pixels_per_count_y >= 0.0f &&
+           config.plant_source_pixels_per_count_y <= 20.0f &&
            std::isfinite(config.prediction_establishment_ms) &&
            config.prediction_establishment_ms >= 5.0f &&
            config.prediction_establishment_ms <= 500.0f &&
