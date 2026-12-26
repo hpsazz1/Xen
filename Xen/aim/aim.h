@@ -101,6 +101,8 @@ struct AimConfig {
     float prediction_establishment_ms = 55.0f;
     // 预测提前几何时域上限（ms，默认 32ms，解开原 16ms 硬截断）。
     float max_prediction_horizon_ms = 32.0f;
+    // 新目标/重新按住接管时的起手过渡时长（ms，默认 100ms 保持既有契约，0=立即全速）。
+    float target_transition_ms = 100.0f;
 };
 
 // 背景测量只表示一对原始图像的 ROI 像素位移；真零与未测得严格分开。

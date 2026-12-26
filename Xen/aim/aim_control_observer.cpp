@@ -219,7 +219,7 @@ float Aim::Impl::vertical_takeover_limit(const AimFrame& frame, float roi_error,
             0.5f * config.soft_zone_radius_percent / 100.0f;
         const float excess = radius > 0.0f
             ? std::clamp(std::fabs(roi_error) / radius - 1.0f, 0.0f, 1.0f) : 0.0f;
-        vertical_takeover.duration = kTargetTransitionSeconds *
+        vertical_takeover.duration = target_transition_duration_seconds() *
             (1.0f + (1.0f - config.soft_zone_min_strength) * excess);
         vertical_takeover.elapsed = 0.0f;
         vertical_takeover.pending = false;
@@ -234,7 +234,7 @@ float Aim::Impl::vertical_takeover_limit(const AimFrame& frame, float roi_error,
         vertical_takeover.at = at;
         vertical_takeover.gap = false;
     }
-    if (vertical_takeover.duration <= kTargetTransitionSeconds) {
+    if (vertical_takeover.duration <= target_transition_duration_seconds()) {
         return config.max_counts_per_frame;
     }
     return config.max_counts_per_frame *

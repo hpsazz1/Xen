@@ -436,6 +436,9 @@ bool load_app_config(const std::string& path,
         candidate.aim.output_slew_counts_per_second = static_cast<float>(ini.GetDoubleValue(
             "aim", "output_slew_counts_per_second",
             AimConfig{}.output_slew_counts_per_second));
+        candidate.aim.target_transition_ms = static_cast<float>(ini.GetDoubleValue(
+            "aim", "target_transition_ms",
+            AimConfig{}.target_transition_ms));
         candidate.aim.enable_delay_compensation = ini.GetBoolValue(
             "aim", "enable_delay_compensation",
             candidate.aim.enable_delay_compensation);
@@ -446,6 +449,12 @@ bool load_app_config(const std::string& path,
             "aim", "enable_prediction",
             candidate.aim.enable_prediction);
         XEN_READ_AIM_FLOAT(max_prediction_lead_percent);
+        candidate.aim.prediction_establishment_ms = static_cast<float>(ini.GetDoubleValue(
+            "aim", "prediction_establishment_ms",
+            AimConfig{}.prediction_establishment_ms));
+        candidate.aim.max_prediction_horizon_ms = static_cast<float>(ini.GetDoubleValue(
+            "aim", "max_prediction_horizon_ms",
+            AimConfig{}.max_prediction_horizon_ms));
         XEN_READ_AIM_FLOAT(predicted_gain);
 #undef XEN_READ_AIM_FLOAT
 #undef XEN_READ_AIM_INT

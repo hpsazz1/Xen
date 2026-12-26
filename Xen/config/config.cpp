@@ -366,6 +366,7 @@ ConfigWriteResult save_config_file(const std::string& path,
         XEN_WRITE_AIM_FLOAT(counts_per_pixel_y);
         XEN_WRITE_AIM_FLOAT(max_counts_per_frame);
         XEN_WRITE_AIM_FLOAT(output_slew_counts_per_second);
+        XEN_WRITE_AIM_FLOAT(target_transition_ms);
         ini.SetBoolValue("aim", "enable_delay_compensation",
                          config.aim.enable_delay_compensation);
         XEN_WRITE_AIM_FLOAT(control_delay_ms);
@@ -374,6 +375,8 @@ ConfigWriteResult save_config_file(const std::string& path,
         ini.SetBoolValue("aim", "enable_prediction",
                          config.aim.enable_prediction);
         XEN_WRITE_AIM_FLOAT(max_prediction_lead_percent);
+        XEN_WRITE_AIM_FLOAT(prediction_establishment_ms);
+        XEN_WRITE_AIM_FLOAT(max_prediction_horizon_ms);
         XEN_WRITE_AIM_FLOAT(predicted_gain);
 #undef XEN_WRITE_AIM_FLOAT
 #undef XEN_WRITE_AIM_INT

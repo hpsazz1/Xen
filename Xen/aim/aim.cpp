@@ -55,7 +55,7 @@ void Aim::Impl::reset_all() noexcept {
     previous_frame_locked = false;
     held_control_track_id = 0;
     held_control_epoch = 0;
-    target_transition_seconds = kTargetTransitionSeconds;
+    target_transition_seconds = target_transition_duration_seconds();
     target_transition_gap = false;
     vertical_takeover = {};
     controller_has_history = false;
@@ -253,7 +253,7 @@ AimResult Aim::process(const AimFrame& frame) noexcept {
              (frame.ease_first_activation && (!impl_->activation_frame_seen || !same_activation_epoch)));
         if (!frame.lock_active || impl_->held_control_epoch != frame.observation_epoch) {
             impl_->held_control_track_id = 0;
-            impl_->target_transition_seconds = kTargetTransitionSeconds;
+            impl_->target_transition_seconds = impl_->target_transition_duration_seconds();
             impl_->target_transition_gap = false;
             impl_->vertical_takeover = {};
         }

@@ -97,8 +97,10 @@ void Overlay::Impl::render_basic_aim_form(AppConfig& app_config) {
         slider_float_control("smoothing", &app_config.aim.smoothing, 0.0f, 1.0f, "%.3f");
         form_row("单帧最大步长", "限制单帧二维相对移动总 counts（建议 240Hz 设为 10～16）。");
         slider_float_control("max_counts", &app_config.aim.max_counts_per_frame, 1.0f, 200.0f, "%.0f");
-        form_row("跟枪加速度上限", "限制输出变化率（counts/s，0 为不限）；过低（如 140）会导致跟枪慢于人手且刹不住车，240Hz 建议 600～1000 或 0。");
+        form_row("跟枪加速度上限", "限制输出变化率（counts/s，0 为不限）；240Hz 建议 0（不限）或 >=600，避免滞后。");
         slider_float_control("output_slew_counts_per_second", &app_config.aim.output_slew_counts_per_second, 0.0f, 2000.0f, "%.0f /s");
+        form_row("起手过渡时间", "锁定新目标时的起手爬坡时长（ms，0=立即全速，建议 0～30ms，默认旧值 100ms 偏慢）。");
+        slider_float_control("target_transition_ms", &app_config.aim.target_transition_ms, 0.0f, 200.0f, "%.0f ms");
         form_row("搜索范围", "ROI 内的目标获取范围圆比例（%）。");
         slider_float_control("aim_acquisition_range_percent", &app_config.aim.acquisition_range_percent, 5.0f, 150.0f, "%.0f%%");
         form_row("身体瞄准高度", "身体框内从顶部向下的基础比例（0=头顶，0.30=胸口偏上）。");
@@ -119,6 +121,8 @@ void Overlay::Impl::render_prediction_form(AppConfig& app_config) {
         toggle_switch("##enable_prediction", &app_config.aim.enable_prediction);
         form_row("最大提前距离", "预测提前量相对目标框对角线的上限（%）。");
         slider_float_control("max_prediction_lead_percent", &app_config.aim.max_prediction_lead_percent, 1.0f, 50.0f, "%.0f%%");
+        form_row("预测提前时域上限", "预测提前的时间上限（ms，建议 35～60ms，越大对高速移动靶提前越明显）。");
+        slider_float_control("max_prediction_horizon_ms", &app_config.aim.max_prediction_horizon_ms, 10.0f, 80.0f, "%.0f ms");
         ImGui::EndTable();
     }
     end_config_panel();

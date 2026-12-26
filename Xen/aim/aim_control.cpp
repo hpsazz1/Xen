@@ -382,8 +382,10 @@ void Aim::Impl::filter_and_shape_tracking(
 
     const float vertical_allowance = vertical_takeover_limit(frame,
         feedback_target_y - frame.control_center_y, current_controller_at);
+    const float transition_duration = target_transition_duration_seconds();
     const bool target_transition_active = frame.lock_active &&
-        target_transition_seconds < kTargetTransitionSeconds;
+        transition_duration > 0.0f &&
+        target_transition_seconds < transition_duration;
     float target_transition_weight = 1.0f;
     if (target_transition_active) {
         const auto interval = current_controller_at - target_transition_at;
@@ -391,9 +393,9 @@ void Aim::Impl::filter_and_shape_tracking(
             ? 0.0f : std::max(0.0f, std::chrono::duration<float>(interval).count());
         target_transition_gap = false;
         target_transition_at = current_controller_at;
-        target_transition_seconds = std::min(kTargetTransitionSeconds,
+        target_transition_seconds = std::min(transition_duration,
             target_transition_seconds + active_dt);
-        target_transition_weight = target_transition_seconds / kTargetTransitionSeconds;
+        target_transition_weight = target_transition_seconds / transition_duration;
         const float original_x = stage.desired_x;
         const float original_y = stage.desired_y;
         limit_tracking_vector_stage(stage.coordinated_path, stage.desired_x, stage.desired_y, config.max_counts_per_frame);

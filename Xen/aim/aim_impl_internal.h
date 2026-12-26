@@ -586,6 +586,10 @@ struct Aim::Impl {
     bool controller_initialized = false;
     bool controller_lock_active = false;
     bool controller_has_history = false;
+    float target_transition_duration_seconds() const noexcept {
+        return std::isfinite(config.target_transition_ms) && config.target_transition_ms > 0.0f
+            ? config.target_transition_ms / 1000.0f : 0.0f;
+    }
     std::uint64_t held_control_track_id = 0;
     std::uint64_t held_control_epoch = 0;
     float target_transition_seconds = aim::detail::kTargetTransitionSeconds;
