@@ -266,6 +266,21 @@ void test_stride_and_repeated_phase_inputs() {
         }
     }
 }
+void test_high_speed_parallax_tolerates_mild_depth_spread() {
+    const auto original = texture();
+    Estimator estimator;
+    auto first = capture(original, 1);
+    estimator.observe(first, input(first));
+    // 模拟高速转视角叠加人物横向移动视差：上半背景平移 6.0px，下半近景平移 6.8px（0.8px 视差）
+    cv::Mat parallax = translated(original, 6.0);
+    const cv::Mat near_layer = translated(original, 6.8);
+    near_layer(cv::Rect(0, 160, 320, 160)).copyTo(parallax(cv::Rect(0, 160, 320, 160)));
+    auto second = capture(parallax, 2);
+    const auto result = estimator.observe(second, input(second));
+    expect(result.motion.status == Status::VALID &&
+           result.motion.dx_roi_pixels >= 5.7f && result.motion.dx_roi_pixels <= 7.1f,
+           "高速旋转叠加轻度近远景视差应保持VALID而非误判INCONSISTENT");
+}
 } // namespace
 
 int main() {
@@ -274,6 +289,7 @@ int main() {
     test_quality_and_foreground();
     test_pair_geometry_reset_and_unsupported();
     test_stride_and_repeated_phase_inputs();
+    test_high_speed_parallax_tolerates_mild_depth_spread();
     if (failures == 0) std::cout << "runtime camera motion tests passed\n";
     return failures == 0 ? 0 : 1;
 }

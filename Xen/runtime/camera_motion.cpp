@@ -194,8 +194,9 @@ CameraMotionMeasurement CameraMotionEstimator::observe(
                 }
                 const double med_x = median_of(xs);
                 const double med_y = median_of(ys);
-                const double agreement = std::min(captured.width, captured.height) *
-                    kPatchAgreementRoiRatio;
+                const double agreement = std::max(
+                    std::min(captured.width, captured.height) * kPatchAgreementRoiRatio,
+                    0.20 * std::hypot(med_x, med_y));
                 std::vector<PatchShift> inliers;
                 inliers.reserve(candidates.size());
                 double max_disagreement = 0.0;

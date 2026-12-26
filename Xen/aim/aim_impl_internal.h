@@ -551,6 +551,7 @@ struct Aim::Impl {
     float tracking_velocity_measurement_scale_x = 0.0f;
     bool tracking_velocity_measurement_background_x = false;
     bool tracking_world_motion_observed_x = false;
+    std::uint8_t consecutive_inconsistent_bg_frames_x = 0;
     float world_motion_measurement_x = 0.0f;
     float world_motion_measurement_y = 0.0f;
     float online_plant_pixels_per_count_x = 0.0f;

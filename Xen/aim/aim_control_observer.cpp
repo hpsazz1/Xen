@@ -192,6 +192,7 @@ void Aim::Impl::update_tracking_world_observation_x(
         tracking_target_velocity_counts_per_second_x = 0.0f;
         tracking_previous_velocity_measurement_valid_x = false;
         tracking_world_motion_observed_x = false;
+        consecutive_inconsistent_bg_frames_x = 0;
     }
     diagnostics.observer_target_velocity_x_counts_per_second =
         tracking_target_velocity_counts_per_second_x;

@@ -18062,6 +18062,63 @@ void test_prediction_single_frame_inconsistent_bg_preserves_moving_residual() {
                std::to_string(preserved_lead) + "，gap_dx=" + std::to_string(gap_dx));
 }
 
+void test_opposite_strafe_single_frame_inconsistent_bg_avoids_reverse_kick() {
+    AimConfig config;
+    config.min_confirmed_hits = 1;
+    config.deadzone_pixels = 1.5f;
+    config.smoothing = 0.65f;
+    config.counts_per_pixel_x = 0.425f;
+    config.counts_per_pixel_y = 0.400f;
+    config.plant_source_pixels_per_count_y = 0.5215f;
+    config.max_counts_per_frame = 14.0f;
+    config.enable_delay_compensation = true;
+    config.control_delay_ms = 22.0f;
+    config.max_delay_compensation_ms = 50.0f;
+    config.max_delay_compensation_percent = 30.0f;
+    config.enable_prediction = false;
+    Aim aim(config);
+    const auto base = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    int gap_dx = 0;
+    int recover_dx = 0;
+    bool checked_gap = false;
+    // 模拟人物与目标反向移动：目标向左高速移动（屏幕微过零前持续发负向命令），第 35 帧单帧 INCONSISTENT 且误差微正 (+2.5px)
+    for (int i = 0; i < 45; ++i) {
+        AimFrame f;
+        f.sequence = static_cast<std::uint64_t>(i + 1);
+        f.observation_epoch = 1;
+        f.captured_at = base + std::chrono::nanoseconds(static_cast<long long>(i) * 4166667LL);
+        f.control_at = f.captured_at + std::chrono::milliseconds(4);
+        f.roi_width = f.roi_height = 320;
+        f.control_center_x = f.control_center_y = 160.0f;
+        f.lock_active = true;
+        const float cx = (i < 34) ? (148.0f + 0.35f * static_cast<float>(i)) : (162.5f);
+        f.detections = {{cx - 18.0f, 122.0f, cx + 18.0f, 198.0f, 0.95f, 0}};
+        if (i > 0) {
+            const bool is_gap = (i == 35);
+            f.background_motion_x = {
+                is_gap ? AimBackgroundMotionStatus::INCONSISTENT : AimBackgroundMotionStatus::VALID,
+                static_cast<std::uint64_t>(i), f.sequence,
+                base + std::chrono::nanoseconds(static_cast<long long>(i - 1) * 4166667LL),
+                f.captured_at, 1, is_gap ? 0.0f : 5.0f, 0.95f, 0.0f, is_gap ? 0 : 4};
+        }
+        const auto r = aim.process(f);
+        expect(r.status == AimStatus::SUCCESS && r.has_target, "反向移动单帧INCONSISTENT回归必须保留目标");
+        if (r.has_command) {
+            aim.record_backend_completed_command(f.sequence, f.control_at,
+                r.command.dx_counts, r.command.dy_counts);
+        }
+        if (i == 35) {
+            checked_gap = true;
+            gap_dx = r.command.dx_counts;
+        } else if (i == 36) {
+            recover_dx = r.command.dx_counts;
+        }
+    }
+    expect(checked_gap && gap_dx <= 3 && recover_dx <= 3,
+           "反向高速移动追踪遇单帧INCONSISTENT不得产生反向爆抽，gap_dx=" +
+               std::to_string(gap_dx) + "，recover_dx=" + std::to_string(recover_dx));
+}
+
 int main() {
     test_weapon_class_head_preference();
     test_delayed_tracking_original_half_gain_conservation();
@@ -18227,6 +18284,7 @@ int main() {
     test_prediction_bridges_intermittent_edge_jitter_dips();
     test_calibrated_vertical_plant_prevents_large_diagonal_overshoot_and_starvation();
     test_prediction_single_frame_inconsistent_bg_preserves_moving_residual();
+    test_opposite_strafe_single_frame_inconsistent_bg_avoids_reverse_kick();
 
     Log::shutdown();
     if (failures != 0) {

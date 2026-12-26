@@ -495,6 +495,7 @@ void Aim::Impl::reset_controller() noexcept {
     tracking_target_velocity_counts_per_second_x = 0.0f;
     tracking_previous_velocity_measurement_valid_x = false;
     tracking_world_motion_observed_x = false;
+    consecutive_inconsistent_bg_frames_x = 0;
     world_motion_measurement_x = 0.0f;
     world_motion_measurement_y = 0.0f;
     prediction_world_velocity_x = 0.0f;

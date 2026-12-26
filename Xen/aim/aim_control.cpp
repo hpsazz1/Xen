@@ -189,6 +189,18 @@ void Aim::Impl::compute_tracking_demand(
         0.0f, stage.x_error_direction * tracking_target_velocity_counts_per_second_x * stage.controller_dt);
 
     stage.background_role = diagnostics.background_motion_use_x == AimBackgroundMotionUse::CONSUMED;
+    if (stage.background_role) {
+        consecutive_inconsistent_bg_frames_x = 0;
+    } else if (tracking_world_motion_observed_x && consecutive_inconsistent_bg_frames_x < 255) {
+        ++consecutive_inconsistent_bg_frames_x;
+    } else {
+        consecutive_inconsistent_bg_frames_x = 255;
+    }
+    const bool brief_bg_gap =
+        !stage.background_role &&
+        config.enable_delay_compensation &&
+        tracking_world_motion_observed_x &&
+        consecutive_inconsistent_bg_frames_x <= 3;
     const bool source_role_changed = model_residual_x.active &&
         model_residual_x.background_active != stage.background_role;
     const float transition_snapshot = shaped_x;
@@ -225,8 +237,21 @@ void Aim::Impl::compute_tracking_demand(
         diagnostic_world_preview = config.enable_delay_compensation && stage.background_role
             ? static_cast<double>(tracking_target_velocity_counts_per_second_x) * horizon_seconds : 0.0;
         diagnostic_unseen = unseen_counts;
+        double effective_unseen_counts = unseen_counts;
+        if (brief_bg_gap &&
+            std::fabs(tracking_target_velocity_counts_per_second_x) >= 250.0f &&
+            unseen_counts * static_cast<double>(tracking_target_velocity_counts_per_second_x) > 0.0) {
+            const double raw_execution_error = static_cast<double>(stage.error_x) -
+                unseen_counts * stage.tracking_plant_pixels_per_count_x;
+            if (raw_execution_error * static_cast<double>(tracking_target_velocity_counts_per_second_x) < 0.0) {
+                const double expected_target_travel =
+                    std::fabs(static_cast<double>(tracking_target_velocity_counts_per_second_x) * horizon_seconds);
+                const double excess_unseen = std::max(0.0, std::fabs(unseen_counts) - expected_target_travel);
+                effective_unseen_counts = std::copysign(excess_unseen, unseen_counts);
+            }
+        }
         const double execution_error = static_cast<double>(stage.error_x) +
-            ((config.enable_delay_compensation && stage.background_role ? static_cast<double>(tracking_target_velocity_counts_per_second_x) * horizon_seconds : 0.0) - unseen_counts) *
+            (diagnostic_world_preview - effective_unseen_counts) *
                 stage.tracking_plant_pixels_per_count_x;
         const double magnitude = std::fabs(execution_error);
         const double scale = magnitude > 0.0
@@ -238,7 +263,8 @@ void Aim::Impl::compute_tracking_demand(
     const double min_residual_driver_x =
         static_cast<double>(config.deadzone_pixels) * config.counts_per_pixel_x;
     const double residual_integral_driver_x =
-        stage.background_role
+        (stage.background_role && config.enable_delay_compensation &&
+         std::fabs(stage.proportional_x) > 5.0f)
         ? (static_cast<double>(stage.proportional_x) * proposed_position_request < 0.0
             ? 0.0
             : std::copysign(
@@ -255,10 +281,12 @@ void Aim::Impl::compute_tracking_demand(
                 model_residual_x.float_position_counts - proposed_m);
     const bool moving_supported_residual =
         stage.proposed_residual_counts * static_cast<double>(tracking_target_velocity_counts_per_second_x) > 0.0;
+    const bool high_speed_brief_bg_gap =
+        brief_bg_gap && std::fabs(tracking_target_velocity_counts_per_second_x) >= 250.0f;
     if (!stage.background_role &&
         static_cast<double>(stage.error_x) * stage.proposed_residual_counts <= 0.0 &&
         stage.x_error_magnitude > config.deadzone_pixels &&
-        !(lead_active && moving_supported_residual)) {
+        !((lead_active || high_speed_brief_bg_gap) && moving_supported_residual)) {
         stage.proposed_residual_counts = 0.0;
     }
     if (std::isfinite(stage.proposed_residual_counts)) {
@@ -1007,6 +1035,7 @@ bool Aim::Impl::control_tracking(const AimFrame& frame, const Track& track,
         tracking_target_velocity_counts_per_second_x = 0.0f;
         tracking_previous_velocity_measurement_valid_x = false;
         tracking_world_motion_observed_x = false;
+        consecutive_inconsistent_bg_frames_x = 0;
         diagnostics.feedforward_x_counts = feedforward_x;
         diagnostics.filtered_x_counts = filtered_x;
         diagnostics.shaped_x_counts = shaped_x;
