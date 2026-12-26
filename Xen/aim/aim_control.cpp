@@ -197,10 +197,13 @@ void Aim::Impl::compute_tracking_demand(
         consecutive_inconsistent_bg_frames_x = 255;
     }
     const bool brief_bg_gap =
+        frame.lock_active &&
         !stage.background_role &&
         config.enable_delay_compensation &&
         tracking_world_motion_observed_x &&
         consecutive_inconsistent_bg_frames_x <= 3;
+    const bool high_speed_brief_bg_gap =
+        brief_bg_gap && std::fabs(tracking_target_velocity_counts_per_second_x) >= 250.0f;
     const bool source_role_changed = model_residual_x.active &&
         model_residual_x.background_active != stage.background_role;
     const float transition_snapshot = shaped_x;
@@ -279,10 +282,14 @@ void Aim::Impl::compute_tracking_demand(
             ? mapped_total - proposed_position_request - proposed_m
             : static_cast<double>(transition_snapshot) -
                 model_residual_x.float_position_counts - proposed_m);
+    if (frame.lock_active && source_role_changed && stage.background_role && config.enable_delay_compensation &&
+        std::fabs(tracking_target_velocity_counts_per_second_x) >= 250.0f &&
+        stage.proposed_residual_counts * proposed_m < 0.0 &&
+        (static_cast<double>(stage.error_x) * proposed_m >= 0.0 || stage.x_error_magnitude <= 6.0f)) {
+        stage.proposed_residual_counts = 0.0;
+    }
     const bool moving_supported_residual =
         stage.proposed_residual_counts * static_cast<double>(tracking_target_velocity_counts_per_second_x) > 0.0;
-    const bool high_speed_brief_bg_gap =
-        brief_bg_gap && std::fabs(tracking_target_velocity_counts_per_second_x) >= 250.0f;
     if (!stage.background_role &&
         static_cast<double>(stage.error_x) * stage.proposed_residual_counts <= 0.0 &&
         stage.x_error_magnitude > config.deadzone_pixels &&

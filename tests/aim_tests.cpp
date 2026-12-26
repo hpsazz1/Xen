@@ -18114,8 +18114,8 @@ void test_opposite_strafe_single_frame_inconsistent_bg_avoids_reverse_kick() {
             recover_dx = r.command.dx_counts;
         }
     }
-    expect(checked_gap && gap_dx <= 3 && recover_dx <= 3,
-           "反向高速移动追踪遇单帧INCONSISTENT不得产生反向爆抽，gap_dx=" +
+    expect(checked_gap && gap_dx <= 0 && recover_dx <= -2,
+           "反向高速移动追踪遇单帧INCONSISTENT不得反向抽搐且恢复帧不得反向灌毒锁死，gap_dx=" +
                std::to_string(gap_dx) + "，recover_dx=" + std::to_string(recover_dx));
 }
 
