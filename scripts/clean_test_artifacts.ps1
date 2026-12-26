@@ -189,88 +189,42 @@ $rows += [pscustomobject]@{ Key = 'aux_xen_delta'; Path = "$pkgRoot\.worker-delt
 '@
 
 $auxCleanScript = @'
-$ErrorActionPreference = 'SilentlyContinue'
-$ProgressPreference = 'SilentlyContinue'
-$targets = @(
-    @{ Key = 'aux_xen_logs'; Path = 'C:\XenLab\releases\Xen-current\logs';                 Exclude = '';              Exts = @() },
-    @{ Key = 'aux_xen_rt';   Path = 'C:\XenLab\releases\Xen-current\cache\runtime';        Exclude = '';              Exts = @() },
-    @{ Key = 'aux_xen_dbg';  Path = 'C:\XenLab\releases\Xen-current\cache\debug';          Exclude = '';              Exts = @() },
-    @{ Key = 'aux_obs_logs'; Path = 'C:\Users\FoxOS_User\AppData\Roaming\obs-studio\logs'; Exclude = '';              Exts = @() },
-    @{ Key = 'aux_rec';      Path = 'C:\Users\FoxOS_User\Videos\XenRecorder';              Exclude = 'libobs-config'; Exts = @('.mkv','.mp4','.flv','.ts','.mov','.jsonl','.json','.log','.png') }
+$ErrorActionPreference='SilentlyContinue';$ProgressPreference='SilentlyContinue'
+function ListF([string]$p,[string]$ex,[string[]]$exts){
+  $r=@();if(!(Test-Path -LiteralPath $p)){return $r}
+  foreach($e in (Get-ChildItem -LiteralPath $p -Force)){
+    if($ex -and $e.Name -ieq $ex){continue}
+    $fs=if($e.PSIsContainer){Get-ChildItem -LiteralPath $e.FullName -Recurse -File -Force}else{@($e)}
+    foreach($f in $fs){if($exts.Count -eq 0 -or $exts -contains $f.Extension.ToLowerInvariant()){$r+=$f}}
+  };return $r
+}
+$ts=@(
+  @{K='aux_xen_logs';P='C:\XenLab\releases\Xen-current\logs';E='';X=@()},
+  @{K='aux_xen_rt';P='C:\XenLab\releases\Xen-current\cache\runtime';E='';X=@()},
+  @{K='aux_xen_dbg';P='C:\XenLab\releases\Xen-current\cache\debug';E='';X=@()},
+  @{K='aux_obs_logs';P='C:\Users\FoxOS_User\AppData\Roaming\obs-studio\logs';E='';X=@()},
+  @{K='aux_rec';P='C:\Users\FoxOS_User\Videos\XenRecorder';E='libobs-config';X=@('.mkv','.mp4','.flv','.ts','.mov','.jsonl','.json','.log','.png')}
 )
-$rows = @()
-foreach ($t in $targets) {
-    $beforeFiles = 0; $beforeBytes = [int64]0; $removed = 0; $freed = [int64]0; $skipped = 0; $afterFiles = 0
-    if (Test-Path -LiteralPath $t.Path) {
-        $items = @()
-        foreach ($entry in (Get-ChildItem -LiteralPath $t.Path -Force)) {
-            if ($t.Exclude -and $entry.Name -ieq $t.Exclude) { continue }
-            if ($entry.PSIsContainer) {
-                foreach ($f in (Get-ChildItem -LiteralPath $entry.FullName -Recurse -File -Force)) {
-                    if ($t.Exts.Count -eq 0 -or $t.Exts -contains $f.Extension.ToLowerInvariant()) { $items += $f }
-                }
-            } else {
-                if ($t.Exts.Count -eq 0 -or $t.Exts -contains $entry.Extension.ToLowerInvariant()) { $items += $entry }
-            }
-        }
-        $beforeFiles = $items.Count
-        foreach ($f in $items) { $beforeBytes += $f.Length }
-        foreach ($f in $items) {
-            try {
-                $sz = $f.Length
-                Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop
-                $removed++; $freed += $sz
-            } catch {
-                $skipped++
-            }
-        }
-        if ($t.Exts.Count -eq 0) {
-            Get-ChildItem -LiteralPath $t.Path -Directory -Force | ForEach-Object {
-                if ($t.Exclude -and $_.Name -ieq $t.Exclude) { return }
-                Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
-            }
-        }
-        foreach ($entry in (Get-ChildItem -LiteralPath $t.Path -Force)) {
-            if ($t.Exclude -and $entry.Name -ieq $t.Exclude) { continue }
-            if ($entry.PSIsContainer) {
-                foreach ($f in (Get-ChildItem -LiteralPath $entry.FullName -Recurse -File -Force)) {
-                    if ($t.Exts.Count -eq 0 -or $t.Exts -contains $f.Extension.ToLowerInvariant()) { $afterFiles++ }
-                }
-            } else {
-                if ($t.Exts.Count -eq 0 -or $t.Exts -contains $entry.Extension.ToLowerInvariant()) { $afterFiles++ }
-            }
-        }
-    }
-    $rows += [pscustomobject]@{
-        Key = $t.Key; Path = $t.Path; BeforeFiles = $beforeFiles; BeforeBytes = $beforeBytes
-        RemovedFiles = $removed; FreedBytes = $freed; SkippedFiles = $skipped; AfterFiles = $afterFiles
-    }
+$rows=@()
+foreach($t in $ts){
+  $it=ListF $t.P $t.E $t.X;$bf=$it.Count;$bb=[int64]0;$rm=0;$fr=[int64]0;$sk=0
+  foreach($f in $it){$bb+=$f.Length;try{$sz=$f.Length;Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop;$rm++;$fr+=$sz}catch{$sk++}}
+  if($t.X.Count -eq 0 -and (Test-Path -LiteralPath $t.P)){
+    Get-ChildItem -LiteralPath $t.P -Directory -Force|ForEach-Object{if(!$t.E -or $_.Name -ine $t.E){Remove-Item -LiteralPath $_.FullName -Recurse -Force}}
+  }
+  $af=(ListF $t.P $t.E $t.X).Count
+  $rows+=[pscustomobject]@{Key=$t.K;Path=$t.P;BeforeFiles=$bf;BeforeBytes=$bb;RemovedFiles=$rm;FreedBytes=$fr;SkippedFiles=$sk;AfterFiles=$af}
 }
-$pkgRoot = 'C:\XenLab\releases\Xen-current'
-$dBefore = 0; $dBytes = [int64]0; $dRemoved = 0; $dFreed = [int64]0; $dSkipped = 0; $dAfter = 0
-if (Test-Path -LiteralPath $pkgRoot) {
-    $deltas = @(Get-ChildItem -LiteralPath $pkgRoot -Directory -Force | Where-Object { $_.Name -like '.worker-delta-*' } | Sort-Object LastWriteTime -Descending)
-    if ($deltas.Count -gt 1) {
-        foreach ($old in ($deltas | Select-Object -Skip 1)) {
-            $oldFiles = @(Get-ChildItem -LiteralPath $old.FullName -Recurse -File -Force)
-            $dBefore += $oldFiles.Count
-            foreach ($f in $oldFiles) { $dBytes += $f.Length }
-            try {
-                Remove-Item -LiteralPath $old.FullName -Recurse -Force -ErrorAction Stop
-                $dRemoved += $oldFiles.Count
-                foreach ($f in $oldFiles) { $dFreed += $f.Length }
-            } catch {
-                $dSkipped += $oldFiles.Count
-                $dAfter += $oldFiles.Count
-            }
-        }
-    }
+$pr='C:\XenLab\releases\Xen-current';$db=0;$dby=[int64]0;$drm=0;$dfr=[int64]0;$dsk=0;$daf=0
+if(Test-Path -LiteralPath $pr){
+  $ds=@(Get-ChildItem -LiteralPath $pr -Directory -Force|Where-Object{$_.Name -like '.worker-delta-*'}|Sort-Object LastWriteTime -Descending)
+  if($ds.Count -gt 1){foreach($o in ($ds|Select-Object -Skip 1)){
+    $fs=@(Get-ChildItem -LiteralPath $o.FullName -Recurse -File -Force);$sz=[int64]0;foreach($f in $fs){$sz+=$f.Length}
+    $db+=$fs.Count;$dby+=$sz;try{Remove-Item -LiteralPath $o.FullName -Recurse -Force -ErrorAction Stop;$drm+=$fs.Count;$dfr+=$sz}catch{$dsk+=$fs.Count;$daf+=$fs.Count}
+  }}
 }
-$rows += [pscustomobject]@{
-    Key = 'aux_xen_delta'; Path = "$pkgRoot\.worker-delta-*"; BeforeFiles = $dBefore; BeforeBytes = $dBytes
-    RemovedFiles = $dRemoved; FreedBytes = $dFreed; SkippedFiles = $dSkipped; AfterFiles = $dAfter
-}
-$rows | ConvertTo-Json -Depth 3 -Compress
+$rows+=[pscustomobject]@{Key='aux_xen_delta';Path="$pr\.worker-delta-*";BeforeFiles=$db;BeforeBytes=$dby;RemovedFiles=$drm;FreedBytes=$dfr;SkippedFiles=$dsk;AfterFiles=$daf}
+$rows|ConvertTo-Json -Depth 3 -Compress
 '@
 
 Write-Host '============================================================' -ForegroundColor Cyan
