@@ -93,14 +93,29 @@ void Aim::Impl::compute_tracking_demand(
         residual_y = 0.0f;
         quantization_request_direction_x = 0;
     }
+    // 压枪占Y期间，压枪曲线主动将准星拉偏 recoil_confirmed_x_counts 以把实际子弹落点留在目标上；
+    // Aim X 误差相对实际子弹落点（control_center_x - confirmed_x / cpp_x）计算，避免与压枪对抗晃动，
+    // 同时在扫射转移至新目标时自然叠合当前压枪偏移量。
+    const float recoil_bullet_shift_source_x =
+        (frame.recoil_y_owned &&
+         std::isfinite(frame.recoil_confirmed_x_counts) &&
+         config.counts_per_pixel_x > 0.0f)
+            ? (-frame.recoil_confirmed_x_counts / config.counts_per_pixel_x)
+            : 0.0f;
     stage.error_x = (feedback_target_x - frame.control_center_x) *
-        frame.source_pixels_per_roi_pixel_x;
+        frame.source_pixels_per_roi_pixel_x - recoil_bullet_shift_source_x;
+    if (frame.recoil_y_owned) {
+        const float recoil_deadzone_x = std::max(config.deadzone_pixels, 3.5f);
+        if (std::fabs(stage.error_x) <= recoil_deadzone_x) {
+            stage.error_x = 0.0f;
+        }
+    }
     stage.error_y = frame.recoil_y_owned ? 0.0f :
         (feedback_target_y - frame.control_center_y) *
         frame.source_pixels_per_roi_pixel_y;
     const float tracking_center_x = current_horizontal_aim_x(track);
     const float track_center_error_x = (tracking_center_x - frame.control_center_x) *
-        frame.source_pixels_per_roi_pixel_x;
+        frame.source_pixels_per_roi_pixel_x - recoil_bullet_shift_source_x;
     const bool tracking_motion_initialized = tracking_error_derivative_initialized;
     const double track_center_motion_x = tracking_motion_initialized
         ? static_cast<double>(track_center_error_x) - tracking_previous_error_x

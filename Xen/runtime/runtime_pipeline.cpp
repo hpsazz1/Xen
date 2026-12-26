@@ -619,6 +619,13 @@ void Runtime::Impl::pipeline_loop() noexcept {
                 }
             }
             aim_frame.recoil_y_owned = output_arbiter && output_arbiter->recoil_y_owned();
+            aim_frame.recoil_confirmed_x_counts = 0.0f;
+            if (aim_frame.recoil_y_owned) {
+                if (const auto recoil_target = recoil_worker.load()) {
+                    aim_frame.recoil_confirmed_x_counts =
+                        static_cast<float>(recoil_target->snapshot().confirmed_x);
+                }
+            }
             aim_result = aim->process(aim_frame);
             last_aim_target_track_id = aim_result.has_target ? aim_result.target.track_id : 0;
             profile.aim = aim_result.profile;

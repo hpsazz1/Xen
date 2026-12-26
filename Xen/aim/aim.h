@@ -173,6 +173,9 @@ struct AimFrame {
     ExternalMotionWindow external_motion;
     // 附加在末尾，保持既有聚合初始化/离线调用兼容。
     PreferredPart preferred_part = PreferredPart::BODY;
+    // 压枪占Y期间本轮已确认发出的累计水平补偿（mouse counts），用于将 Aim X 参考点对齐到实际子弹落点，
+    // 消除压枪横向补偿与自瞄拉回屏幕中心之间的对抗晃动。
+    float recoil_confirmed_x_counts = 0.0f;
 };
 
 struct AimCommand {

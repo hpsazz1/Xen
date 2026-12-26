@@ -18180,6 +18180,44 @@ void test_corpse_collapse_releases_lock_without_affecting_crouch() {
     expect(second_target.has_target, "目标 1 倒地后转向健康站立的目标 2 必须立刻重新锁定");
 }
 
+void test_recoil_mixed_aim_compensates_horizontal_recoil_offset_without_fighting() {
+    AimConfig config;
+    config.min_confirmed_hits = 1;
+    config.counts_per_pixel_x = 0.425f;
+    config.counts_per_pixel_y = 0.400f;
+    config.smoothing = 0.45f;
+    config.max_counts_per_frame = 9.0f;
+    config.deadzone_pixels = 1.5f;
+    config.acquisition_range_percent = 100.0f;
+    config.enable_prediction = false;
+    config.enable_delay_compensation = false;
+    Aim aim(config);
+    const auto t0 = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+
+    // 1. 压枪已向左补偿 -12 counts（子弹落点位于屏幕中心右侧 +28.24px），静止敌人正处于该子弹落点上：
+    // Aim 不得反向拉回屏幕中心与压枪拔河（dx_counts 必须为 0）。
+    AimFrame spray_frame = make_frame(1, t0);
+    spray_frame.control_at = t0 + std::chrono::milliseconds(1);
+    spray_frame.lock_active = true;
+    spray_frame.recoil_y_owned = true;
+    spray_frame.recoil_confirmed_x_counts = -12.0f;
+    spray_frame.detections = {body_box(160.0f + 12.0f / 0.425f, 160.0f, 40.0f, 100.0f)};
+    const AimResult steady = aim.process(spray_frame);
+    expect(steady.has_target && steady.command.dx_counts == 0 && steady.command.dy_counts == 0,
+           "压枪横向补偿期间敌人位于实际子弹落点时，Aim 不得反向拉扯对抗压枪");
+
+    // 2. 扫射转移至右侧新目标（x=240，距实际子弹落点 +51.8px）：Aim 应平滑向右输出增量。
+    AimFrame transfer_frame = make_frame(2, t0 + std::chrono::milliseconds(4));
+    transfer_frame.control_at = transfer_frame.captured_at + std::chrono::milliseconds(1);
+    transfer_frame.lock_active = true;
+    transfer_frame.recoil_y_owned = true;
+    transfer_frame.recoil_confirmed_x_counts = -12.0f;
+    transfer_frame.detections = {body_box(240.0f, 160.0f, 40.0f, 100.0f)};
+    const AimResult transfer = aim.process(transfer_frame);
+    expect(transfer.has_target && transfer.command.dx_counts > 0 && transfer.command.dy_counts == 0,
+           "扫射转移至新目标时 Aim 应基于实际子弹落点平滑输出同向 X 增量");
+}
+
 int main() {
     test_weapon_class_head_preference();
     test_delayed_tracking_original_half_gain_conservation();
@@ -18347,6 +18385,7 @@ int main() {
     test_prediction_single_frame_inconsistent_bg_preserves_moving_residual();
     test_opposite_strafe_single_frame_inconsistent_bg_avoids_reverse_kick();
     test_corpse_collapse_releases_lock_without_affecting_crouch();
+    test_recoil_mixed_aim_compensates_horizontal_recoil_offset_without_fighting();
 
     Log::shutdown();
     if (failures != 0) {
