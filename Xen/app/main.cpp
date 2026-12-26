@@ -2,6 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 
 #include "app/app_services_internal.h"
+#include "app/human_motion_collector_internal.h"
 #include "app/input_router.h"
 #include "app/model_catalog_internal.h"
 #include "app/release_contract_internal.h"
@@ -202,6 +203,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         release_environment.root / L"cache" / L"datasets");
     bool auto_collection_enabled = true;
     std::uint64_t auto_collection_attempted_generation = 0;
+    app::detail::HumanMotionCollector human_motion_collector(
+        release_environment.root / L"cache" / L"human-motion");
     std::shared_ptr<IMouseController> input_device;
     if (auto created_mouse = MouseDeviceFactory::create(config.mouse)) {
         input_device = std::shared_ptr<IMouseController>(
@@ -823,6 +826,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 bool input_reloaded = true;
                 bool input_rollback_persisted = true;
                 if (input_backend_changed) {
+                    human_motion_collector.stop(input_device);
                     debug_workspace.invalidate_repeat();
                     stop_runtime_session();
                     keyboard.close();
@@ -955,6 +959,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             debug_workspace.busy() || !interface_context.input_recording_idle ||
             !interface_context.cleanup_known || !keyboard_poll.input_healthy;
         movement_radar_assist.update_context(interface_context.config, input_device, movement_assist_blocked);
+        bool aim_hold_pressed = false;
+        if (keyboard_poll.capture_state_valid) {
+            for (int vk : active_keyboard_config.aim_hold_virtual_keys) {
+                if (vk >= 0 && vk < 256 && keyboard_poll.capture_virtual_keys[static_cast<std::size_t>(vk)]) {
+                    aim_hold_pressed = true;
+                    break;
+                }
+            }
+        }
+        human_motion_collector.poll(
+            input_device,
+            snapshot.state == RuntimeState::RUNNING && !debug_workspace.busy() && !report_lifecycle.stopping(),
+            aim_hold_pressed);
         grenade_bridge.publish_movement_hud(movement_radar_assist.hud_json());
         grenade_bridge.publish_capture(debug_workspace.snapshot(),interface_context.config,
             (interface_context.runtime_idle || interface_context.runtime) && interface_context.input_recording_idle && interface_context.cleanup_known &&
@@ -1013,6 +1030,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (!report_finalization.failed()) finish_debug_report();
     if (report_finalization.failed()) LOG_WARN("app", "退出时仍有未保存报告，内存数据无法保留到下次启动: {}", report_finalization.error());
     keyboard.close();
+    human_motion_collector.stop(input_device);
     if (input_device) input_device->close();
     overlay.shutdown();
     crash_handler.uninstall();
