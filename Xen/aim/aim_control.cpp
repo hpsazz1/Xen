@@ -93,29 +93,27 @@ void Aim::Impl::compute_tracking_demand(
         residual_y = 0.0f;
         quantization_request_direction_x = 0;
     }
-    // 压枪占Y期间，压枪曲线主动将准星拉偏 recoil_confirmed_x_counts 以把实际子弹落点留在目标上；
-    // Aim X 误差相对实际子弹落点（control_center_x - confirmed_x / cpp_x）计算，避免与压枪对抗晃动，
-    // 同时在扫射转移至新目标时自然叠合当前压枪偏移量。
-    const float recoil_bullet_shift_source_x =
-        (frame.recoil_y_owned &&
-         std::isfinite(frame.recoil_confirmed_x_counts) &&
-         config.counts_per_pixel_x > 0.0f)
-            ? (-frame.recoil_confirmed_x_counts / config.counts_per_pixel_x)
-            : 0.0f;
     stage.error_x = (feedback_target_x - frame.control_center_x) *
-        frame.source_pixels_per_roi_pixel_x - recoil_bullet_shift_source_x;
+        frame.source_pixels_per_roi_pixel_x;
+    // 压枪占Y期间，武器后坐力与压枪曲线已共同控制弹道；Aim 仅在目标真正偏离超过防抖死区（4.5px）
+    // 时以柔和低增益参与水平跟枪/扫射转移，不与每发枪口 viewpunch 抖动对抗，也不累积积分。
     if (frame.recoil_y_owned) {
-        const float recoil_deadzone_x = std::max(config.deadzone_pixels, 3.5f);
+        const float recoil_deadzone_x = std::max(config.deadzone_pixels, 4.5f);
         if (std::fabs(stage.error_x) <= recoil_deadzone_x) {
             stage.error_x = 0.0f;
+        } else {
+            stage.error_x = std::copysign(
+                (std::fabs(stage.error_x) - recoil_deadzone_x) * 0.40f,
+                stage.error_x);
         }
+        tracking_filtered_integral_x = 0.0f;
     }
     stage.error_y = frame.recoil_y_owned ? 0.0f :
         (feedback_target_y - frame.control_center_y) *
         frame.source_pixels_per_roi_pixel_y;
     const float tracking_center_x = current_horizontal_aim_x(track);
     const float track_center_error_x = (tracking_center_x - frame.control_center_x) *
-        frame.source_pixels_per_roi_pixel_x - recoil_bullet_shift_source_x;
+        frame.source_pixels_per_roi_pixel_x;
     const bool tracking_motion_initialized = tracking_error_derivative_initialized;
     const double track_center_motion_x = tracking_motion_initialized
         ? static_cast<double>(track_center_error_x) - tracking_previous_error_x
@@ -983,7 +981,10 @@ void Aim::Impl::quantize_and_clamp_tracking(
     }
     stage.quantized_command_y = command.dy_counts;
     stage.quantized_command_x = command.dx_counts;
-    limit_tracking_command_stage(stage.coordinated_path, command.dx_counts, command.dy_counts, config.max_counts_per_frame);
+    const float effective_command_limit = frame.recoil_y_owned
+        ? std::min(config.max_counts_per_frame, 3.0f)
+        : config.max_counts_per_frame;
+    limit_tracking_command_stage(stage.coordinated_path, command.dx_counts, command.dy_counts, effective_command_limit);
     residual_x = quantization_residual_eligible_x
         ? (command.dx_counts == stage.quantized_command_x
             ? quantized_x - static_cast<float>(stage.quantized_command_x) : 0.0f)

@@ -88,7 +88,7 @@ private:
     static constexpr double kMinTotalCounts = 25.0;
     static constexpr double kMinDurationMs = 35.0;
     static constexpr double kMaxDurationMs = 1500.0;
-    static constexpr std::uintmax_t kDailyMaxBytes = 32u * 1024u * 1024u; // 32 MiB/日
+    static constexpr std::uintmax_t kDailyMaxBytes = 128u * 1024u * 1024u; // 128 MiB/日
 
     void consume_event(const InputReportEvent& ev, bool aim_lock_active) noexcept {
         // 只采集纯人手自由移动（无按键、未触发自瞄、有效状态且单包位移未异常跳变）。

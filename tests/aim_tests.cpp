@@ -18180,7 +18180,7 @@ void test_corpse_collapse_releases_lock_without_affecting_crouch() {
     expect(second_target.has_target, "目标 1 倒地后转向健康站立的目标 2 必须立刻重新锁定");
 }
 
-void test_recoil_mixed_aim_compensates_horizontal_recoil_offset_without_fighting() {
+void test_recoil_mixed_aim_damps_jitter_and_caps_spray_transfer() {
     AimConfig config;
     config.min_confirmed_hits = 1;
     config.counts_per_pixel_x = 0.425f;
@@ -18194,28 +18194,26 @@ void test_recoil_mixed_aim_compensates_horizontal_recoil_offset_without_fighting
     Aim aim(config);
     const auto t0 = std::chrono::steady_clock::now() + std::chrono::seconds(1);
 
-    // 1. 压枪已向左补偿 -12 counts（子弹落点位于屏幕中心右侧 +28.24px），静止敌人正处于该子弹落点上：
-    // Aim 不得反向拉回屏幕中心与压枪拔河（dx_counts 必须为 0）。
-    AimFrame spray_frame = make_frame(1, t0);
-    spray_frame.control_at = t0 + std::chrono::milliseconds(1);
-    spray_frame.lock_active = true;
-    spray_frame.recoil_y_owned = true;
-    spray_frame.recoil_confirmed_x_counts = -12.0f;
-    spray_frame.detections = {body_box(160.0f + 12.0f / 0.425f, 160.0f, 40.0f, 100.0f)};
-    const AimResult steady = aim.process(spray_frame);
-    expect(steady.has_target && steady.command.dx_counts == 0 && steady.command.dy_counts == 0,
-           "压枪横向补偿期间敌人位于实际子弹落点时，Aim 不得反向拉扯对抗压枪");
+    // 1. 压枪期间枪口微抖（目标偏离中心 3.5px <= 4.5px 防抖死区）：Aim 必须静默零输出，不与压枪对抗。
+    AimFrame jitter_frame = make_frame(1, t0);
+    jitter_frame.control_at = t0 + std::chrono::milliseconds(1);
+    jitter_frame.lock_active = true;
+    jitter_frame.recoil_y_owned = true;
+    jitter_frame.detections = {body_box(163.5f, 160.0f, 40.0f, 100.0f)};
+    const AimResult quiet = aim.process(jitter_frame);
+    expect(quiet.has_target && quiet.command.dx_counts == 0 && quiet.command.dy_counts == 0,
+           "压枪期间枪口微抖在防抖死区内不得触发 Aim 水平对抗输出");
 
-    // 2. 扫射转移至右侧新目标（x=240，距实际子弹落点 +51.8px）：Aim 应平滑向右输出增量。
+    // 2. 扫射转移至右侧新目标（x=230，偏离 +70px）：Aim 应以温和限幅（<=3 counts/帧）平滑跟进。
     AimFrame transfer_frame = make_frame(2, t0 + std::chrono::milliseconds(4));
     transfer_frame.control_at = transfer_frame.captured_at + std::chrono::milliseconds(1);
     transfer_frame.lock_active = true;
     transfer_frame.recoil_y_owned = true;
-    transfer_frame.recoil_confirmed_x_counts = -12.0f;
-    transfer_frame.detections = {body_box(240.0f, 160.0f, 40.0f, 100.0f)};
+    transfer_frame.detections = {body_box(230.0f, 160.0f, 40.0f, 100.0f)};
     const AimResult transfer = aim.process(transfer_frame);
-    expect(transfer.has_target && transfer.command.dx_counts > 0 && transfer.command.dy_counts == 0,
-           "扫射转移至新目标时 Aim 应基于实际子弹落点平滑输出同向 X 增量");
+    expect(transfer.has_target && transfer.command.dx_counts > 0 &&
+               transfer.command.dx_counts <= 3 && transfer.command.dy_counts == 0,
+           "压枪扫射转移时 Aim 应柔和同向输出且单帧不超过 3 counts 防晃动");
 }
 
 int main() {
@@ -18385,7 +18383,7 @@ int main() {
     test_prediction_single_frame_inconsistent_bg_preserves_moving_residual();
     test_opposite_strafe_single_frame_inconsistent_bg_avoids_reverse_kick();
     test_corpse_collapse_releases_lock_without_affecting_crouch();
-    test_recoil_mixed_aim_compensates_horizontal_recoil_offset_without_fighting();
+    test_recoil_mixed_aim_damps_jitter_and_caps_spray_transfer();
 
     Log::shutdown();
     if (failures != 0) {
