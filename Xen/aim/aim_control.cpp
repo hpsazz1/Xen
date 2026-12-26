@@ -650,6 +650,12 @@ void Aim::Impl::filter_and_shape_tracking(
                     stage.applied_maintenance_request_x = maintenance_direction * std::max(
                         0.0f, std::fabs(supported_maintenance) - integral_credit);
                     motion_compensated_x = eligible_filtered_x + stage.applied_maintenance_request_x;
+                    // 目标已明显偏离（>4px）时，禁止与误差反向的维护项把控制命令推向远离目标的方向（防止开镜光流失真反向漂移）。
+                    if (world_common * stage.error_x < 0.0f &&
+                        std::fabs(stage.error_x) > std::max(config.deadzone_pixels * 2.0f, 4.0f) &&
+                        motion_compensated_x * stage.error_x < 0.0f) {
+                        motion_compensated_x = 0.0f;
+                    }
                     diagnostics.target_motion_maintenance_x_counts = supported_maintenance;
                 }
             }
