@@ -803,6 +803,116 @@ int main() {
                   snap.events[0].dx_counts == -1 && snap.events[0].dy_counts == 0,
                   "MotionLedger须完整记录压枪配方(-1,0)以与Aim内部tracking_x守恒");
         }
+        {
+            // Phase 2 回归：mixed_aim 下在 FIRING 期间提交的 tracking_x 在仲裁争用期间不得丢失，
+            // 释放仲裁后应被独立/合并发出并通过 consume_completed_tracking() 回传真实回执，且停压清 recoil_y_owned。
+            auto mouse = std::make_shared<Mouse>();
+            auto arbiter = std::make_shared<AutoStopOutputArbiter>();
+            auto ledger = std::make_shared<MotionLedger>();
+            auto profile = std::make_shared<RecoilProfile>();
+            const std::string json = R"({"schema_version":3,"id":"worker_tracking_preserve","revision":1,
+                "weapon_id":"ak47","sensitivity":1.4,"verified":false,"sample_semantics":"discrete_delta",
+                "events":[[5,0,2],[120,0,2]]})";
+            std::string error;
+            check(load_recoil_profile(json, *profile, error), "追踪保持曲线通过Loader");
+            check(confirm_recoil_profile(*profile, error), "追踪保持曲线显式确认");
+            ledger->reset(14, 16, RecoilClock::now());
+            RecoilWorker worker(mouse, arbiter, ledger, [&] {
+                RecoilInput input;
+                input.permission = true; input.profile = profile;
+                input.weapon_block = RecoilWeaponBlock::NONE; input.profile_conditions_match = true;
+                input.device_epoch = 1; input.weapon_generation = 1; input.weapon_trust_generation = 1;
+                input.focused = true;
+                return input;
+            }, [] { return TriggerFiringSignal{}; });
+            RecoilConfig config; config.enabled = true; config.mixed_aim = true;
+            check(worker.start(config), "追踪保持Worker启动");
+            check(until([&]{ return worker.snapshot().phase == RecoilPhase::READY; }), "追踪保持就绪");
+            mouse->held = true;
+            check(until([&]{ return mouse->moves.load() == 1 && arbiter->recoil_y_owned(); }), "首步已发且持有Y");
+            std::unique_lock<std::timed_mutex> hold;
+            check(until([&]{ hold = arbiter->try_enter_aim(); return hold.owns_lock(); }), "测试取得输出门模拟争用");
+            worker.submit_tracking_x(3, 42);
+            std::this_thread::sleep_for(12ms);
+            check(mouse->moves.load() == 1, "仲裁争用期间不得下发后端");
+            check(worker.consume_completed_tracking().empty(), "仲裁争用期间不得提前丢弃tracking_x");
+            hold.unlock();
+            check(until([&]{ return mouse->moves.load() >= 2; }), "争用解除后保留的 tracking_x 发出");
+            bool sent_dx3 = false;
+            for (const auto& call : mouse->recorded_calls()) {
+                if (call.command.dx_counts == 3) sent_dx3 = true;
+            }
+            check(sent_dx3, "未丢失的 tracking_x 必须以完整 dx=3 发出");
+            bool saw_seq42 = false;
+            check(until([&]{
+                for (const auto& c : worker.consume_completed_tracking()) {
+                    if (c.aim_sequence == 42 && c.succeeded && c.dx_counts == 3 &&
+                        c.effective_at != RecoilTime{}) saw_seq42 = true;
+                }
+                return saw_seq42;
+            }), "必须通过 consume_completed_tracking() 回传真实回执");
+            mouse->held = false;
+            check(until([&]{ return !arbiter->recoil_y_owned(); }), "松键停压后必须立即归还 recoil_y_owned");
+            worker.stop();
+        }
+        {
+            // Phase 2 回归：第二步复核遇失焦拒发（NOT_FOCUSED）时，既不得下发 tracking_x 到后端，
+            // 也必须安全归还 recoil_y_owned 并通过 consume_completed_tracking() 回传失败回执避免 Aim 账本失步。
+            auto mouse = std::make_shared<Mouse>();
+            auto arbiter = std::make_shared<AutoStopOutputArbiter>();
+            auto ledger = std::make_shared<MotionLedger>();
+            auto profile = std::make_shared<RecoilProfile>();
+            const std::string json = R"({"schema_version":3,"id":"worker_tracking_not_focused","revision":1,
+                "weapon_id":"ak47","sensitivity":1.4,"verified":false,"sample_semantics":"discrete_delta",
+                "events":[[5,0,2],[20,0,2]]})";
+            std::string error;
+            check(load_recoil_profile(json, *profile, error), "失焦拒发曲线通过Loader");
+            check(confirm_recoil_profile(*profile, error), "失焦拒发曲线显式确认");
+            ledger->reset(14, 16, RecoilClock::now());
+            std::atomic<bool> focused{true};
+            RecoilWorker worker(mouse, arbiter, ledger, [&] {
+                RecoilInput input;
+                input.permission = true; input.profile = profile;
+                input.weapon_block = RecoilWeaponBlock::NONE; input.profile_conditions_match = true;
+                input.device_epoch = 1; input.weapon_generation = 1; input.weapon_trust_generation = 1;
+                input.focused = focused.load();
+                return input;
+            }, [] { return TriggerFiringSignal{}; });
+            RecoilConfig config; config.enabled = true; config.mixed_aim = true;
+            check(worker.start(config), "失焦拒发Worker启动");
+            check(until([&]{ return worker.snapshot().phase == RecoilPhase::READY; }), "失焦拒发就绪");
+            mouse->block_on_move = 1;
+            mouse->held = true;
+            check(until([&]{ return mouse->moves.load() == 1 && arbiter->recoil_y_owned(); }), "首步已进入move且持有Y");
+            mouse->block_poll = true;
+            mouse->proceed = true;
+            check(until([&]{ return mouse->poll_entered.load(); }), "首步完成后工作线程已读before并停在poll_input");
+            worker.submit_tracking_x(5, 77);
+            std::this_thread::sleep_for(25ms);
+            focused.store(false);
+            mouse->block_poll = false;
+            mouse->release_poll = true;
+            mouse->release_poll.notify_all();
+            check(until([&]{
+                for (const auto& rec : worker.execution_log().records) {
+                    if (rec.dispatch_rejection == RecoilDispatchRejection::NOT_FOCUSED ||
+                        rec.dispatch_rejection == RecoilDispatchRejection::PERMISSION_DENIED) {
+                        return true;
+                    }
+                }
+                return false;
+            }), "第二步遇失焦短暂拒发");
+            check(mouse->moves.load() == 1, "失焦拒发时不得下发后端");
+            check(until([&]{ return !arbiter->recoil_y_owned(); }), "失焦拒发后必须归还 recoil_y_owned");
+            bool saw_seq77_failed = false;
+            check(until([&]{
+                for (const auto& c : worker.consume_completed_tracking()) {
+                    if (c.aim_sequence == 77 && !c.succeeded && c.dx_counts == 0) saw_seq77_failed = true;
+                }
+                return saw_seq77_failed;
+            }), "失焦取消时必须通知 Aim 账本该 tracking_x 未发出");
+            worker.stop();
+        }
         std::cout << "recoil_worker_tests passed\n";
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

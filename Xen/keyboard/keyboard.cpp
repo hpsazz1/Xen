@@ -1,8 +1,12 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+
 #include "keyboard/keyboard.h"
 #include "keyboard/keyboard_internal.h"
+#include "mouse/input_internal.h"
 
 #include "log/log.h"
 
@@ -14,6 +18,42 @@
 
 #include <memory>
 #include <utility>
+
+namespace {
+
+std::array<bool, 256> decode_virtual_keys(const InputReportEvent& event) noexcept {
+    std::array<bool, 256> keys{};
+    mouse::detail::apply_hid_keyboard_report(
+        event.keyboard_modifiers,
+        event.keyboard_usages.data(),
+        event.keyboard_usages.size(),
+        keys);
+    keys[0x01] = (event.mouse_buttons & 0x01U) != 0;
+    keys[0x02] = (event.mouse_buttons & 0x02U) != 0;
+    keys[0x04] = (event.mouse_buttons & 0x04U) != 0;
+    keys[0x05] = (event.mouse_buttons & 0x08U) != 0;
+    keys[0x06] = (event.mouse_buttons & 0x10U) != 0;
+    return keys;
+}
+
+void block_active_until_release(keyboard::detail::KeyboardEventState& event_state,
+                                const KeyboardConfig& config,
+                                const std::array<bool, 256>& keys) noexcept {
+    for (const int key : config.debug_test_virtual_keys)
+        event_state.debug_blocked_until_release[static_cast<std::size_t>(key)] =
+            keys[static_cast<std::size_t>(key)];
+    for (const int key : config.anomaly_mark_virtual_keys)
+        event_state.anomaly_blocked_until_release[static_cast<std::size_t>(key)] =
+            keys[static_cast<std::size_t>(key)];
+    for (const auto* group : {&config.grenade_align_virtual_keys,
+                              &config.grenade_throw_virtual_keys,
+                              &config.grenade_cancel_virtual_keys})
+        for (const int key : *group)
+            event_state.grenade_blocked_until_release[static_cast<std::size_t>(key)] =
+                keys[static_cast<std::size_t>(key)];
+}
+
+} // namespace
 
 struct KeyboardListener::Impl {
     explicit Impl(const KeyboardConfig& value,
@@ -28,6 +68,10 @@ struct KeyboardListener::Impl {
     bool input_healthy = false;
     bool have_input_fact = false;
     std::uint64_t last_input_sequence = 0;
+    std::uint64_t last_report_epoch = 0;
+    std::array<bool, 256> latest_virtual_keys{};
+    bool report_stream_subscribed = false;
+    InputReportCursor report_cursor{};
 };
 
 KeyboardListener::KeyboardListener(const KeyboardConfig& config)
@@ -58,11 +102,17 @@ bool KeyboardListener::open() noexcept {
     impl_->input_healthy = false;
     impl_->have_input_fact = false;
     impl_->last_input_sequence = 0;
+    impl_->last_report_epoch = 0;
+    impl_->latest_virtual_keys.fill(false);
+    impl_->report_cursor = {};
+    impl_->report_stream_subscribed =
+        impl_->device && impl_->device->set_keyboard_report_subscription(true);
     impl_->status = KeyboardStatus::READY;
-    LOG_INFO("keyboard", "全局按键轮询已启用: hold_keys={}, emergency_keys={}, toggle_keys={}",
+    LOG_INFO("keyboard", "全局按键轮询已启用: hold_keys={}, emergency_keys={}, toggle_keys={}, stream={}",
              impl_->config.aim_hold_virtual_keys.size(),
              impl_->config.emergency_virtual_keys.size(),
-             impl_->config.runtime_toggle_virtual_keys.size());
+             impl_->config.runtime_toggle_virtual_keys.size(),
+             impl_->report_stream_subscribed);
     return true;
 }
 
@@ -90,6 +140,65 @@ KeyboardPollResult KeyboardListener::poll() noexcept {
             return result;
         }
 
+        if (impl_->report_stream_subscribed) {
+            InputReportBatch batch;
+            if (!impl_->device->read_keyboard_reports(impl_->report_cursor, batch)) {
+                impl_->monitor_status = InputMonitorStatus::FAILURE;
+                impl_->input_healthy = false;
+                impl_->status = KeyboardStatus::FAILURE;
+                publish_state();
+                return result;
+            }
+            impl_->monitor_status = batch.status;
+            bool new_input_fact = false;
+            if (batch.gap) {
+                impl_->input_healthy = false;
+                impl_->have_input_fact = false;
+                impl_->last_input_sequence = 0;
+            }
+            for (std::size_t i = 0; i < batch.count; ++i) {
+                const auto& event = batch.events[i];
+                if (!event.state_valid) {
+                    impl_->input_healthy = false;
+                    continue;
+                }
+                const bool epoch_changed =
+                    impl_->last_report_epoch != 0 && event.epoch != impl_->last_report_epoch;
+                if (epoch_changed) {
+                    impl_->have_input_fact = false;
+                    impl_->last_input_sequence = 0;
+                }
+                impl_->last_report_epoch = event.epoch;
+                if (impl_->have_input_fact && event.sequence <= impl_->last_input_sequence) {
+                    continue;
+                }
+                const auto keys = decode_virtual_keys(event);
+                if (!impl_->input_healthy || epoch_changed) {
+                    block_active_until_release(impl_->event_state, impl_->config, keys);
+                }
+                new_input_fact = true;
+                impl_->have_input_fact = true;
+                impl_->last_input_sequence = event.sequence;
+                impl_->latest_virtual_keys = keys;
+                const auto polled = keyboard::detail::update_keyboard_events(
+                    impl_->event_state, impl_->config, keys);
+                for (std::size_t index = 0; index < polled.count; ++index) {
+                    result.events.push_back(polled.events[index]);
+                }
+                impl_->input_healthy = batch.status == InputMonitorStatus::READY;
+            }
+            if (batch.status != InputMonitorStatus::READY) {
+                impl_->input_healthy = false;
+            }
+            result.new_input_fact = new_input_fact;
+            if (impl_->input_healthy && impl_->have_input_fact) {
+                result.capture_virtual_keys = impl_->latest_virtual_keys;
+                result.capture_state_valid = true;
+            }
+            publish_state();
+            return result;
+        }
+
         InputSnapshot snapshot;
         if (!impl_->device->poll_input(snapshot)) {
             impl_->monitor_status = InputMonitorStatus::FAILURE;
@@ -110,18 +219,8 @@ KeyboardPollResult KeyboardListener::poll() noexcept {
 
             // 初次健康建立或故障恢复不能把缓存按住状态当成调试启动边沿。
             if (!impl_->input_healthy || snapshot.status != InputMonitorStatus::READY) {
-                for (const int key : impl_->config.debug_test_virtual_keys)
-                    impl_->event_state.debug_blocked_until_release[static_cast<std::size_t>(key)] =
-                        snapshot.virtual_keys[static_cast<std::size_t>(key)];
-                for (const int key : impl_->config.anomaly_mark_virtual_keys)
-                    impl_->event_state.anomaly_blocked_until_release[static_cast<std::size_t>(key)] =
-                        snapshot.virtual_keys[static_cast<std::size_t>(key)];
-                for (const auto* keys : {&impl_->config.grenade_align_virtual_keys,
-                                        &impl_->config.grenade_throw_virtual_keys,
-                                        &impl_->config.grenade_cancel_virtual_keys})
-                    for (const int key : *keys)
-                        impl_->event_state.grenade_blocked_until_release[static_cast<std::size_t>(key)] =
-                            snapshot.virtual_keys[static_cast<std::size_t>(key)];
+                block_active_until_release(
+                    impl_->event_state, impl_->config, snapshot.virtual_keys);
             }
             const auto polled = keyboard::detail::update_keyboard_events(
                 impl_->event_state, impl_->config, snapshot.virtual_keys);
@@ -162,11 +261,18 @@ KeyboardPollResult KeyboardListener::poll() noexcept {
 
 void KeyboardListener::close() noexcept {
     if (!impl_) return;
+    if (impl_->device && impl_->report_stream_subscribed) {
+        impl_->device->set_keyboard_report_subscription(false);
+    }
+    impl_->report_stream_subscribed = false;
+    impl_->report_cursor = {};
     impl_->event_state = {};
     impl_->monitor_status = InputMonitorStatus::CLOSED;
     impl_->input_healthy = false;
     impl_->have_input_fact = false;
     impl_->last_input_sequence = 0;
+    impl_->last_report_epoch = 0;
+    impl_->latest_virtual_keys.fill(false);
     impl_->status = KeyboardStatus::CLOSED;
 }
 

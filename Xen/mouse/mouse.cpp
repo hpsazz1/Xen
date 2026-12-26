@@ -339,6 +339,13 @@ public:
         if (!inner_ || !output_owner_.held()) { batch = {}; return false; }
         return inner_->read_movement_reports(cursor, batch);
     }
+    bool set_keyboard_report_subscription(bool enabled) noexcept override {
+        return inner_ && output_owner_.held() && inner_->set_keyboard_report_subscription(enabled);
+    }
+    bool read_keyboard_reports(InputReportCursor& cursor, InputReportBatch& batch) noexcept override {
+        if (!inner_ || !output_owner_.held()) { batch = {}; return false; }
+        return inner_->read_keyboard_reports(cursor, batch);
+    }
 
     void close() noexcept override {
         if (inner_) inner_->close();

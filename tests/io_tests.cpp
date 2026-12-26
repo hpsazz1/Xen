@@ -17,6 +17,7 @@
 #include "keyboard/keyboard.h"
 #include "keyboard/keyboard_internal.h"
 #include "log/log.h"
+#include "mouse/input_report_internal.h"
 #include "mouse/mouse.h"
 
 #include <array>
@@ -537,6 +538,70 @@ void test_keyboard_listener_uses_selected_device() {
     expect(polled.monitor_status == InputMonitorStatus::UNVERIFIED &&
                !polled.input_healthy && polled.events.empty(),
            "GetAsyncKeyState fallback 不得声明可验证输入或按键事实");
+
+    // 验证 MouseMoveReceipt::estimated_effect_at() 中位估算与回退语义
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        MouseMoveReceipt ack_receipt;
+        ack_receipt.succeeded = true;
+        ack_receipt.protocol_ack_received = true;
+        ack_receipt.protocol_send_at = t0;
+        ack_receipt.protocol_ack_received_at = t0 + std::chrono::microseconds(600);
+        ack_receipt.backend_completed_at = t0 + std::chrono::microseconds(800);
+        expect(ack_receipt.estimated_effect_at() == t0 + std::chrono::microseconds(300),
+               "MouseMoveReceipt 具备 send/ack 时应估算中位生效时刻");
+        MouseMoveReceipt fallback_receipt;
+        fallback_receipt.succeeded = true;
+        fallback_receipt.backend_completed_at = t0 + std::chrono::microseconds(500);
+        expect(fallback_receipt.estimated_effect_at() == fallback_receipt.backend_completed_at,
+               "MouseMoveReceipt 无协议 ACK 时应回退 backend_completed_at");
+    }
+
+    // 验证环形事件流消费在单次 poll() 内完整保留快按上升+下降沿
+    class StreamInputDevice final : public IMouseController {
+    public:
+        bool open() noexcept override { return true; }
+        MouseMoveReceipt move(const MouseMoveCommand&) noexcept override { return {}; }
+        bool poll_input(InputSnapshot&) noexcept override { return false; }
+        void close() noexcept override {}
+        MouseStatus status() const noexcept override { return MouseStatus::READY; }
+        std::string last_error() const override { return {}; }
+        bool set_keyboard_report_subscription(bool enabled) noexcept override {
+            return buffer.subscribe(enabled);
+        }
+        bool read_keyboard_reports(InputReportCursor& cursor, InputReportBatch& batch) noexcept override {
+            buffer.read(cursor, batch);
+            return true;
+        }
+        void push_key_j(bool down) noexcept {
+            InputReportEvent ev;
+            ev.state_valid = true;
+            ev.received_at_steady_ns = 1000;
+            if (down) ev.keyboard_usages[0] = 0x0d; // HID usage 'J'
+            buffer.publish(ev);
+        }
+        mouse::detail::MovementReportBuffer buffer;
+    };
+    {
+        KeyboardConfig stream_cfg;
+        stream_cfg.aim_hold_virtual_keys = {'J'};
+        auto stream_dev = std::make_shared<StreamInputDevice>();
+        KeyboardListener stream_listener(stream_cfg, stream_dev);
+        expect(stream_listener.open(), "支持环形流的设备监听器必须可打开");
+        stream_dev->push_key_j(false); // 建立基线
+        (void)stream_listener.poll();
+        stream_dev->push_key_j(true);  // 同帧内先按下
+        stream_dev->push_key_j(false); // 同帧内立刻松开
+        const auto batch_poll = stream_listener.poll();
+        expect(batch_poll.input_healthy && batch_poll.new_input_fact &&
+                   batch_poll.events.size() == 2U &&
+                   batch_poll.events[0].type == KeyboardEventType::AIM_HOLD_CHANGED &&
+                   batch_poll.events[0].active &&
+                   batch_poll.events[1].type == KeyboardEventType::AIM_HOLD_CHANGED &&
+                   !batch_poll.events[1].active,
+               "环形事件流必须在单次 poll() 内无损保留快按上升与下降沿");
+        stream_listener.close();
+    }
 }
 
 void test_invalid_capture_config() {

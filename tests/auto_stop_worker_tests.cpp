@@ -263,6 +263,21 @@ void bounded_aim_transaction_wait() {
     fault_owner.unlock();
     require(fault_waiter.get(), "等锁期间出现故障不能在锁释放后误放行");
     require(arbiter.try_enter_cleanup().owns_lock(), "故障后仍可进入清理事务");
+
+    // 验证清理超时默认匹配命令超时(320ms)，不会在 45ms 短争用下误触 20ms 假超时
+    {
+        AutoStopOutputArbiter cleanup_arbiter;
+        cleanup_arbiter.set_cleanup_timeout_ms(120);
+        auto blocker = cleanup_arbiter.try_enter_aim();
+        require(blocker.owns_lock(), "清理超时测试先占用输出门");
+        auto releaser = std::async(std::launch::async, [&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(45));
+            blocker.unlock();
+        });
+        auto entered = cleanup_arbiter.try_enter_cleanup();
+        releaser.get();
+        require(entered.owns_lock(), "匹配命令超时的 try_enter_cleanup 必须等待 45ms 后成功进入");
+    }
 }
 
 void hud_manual_release_contracts(int selected_mode = -1) {

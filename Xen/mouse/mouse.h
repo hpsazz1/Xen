@@ -109,9 +109,26 @@ struct MouseMoveReceipt {
     // 只表示后端收到了可与当前命令匹配的协议响应；不推导设备已执行，
     // 更不推导物理移动已在屏幕或传感器上出现。
     bool protocol_ack_received = false;
+    std::chrono::steady_clock::time_point protocol_send_at{};
     std::chrono::steady_clock::time_point protocol_ack_received_at{};
     bool physical_effect_observed = false;
     std::chrono::steady_clock::time_point physical_effect_at{};
+
+    // 供控制环估算设备中位生效时刻：具备有效发包前与 ACK 后时刻时取中点，
+    // 否则回退到可用完成时刻（兼容 Win32 与离线假设备）。
+    std::chrono::steady_clock::time_point estimated_effect_at() const noexcept {
+        if (protocol_ack_received &&
+            protocol_send_at != std::chrono::steady_clock::time_point{} &&
+            protocol_ack_received_at >= protocol_send_at) {
+            return protocol_send_at +
+                (protocol_ack_received_at - protocol_send_at) / 2;
+        }
+        if (protocol_ack_received &&
+            protocol_ack_received_at != std::chrono::steady_clock::time_point{}) {
+            return protocol_ack_received_at;
+        }
+        return backend_completed_at;
+    }
 
     operator bool() const noexcept { return succeeded; }
 };
@@ -263,6 +280,11 @@ public:
     // 追加到既有虚函数之后，避免改变原有调用顺序。主键盘 3 参与统一报告、独占和清理。
     virtual bool supports_digit3_key() const noexcept { return false; }
     virtual KeyboardReceipt set_digit3_key(bool) noexcept { return {}; }
+    // 键盘热路径专用环形事件流，与 input_reports_ / movement_reports_ 互不冲突。
+    virtual bool set_keyboard_report_subscription(bool) noexcept { return false; }
+    virtual bool read_keyboard_reports(InputReportCursor&, InputReportBatch& batch) noexcept {
+        batch = {}; return false;
+    }
 
 protected:
     IMouseController() = default;

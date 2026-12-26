@@ -566,7 +566,7 @@ void AutoStopWorker::Impl::RunContext::handle_cycle_counter_wait() {
 }
 
 void AutoStopWorker::Impl::RunContext::handle_active_execution(RunStepState& step) {
-    if (mask_only) {
+    if (active_mode() == AutoStopRunMode::MASK_ONLY) {
         if (!masked_hold) {
             if (!reserve() || !self.mouse->poll_input(input) || !self.permission(input) || !self.session_permission(false) ||
                 active_generation != self.cancel_generation.load() || Clock::now() >= lease_end) {
@@ -817,7 +817,7 @@ void AutoStopWorker::Impl::RunContext::run_loop() noexcept {
                     }
                 }
             }
-            if (manual_release) {
+            if (active_mode() == AutoStopRunMode::MANUAL_RELEASE) {
                 handle_manual_release(step);
                 continue;
             }
@@ -963,7 +963,8 @@ void AutoStopWorker::Impl::RunContext::run_loop() noexcept {
             }
             if (handle_cycle_moving(step)) continue;
             if (!active_id && cycle_phase == CyclePhase::NONE) handle_new_request(step);
-            if (active_id && (cycle_phase == CyclePhase::COUNTER || cycle_phase == CyclePhase::ZERO_WAIT)) {
+            if (active_id && (active_mode() == AutoStopRunMode::CORRECTED_CYCLE &&
+                (cycle_phase == CyclePhase::COUNTER || cycle_phase == CyclePhase::ZERO_WAIT))) {
                 handle_cycle_counter_wait();
                 continue;
             }
@@ -978,8 +979,15 @@ void AutoStopWorker::Impl::RunContext::run_loop() noexcept {
             if (self.trigger_idle != idle) ++self.trigger_idle_generation;
             self.trigger_idle = idle;
             if (self.trigger_idle) self.trigger_idle_cursor = cursor;
-            // 初始零ACK生成反向命令后立即重进完整输入/许可检查；其余阶段保持原轮询，禁止自旋。
-            if (!step.hud_followup_ready) self.wake.wait_for(lock, std::chrono::milliseconds(1));
+            // 初始零ACK生成反向命令后立即重进完整输入/许可检查；Trigger 显式释放通知也可立即唤醒。
+            if (!step.hud_followup_ready) {
+                const auto wait_epoch = observed_left_release_epoch;
+                self.wake.wait_for(lock, std::chrono::milliseconds(1), [&] {
+                    return self.stopping.load(std::memory_order_acquire) ||
+                        self.left_button_release_epoch.load(std::memory_order_acquire) != wait_epoch;
+                });
+                observed_left_release_epoch = self.left_button_release_epoch.load(std::memory_order_acquire);
+            }
         }
         if (active_id || debt) cancel_active(false, "worker_stopped");
     } catch (...) {

@@ -338,6 +338,9 @@ bool Runtime::Impl::initialize(
             }, [this](TriggerTime up, TriggerTime next, const TriggerContext& shot) {
                 if (auto stop = auto_stop_worker.load())
                     stop->note_stationary_up(up, next, shot.timing_weapon_id, shot.trust_generation);
+            }, [this] {
+                if (auto stop = auto_stop_worker.load())
+                    stop->notify_left_button_released();
             });
         if (!worker->start(trigger_config)) { set_error("自动扳机启动失败或设备不支持左键"); return false; }
         trigger_worker.store(std::move(worker));

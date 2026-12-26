@@ -219,9 +219,10 @@ AutoStopWorker::~AutoStopWorker() { stop(); }
 
 bool AutoStopWorker::start(const AutoStopConfig& config, int command_timeout_ms) noexcept {
     if (!impl_) return false;
+    bool starting_claimed = false;
     try {
-        std::lock_guard<std::mutex> lock(impl_->mutex);
-        if (impl_->running || impl_->thread.joinable() || impl_->fault) return false;
+        std::unique_lock<std::mutex> lock(impl_->mutex);
+        if (impl_->running || impl_->starting || impl_->thread.joinable() || impl_->fault) return false;
         impl_->config = config;
         if (config.experimental_hud_model && !config.use_counterpulse_timing) return false;
         impl_->state = {};
@@ -266,6 +267,8 @@ bool AutoStopWorker::start(const AutoStopConfig& config, int command_timeout_ms)
         impl_->state.telemetry_available = true;
         impl_->state.device_protocol_available = true;
         impl_->execution_generation.fetch_add(1, std::memory_order_relaxed);
+        impl_->starting = true;
+        starting_claimed = true;
         const auto cleanup_started = now_ns();
         AutoStopExecutionEvent startup_cleanup;
         if (impl_->diagnostics_enabled.load(std::memory_order_acquire)) {
@@ -275,7 +278,11 @@ bool AutoStopWorker::start(const AutoStopConfig& config, int command_timeout_ms)
             startup_cleanup.call_started_ns = cleanup_started;
             impl_->execution_context_locked(startup_cleanup); impl_->record(startup_cleanup);
         }
+        // I/O 与状态锁分离：同步 UDP 清理（最多 4 次 ACK）不在 impl_->mutex 内阻塞外部查询。
+        lock.unlock();
+        impl_->arbiter->set_cleanup_timeout_ms(command_timeout_ms + 20);
         const auto initial_cleanup = impl_->mouse->cleanup_wasd_keyboard();
+        lock.lock();
         if (startup_cleanup.backend_call_id) {
             startup_cleanup.kind = AutoStopExecutionKind::BACKEND_RESULT;
             startup_cleanup.observed_at_ns = now_ns(); startup_cleanup.receipt = initial_cleanup.disposition;
@@ -290,6 +297,7 @@ bool AutoStopWorker::start(const AutoStopConfig& config, int command_timeout_ms)
             impl_->state.cleanup_unknown = true;
             impl_->state.status = AutoStopStatus::FAULT;
             impl_->fault = true;
+            impl_->starting = false;
             impl_->arbiter->latch_output_fault();
             LOG_WARN("auto_stop", "共享设备的历史键盘债务清理未确认，拒绝启动新会话");
             AutoStopExecutionEvent event; event.kind = AutoStopExecutionKind::CLEANUP_UNKNOWN;
@@ -300,13 +308,17 @@ bool AutoStopWorker::start(const AutoStopConfig& config, int command_timeout_ms)
             ++impl_->state.acknowledged_commands;
             impl_->state.max_ack_wait_ns = now_ns() - cleanup_started;
         }
-        if (!impl_->mouse->set_wasd_event_subscription(true)) return false;
+        if (!impl_->mouse->set_wasd_event_subscription(true)) {
+            impl_->starting = false;
+            return false;
+        }
         impl_->command_timeout_ms = command_timeout_ms;
         impl_->stopping.store(false);
         impl_->paused.store(false);
         impl_->state.status = config.activation_virtual_key == 0 ? AutoStopStatus::UNBOUND : AutoStopStatus::WAITING_INPUT;
         impl_->state.device_protocol_available = true;
         impl_->state.telemetry_available = true;
+        impl_->starting = false;
         impl_->running = true;
         AutoStopExecutionEvent event; event.kind = AutoStopExecutionKind::WORKER_STARTED;
         impl_->execution_context_locked(event); impl_->record(event);
@@ -316,10 +328,17 @@ bool AutoStopWorker::start(const AutoStopConfig& config, int command_timeout_ms)
     } catch (...) {
         if (impl_->mouse) impl_->mouse->set_wasd_event_subscription(false);
         std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (starting_claimed) impl_->starting = false;
         impl_->running = false;
         impl_->state.status = AutoStopStatus::FAULT;
         return false;
     }
+}
+
+void AutoStopWorker::notify_left_button_released() noexcept {
+    if (!impl_) return;
+    impl_->left_button_release_epoch.fetch_add(1, std::memory_order_release);
+    impl_->wake.notify_all();
 }
 
 void AutoStopWorker::stop() noexcept {

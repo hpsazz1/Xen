@@ -363,6 +363,7 @@ private:
                 write_u32_le(packet.data() + kHeaderBytes + 12,
                              static_cast<std::uint32_t>(wheel));
                 std::chrono::steady_clock::time_point acknowledged_at{};
+                const auto send_at = std::chrono::steady_clock::now();
                 bool datagram_sent = false;
                 if (!send_and_wait_ack(packet.data(), packet.size(),
                                        command_id, sequence_,
@@ -377,6 +378,7 @@ private:
                 MouseMoveReceipt receipt;
                 receipt.succeeded = true;
                 receipt.protocol_ack_received = true;
+                receipt.protocol_send_at = send_at;
                 receipt.protocol_ack_received_at = acknowledged_at;
                 receipt.backend_completed_at =
                     std::chrono::steady_clock::now();
@@ -505,6 +507,16 @@ public:
     bool read_movement_reports(InputReportCursor& cursor, InputReportBatch& batch) noexcept override {
         std::lock_guard<std::mutex> lock(monitor_mutex_);
         movement_reports_.read(cursor, batch);
+        return true;
+    }
+    bool set_keyboard_report_subscription(bool enabled) noexcept override {
+        std::lock_guard<std::mutex> lock(monitor_mutex_);
+        if (enabled && (monitor_stop_.load(std::memory_order_acquire) || monitor_failed_)) return false;
+        return keyboard_reports_.subscribe(enabled);
+    }
+    bool read_keyboard_reports(InputReportCursor& cursor, InputReportBatch& batch) noexcept override {
+        std::lock_guard<std::mutex> lock(monitor_mutex_);
+        keyboard_reports_.read(cursor, batch);
         return true;
     }
 
@@ -965,6 +977,8 @@ private:
                 std::chrono::steady_clock::now().time_since_epoch()).count());
             movement_reports_.close(std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now().time_since_epoch()).count());
+            keyboard_reports_.close(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count());
         }
         if (monitor_configured_ && socket_ != INVALID_SOCKET) {
             std::array<std::uint8_t, kHeaderBytes> disable_packet{};
@@ -1012,6 +1026,8 @@ private:
                     input_reports_.fail(std::chrono::duration_cast<std::chrono::nanoseconds>(
                         std::chrono::steady_clock::now().time_since_epoch()).count());
                     movement_reports_.fail(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch()).count());
+                    keyboard_reports_.fail(std::chrono::duration_cast<std::chrono::nanoseconds>(
                         std::chrono::steady_clock::now().time_since_epoch()).count());
                     if (wasd_subscribed_) publish_wasd_locked(false,
                         std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -1087,6 +1103,7 @@ private:
                         observation.received_at_steady_ns, observation.source_endpoint_valid);
                     input_reports_.publish(report);
                     movement_reports_.publish(report);
+                    keyboard_reports_.publish(report);
                     MovementTraceEvent trace;
                     trace.kind = MovementTraceEvent::Kind::INPUT;
                     trace.at_ns = trace.completed_ns = report.received_at_steady_ns;
@@ -1170,6 +1187,7 @@ private:
     mutable std::mutex monitor_mutex_;
     mouse::detail::InputReportBuffer input_reports_;
     mouse::detail::MovementReportBuffer movement_reports_;
+    mouse::detail::MovementReportBuffer keyboard_reports_;
     mouse::detail::MovementTraceBuffer<> movement_trace_;
     InputReportEvent latest_trace_input_;
     std::array<bool, 256> keyboard_keys_{};

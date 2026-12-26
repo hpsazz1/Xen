@@ -20,6 +20,7 @@ public:
     std::function<bool(const InputSnapshot&)> stop_idle;
     std::function<bool()> speed_gate;
     std::function<void(TriggerTime, TriggerTime, const TriggerContext&)> stationary_up;
+    std::function<void()> on_left_button_released;
     bool stationary_down = false;
     // 只在本次LEFT UP确认后通知键盘owner归还；绝不由扳机线程直接操作WASD。
     std::function<void(std::uint64_t, TriggerTime)> resume_movement;
@@ -192,10 +193,20 @@ public:
             OutputArbiterRejection rejection = OutputArbiterRejection::NONE;
             // DOWN 有限等待正在发送的短 Aim 事务（典型 <1ms），避免 0ms 撞锁退入 deferred_down 延迟或被新帧撤单；
             // 若在途有辅助键盘动作（auxiliary_pending），enter_aim_until 会让位并在超时后按原逻辑处理。
-            auto lock = down
-                ? arbiter->enter_aim_until(event.planned_at + std::chrono::milliseconds(3),
-                    &rejection, OutputArbiterSource::TRIGGER)
-                : arbiter->try_enter_cleanup();
+            auto lock = [&]() {
+                if (down) {
+                    return arbiter->enter_aim_until(event.planned_at + std::chrono::milliseconds(3),
+                        &rejection, OutputArbiterSource::TRIGGER);
+                }
+                const auto remaining = cleanup_deadline > event.planned_at
+                    ? std::chrono::duration_cast<std::chrono::milliseconds>(cleanup_deadline - event.planned_at)
+                    : std::chrono::milliseconds(1);
+                const auto bounded = std::clamp(
+                    std::chrono::milliseconds(remaining.count() / 4),
+                    std::chrono::milliseconds(1),
+                    std::chrono::milliseconds(50));
+                return arbiter->try_enter_cleanup(bounded);
+            }();
             if (down && !lock.owns_lock() && (rejection == OutputArbiterRejection::LOCK_BUSY ||
                 rejection == OutputArbiterRejection::AUXILIARY_PENDING)) {
                 if (!deferred_down) {
@@ -428,6 +439,7 @@ public:
                         }
                     }
                     if (deferred_cancel_id) { cancel_stop(deferred_cancel_id); deferred_cancel_id = 0; }
+                    if (on_left_button_released) on_left_button_released();
                 } else check_cleanup_budget(event.observed_at);
             }
         }
@@ -550,7 +562,8 @@ TriggerWorker::TriggerWorker(std::shared_ptr<IMouseController> mouse,
     std::function<bool(std::uint64_t)> retain_manual_stop,
     std::function<bool(const InputSnapshot&)> stop_idle,
     std::function<bool()> speed_gate,
-    std::function<void(TriggerTime, TriggerTime, const TriggerContext&)> stationary_up)
+    std::function<void(TriggerTime, TriggerTime, const TriggerContext&)> stationary_up,
+    std::function<void()> on_left_button_released)
     : impl_(std::make_unique<Impl>()) {
     impl_->mouse = std::move(mouse); impl_->arbiter = std::move(arbiter);
     impl_->permission = std::move(permission); impl_->focused = std::move(focused);
@@ -563,6 +576,7 @@ TriggerWorker::TriggerWorker(std::shared_ptr<IMouseController> mouse,
     impl_->stop_idle = std::move(stop_idle);
     impl_->speed_gate = std::move(speed_gate);
     impl_->stationary_up = std::move(stationary_up);
+    impl_->on_left_button_released = std::move(on_left_button_released);
 }
 TriggerWorker::~TriggerWorker() { stop(); }
 bool TriggerWorker::start(const TriggerConfig& config, int cleanup_budget_ms) noexcept {

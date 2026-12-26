@@ -51,9 +51,14 @@ void HudStopController::update_speed_shadow(
         weapon_generation_ = generation;
         trust_generation_ = trust;
     }
-    if (now <= 0 || now < shadow_time_ns_ || shadow_time_ns_ == 0) {
+    if (now <= 0 || now < shadow_time_ns_ || shadow_time_ns_ == 0 ||
+        (shadow_epoch_ != 0 && input_.epoch == shadow_epoch_ && input_.sequence < shadow_sequence_) ||
+        (shadow_epoch_ != 0 && input_.epoch < shadow_epoch_) ||
+        (input_.received_at_ns > 0 && now < input_.received_at_ns)) {
         shadow_motion_.reset();
         shadow_have_mode_ = false;
+        shadow_epoch_ = 0;
+        shadow_sequence_ = 0;
         shadow_time_ns_ = now > 0 ? now : 0;
         return;
     }

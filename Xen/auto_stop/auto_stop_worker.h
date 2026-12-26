@@ -76,8 +76,15 @@ public:
         OutputArbiterRejection* rejection = nullptr,
         OutputArbiterSource source = OutputArbiterSource::AIM) noexcept;
     OutputArbiterSnapshot snapshot() const noexcept;
-    // 撤销本owner既有按钮债务不受普通发送门禁阻挡。
+    // 撤销本owner既有按钮债务不受普通发送门禁阻挡；默认按当前命令超时配置等待，
+    // 防止 20ms 短锁超时在正常 UDP RTT 下误触发 cleanup_unknown。
     std::unique_lock<std::timed_mutex> try_enter_cleanup() noexcept;
+    std::unique_lock<std::timed_mutex> try_enter_cleanup(std::chrono::milliseconds timeout) noexcept;
+    void set_cleanup_timeout_ms(int timeout_ms) noexcept {
+        const int clamped = timeout_ms < 20 ? 20 : (timeout_ms > 1200 ? 1200 : timeout_ms);
+        cleanup_timeout_ms_.store(clamped, std::memory_order_release);
+    }
+    int cleanup_timeout_ms() const noexcept { return cleanup_timeout_ms_.load(std::memory_order_acquire); }
     void latch_output_fault() noexcept;
     bool output_faulted() const noexcept { return faulted_.load(std::memory_order_acquire); }
     // 调用者必须持本arbiter返回的输出锁；所有权与Aim计算/提交在同一边界切换。
@@ -98,6 +105,7 @@ private:
     std::atomic<bool> auxiliary_pending_{false};
     std::atomic<bool> faulted_{false};
     std::atomic<bool> recoil_y_owned_{false};
+    std::atomic<int> cleanup_timeout_ms_{320};
     std::atomic<std::uint64_t> aim_skips_{0};
     struct Counters {
         std::atomic<std::uint64_t> acquired{0}, lock_busy{0}, auxiliary_pending{0}, output_fault{0};
@@ -135,6 +143,8 @@ public:
     void set_paused(bool paused) noexcept;
     void set_movement_suspended(bool suspended) noexcept;
     bool movement_suspension_ready() const noexcept;
+    // Trigger 确认左键 UP 清债后显式通知急停线程唤醒，减少轮询盲等。
+    void notify_left_button_released() noexcept;
     AutoStopSnapshot snapshot() const noexcept;
     // 默认关闭；关闭保留既有事件。序号在本worker生命周期内不回退，start不重置偏好。
     // 开启和每次运行递增generation；覆盖只计真实环覆盖，不把关闭期间计为丢失。

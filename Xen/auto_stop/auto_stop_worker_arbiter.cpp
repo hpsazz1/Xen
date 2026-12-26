@@ -178,7 +178,13 @@ OutputArbiterSnapshot AutoStopOutputArbiter::snapshot() const noexcept {
 }
 
 std::unique_lock<std::timed_mutex> AutoStopOutputArbiter::try_enter_cleanup() noexcept {
+    return try_enter_cleanup(std::chrono::milliseconds(cleanup_timeout_ms_.load(std::memory_order_acquire)));
+}
+
+std::unique_lock<std::timed_mutex> AutoStopOutputArbiter::try_enter_cleanup(
+    std::chrono::milliseconds timeout) noexcept {
     std::unique_lock<std::timed_mutex> lock(mutex_, std::defer_lock);
-    (void)lock.try_lock_for(std::chrono::milliseconds(20));
+    const auto clamped = timeout.count() < 1 ? std::chrono::milliseconds(1) : timeout;
+    (void)lock.try_lock_for(clamped);
     return lock;
 }

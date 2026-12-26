@@ -471,6 +471,7 @@ public:
                 static_cast<std::int16_t>(command.dx_counts),
                 static_cast<std::int16_t>(command.dy_counts));
             std::array<std::uint8_t, kSetterResponseBytes> response{};
+            const auto send_at = std::chrono::steady_clock::now();
             if (!exchange(request, response,
                           config_.makcu_command_timeout_ms, "移动命令")) {
                 return {};
@@ -497,6 +498,7 @@ public:
             MouseMoveReceipt receipt;
             receipt.succeeded = true;
             receipt.protocol_ack_received = true;
+            receipt.protocol_send_at = send_at;
             receipt.protocol_ack_received_at = acknowledged_at;
             receipt.backend_completed_at = acknowledged_at;
             return receipt;

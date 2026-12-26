@@ -7,7 +7,16 @@ AutoStopWorker::Impl::RunContext::RunContext(Impl& owner)
       output(owner.arbiter->mutex_, std::defer_lock),
       controller(owner.config),
       calibrated(owner.config.experimental_hud_model && owner.config.calibrated_speed_shadow &&
-          owner.config.use_counterpulse_timing && owner.config.ak47_stable_speed > 0) {}
+          owner.config.use_counterpulse_timing && owner.config.ak47_stable_speed > 0),
+      observed_left_release_epoch(owner.left_button_release_epoch.load(std::memory_order_acquire)) {}
+
+AutoStopRunMode AutoStopWorker::Impl::RunContext::active_mode() const noexcept {
+    if (manual_release) return AutoStopRunMode::MANUAL_RELEASE;
+    if (cycle_phase != CyclePhase::NONE) return AutoStopRunMode::CORRECTED_CYCLE;
+    if (mask_only) return AutoStopRunMode::MASK_ONLY;
+    if (active_id != 0) return AutoStopRunMode::TARGET_ESTIMATED;
+    return AutoStopRunMode::NONE;
+}
 
 void AutoStopWorker::Impl::RunContext::report_hud() {
     if (!self.config.experimental_hud_model) return;
@@ -246,6 +255,7 @@ bool AutoStopWorker::Impl::RunContext::cancel_active(
         // 松许可/End同样先撤销估计资格，等待Trigger确认UP；未知UP仍由共享故障处理。
         // 等待时不占仲裁器，否则会阻止负责UP的worker完成清理。
         { std::lock_guard<std::mutex> lock(self.mutex); self.estimated_id = 0; }
+        observed_left_release_epoch = self.left_button_release_epoch.load(std::memory_order_acquire);
         report_hud();
         release_reservation();
         return false;

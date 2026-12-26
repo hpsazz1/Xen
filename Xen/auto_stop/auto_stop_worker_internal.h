@@ -39,6 +39,14 @@ std::int64_t now_ns() noexcept;
 std::uint8_t held_wasd(const InputSnapshot& input) noexcept;
 bool ak47_threshold_speed_valid(const AutoStopSnapshot& state, std::uint64_t input_sequence) noexcept;
 
+enum class AutoStopRunMode {
+    NONE,
+    TARGET_ESTIMATED,
+    MANUAL_RELEASE,
+    MASK_ONLY,
+    CORRECTED_CYCLE,
+};
+
 struct RunStepState {
     bool hud_followup_ready = false;
     bool input_ok = false;
@@ -109,9 +117,11 @@ public:
         AutoStopStatus reported_status = AutoStopStatus::DISABLED;
         std::array<bool, 256> previous_release_keys{};
         bool calibrated = false;
+        std::uint64_t observed_left_release_epoch = 0;
 
         explicit RunContext(Impl& owner);
 
+        auto_stop_worker::detail::AutoStopRunMode active_mode() const noexcept;
         void report_hud();
         AutoStopExecutionEvent make_event(AutoStopExecutionKind kind, const char* reason = "none");
         void emit(AutoStopExecutionKind kind, const char* reason = "none");
@@ -180,7 +190,8 @@ public:
             movement_transition.load(std::memory_order_acquire);
     }
     std::atomic<std::uint64_t> cancel_generation{0};
-    bool running = false, fault = false;
+    std::atomic<std::uint64_t> left_button_release_epoch{0};
+    bool starting = false, running = false, fault = false;
     std::uint64_t pending_id = 0, last_request_id = 0, submitted_generation = 0;
     Clock::time_point submitted_at;
     AutoStopSnapshot state;

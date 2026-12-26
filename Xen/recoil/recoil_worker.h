@@ -61,6 +61,13 @@ struct RecoilExecutionLog {
     std::uint64_t dropped_count = 0;
 };
 
+struct RecoilTrackingCompletion {
+    std::uint64_t aim_sequence = 0;
+    int dx_counts = 0;
+    bool succeeded = false;
+    RecoilTime effective_at{};
+};
+
 struct RecoilEventSlice;
 class RecoilWorker {
 public:
@@ -74,7 +81,9 @@ public:
     void cancel() noexcept;
     void stop() noexcept;
     // 混合模式下由Runtime把追踪X增量交给压枪线程，与下一条压枪命令合并为单一X输出。
-    void submit_tracking_x(int dx_counts) noexcept;
+    void submit_tracking_x(int dx_counts, std::uint64_t aim_sequence = 0) noexcept;
+    // 消费已完成或明确未发送的融合追踪 X 真实回执，回传给 Aim 账本。
+    std::vector<RecoilTrackingCompletion> consume_completed_tracking() noexcept;
     RecoilSnapshot snapshot() const noexcept;
     // 冷快照；最多2048条，dropped_count非零表示此前会话证据已不完整。
     RecoilExecutionLog execution_log() const;

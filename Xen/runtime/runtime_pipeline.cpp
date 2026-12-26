@@ -542,6 +542,17 @@ void Runtime::Impl::pipeline_loop() noexcept {
                 if (!config.recoil.mixed_aim) aim_frame.lock_active = false;
                 else aim_frame.external_motion = motion_ledger->snapshot(RecoilClock::now());
             }
+            if (const auto recoil_target = recoil_worker.load()) {
+                for (const auto& completion : recoil_target->consume_completed_tracking()) {
+                    if (completion.aim_sequence != 0) {
+                        (void)aim->record_backend_completed_command(
+                            completion.aim_sequence,
+                            completion.effective_at != std::chrono::steady_clock::time_point{}
+                                ? completion.effective_at : std::chrono::steady_clock::now(),
+                            completion.dx_counts, 0);
+                    }
+                }
+            }
             aim_frame.recoil_y_owned = output_arbiter && output_arbiter->recoil_y_owned();
             aim_result = aim->process(aim_frame);
             last_aim_target_track_id = aim_result.has_target ? aim_result.target.track_id : 0;
@@ -589,7 +600,7 @@ void Runtime::Impl::pipeline_loop() noexcept {
                     record_aim_rejection(output_slot, frame->timing.source_time_timing_valid);
                 }
                 if (fuse_tracking_x) {
-                    recoil_target->submit_tracking_x(command.dx_counts);
+                    recoil_target->submit_tracking_x(command.dx_counts, aim_result.command.sequence);
                     mouse_sent = true;
                 } else if (dispatch_allowed) {
                     const auto mouse_started = mouse_backend_completed;
@@ -661,25 +672,30 @@ void Runtime::Impl::pipeline_loop() noexcept {
                         }
                     }
                 }
-                // Aim 先记录预计算命令，Mouse 返回后再用同一序号原位
-                // 确认。安全门在两次检查间释放或后端失败时确认零，
-                // 绝不让未被后端接受的命令进入下一帧的延迟命令与在途库存。
-                const bool backend_completion_recorded =
-                    aim->record_backend_completed_command(
-                        aim_result.command.sequence,
-                        mouse_backend_completed,
-                        mouse_sent ? command.dx_counts : 0,
-                        mouse_sent ? command.dy_counts : 0);
-                if (!backend_completion_recorded) {
-                    safety_gate.block_visual_output();
-                    aim_reset_requested.store(
-                        true, std::memory_order_release);
-                    set_error("Aim 后端完成反馈与预计算历史不一致");
-                    LOG_ERROR("runtime", "Aim后端反馈拒绝：seq={}，frame_allowed={}，dispatch_allowed={}，sent={}，command=({}, {})，control_ns={}，completed_ns={}",
-                        aim_result.command.sequence, aim_frame.lock_active, dispatch_allowed, mouse_sent,
-                        command.dx_counts, command.dy_counts,
-                        std::chrono::duration_cast<std::chrono::nanoseconds>(aim_frame.control_at.time_since_epoch()).count(),
-                        std::chrono::duration_cast<std::chrono::nanoseconds>(mouse_backend_completed.time_since_epoch()).count());
+                // Aim 先记录预计算命令，Mouse 返回后再用同一序号原位确认（优先采用协议收发中位生效时刻）。
+                // 融合追踪 X 路径则异步由 RecoilWorker 实际发送后通过 consume_completed_tracking 回填真实回执。
+                if (!fuse_tracking_x) {
+                    const auto aim_effective_at =
+                        (mouse_sent && mouse_receipt.estimated_effect_at() != std::chrono::steady_clock::time_point{})
+                            ? mouse_receipt.estimated_effect_at()
+                            : mouse_backend_completed;
+                    const bool backend_completion_recorded =
+                        aim->record_backend_completed_command(
+                            aim_result.command.sequence,
+                            aim_effective_at,
+                            mouse_sent ? command.dx_counts : 0,
+                            mouse_sent ? command.dy_counts : 0);
+                    if (!backend_completion_recorded) {
+                        safety_gate.block_visual_output();
+                        aim_reset_requested.store(
+                            true, std::memory_order_release);
+                        set_error("Aim 后端完成反馈与预计算历史不一致");
+                        LOG_ERROR("runtime", "Aim后端反馈拒绝：seq={}，frame_allowed={}，dispatch_allowed={}，sent={}，command=({}, {})，control_ns={}，completed_ns={}",
+                            aim_result.command.sequence, aim_frame.lock_active, dispatch_allowed, mouse_sent,
+                            command.dx_counts, command.dy_counts,
+                            std::chrono::duration_cast<std::chrono::nanoseconds>(aim_frame.control_at.time_since_epoch()).count(),
+                            std::chrono::duration_cast<std::chrono::nanoseconds>(aim_effective_at.time_since_epoch()).count());
+                    }
                 }
                 if (dispatch_allowed && !mouse_sent) {
                     safety_gate.emergency_stop();

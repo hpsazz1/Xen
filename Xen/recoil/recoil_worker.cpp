@@ -13,17 +13,63 @@ public:
     std::shared_ptr<IMouseController> mouse;
     std::shared_ptr<AutoStopOutputArbiter> arbiter;
     std::shared_ptr<MotionLedger> ledger;
-    // 混合模式融合X：Runtime提交追踪增量，压枪线程合并进实际命令。
+    // 混合模式融合X：Runtime提交追踪增量，压枪线程在权限校验通过后合并进实际命令并回传回执。
     std::mutex tracking_mutex;
     int tracking_x = 0;
-    void submit_tracking_x(int dx) noexcept {
+    struct PendingTrackingItem {
+        std::uint64_t aim_sequence = 0;
+        int dx_counts = 0;
+    };
+    std::vector<PendingTrackingItem> pending_tracking_items;
+    std::vector<RecoilTrackingCompletion> completed_tracking_items;
+    void submit_tracking_x(int dx, std::uint64_t aim_sequence) noexcept {
         if (dx == 0) return;
-        { std::lock_guard<std::mutex> lock(tracking_mutex); tracking_x += dx; }
+        {
+            std::lock_guard<std::mutex> lock(tracking_mutex);
+            tracking_x += dx;
+            if (aim_sequence != 0) {
+                if (pending_tracking_items.size() >= 64) {
+                    pending_tracking_items.erase(pending_tracking_items.begin());
+                }
+                pending_tracking_items.push_back({aim_sequence, dx});
+            }
+        }
         wake.notify_one();
     }
-    int take_tracking_x() noexcept {
+    bool has_pending_tracking_x() noexcept {
         std::lock_guard<std::mutex> lock(tracking_mutex);
+        return tracking_x != 0;
+    }
+    int take_tracking_x(std::vector<PendingTrackingItem>& taken) noexcept {
+        std::lock_guard<std::mutex> lock(tracking_mutex);
+        taken.swap(pending_tracking_items);
+        pending_tracking_items.clear();
         return std::exchange(tracking_x, 0);
+    }
+    void publish_tracking_completions(const std::vector<PendingTrackingItem>& items,
+                                      bool succeeded, RecoilTime effective_at) noexcept {
+        if (items.empty()) return;
+        try {
+            std::lock_guard<std::mutex> lock(tracking_mutex);
+            for (const auto& item : items) {
+                if (completed_tracking_items.size() >= 128) {
+                    completed_tracking_items.erase(completed_tracking_items.begin());
+                }
+                completed_tracking_items.push_back(
+                    {item.aim_sequence, succeeded ? item.dx_counts : 0, succeeded, effective_at});
+            }
+        } catch (...) {}
+    }
+    void discard_pending_tracking_x(RecoilTime at) noexcept {
+        std::vector<PendingTrackingItem> dropped;
+        (void)take_tracking_x(dropped);
+        publish_tracking_completions(dropped, false, at);
+    }
+    std::vector<RecoilTrackingCompletion> consume_completed_tracking() noexcept {
+        std::lock_guard<std::mutex> lock(tracking_mutex);
+        std::vector<RecoilTrackingCompletion> out;
+        out.swap(completed_tracking_items);
+        return out;
     }
     std::function<RecoilInput()> context;
     std::function<TriggerFiringSignal()> firing;
@@ -301,11 +347,6 @@ public:
                             ordinary_block = current;
                         const auto now = RecoilClock::now();
                         context_checked_at = now;
-                        // 混合X融合：追踪增量并入本次压枪命令；外部账本只记压枪配方，
-                        // 追踪位移由Aim自身记账，避免重复补偿。
-                        const int tracking_x = config.mixed_aim ? take_tracking_x() : 0;
-                        const MouseMoveCommand command{
-                            std::clamp(intent.dx_counts + tracking_x, -32767, 32767), intent.dy_counts};
                         const MouseMoveCommand recipe{intent.dx_counts, intent.dy_counts};
                         const bool same = current.profile == before.profile && current.weapon_generation == before.weapon_generation &&
                             current.device_epoch == before.device_epoch && current.weapon_trust_generation == before.weapon_trust_generation &&
@@ -327,6 +368,11 @@ public:
                         else if (calibration_budget&&!calibration_budget->reserve(intent.dx_counts,intent.dy_counts,RecoilClock::now()))
                             rejection=RecoilDispatchRejection::CALIBRATION_BUDGET;
                         if (rejection == RecoilDispatchRejection::NONE) {
+                            // 权限与上下文校验通过后再消费 tracking_x，避免拒发分支丢失位移导致漂移。
+                            std::vector<PendingTrackingItem> taken_tracking;
+                            const int tracking_x = config.mixed_aim ? take_tracking_x(taken_tracking) : 0;
+                            const MouseMoveCommand command{
+                                std::clamp(intent.dx_counts + tracking_x, -32767, 32767), intent.dy_counts};
                             if (command.dx_counts == 0 && command.dy_counts == 0) {
                                 // 混合瞄准X与压枪配方恰好抵消为零位移：物理无需发包，避免后端拒收(0,0)误锁共享输出故障；
                                 // 外部账本仍按压枪配方记账，与 Aim 内部已计入的 tracking_x 保持位移守恒。
@@ -340,6 +386,7 @@ public:
                                 receipt.status = recorded ? RecoilReceiptStatus::ACKNOWLEDGED : RecoilReceiptStatus::UNKNOWN;
                                 receipt.completed_at = noop_at;
                                 if (receipt.status == RecoilReceiptStatus::UNKNOWN) arbiter->latch_output_fault();
+                                publish_tracking_completions(taken_tracking, recorded, noop_at);
                             } else {
                                 backend_called = true;
                                 backend_called_at = RecoilClock::now();
@@ -355,7 +402,15 @@ public:
                                 receipt.status = output.succeeded&&recorded ? RecoilReceiptStatus::ACKNOWLEDGED : RecoilReceiptStatus::UNKNOWN;
                                 receipt.completed_at = output.backend_completed_at;
                                 if (receipt.status==RecoilReceiptStatus::UNKNOWN) arbiter->latch_output_fault();
+                                const auto effect_at = output.estimated_effect_at() != RecoilTime{}
+                                    ? output.estimated_effect_at() : returned_at;
+                                publish_tracking_completions(taken_tracking, output.succeeded && recorded, effect_at);
                             }
+                        } else if (rejection == RecoilDispatchRejection::CANCELED ||
+                                   rejection == RecoilDispatchRejection::STOPPING ||
+                                   rejection == RecoilDispatchRejection::ARBITER_OUTPUT_FAULT ||
+                                   rejection == RecoilDispatchRejection::NOT_HELD) {
+                            discard_pending_tracking_x(now);
                         }
                     }
                     RecoilExecutionRecord execution{intent,receipt,before.profile,backend_called,controller.snapshot().firing_started_at,
@@ -376,20 +431,52 @@ public:
                         end_batch(RecoilBatchEndReason::STOPPED);
                     else finish_if_ended();
                 }
-                // 压枪占Y期间若没有待发配方，也要把已提交的追踪X增量尽快单独发出，
-                // 保证融合后追踪不被压枪事件表延迟。
-                if (config.mixed_aim && arbiter->recoil_y_owned()) {
-                    const int pending = take_tracking_x();
-                    if (pending != 0) {
-                        const MouseMoveCommand fused{std::clamp(pending, -32767, 32767), 0};
-                        const auto output = mouse->move(fused);
-                        if (!output.succeeded || output.backend_completed_at == RecoilTime{})
-                            arbiter->latch_output_fault();
+                // 压枪占Y期间若没有待发配方，也要把已提交的追踪X增量尽快单独发出；
+                // 发送前必须复核权限与账本上限，并记录 MotionLedger 单调时间戳及回传真实回执。
+                if (config.mixed_aim && arbiter->recoil_y_owned() && has_pending_tracking_x()) {
+                    const auto current = input(true);
+                    const auto check_now = RecoilClock::now();
+                    const bool allow_fused = !stopping.load() && !canceled.load() && !source_blocked &&
+                        current.enabled && current.held && current.healthy && current.permission &&
+                        current.focused && current.profile_conditions_match && ledger->healthy() &&
+                        !arbiter->output_faulted();
+                    if (allow_fused) {
+                        std::vector<PendingTrackingItem> taken_tracking;
+                        const int pending = take_tracking_x(taken_tracking);
+                        if (pending != 0) {
+                            const MouseMoveCommand fused{std::clamp(pending, -32767, 32767), 0};
+                            if (ledger->permits(fused, check_now)) {
+                                const auto called_at = RecoilClock::now();
+                                auto output = mouse->move(fused);
+                                const auto returned_at = RecoilClock::now();
+                                if (output.backend_completed_at == RecoilTime{} ||
+                                    output.backend_completed_at < called_at ||
+                                    output.backend_completed_at > returned_at) {
+                                    output.succeeded = false;
+                                }
+                                // external=false：仅登记单调完成水位而不计入压枪外部步数 revision()。
+                                const bool recorded = ledger->record(fused, output, false, called_at);
+                                if (!output.succeeded || !recorded) {
+                                    arbiter->latch_output_fault();
+                                }
+                                const auto effect_at = output.estimated_effect_at() != RecoilTime{}
+                                    ? output.estimated_effect_at() : returned_at;
+                                publish_tracking_completions(taken_tracking, output.succeeded && recorded, effect_at);
+                            } else {
+                                publish_tracking_completions(taken_tracking, false, check_now);
+                            }
+                        }
+                    } else if (stopping.load() || canceled.load() || source_blocked || !current.held) {
+                        discard_pending_tracking_x(check_now);
                     }
                 }
                 const auto settled = controller.snapshot();
-                arbiter->set_recoil_y_owned(!calibration_budget &&
-                    (settled.phase == RecoilPhase::FIRING || settled.phase == RecoilPhase::PENDING));
+                const bool y_owned = !calibration_budget && !stopping.load() &&
+                    (settled.phase == RecoilPhase::FIRING || settled.phase == RecoilPhase::PENDING);
+                arbiter->set_recoil_y_owned(y_owned);
+                if (!y_owned && has_pending_tracking_x()) {
+                    discard_pending_tracking_x(RecoilClock::now());
+                }
                 lock.unlock();
                 {
                     std::unique_lock lock(mutex);
@@ -398,12 +485,16 @@ public:
                     wake.wait_for(lock, std::chrono::milliseconds(1), [&] { return stopping.load() || canceled.load(); });
                 }
             }
+            if (arbiter) arbiter->set_recoil_y_owned(false);
+            discard_pending_tracking_x(RecoilClock::now());
             controller.cancel(RecoilReason::CANCELED, RecoilClock::now());
             end_batch(RecoilBatchEndReason::STOPPED);
             if(calibration_budget)calibration_budget->finish(RecoilCalibrationEnd::CANCELED);
             std::lock_guard lock(mutex); state = controller.snapshot();
             if(calibration_budget)calibration_state=calibration_budget->snapshot();
         } catch (...) {
+            if (arbiter) arbiter->set_recoil_y_owned(false);
+            discard_pending_tracking_x(RecoilClock::now());
             arbiter->latch_output_fault();
             try {end_batch(RecoilBatchEndReason::EXCEPTION);}catch(...){}
             if(calibration_budget)calibration_budget->finish(RecoilCalibrationEnd::UNKNOWN_RECEIPT);
@@ -453,9 +544,13 @@ bool RecoilWorker::start_calibration(const RecoilConfig& config,std::shared_ptr<
     }catch(...){return false;}
 }
 void RecoilWorker::cancel() noexcept { impl_->canceled.store(true); impl_->wake.notify_one(); }
-void RecoilWorker::submit_tracking_x(int dx_counts) noexcept {
+void RecoilWorker::submit_tracking_x(int dx_counts, std::uint64_t aim_sequence) noexcept {
     if (!impl_ || dx_counts == 0) return;
-    impl_->submit_tracking_x(dx_counts);
+    impl_->submit_tracking_x(dx_counts, aim_sequence);
+}
+std::vector<RecoilTrackingCompletion> RecoilWorker::consume_completed_tracking() noexcept {
+    if (!impl_) return {};
+    return impl_->consume_completed_tracking();
 }
 void RecoilWorker::stop() noexcept {
     impl_->stopping.store(true); impl_->wake.notify_one(); if (impl_->thread.joinable()) impl_->thread.join();
