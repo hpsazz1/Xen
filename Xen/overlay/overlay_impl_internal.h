@@ -168,6 +168,7 @@ struct Overlay::Impl {
     bool close_requested = false;
     bool programmatic_shutdown = false;
     bool show_log_panel = false;
+    bool show_dev_pages = false;
     bool preview_requested = false;
     bool detached_preview_requested = false;
     std::shared_ptr<const RuntimePreviewFrame> detached_preview_frame;

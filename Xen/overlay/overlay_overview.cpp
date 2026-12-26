@@ -245,28 +245,42 @@ void Overlay::Impl::render_sidebar(const RuntimeSnapshot& snapshot) {
 
     nav_item(
         "概览", WorkspacePage::OVERVIEW,
-        "查看 Runtime 状态、分段延迟、模块健康、帧统计和最近成功样本历史。");
+        "查看 Runtime 状态、分段延迟、模块健康、实时算法遥测与录像同步状态。");
     nav_item(
         "检测", WorkspacePage::DETECTION,
         "配置模型、推理后端、采集来源与检测阈值，并查看同帧 ROI 检测预览。");
     nav_item(
         "瞄准", WorkspacePage::AIM,
-        "配置轨迹确认、目标切换、瞄点位置和相对鼠标移动控制参数。");
+        "配置追踪手感、跟枪加速度、延迟补偿与预测控制参数。");
     nav_item(
         "辅助", WorkspacePage::AUXILIARY,
-        "配置自动急停与本次会话暂停状态。");
-    nav_item(
-        "采集", WorkspacePage::COLLECTION,
-        "按需保存原图与预标注素材；需要先启动 CPU 画面 Runtime，不会自动启动检测或物理输出。");
-    nav_item(
-        "训练", WorkspacePage::TRAINING,
-        "检查素材、生成预标注、外部审核、导出数据集、离线训练和评估候选模型。");
-    nav_item(
-        "调试", WorkspacePage::DEBUG,
-        "固定时长急停实验、输入回看、射击节奏、扳机调试、弹道工具及运行诊断；生产辅助功能在辅助页配置。");
+        "配置自动扳机、自动急停、自动压枪与身法辅助。");
     nav_item(
         "设置", WorkspacePage::SETTINGS,
         "配置键鼠后端、按键绑定、物理输出安全门、日志、统计和窗口偏好。");
+
+    ImGui::Dummy(ImVec2(0.0f, 6.0f));
+    ImGui::Separator();
+    ImGui::Dummy(ImVec2(0.0f, 4.0f));
+    ImGui::PushFont(small_font);
+    if (ImGui::Selectable(show_dev_pages ? "v 开发工具" : "> 开发工具",
+                          false, ImGuiSelectableFlags_None, ImVec2(0.0f, 24.0f))) {
+        show_dev_pages = !show_dev_pages;
+    }
+    show_help_tooltip("按需展开采集、训练与调试工具页；日常对局无需打开。");
+    ImGui::PopFont();
+    if (show_dev_pages || active_page == WorkspacePage::COLLECTION ||
+        active_page == WorkspacePage::TRAINING || active_page == WorkspacePage::DEBUG) {
+        nav_item(
+            "采集", WorkspacePage::COLLECTION,
+            "按需保存原图与预标注素材；需要先启动 CPU 画面 Runtime。");
+        nav_item(
+            "训练", WorkspacePage::TRAINING,
+            "检查素材、生成预标注、外部审核、导出数据集、离线训练和评估候选模型。");
+        nav_item(
+            "调试", WorkspacePage::DEBUG,
+            "固定时长急停实验、输入回看、射击节奏、扳机调试、弹道工具及运行诊断。");
+    }
 
     const float footer_y = ImGui::GetWindowHeight() - 72.0f;
     if (ImGui::GetCursorPosY() < footer_y) {
