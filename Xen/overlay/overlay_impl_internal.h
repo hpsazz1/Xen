@@ -264,7 +264,11 @@ struct Overlay::Impl {
                             unsigned int color);
     void render_history_panel();
     void render_log_panel();
-    void render_overview(const RuntimeSnapshot& snapshot);
+    void render_algorithm_telemetry_panel(
+        const RuntimeSnapshot& snapshot,
+        const SessionArchiveStatus* archive_status);
+    void render_overview(const RuntimeSnapshot& snapshot,
+                         const SessionArchiveStatus* archive_status);
 
     // 检测与采集来源页 (overlay_detection_page.cpp)
     void begin_config_panel(const char* id, const char* title);

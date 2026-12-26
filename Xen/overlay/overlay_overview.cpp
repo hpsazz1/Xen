@@ -1,4 +1,5 @@
 #include "overlay/overlay_impl_internal.h"
+#include "debug/session_archive.h"
 #include "log/log.h"
 
 #include <algorithm>
@@ -750,7 +751,70 @@ void Overlay::Impl::render_log_panel() {
     end_surface();
 }
 
-void Overlay::Impl::render_overview(const RuntimeSnapshot& snapshot) {
+void Overlay::Impl::render_algorithm_telemetry_panel(
+        const RuntimeSnapshot& snapshot,
+        const SessionArchiveStatus* archive_status) {
+    begin_surface("algorithm_telemetry_sync_panel", ImVec2(0.0f, 134.0f));
+    ImGui::PushFont(medium_font);
+    ImGui::TextUnformatted("实时算法遥测与录像同步");
+    ImGui::PopFont();
+    show_help_tooltip("只读展示当前帧 Aim 追踪/预测/背景光流状态与主辅机录像同步归档进度，不修改任何控制参数。");
+    ImGui::Dummy(ImVec2(0.0f, 4.0f));
+
+    if (ImGui::BeginTable("algo_sync_grid", 2, ImGuiTableFlags_SizingStretchSame)) {
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        const auto& target = snapshot.last_aim.target;
+        const auto& ctrl = snapshot.last_aim.control;
+        if (snapshot.last_aim.has_target) {
+            ImGui::Text("轨迹 #%llu (%s)  速度: (%.1f, %.1f) px/s",
+                static_cast<unsigned long long>(target.track_id),
+                track_state_label(target.state),
+                target.velocity_x, target.velocity_y);
+            show_help_tooltip("当前锁定目标的跟踪 ID、确认状态与检测 ROI 像素速度。");
+            ImGui::Text("提前量: (%.2f, %.2f) px  %s  残差角色: %s",
+                target.lead_x, target.lead_y,
+                target.lead_active ? "[预测激活]" : "[基础追踪]",
+                ctrl.residual_role_x ? "开启" : "关闭");
+            show_help_tooltip("预测层当前 X/Y 提前偏移与控制残差角色状态；死区静默时不发鼠标命令。");
+        } else {
+            ImGui::TextColored(rgba(kMutedInk), "轨迹: 无活动目标  背景光流: %s",
+                AimBackgroundMotionUseName(ctrl.background_motion_use_x));
+            show_help_tooltip("当前未选中有效目标；背景光流使用状态仅在目标追踪时更新。");
+            ImGui::TextColored(rgba(kMutedInk), "控制状态: %s  幻影头过滤: %llu",
+                ctrl.deadzone_quiet ? "死区静默" : "待命",
+                static_cast<unsigned long long>(snapshot.filtered_phantom_head_count));
+            show_help_tooltip("显示控制器是否处于死区静默以及累计过滤的巨型幻影框数量。");
+        }
+
+        ImGui::TableSetColumnIndex(1);
+        if (archive_status && archive_status->active) {
+            ImGui::TextColored(rgba(kSuccess), "会话归档: 录制中  样本: %llu / 段: %llu",
+                static_cast<unsigned long long>(archive_status->written_samples),
+                static_cast<unsigned long long>(archive_status->written_segments));
+            show_help_tooltip("当前会话已落盘的帧样本数与分段文件数，用于与主机录像联合对时分析。");
+            ImGui::Text("同步打点: %llu  丢弃样本: %llu",
+                static_cast<unsigned long long>(archive_status->marker_count),
+                static_cast<unsigned long long>(archive_status->dropped_samples));
+            show_help_tooltip("已成功发布的视频同步/异常标记数量与队列丢弃样本计数。");
+        } else {
+            ImGui::TextColored(rgba(kMutedInk), "会话归档: 未启用或空闲");
+            show_help_tooltip("开启「详细记录」并运行后，将自动记录可与录像联合分析的会话日志。");
+            if (archive_status && !archive_status->last_error.empty()) {
+                ImGui::TextColored(rgba(kWarning), "归档提示: %s", archive_status->last_error.c_str());
+                show_help_tooltip("最近一次会话归档或视频同步的告警信息。");
+            } else {
+                ImGui::TextColored(rgba(kMutedInk), "录像同步: 等待主机 Ctrl+F7 打点");
+                show_help_tooltip("主机录制器开启后通过 5015 /sync-marker.json 提交双向对时锚点。");
+            }
+        }
+        ImGui::EndTable();
+    }
+    end_surface();
+}
+
+void Overlay::Impl::render_overview(const RuntimeSnapshot& snapshot,
+                                    const SessionArchiveStatus* archive_status) {
     char fps[32]{};
     char p95[32]{};
     std::snprintf(fps, std::size(fps), "%.1f FPS", snapshot.capture_fps);
@@ -829,6 +893,8 @@ void Overlay::Impl::render_overview(const RuntimeSnapshot& snapshot) {
         ImGui::Dummy(ImVec2(0.0f, 8.0f));
         render_activity_panel(snapshot);
     }
+    ImGui::Dummy(ImVec2(0.0f, 8.0f));
+    render_algorithm_telemetry_panel(snapshot, archive_status);
     ImGui::Dummy(ImVec2(0.0f, 8.0f));
     render_history_panel();
 }

@@ -1,4 +1,5 @@
 #include "config/config.h"
+#include "config/config_store.h"
 #include "config/hotkey_config_internal.h"
 #include "auto_stop/cycle_timing_catalog.h"
 
@@ -2462,6 +2463,47 @@ int main(int argc, char** argv) {
     test_radar_config();
     test_openvino_config_validation();
     test_makcu_config_round_trip();
+    {
+        const auto path = std::filesystem::temp_directory_path() / "xen_config_store_three_state.ini";
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+
+        ConfigStore store;
+        AppConfig initial;
+        initial.aim.smoothing = 0.40f;
+        store.initialize(initial);
+        expect(!store.has_uncommitted_changes() && !store.has_pending_runtime_changes(),
+               "ConfigStore 初始化后三态必须一致");
+
+        store.draft().aim.smoothing = 0.65f;
+        store.mark_draft_modified();
+        expect(store.has_uncommitted_changes() && store.committed().aim.smoothing == 0.40f &&
+                   store.active().aim.smoothing == 0.40f,
+               "修改草稿不得提前污染 committed 或 active");
+
+        store.draft().aim.smoothing = 5.0f;
+        std::string error;
+        expect(!store.commit_draft(path.string(), error) && store.committed().aim.smoothing == 0.40f,
+               "非法草稿必须拒绝落盘并保持原 committed");
+
+        store.draft().aim.smoothing = 0.65f;
+        expect(store.commit_draft(path.string(), error), "合法草稿必须成功提交落盘: " + error);
+        expect(!store.has_uncommitted_changes() && store.has_pending_runtime_changes() &&
+                   store.committed().aim.smoothing == 0.65f && store.active().aim.smoothing == 0.40f,
+               "提交落盘后 committed 推进、active 保持待激活");
+
+        store.activate_committed();
+        expect(!store.has_pending_runtime_changes() && store.active().aim.smoothing == 0.65f,
+               "activate_committed 后 active 必须与 committed 同步");
+
+        store.draft().aim.smoothing = 0.25f;
+        store.mark_draft_modified();
+        store.revert_draft();
+        expect(!store.has_uncommitted_changes() && store.draft().aim.smoothing == 0.65f,
+               "revert_draft 必须恢复草稿至已提交状态");
+
+        std::filesystem::remove(path, ec);
+    }
     if (failures != 0) {
         std::cerr << "Config 测试失败数: " << failures << '\n';
         return 1;

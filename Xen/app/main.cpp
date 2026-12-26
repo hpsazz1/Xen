@@ -1,6 +1,7 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 
+#include "app/app_services_internal.h"
 #include "app/input_router.h"
 #include "app/model_catalog_internal.h"
 #include "app/release_contract_internal.h"
@@ -8,6 +9,7 @@
 #include "app/report_lifecycle_internal.h"
 #include "app/workspace_actions_internal.h"
 #include "config/config.h"
+#include "config/config_store.h"
 #include "crash/crash.h"
 #include "debug/debug.h"
 #include "debug/session_archive.h"
@@ -35,54 +37,10 @@
 #include <string>
 #include <vector>
 
-namespace {
-
-void append_message(std::string& message, const std::string& addition) {
-    if (addition.empty()) return;
-    if (!message.empty()) message += "；";
-    message += addition;
-}
-
-void show_startup_error(void*, const std::string& message) {
-    const int length = MultiByteToWideChar(
-        CP_UTF8, MB_ERR_INVALID_CHARS, message.data(),
-        static_cast<int>(message.size()), nullptr, 0);
-    std::wstring wide(
-        length > 0 ? static_cast<std::size_t>(length) : 0, L'\0');
-    if (length > 0) {
-        MultiByteToWideChar(
-            CP_UTF8, MB_ERR_INVALID_CHARS, message.data(),
-            static_cast<int>(message.size()), wide.data(), length);
-    } else {
-        wide = L"Xen 启动失败";
-    }
-    MessageBoxW(
-        nullptr, wide.c_str(), L"Xen", MB_OK | MB_ICONERROR);
-}
-
-bool same_mouse_config(const MouseConfig& first,
-                       const MouseConfig& second) noexcept {
-    return first.backend == second.backend &&
-           first.allow_send_input == second.allow_send_input &&
-           first.kmbox_ip == second.kmbox_ip &&
-           first.kmbox_port == second.kmbox_port &&
-           first.kmbox_uuid == second.kmbox_uuid &&
-           first.kmbox_connect_timeout_ms == second.kmbox_connect_timeout_ms &&
-           first.kmbox_command_timeout_ms == second.kmbox_command_timeout_ms &&
-           first.makcu_port == second.makcu_port &&
-           first.makcu_baud_rate == second.makcu_baud_rate &&
-           first.makcu_connect_timeout_ms == second.makcu_connect_timeout_ms &&
-           first.makcu_command_timeout_ms == second.makcu_command_timeout_ms;
-}
-
-bool same_gsi_config(const weapon::GsiConfig& a, const weapon::GsiConfig& b) noexcept {
-    return a.enabled == b.enabled && a.bind_address == b.bind_address && a.port == b.port &&
-        a.allowed_peer_ipv4 == b.allowed_peer_ipv4 && a.ttl_ms == b.ttl_ms &&
-        a.request_timeout_ms == b.request_timeout_ms && a.max_body_bytes == b.max_body_bytes &&
-        a.max_clock_skew_ms == b.max_clock_skew_ms;
-}
-
-} // namespace
+using app::detail::append_message;
+using app::detail::same_gsi_config;
+using app::detail::same_mouse_config;
+using app::detail::show_startup_error;
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     app::detail::ReleaseEnvironment release_environment;
@@ -98,7 +56,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     const std::string config_path = app::detail::path_to_utf8(
         release_environment.root / L"config.ini");
-    AppConfig config;
+    ConfigStore config_store;
+    AppConfig& config = config_store.draft();
     std::string app_message;
     std::string config_error;
     bool config_created = false;
@@ -108,6 +67,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     } else if (config_created) {
         app_message = "未找到 config.ini，已按代码默认值生成；物理输出保持禁用。";
     }
+    config_store.initialize(config);
     LOG_INFO("app","配置路径={} created={} error={} detector_backend={} capture_backend={} mouse_backend={} model={}",
         config_path,config_created,config_error,
         static_cast<int>(config.detector.backend),static_cast<int>(config.capture.backend),
@@ -132,9 +92,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         append_message(app_message, "本次调试临时开启详细记录，日常偏好保留");
     }
     const auto save_current_config = [&](std::string& error) {
-        AppConfig saved = config;
-        saved.runtime.diagnostics_enabled = diagnostics_preference;
-        return save_app_config(config_path, saved, error);
+        config_store.mark_draft_modified();
+        const bool ok = config_store.commit_draft(
+            config_path, error, true, diagnostics_preference);
+        if (ok) config_store.activate_committed();
+        return ok;
     };
 
     std::filesystem::path model_directory;

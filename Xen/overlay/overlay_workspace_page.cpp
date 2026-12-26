@@ -441,7 +441,7 @@ void Overlay::Impl::render_workspace(
     } else {
         switch (active_page) {
             case WorkspacePage::OVERVIEW:
-                render_overview(snapshot);
+                render_overview(snapshot, archive_status);
                 break;
             case WorkspacePage::DETECTION:
                 render_detection_config(
