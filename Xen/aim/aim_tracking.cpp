@@ -141,6 +141,14 @@ void Aim::Impl::predict_tracks(std::chrono::steady_clock::time_point now, float 
         track.matched_observation_aim_from_head = false;
         const float dt = clamp_delta_seconds(
             std::chrono::duration<double>(now - track.state_at).count());
+        const float track_diag = std::max(
+            1.0f, std::hypot(track.x2 - track.x1, track.y2 - track.y1));
+        const float q_cv = std::max(4.0f, track_diag * 0.5f);
+        const float q_maneuver = std::max(64.0f, track_diag * 12.0f);
+        if (track.imm_x.initialized && track.imm_y.initialized) {
+            (void)imm_kalman_predict(track.imm_x, dt, q_cv, q_maneuver);
+            (void)imm_kalman_predict(track.imm_y, dt, q_cv, q_maneuver);
+        }
         float dx = track.vx * dt;
         float dy = track.vy * dt;
         clamp_vector(dx, dy, diagonal * 0.25f);
@@ -190,7 +198,14 @@ void Aim::Impl::associate_stage(const std::vector<Observation>& observations,
             const float normalized_distance = center_distance(track_x, track_y, observation_x, observation_y) /
                 std::max(1.0f, diagonal);
             const float iou = box_iou(track, observation);
-            if (iou < config.min_iou && normalized_distance > config.max_center_distance) continue;
+            const float r_var = std::max(2.0f, (1.1f - observation.confidence) * 16.0f);
+            const float mahal_sq = (track.imm_x.initialized && track.imm_y.initialized)
+                ? (imm_kalman_mahalanobis_sq(track.imm_x, observation_x, r_var) +
+                   imm_kalman_mahalanobis_sq(track.imm_y, observation_y, r_var))
+                : 0.0f;
+            const bool mahal_ok = track.imm_x.initialized && track.imm_y.initialized &&
+                mahal_sq <= kImmMahalanobisGateChi2;
+            if (iou < config.min_iou && normalized_distance > config.max_center_distance && !mahal_ok) continue;
 
             float shape_cost = 0.0f;
             if (track.head_only == observation.head_only) {
@@ -290,6 +305,10 @@ void Aim::Impl::update_tracks(const std::vector<Observation>& observations, cons
             observation.aim_from_head, observation.head_aim,
             1.0f / 240.0f, frame.captured_at});
         Track& created_track = tracks.back();
+        imm_kalman_init(created_track.imm_x, (observation.x1 + observation.x2) * 0.5f, 0.0f);
+        imm_kalman_init(created_track.imm_y, (observation.y1 + observation.y2) * 0.5f, 0.0f);
+        created_track.filtered_width = observation.x2 - observation.x1;
+        created_track.filtered_height = observation.y2 - observation.y1;
         if (!observation.head_only) {
             append_horizontal_trend(
                 created_track, frame.captured_at,

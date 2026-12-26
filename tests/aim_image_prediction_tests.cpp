@@ -53,7 +53,14 @@ Summary replay(int scene, int width_mode, std::ostream* csv) {
         cv::rectangle(captured.bgr, cv::Rect(left,141,right-left,55), cv::Scalar(20,160,230), cv::FILLED);
         captured.timing.sequence = n;
         captured.timing.captured_at = begin + std::chrono::nanoseconds(static_cast<long long>(n-1)*1000000000/240);
-        auto prepared = runtime::detail::prepare_aim_frame(captured,{detection},clock,estimator,true);
+        const bool foreground = scene == 2 && n >= 51 && n <= 70;
+        std::vector<Detection> frame_detections{detection};
+        if (scene == 2 && n >= 51 && n <= 69) {
+            // 4x3 多网格背景下需要大面积低置信度前景框覆盖全图以触发 FOREGROUND，同时 Aim 忽略低于 low_confidence 的框。
+            // 第70张退出遮挡，因上一张(69)仍被遮挡故第70张仍返回 FOREGROUND，第71张形成首个干净帧对。
+            frame_detections.push_back({0.0f, 0.0f, 320.0f, 320.0f, 0.05f, 0});
+        }
+        auto prepared = runtime::detail::prepare_aim_frame(captured,std::move(frame_detections),clock,estimator,true);
         check(prepared.frame.control_at >= captured.timing.captured_at && prepared.background_motion_ms >= 0,
               "真实组装入口必须在图像估计后取控制时刻");
         // 与既有生产组帧回归一致，离线重放显式原时间；不修改估计器输出或资格。
@@ -61,13 +68,12 @@ Summary replay(int scene, int width_mode, std::ostream* csv) {
         if (prepared.reset_aim) aim.reset();
         const auto& frame = prepared.frame;
         const auto& bg = frame.background_motion_x;
-        const bool foreground = scene == 2 && n >= 51 && n <= 70;
         if (n == 1) check(bg.status == AimBackgroundMotionStatus::WARMING, "首张真实图像必须WARMING，不能制造有效零背景");
         else if (foreground) check(bg.status == AimBackgroundMotionStatus::FOREGROUND,
                                    "当前或上一张含遮挡时必须拒绝；首张退出仍不能恢复");
         else {
-            check(bg.status == AimBackgroundMotionStatus::VALID && bg.usable_patch_count == 2 && bg.min_response >= .5f,
-                  "真实双块估计必须通过纹理与响应质量，不能手填VALID");
+            check(bg.status == AimBackgroundMotionStatus::VALID && bg.usable_patch_count >= 2 && bg.min_response >= .5f,
+                  "真实多网格估计必须通过纹理与响应质量，不能手填VALID");
             const double expected_dx = scene == 1 ? -1 : 0;
             check(std::abs(bg.dx_roi_pixels-expected_dx) < .1, "真实裁图的背景位移符号和幅度必须匹配独立相机真值");
         }

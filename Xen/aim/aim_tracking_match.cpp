@@ -741,6 +741,28 @@ void Aim::Impl::update_matched_track(
         }
         track.vy += velocity_beta_y * center_motion_residual_y / track.prediction_dt;
     }
+    // 解耦位置速度 (cx, cy, vx, vy) 与框宽高 (w, h)：双模型 IMM 卡尔曼融合观测中心，
+    // 宽高形变独立做低通滤波，不将框缩放噪声注入水平/垂直速度。
+    const float obs_w = observation.x2 - observation.x1;
+    const float obs_h = observation.y2 - observation.y1;
+    if (track.filtered_width <= 0.0f) track.filtered_width = obs_w;
+    else if (!preserve_horizontal_box) track.filtered_width += (obs_w - track.filtered_width) * alpha;
+    if (track.filtered_height <= 0.0f) track.filtered_height = obs_h;
+    else track.filtered_height += (obs_h - track.filtered_height) * alpha;
+
+    const float base_r = std::max(1.0f, (1.1f - observation.confidence) * 12.0f);
+    const float r_var_x = base_r * (track.shape_deformation_x_frames > 0 ? 3.0f : 1.0f);
+    const float r_var_y = base_r * (track.shape_deformation_y_frames > 0 ? 3.0f : 1.0f);
+    const float meas_cx = preserve_horizontal_box
+        ? (track.x1 + track.x2) * 0.5f
+        : observation_center_x;
+    if (!box_semantics_changed) {
+        (void)imm_kalman_update(track.imm_x, meas_cx, r_var_x);
+        (void)imm_kalman_update(track.imm_y, observation_center_y, r_var_y);
+    } else {
+        imm_kalman_init(track.imm_x, observation_center_x, track.vx);
+        imm_kalman_init(track.imm_y, observation_center_y, track.vy);
+    }
     clamp_vector(track.vx, track.vy, diagonal * kMaxTrackSpeedDiagonalsPerSecond);
     track.confidence += (observation.confidence - track.confidence) * alpha;
     track.last_observation_x1 = observation.x1;

@@ -331,6 +331,38 @@ std::pair<float, float> Aim::Impl::stable_prediction_world_velocity(
             prediction_feedforward_x = measurement_counts;
             prediction_measurement_dt_x = background_pair.source_dt;
         }
+    } else if (track.raw_observation_pair_valid &&
+               track.raw_previous_epoch == frame.observation_epoch &&
+               frame.captured_at > track.raw_previous_at &&
+               std::isfinite(prediction_counts_per_roi_pixel_x) &&
+               prediction_counts_per_roi_pixel_x > 0.0f) {
+        // 双轨世界速度备轨：光流缺口/遮挡期间使用 issued_commands * plant_pixels_per_count
+        // 扣减自身相机位移，恢复目标在世界坐标系中的相对运动测量。
+        const float source_dt = std::chrono::duration<float>(
+            frame.captured_at - track.raw_previous_at).count();
+        const float plant_px = effective_plant_source_pixels_per_count_x();
+        const auto external_delay = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            std::chrono::duration<float>(config.control_delay_ms / 1000.0f));
+        const auto external_pair = external_motion_issued_sum(
+            frame.external_motion,
+            track.raw_previous_at - external_delay,
+            frame.captured_at - external_delay);
+        const float external_x = external_pair ? static_cast<float>(external_pair->first) : 0.0f;
+        const float delayed_cmd_x = external_x + source_pair_command_sum_x(
+            frame, track, config.control_delay_ms,
+            issued_commands, issued_command_next, issued_command_count,
+            zero_anchor_history).value_or(0.0f);
+        const float camera_dx_roi = -delayed_cmd_x * plant_px / frame.source_pixels_per_roi_pixel_x;
+        const float world_left_dx = track.horizontal_raw_left_motion_x - camera_dx_roi;
+        const float world_right_dx = track.horizontal_raw_right_motion_x - camera_dx_roi;
+        const float world_dx_roi = common_edge_motion(world_left_dx, world_right_dx);
+        const float measurement_counts = world_dx_roi * prediction_counts_per_roi_pixel_x;
+        if (source_dt > 0.0f && std::isfinite(measurement_counts) &&
+            std::isfinite(measurement_counts / std::max(source_dt, 0.001f))) {
+            prediction_measurement_x = measurement_counts;
+            prediction_feedforward_x = measurement_counts;
+            prediction_measurement_dt_x = source_dt;
+        }
     }
     if (precise_background_x) {
         const float projected_motion = prediction_measurement_x != 0.0f
@@ -365,17 +397,29 @@ std::pair<float, float> Aim::Impl::stable_prediction_world_velocity(
     update_prediction_axis(
         prediction_feedforward_x, prediction_measurement_x, track.vx,
         frame.source_pixels_per_roi_pixel_x, config.counts_per_pixel_x,
-        kPredictionHorizontalMotionEstablishmentSeconds,
+        config.prediction_establishment_ms / 1000.0f,
         prediction_world_velocity_x, prediction_low_motion_x_frames,
         prediction_motion_candidate_x_seconds,
         prediction_candidate_low_motion_x_frames,
         prediction_external_motion_evidence_x,
         prediction_measurement_dt_x, precise_background_x);
-    prediction_world_velocity_y = 0.0f;
-    prediction_low_motion_y_frames = 0;
-    prediction_motion_candidate_y_seconds = 0.0f;
-    prediction_candidate_low_motion_y_frames = 0;
-    prediction_external_motion_evidence_y = false;
+    if (!config.enable_vertical_prediction || frame.recoil_y_owned) {
+        prediction_world_velocity_y = 0.0f;
+        prediction_low_motion_y_frames = 0;
+        prediction_motion_candidate_y_seconds = 0.0f;
+        prediction_candidate_low_motion_y_frames = 0;
+        prediction_external_motion_evidence_y = false;
+    } else {
+        update_prediction_axis(
+            prediction_y_feedforward, prediction_y_measurement, track.vy,
+            frame.source_pixels_per_roi_pixel_y, config.counts_per_pixel_y,
+            kPredictionVerticalMotionEstablishmentSeconds,
+            prediction_world_velocity_y, prediction_low_motion_y_frames,
+            prediction_motion_candidate_y_seconds,
+            prediction_candidate_low_motion_y_frames,
+            prediction_external_motion_evidence_y,
+            track.prediction_dt, false);
+    }
     if (prediction_world_velocity_x == 0.0f && prediction_world_velocity_y == 0.0f) {
         return {0.0f, 0.0f};
     }
@@ -391,10 +435,9 @@ void Aim::Impl::reset_controller() noexcept {
     prediction_axis_measurement_x = 0.0f;
     prediction_y_feedforward = 0.0f;
     prediction_y_measurement = 0.0f;
-    legacy_background_rate_x = 0.0f;
-    legacy_feedforward_interval_x = 0.0f;
-    legacy_background_rate_active_x = false;
     prediction_forecast_applied = false;
+    online_plant_pixels_per_count_x = 0.0f;
+    online_plant_samples = 0;
     controller_track_id = 0;
     tracking_filtered_integral_x = 0.0f;
     tracking_filtered_proportional_x = 0.0f;
@@ -493,19 +536,34 @@ void Aim::Impl::clear_prediction_policy_state() noexcept {
 
 void Aim::Impl::prepare_prediction_policy(const AimFrame& frame, const Track& track) noexcept {
     const auto background_pair = prediction_background_pair_x(frame, track);
+    const bool recent_primary_source =
+        prediction_last_valid_source_at != std::chrono::steady_clock::time_point{} &&
+        frame.captured_at > prediction_last_valid_source_at &&
+        frame.captured_at - prediction_last_valid_source_at <= std::chrono::milliseconds(150);
+    const bool recoverable_bg_gap =
+        frame.background_motion_x.status == AimBackgroundMotionStatus::FOREGROUND ||
+        frame.background_motion_x.status == AimBackgroundMotionStatus::LOW_TEXTURE ||
+        frame.background_motion_x.status == AimBackgroundMotionStatus::INCONSISTENT;
+    const bool dual_track_fallback = config.enable_dual_track_world_velocity &&
+        !background_pair.valid &&
+        recoverable_bg_gap &&
+        track.raw_observation_pair_valid &&
+        track.raw_previous_epoch == frame.observation_epoch &&
+        frame.captured_at > track.raw_previous_at &&
+        (frame.external_motion.enabled || recent_primary_source);
     const bool enabled = config.enable_prediction &&
         (frame.lock_active || !config.enable_delay_compensation) &&
-        !track.predicted && background_pair.valid;
+        !track.predicted && (background_pair.valid || dual_track_fallback);
     const bool lifecycle_changed = prediction_policy_track_id != track.id ||
         prediction_policy_epoch != frame.observation_epoch;
     const bool was_source_gap = prediction_source_gap_preserved;
     const float source_gap_seconds = std::chrono::duration<float>(
         frame.captured_at - prediction_last_valid_source_at).count();
+    const float establishment_seconds = config.prediction_establishment_ms / 1000.0f;
     const bool preserve_source_state = !lifecycle_changed &&
         config.enable_prediction && config.control_delay_ms > 0.0f &&
         frame.lock_active && !track.predicted && lead_active &&
-        std::fabs(prediction_motion_candidate_x_seconds) >=
-            kPredictionHorizontalMotionEstablishmentSeconds &&
+        std::fabs(prediction_motion_candidate_x_seconds) >= establishment_seconds &&
         prediction_last_valid_source_at != std::chrono::steady_clock::time_point{} &&
         source_gap_seconds > 0.0f &&
         source_gap_seconds < kPredictionStaticReleaseConfirmSeconds &&
@@ -530,7 +588,7 @@ void Aim::Impl::prepare_prediction_policy(const AimFrame& frame, const Track& tr
             frame.background_motion_x.previous_captured_at;
     }
     prediction_source_gap_preserved = !enabled && preserve_source_state;
-    if (enabled) prediction_last_valid_source_at = frame.captured_at;
+    if (background_pair.valid && enabled) prediction_last_valid_source_at = frame.captured_at;
     frame_prediction_enabled = enabled;
     prediction_policy_track_id = track.id;
     prediction_policy_epoch = frame.observation_epoch;

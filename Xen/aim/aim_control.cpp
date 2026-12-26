@@ -1,66 +1,85 @@
 #include "aim/aim_impl_internal.h"
 
+namespace aim::detail {
+
+struct TrackingControlStage final {
+    enum class FilterUpdate { Reset, Initialize, Smooth };
+
+    bool coordinated_path = false;
+    float controller_dt = 0.0f;
+
+    // 阶段 1：误差、观测导数、残差角色与原需求
+    float error_x = 0.0f;
+    float error_y = 0.0f;
+    float x_error_magnitude = 0.0f;
+    float x_error_direction = 0.0f;
+    float vertical_error_magnitude = 0.0f;
+    float current_common_motion_x = 0.0f;
+    float current_common_consistency = 0.0f;
+    bool use_current_common_motion_x = false;
+    float tracking_plant_pixels_per_count_x = 1.0f;
+    float pending_alignment_weight = 1.0f;
+    float opening_x_weight = 0.0f;
+    float proportional_x = 0.0f;
+    float proportional_y = 0.0f;
+    float target_motion_position_headroom_x = 0.0f;
+    float target_motion_maintenance_magnitude_x = 0.0f;
+    bool background_role = false;
+    bool residual_role = false;
+    float nominal_request = 0.0f;
+    float residual_position_request = 0.0f;
+    float residual_pi_request = 0.0f;
+    double proposed_residual_counts = 0.0;
+    float anti_windup_alpha = 0.0f;
+    float desired_x = 0.0f;
+    float desired_y = 0.0f;
+    float tracking_integral_input_x = 0.0f;
+    float tracking_proportional_input_x = 0.0f;
+
+    // 阶段 2：滤波与整形输出
+    FilterUpdate x_filter_update = FilterUpdate::Reset;
+    FilterUpdate y_filter_update = FilterUpdate::Reset;
+    float applied_maintenance_request_x = 0.0f;
+
+    // 阶段 3：量化缓存
+    int independently_rounded_x = 0;
+    int quantized_command_x = 0;
+    int quantized_command_y = 0;
+};
+
+} // namespace aim::detail
+
 using namespace aim::detail;
 
-bool Aim::Impl::control_tracking(const AimFrame& frame, const Track& track,
-                                 float feedback_target_x, float feedback_target_y,
-                                 std::chrono::steady_clock::time_point current_controller_at,
-                                 AimControlDiagnostics& diagnostics,
-                                 AimCommand& command) noexcept {
-    diagnostics.evaluated = true;
-    const bool coordinated_path = config.soft_zone_radius_percent > 0.0f &&
-        config.soft_zone_min_strength < 1.0f;
-    const auto limit_tracking_vector = [&](float& x, float& y, float maximum) {
-        if (coordinated_path) clamp_tracking_vector(x, y, maximum);
-        else clamp_tracking_vector_preserving_y(x, y, maximum);
-    };
-    const auto limit_tracking_command = [&](int& x, int& y, float maximum) {
-        if (coordinated_path) clamp_tracking_command(x, y, maximum);
-        else clamp_tracking_command_preserving_y(x, y, maximum);
-    };
-    const float controller_dt = controller_at == std::chrono::steady_clock::time_point{}
-        ? track.prediction_dt
-        : clamp_delta_seconds(std::chrono::duration<double>(
-              current_controller_at - controller_at).count());
-    diagnostics.controller_dt_ms = controller_dt * 1000.0f;
-    controller_at = current_controller_at;
-    if (!frame.lock_active) controller_lock_active = false;
+namespace {
 
-    if (track.predicted) {
-        target_transition_gap = true;
-        vertical_takeover.gap = true;
-        model_residual_x = {};
-        const float leak = std::exp(-kTrackingIntegralLeakPerSecond * controller_dt);
-        feedforward_x *= leak;
-        feedforward_y *= leak;
-        filtered_x *= leak;
-        tracking_filtered_integral_x *= leak;
-        tracking_filtered_proportional_x *= leak;
-        filtered_y *= leak;
-        shaped_x = filtered_x;
-        shaped_y = filtered_y;
-        residual_x = 0.0f;
-        quantization_request_direction_x = 0;
-        residual_y = 0.0f;
-        previous_command_x = 0.0f;
-        previous_command_y = 0.0f;
-        tracking_previous_error_x = 0.0f;
-        tracking_previous_control_center_x = 0.0f;
-        tracking_error_derivative_x = 0.0f;
-        tracking_error_derivative_initialized = false;
-        tracking_target_velocity_counts_per_second_x = 0.0f;
-        tracking_previous_velocity_measurement_valid_x = false;
-        tracking_world_motion_observed_x = false;
-        diagnostics.feedforward_x_counts = feedforward_x;
-        diagnostics.filtered_x_counts = filtered_x;
-        diagnostics.shaped_x_counts = shaped_x;
-        record_issued_command(frame, current_controller_at, 0.0f, 0.0f);
-        return false;
-    }
+inline void limit_tracking_vector_stage(bool coordinated_path, float& x, float& y, float maximum) noexcept {
+    if (coordinated_path) clamp_tracking_vector(x, y, maximum);
+    else clamp_tracking_vector_preserving_y(x, y, maximum);
+}
 
-    const float error_x = (feedback_target_x - frame.control_center_x) *
+inline void limit_tracking_command_stage(bool coordinated_path, int& x, int& y, float maximum) noexcept {
+    if (coordinated_path) clamp_tracking_command(x, y, maximum);
+    else clamp_tracking_command_preserving_y(x, y, maximum);
+}
+
+inline bool representable_float(double value) noexcept {
+    return std::isfinite(value) &&
+        std::fabs(value) <= static_cast<double>(std::numeric_limits<float>::max());
+}
+
+} // namespace
+
+// 阶段 1：计算误差、目标运动世界观测、前馈/积分/延迟补偿与原始追踪需求
+void Aim::Impl::compute_tracking_demand(
+    const AimFrame& frame, const Track& track,
+    float feedback_target_x, float feedback_target_y,
+    std::chrono::steady_clock::time_point current_controller_at,
+    TrackingControlStage& stage,
+    AimControlDiagnostics& diagnostics) noexcept {
+    stage.error_x = (feedback_target_x - frame.control_center_x) *
         frame.source_pixels_per_roi_pixel_x;
-    const float error_y = frame.recoil_y_owned ? 0.0f :
+    stage.error_y = frame.recoil_y_owned ? 0.0f :
         (feedback_target_y - frame.control_center_y) *
         frame.source_pixels_per_roi_pixel_y;
     const float tracking_center_x = current_horizontal_aim_x(track);
@@ -70,21 +89,21 @@ bool Aim::Impl::control_tracking(const AimFrame& frame, const Track& track,
     const double track_center_motion_x = tracking_motion_initialized
         ? static_cast<double>(track_center_error_x) - tracking_previous_error_x
         : 0.0f;
-    const float current_common_motion_x = common_edge_motion(
+    stage.current_common_motion_x = common_edge_motion(
             track.horizontal_raw_left_motion_x,
             track.horizontal_raw_right_motion_x) *
         frame.source_pixels_per_roi_pixel_x;
-    const float current_common_consistency = std::clamp(
+    stage.current_common_consistency = std::clamp(
         std::fabs(track.horizontal_control_translation_evidence_x), 0.0f, 1.0f);
     const auto [delayed_command_x, delayed_command_y] =
         delayed_issued_command(current_controller_at);
-    const float tracking_plant_pixels_per_count_x = kTrackingPlantSourcePixelsPerCountX;
+    stage.tracking_plant_pixels_per_count_x = effective_plant_source_pixels_per_count_x();
     const TrackingWorldObservationContext world_observation_context{
-        controller_dt, current_common_motion_x, current_common_consistency,
-        delayed_command_x, tracking_plant_pixels_per_count_x};
+        stage.controller_dt, stage.current_common_motion_x, stage.current_common_consistency,
+        delayed_command_x, stage.tracking_plant_pixels_per_count_x};
     update_tracking_world_observation_x(frame, track, world_observation_context, diagnostics);
-    const bool use_current_common_motion_x =
-        current_common_motion_x != 0.0f && current_common_consistency > 0.0f;
+    stage.use_current_common_motion_x =
+        stage.current_common_motion_x != 0.0f && stage.current_common_consistency > 0.0f;
     const bool derivative_epoch_changed = track.raw_previous_epoch != frame.observation_epoch;
     const bool measured_zero_motion_x = track.raw_observation_pair_valid &&
         !derivative_epoch_changed && track.raw_previous_at < frame.captured_at &&
@@ -94,16 +113,16 @@ bool Aim::Impl::control_tracking(const AimFrame& frame, const Track& track,
         const double derivative_motion_x = measured_zero_motion_x
             ? (static_cast<double>(tracking_previous_control_center_x) - frame.control_center_x) *
                   frame.source_pixels_per_roi_pixel_x
-            : use_current_common_motion_x
-            ? static_cast<double>(current_common_motion_x) * current_common_consistency *
-                  current_common_consistency
+            : stage.use_current_common_motion_x
+            ? static_cast<double>(stage.current_common_motion_x) * stage.current_common_consistency *
+                  stage.current_common_consistency
             : track_center_motion_x;
         const float derivative_dt = measured_zero_motion_x
             ? std::chrono::duration<float>(frame.captured_at - track.raw_previous_at).count()
             : diagnostics.background_motion_use_x == AimBackgroundMotionUse::CONSUMED
             ? std::chrono::duration<float>(frame.background_motion_x.captured_at -
                   frame.background_motion_x.previous_captured_at).count()
-            : controller_dt;
+            : stage.controller_dt;
         const double derivative_denominator =
             static_cast<double>(kTrackingErrorDerivativeFilterTimeSeconds) + derivative_dt;
         const double derivative_candidate =
@@ -125,54 +144,47 @@ bool Aim::Impl::control_tracking(const AimFrame& frame, const Track& track,
     const float vertical_reference_error_x =
         (track.horizontal_reference_x - frame.control_center_x) *
         frame.source_pixels_per_roi_pixel_x;
-    const float vertical_error_magnitude =
-        std::hypot(vertical_reference_error_x, error_y);
-    const float vertical_feedback_magnitude = std::fabs(error_y);
+    stage.vertical_error_magnitude =
+        std::hypot(vertical_reference_error_x, stage.error_y);
+    const float vertical_feedback_magnitude = std::fabs(stage.error_y);
     const float active_error_scale = vertical_feedback_magnitude > 0.0f
         ? std::max(0.0f, 1.0f - config.deadzone_pixels / vertical_feedback_magnitude) : 0.0f;
     const float regularized_error_scale =
         active_error_scale * active_error_scale * active_error_scale;
-    const float x_error_magnitude = std::fabs(error_x);
-    const float active_x_error_scale = x_error_magnitude > 0.0f
-        ? std::max(0.0f, 1.0f - config.deadzone_pixels / x_error_magnitude) : 0.0f;
-    const float x_error_direction = error_x > 0.0f ? 1.0f : (error_x < 0.0f ? -1.0f : 0.0f);
-    const float pending_alignment_weight = pending.absolute_x > 0.0f
-        ? std::clamp(0.5f * (1.0f + x_error_direction * pending.net_x / pending.absolute_x), 0.0f, 1.0f)
+    stage.x_error_magnitude = std::fabs(stage.error_x);
+    const float active_x_error_scale = stage.x_error_magnitude > 0.0f
+        ? std::max(0.0f, 1.0f - config.deadzone_pixels / stage.x_error_magnitude) : 0.0f;
+    stage.x_error_direction = stage.error_x > 0.0f ? 1.0f : (stage.error_x < 0.0f ? -1.0f : 0.0f);
+    stage.pending_alignment_weight = pending.absolute_x > 0.0f
+        ? std::clamp(0.5f * (1.0f + stage.x_error_direction * pending.net_x / pending.absolute_x), 0.0f, 1.0f)
         : 1.0f;
-    const float opening_x_weight = error_x * current_common_motion_x > 0.0f
-        ? current_common_consistency * current_common_consistency * pending_alignment_weight : 0.0f;
+    stage.opening_x_weight = stage.error_x * stage.current_common_motion_x > 0.0f
+        ? stage.current_common_consistency * stage.current_common_consistency * stage.pending_alignment_weight : 0.0f;
     const float regularized_x_error_scale =
         diagnostics.background_motion_use_x == AimBackgroundMotionUse::CONSUMED
         ? active_x_error_scale
         : active_x_error_scale * active_x_error_scale *
-            (active_x_error_scale + opening_x_weight * (1.0f - active_x_error_scale));
-    const float proportional_x = error_x * regularized_x_error_scale * config.counts_per_pixel_x;
-    const float proportional_y = error_y * regularized_error_scale * config.counts_per_pixel_y;
-    const float target_motion_position_headroom_x = std::max(
-        0.0f, x_error_magnitude / tracking_plant_pixels_per_count_x);
-    const float target_motion_maintenance_magnitude_x = std::max(
-        0.0f, x_error_direction * tracking_target_velocity_counts_per_second_x * controller_dt);
+            (active_x_error_scale + stage.opening_x_weight * (1.0f - active_x_error_scale));
+    stage.proportional_x = stage.error_x * regularized_x_error_scale * config.counts_per_pixel_x;
+    stage.proportional_y = stage.error_y * regularized_error_scale * config.counts_per_pixel_y;
+    stage.target_motion_position_headroom_x = std::max(
+        0.0f, stage.x_error_magnitude / stage.tracking_plant_pixels_per_count_x);
+    stage.target_motion_maintenance_magnitude_x = std::max(
+        0.0f, stage.x_error_direction * tracking_target_velocity_counts_per_second_x * stage.controller_dt);
 
-    const float dormant_legacy_integral = feedforward_x;
-    const bool requested_residual_role = true;
-    const bool background_role = diagnostics.background_motion_use_x == AimBackgroundMotionUse::CONSUMED;
+    stage.background_role = diagnostics.background_motion_use_x == AimBackgroundMotionUse::CONSUMED;
     const bool source_role_changed = model_residual_x.active &&
-        model_residual_x.background_active != background_role;
+        model_residual_x.background_active != stage.background_role;
     const float transition_snapshot = shaped_x;
-    const auto representable_float = [](double value) {
-        return std::isfinite(value) &&
-            std::fabs(value) <= static_cast<double>(std::numeric_limits<float>::max());
-    };
-    double proposed_m = requested_residual_role
-        ? static_cast<double>(tracking_target_velocity_counts_per_second_x) * controller_dt : 0.0;
-    if (!background_role && std::isfinite(proposed_m)) {
-        proposed_m = static_cast<double>(x_error_direction) * std::max(
-            0.0, static_cast<double>(x_error_direction) * proposed_m);
+    double proposed_m = static_cast<double>(tracking_target_velocity_counts_per_second_x) * stage.controller_dt;
+    if (!stage.background_role && std::isfinite(proposed_m)) {
+        proposed_m = static_cast<double>(stage.x_error_direction) * std::max(
+            0.0, static_cast<double>(stage.x_error_direction) * proposed_m);
     }
-    double proposed_position_request = proportional_x;
+    double proposed_position_request = stage.proportional_x;
     double diagnostic_world_preview = 0.0;
     double diagnostic_unseen = 0.0;
-    if (requested_residual_role) {
+    {
         const double delay_seconds = static_cast<double>(config.control_delay_ms) / 1000.0;
         const double horizon_seconds = delay_seconds + std::max(0.0,
             std::chrono::duration<double>(current_controller_at - frame.captured_at).count());
@@ -188,89 +200,88 @@ bool Aim::Impl::control_tracking(const AimFrame& frame, const Track& track,
         }
         if (const auto external = external_motion_issued_sum(frame.external_motion, cutoff, current_controller_at))
             unseen_counts += external->first;
-        diagnostic_world_preview = config.enable_delay_compensation && background_role
+        diagnostic_world_preview = config.enable_delay_compensation && stage.background_role
             ? static_cast<double>(tracking_target_velocity_counts_per_second_x) * horizon_seconds : 0.0;
         diagnostic_unseen = unseen_counts;
-        const double execution_error = static_cast<double>(error_x) +
-            ((config.enable_delay_compensation && background_role ? static_cast<double>(tracking_target_velocity_counts_per_second_x) * horizon_seconds : 0.0) - unseen_counts) *
-                tracking_plant_pixels_per_count_x;
+        const double execution_error = static_cast<double>(stage.error_x) +
+            ((config.enable_delay_compensation && stage.background_role ? static_cast<double>(tracking_target_velocity_counts_per_second_x) * horizon_seconds : 0.0) - unseen_counts) *
+                stage.tracking_plant_pixels_per_count_x;
         const double magnitude = std::fabs(execution_error);
         const double scale = magnitude > 0.0
             ? std::max(0.0, 1.0 - static_cast<double>(config.deadzone_pixels) / magnitude) : 0.0;
         proposed_position_request = execution_error * scale * config.counts_per_pixel_x;
     }
     const double mapped_total = static_cast<double>(transition_snapshot) +
-        static_cast<double>(proportional_x) - model_residual_x.previous_source_p;
-    double proposed_residual_counts = model_residual_x.active && !source_role_changed
+        static_cast<double>(stage.proportional_x) - model_residual_x.previous_source_p;
+    stage.proposed_residual_counts = model_residual_x.active && !source_role_changed
         ? static_cast<double>(model_residual_x.counts) +
-            static_cast<double>(proportional_x) * kTrackingIntegralGainPerSecond * controller_dt
+            static_cast<double>(stage.proportional_x) * kTrackingIntegralGainPerSecond * stage.controller_dt
         : (model_residual_x.active
             ? mapped_total - proposed_position_request - proposed_m
             : static_cast<double>(transition_snapshot) -
                 model_residual_x.float_position_counts - proposed_m);
-    if (requested_residual_role && !background_role &&
-        static_cast<double>(error_x) * proposed_residual_counts <= 0.0 &&
-        x_error_magnitude > config.deadzone_pixels) {
-        proposed_residual_counts = 0.0;
+    if (!stage.background_role &&
+        static_cast<double>(stage.error_x) * stage.proposed_residual_counts <= 0.0 &&
+        stage.x_error_magnitude > config.deadzone_pixels) {
+        stage.proposed_residual_counts = 0.0;
     }
-    if (std::isfinite(proposed_residual_counts)) {
-        proposed_residual_counts = std::clamp(proposed_residual_counts,
+    if (std::isfinite(stage.proposed_residual_counts)) {
+        stage.proposed_residual_counts = std::clamp(stage.proposed_residual_counts,
             -static_cast<double>(config.max_counts_per_frame),
             static_cast<double>(config.max_counts_per_frame));
     }
-    const double proposed_pi = proposed_position_request + proposed_residual_counts;
-    const double proposed_aw_bound = std::fabs(proposed_residual_counts) +
+    const double proposed_pi = proposed_position_request + stage.proposed_residual_counts;
+    const double proposed_aw_bound = std::fabs(stage.proposed_residual_counts) +
         (static_cast<double>(config.max_counts_per_frame) + std::fabs(proposed_m) +
             std::fabs(proposed_pi));
-    const bool residual_tuple_valid = representable_float(proposed_position_request) &&
+    stage.residual_role = representable_float(proposed_position_request) &&
         representable_float(proposed_m) &&
-        representable_float(proposed_residual_counts) && representable_float(proposed_pi) &&
+        representable_float(stage.proposed_residual_counts) && representable_float(proposed_pi) &&
         representable_float(proposed_pi + proposed_m) &&
-        representable_float(static_cast<double>(proportional_x) / controller_dt) &&
+        representable_float(static_cast<double>(stage.proportional_x) / stage.controller_dt) &&
         representable_float(proposed_aw_bound);
-    const bool residual_role = requested_residual_role && residual_tuple_valid;
-    const float nominal_request = residual_role ? static_cast<float>(proposed_m) : 0.0f;
-    const float residual_position_request = residual_role
-        ? static_cast<float>(proposed_position_request) : proportional_x;
-    diagnostics.execution_proportional_x_counts = residual_position_request;
-    diagnostics.residual_role_x = residual_role;
-    diagnostics.residual_background_role_x = residual_role && background_role;
-    diagnostics.execution_world_preview_x_counts = residual_role ? diagnostic_world_preview : 0.0;
-    diagnostics.execution_unseen_command_x_counts = residual_role ? diagnostic_unseen : 0.0;
-    const bool role_changed = residual_role != model_residual_x.active;
-    if (role_changed || (residual_role && source_role_changed)) {
-        if (residual_role) {
+    stage.nominal_request = stage.residual_role ? static_cast<float>(proposed_m) : 0.0f;
+    stage.residual_position_request = stage.residual_role
+        ? static_cast<float>(proposed_position_request) : stage.proportional_x;
+    diagnostics.execution_proportional_x_counts = stage.residual_position_request;
+    diagnostics.residual_role_x = stage.residual_role;
+    diagnostics.residual_background_role_x = stage.residual_role && stage.background_role;
+    diagnostics.execution_world_preview_x_counts = stage.residual_role ? diagnostic_world_preview : 0.0;
+    diagnostics.execution_unseen_command_x_counts = stage.residual_role ? diagnostic_unseen : 0.0;
+    const bool role_changed = stage.residual_role != model_residual_x.active;
+    if (role_changed || (stage.residual_role && source_role_changed)) {
+        if (stage.residual_role) {
             filtered_x = static_cast<float>(proposed_pi);
-            tracking_filtered_proportional_x = residual_position_request;
-            tracking_filtered_integral_x = static_cast<float>(proposed_pi) - residual_position_request;
+            tracking_filtered_proportional_x = stage.residual_position_request;
+            tracking_filtered_integral_x = static_cast<float>(proposed_pi) - stage.residual_position_request;
         } else {
-            feedforward_x = std::clamp(transition_snapshot - proportional_x,
+            feedforward_x = std::clamp(transition_snapshot - stage.proportional_x,
                 -config.max_counts_per_frame, config.max_counts_per_frame);
             filtered_x = transition_snapshot;
         }
-        model_residual_x.active = residual_role;
+        model_residual_x.active = stage.residual_role;
     }
-    if (residual_role) {
-        model_residual_x.counts = static_cast<float>(proposed_residual_counts);
-        model_residual_x.background_active = background_role;
+    if (stage.residual_role) {
+        model_residual_x.counts = static_cast<float>(stage.proposed_residual_counts);
+        model_residual_x.background_active = stage.background_role;
     }
-    if (!residual_role && error_x * feedforward_x <= 0.0f &&
-        x_error_magnitude > config.deadzone_pixels) {
+    if (!stage.residual_role && stage.error_x * feedforward_x <= 0.0f &&
+        stage.x_error_magnitude > config.deadzone_pixels) {
         feedforward_x = 0.0f;
     }
-    if (feedforward_y != 0.0f && error_y * feedforward_y <= 0.0f) {
+    if (feedforward_y != 0.0f && stage.error_y * feedforward_y <= 0.0f) {
         feedforward_y = 0.0f;
     }
-    const float integral_leak = std::exp(-kTrackingIntegralLeakPerSecond * controller_dt);
+    const float integral_leak = std::exp(-kTrackingIntegralLeakPerSecond * stage.controller_dt);
     const float x_integral_leak = integral_leak;
-    const float x_integral_dt = controller_dt;
-    const float integral_driver_x = proportional_x;
-    if (!residual_role) {
+    const float x_integral_dt = stage.controller_dt;
+    const float integral_driver_x = stage.proportional_x;
+    if (!stage.residual_role) {
         feedforward_x = feedforward_x * x_integral_leak +
             integral_driver_x * kTrackingIntegralGainPerSecond * x_integral_dt;
     }
     feedforward_y = feedforward_y * integral_leak +
-        proportional_y * kTrackingIntegralGainPerSecond * controller_dt;
+        stage.proportional_y * kTrackingIntegralGainPerSecond * stage.controller_dt;
     feedforward_x = std::clamp(feedforward_x, -config.max_counts_per_frame, config.max_counts_per_frame);
     feedforward_y = std::clamp(feedforward_y, -kTrackingVerticalIntegralMaximumCounts,
                                kTrackingVerticalIntegralMaximumCounts);
@@ -279,85 +290,96 @@ bool Aim::Impl::control_tracking(const AimFrame& frame, const Track& track,
         std::chrono::duration<double>(current_controller_at - frame.captured_at).count(),
         0.0, static_cast<double>(kMaxObservationAgeSeconds)));
     const float source_phase_horizon_seconds = config.enable_delay_compensation ? observation_age_seconds : 0.0f;
-    const float opening_error_slope_x = std::max(0.0f, x_error_direction * tracking_error_derivative_x);
+    const float opening_error_slope_x = std::max(0.0f, stage.x_error_direction * tracking_error_derivative_x);
     const float source_phase_displacement_x = std::min(
-        x_error_magnitude, opening_error_slope_x * source_phase_horizon_seconds);
+        stage.x_error_magnitude, opening_error_slope_x * source_phase_horizon_seconds);
     const float source_phase_request_magnitude_x = std::min(
-        std::fabs(proportional_x),
+        std::fabs(stage.proportional_x),
         source_phase_displacement_x * active_x_error_scale * active_x_error_scale *
-            opening_x_weight * config.counts_per_pixel_x);
-    const float source_phase_request_x = x_error_direction * source_phase_request_magnitude_x;
-    diagnostics.observer_phase_command_x_counts = residual_role ? 0.0f : source_phase_request_x;
+            stage.opening_x_weight * config.counts_per_pixel_x);
+    const float source_phase_request_x = stage.x_error_direction * source_phase_request_magnitude_x;
+    diagnostics.observer_phase_command_x_counts = stage.residual_role ? 0.0f : source_phase_request_x;
 
-    float tracking_integral_input_x = feedforward_x;
-    float tracking_proportional_input_x = residual_role ? residual_position_request : proportional_x;
-    const float residual_pi_request = residual_position_request + model_residual_x.counts;
-    const float unconstrained_x = residual_role ? residual_pi_request :
-        proportional_x + feedforward_x + source_phase_request_x;
-    const float unconstrained_y = proportional_y + feedforward_y;
-    float desired_x = unconstrained_x;
-    float desired_y = unconstrained_y;
-    limit_tracking_vector(desired_x, desired_y, config.max_counts_per_frame);
+    stage.tracking_integral_input_x = feedforward_x;
+    stage.tracking_proportional_input_x = stage.residual_role ? stage.residual_position_request : stage.proportional_x;
+    stage.residual_pi_request = stage.residual_position_request + model_residual_x.counts;
+    const float unconstrained_x = stage.residual_role ? stage.residual_pi_request :
+        stage.proportional_x + feedforward_x + source_phase_request_x;
+    const float unconstrained_y = stage.proportional_y + feedforward_y;
+    stage.desired_x = unconstrained_x;
+    stage.desired_y = unconstrained_y;
+    limit_tracking_vector_stage(stage.coordinated_path, stage.desired_x, stage.desired_y, config.max_counts_per_frame);
     if (unconstrained_x != 0.0f) {
-        tracking_integral_input_x *= desired_x / unconstrained_x;
-        tracking_proportional_input_x *= desired_x / unconstrained_x;
+        stage.tracking_integral_input_x *= stage.desired_x / unconstrained_x;
+        stage.tracking_proportional_input_x *= stage.desired_x / unconstrained_x;
     }
-    const float tracking_before_history_x = desired_x;
-    const float anti_windup_alpha = 1.0f - std::exp(-kTrackingAntiWindupGainPerSecond * controller_dt);
-    if (!residual_role) feedforward_x += (desired_x - unconstrained_x) * anti_windup_alpha;
-    feedforward_y += (desired_y - unconstrained_y) * anti_windup_alpha;
+    const float tracking_before_history_x = stage.desired_x;
+    stage.anti_windup_alpha = 1.0f - std::exp(-kTrackingAntiWindupGainPerSecond * stage.controller_dt);
+    if (!stage.residual_role) feedforward_x += (stage.desired_x - unconstrained_x) * stage.anti_windup_alpha;
+    feedforward_y += (stage.desired_y - unconstrained_y) * stage.anti_windup_alpha;
     feedforward_x = std::clamp(feedforward_x, -config.max_counts_per_frame, config.max_counts_per_frame);
     feedforward_y = std::clamp(feedforward_y, -kTrackingVerticalIntegralMaximumCounts,
                                kTrackingVerticalIntegralMaximumCounts);
 
-    if (desired_x != 0.0f) {
-        const float request_direction = desired_x > 0.0f ? 1.0f : -1.0f;
+    if (stage.desired_x != 0.0f) {
+        const float request_direction = stage.desired_x > 0.0f ? 1.0f : -1.0f;
         const float opposed_completed_x = std::max(
             0.0f, -request_direction * pending.backend_completed_weighted_x);
         if (opposed_completed_x > 0.0f) {
-            const float requested_magnitude = std::fabs(desired_x);
-            float history_adjusted_x = desired_x * requested_magnitude /
+            const float requested_magnitude = std::fabs(stage.desired_x);
+            float history_adjusted_x = stage.desired_x * requested_magnitude /
                 (requested_magnitude + opposed_completed_x);
             if (diagnostics.background_motion_use_x == AimBackgroundMotionUse::CONSUMED) {
                 const float proportional_after_cap_x = unconstrained_x != 0.0f
-                    ? proportional_x * tracking_before_history_x / unconstrained_x : 0.0f;
-                const float extra_request_x = desired_x - proportional_after_cap_x;
+                    ? stage.proportional_x * tracking_before_history_x / unconstrained_x : 0.0f;
+                const float extra_request_x = stage.desired_x - proportional_after_cap_x;
                 const float available_extra = std::max(0.0f, request_direction * extra_request_x);
                 const float history_reduction = requested_magnitude - std::fabs(history_adjusted_x);
                 const float applied_history_reduction = std::min(history_reduction, available_extra);
-                history_adjusted_x = desired_x - request_direction * applied_history_reduction;
+                history_adjusted_x = stage.desired_x - request_direction * applied_history_reduction;
                 if (available_extra > 0.0f) {
-                    tracking_integral_input_x *=
+                    stage.tracking_integral_input_x *=
                         1.0f - applied_history_reduction / available_extra;
                 }
             }
-            feedforward_x += (history_adjusted_x - desired_x) * anti_windup_alpha;
+            feedforward_x += (history_adjusted_x - stage.desired_x) * stage.anti_windup_alpha;
             feedforward_x = std::clamp(feedforward_x, -config.max_counts_per_frame, config.max_counts_per_frame);
-            desired_x = history_adjusted_x;
+            stage.desired_x = history_adjusted_x;
         }
     }
     if (tracking_before_history_x != 0.0f &&
         diagnostics.background_motion_use_x != AimBackgroundMotionUse::CONSUMED) {
-        tracking_integral_input_x *= desired_x / tracking_before_history_x;
-        tracking_proportional_input_x *= desired_x / tracking_before_history_x;
+        stage.tracking_integral_input_x *= stage.desired_x / tracking_before_history_x;
+        stage.tracking_proportional_input_x *= stage.desired_x / tracking_before_history_x;
     }
-    diagnostics.proportional_x_counts = proportional_x;
-    diagnostics.feedforward_x_counts = residual_role ? model_residual_x.counts : feedforward_x;
+    diagnostics.proportional_x_counts = stage.proportional_x;
+    diagnostics.feedforward_x_counts = stage.residual_role ? model_residual_x.counts : feedforward_x;
     diagnostics.desired_before_reverse_x_counts = unconstrained_x;
     diagnostics.delayed_command_x_counts = delayed_command_x;
     diagnostics.pending_net_x_counts = pending.net_x;
     diagnostics.pending_absolute_x_counts = pending.absolute_x;
     diagnostics.pending_positive_x = pending.has_positive_x;
     diagnostics.pending_negative_x = pending.has_negative_x;
-    diagnostics.history_adjusted_x_counts = desired_x;
+    diagnostics.history_adjusted_x_counts = stage.desired_x;
     diagnostics.error_derivative_x_source_pixels_per_second = tracking_error_derivative_x;
-    diagnostics.opening_weight_x = opening_x_weight;
+    diagnostics.opening_weight_x = stage.opening_x_weight;
 
-    if (residual_role) {
-        desired_x = residual_pi_request;
-        tracking_proportional_input_x = residual_position_request;
-        tracking_integral_input_x = model_residual_x.counts;
+    if (stage.residual_role) {
+        stage.desired_x = stage.residual_pi_request;
+        stage.tracking_proportional_input_x = stage.residual_position_request;
+        stage.tracking_integral_input_x = model_residual_x.counts;
     }
+}
+
+// 阶段 2：平滑滤波、运动维持、导数阻尼、软区、坐标协同、接管与输出速率限幅整形
+void Aim::Impl::filter_and_shape_tracking(
+    const AimFrame& frame, const Track& track,
+    float feedback_target_x, float feedback_target_y,
+    std::chrono::steady_clock::time_point current_controller_at,
+    TrackingControlStage& stage,
+    AimControlDiagnostics& diagnostics) noexcept {
+    using FilterUpdate = TrackingControlStage::FilterUpdate;
+
     const float vertical_allowance = vertical_takeover_limit(frame,
         feedback_target_y - frame.control_center_y, current_controller_at);
     const bool target_transition_active = frame.lock_active &&
@@ -372,18 +394,18 @@ bool Aim::Impl::control_tracking(const AimFrame& frame, const Track& track,
         target_transition_seconds = std::min(kTargetTransitionSeconds,
             target_transition_seconds + active_dt);
         target_transition_weight = target_transition_seconds / kTargetTransitionSeconds;
-        const float original_x = desired_x;
-        const float original_y = desired_y;
-        limit_tracking_vector(desired_x, desired_y, config.max_counts_per_frame);
-        desired_x *= target_transition_weight;
-        desired_y *= target_transition_weight;
+        const float original_x = stage.desired_x;
+        const float original_y = stage.desired_y;
+        limit_tracking_vector_stage(stage.coordinated_path, stage.desired_x, stage.desired_y, config.max_counts_per_frame);
+        stage.desired_x *= target_transition_weight;
+        stage.desired_y *= target_transition_weight;
         if (original_x != 0.0f) {
-            tracking_integral_input_x *= desired_x / original_x;
-            tracking_proportional_input_x *= desired_x / original_x;
+            stage.tracking_integral_input_x *= stage.desired_x / original_x;
+            stage.tracking_proportional_input_x *= stage.desired_x / original_x;
         }
-        if (!residual_role) feedforward_x += (desired_x - original_x) * anti_windup_alpha;
+        if (!stage.residual_role) feedforward_x += (stage.desired_x - original_x) * stage.anti_windup_alpha;
         feedforward_y = std::clamp(
-            feedforward_y + (desired_y - original_y) * anti_windup_alpha,
+            feedforward_y + (stage.desired_y - original_y) * stage.anti_windup_alpha,
             -kTrackingVerticalIntegralMaximumCounts,
             kTrackingVerticalIntegralMaximumCounts);
     }
@@ -396,18 +418,17 @@ bool Aim::Impl::control_tracking(const AimFrame& frame, const Track& track,
     const float initial_filter_weight = taking_control && !target_transition_active
         ? config.smoothing : 1.0f;
     if (taking_control) {
-        const float requested_x = desired_x;
-        limit_tracking_vector(desired_x, desired_y, config.max_counts_per_frame);
+        const float requested_x = stage.desired_x;
+        limit_tracking_vector_stage(stage.coordinated_path, stage.desired_x, stage.desired_y, config.max_counts_per_frame);
         if (requested_x != 0.0f) {
-            tracking_integral_input_x *= desired_x / requested_x;
-            tracking_proportional_input_x *= desired_x / requested_x;
+            stage.tracking_integral_input_x *= stage.desired_x / requested_x;
+            stage.tracking_proportional_input_x *= stage.desired_x / requested_x;
         }
         filtered_x = filtered_y = 0.0f;
         tracking_filtered_integral_x = tracking_filtered_proportional_x = 0.0f;
         residual_x = residual_y = 0.0f;
         quantization_request_direction_x = 0;
     }
-    enum class FilterUpdate { Reset, Initialize, Smooth };
     const auto filter_axis = [&](float desired, float error, float& filtered) {
         if (filtered != 0.0f && filtered * error <= 0.0f) {
             filtered = 0.0f;
@@ -425,89 +446,88 @@ bool Aim::Impl::control_tracking(const AimFrame& frame, const Track& track,
         filtered = candidate;
         return FilterUpdate::Smooth;
     };
-    FilterUpdate x_filter_update;
-    if (residual_role || x_error_magnitude <= config.deadzone_pixels) {
+    if (stage.residual_role || stage.x_error_magnitude <= config.deadzone_pixels) {
         filtered_x = !initialize_filter
-            ? filtered_x + (desired_x - filtered_x) * config.smoothing
-            : desired_x * initial_filter_weight;
-        x_filter_update = !initialize_filter ? FilterUpdate::Smooth : FilterUpdate::Initialize;
+            ? filtered_x + (stage.desired_x - filtered_x) * config.smoothing
+            : stage.desired_x * initial_filter_weight;
+        stage.x_filter_update = !initialize_filter ? FilterUpdate::Smooth : FilterUpdate::Initialize;
     } else {
-        x_filter_update = filter_axis(desired_x, error_x, filtered_x);
+        stage.x_filter_update = filter_axis(stage.desired_x, stage.error_x, filtered_x);
     }
-    switch (x_filter_update) {
+    switch (stage.x_filter_update) {
     case FilterUpdate::Reset:
         tracking_filtered_integral_x = 0.0f;
         tracking_filtered_proportional_x = 0.0f;
         break;
     case FilterUpdate::Initialize:
-        tracking_filtered_integral_x = tracking_integral_input_x * initial_filter_weight;
-        tracking_filtered_proportional_x = tracking_proportional_input_x * initial_filter_weight;
+        tracking_filtered_integral_x = stage.tracking_integral_input_x * initial_filter_weight;
+        tracking_filtered_proportional_x = stage.tracking_proportional_input_x * initial_filter_weight;
         break;
     case FilterUpdate::Smooth:
         tracking_filtered_integral_x +=
-            (tracking_integral_input_x - tracking_filtered_integral_x) * config.smoothing;
+            (stage.tracking_integral_input_x - tracking_filtered_integral_x) * config.smoothing;
         tracking_filtered_proportional_x +=
-            (tracking_proportional_input_x - tracking_filtered_proportional_x) * config.smoothing;
+            (stage.tracking_proportional_input_x - tracking_filtered_proportional_x) * config.smoothing;
         break;
     }
-    const auto y_filter_update = filter_axis(desired_y, error_y, filtered_y);
+    stage.y_filter_update = filter_axis(stage.desired_y, stage.error_y, filtered_y);
     controller_initialized = true;
     controller_lock_active = frame.lock_active;
     controller_has_history = true;
     const float tracking_before_filter_cap_x = filtered_x;
     const float filter_y_limit = config.max_counts_per_frame * target_transition_weight;
     const float filter_y_before = std::clamp(filtered_y, -filter_y_limit, filter_y_limit);
-    limit_tracking_vector(filtered_x, filtered_y, filter_y_limit);
-    feedforward_y = std::clamp(feedforward_y + (filtered_y - filter_y_before) * anti_windup_alpha,
+    limit_tracking_vector_stage(stage.coordinated_path, filtered_x, filtered_y, filter_y_limit);
+    feedforward_y = std::clamp(feedforward_y + (filtered_y - filter_y_before) * stage.anti_windup_alpha,
         -kTrackingVerticalIntegralMaximumCounts, kTrackingVerticalIntegralMaximumCounts);
     if (tracking_before_filter_cap_x != 0.0f) {
         tracking_filtered_integral_x *= filtered_x / tracking_before_filter_cap_x;
         tracking_filtered_proportional_x *= filtered_x / tracking_before_filter_cap_x;
     }
-    diagnostics.filter_reset_x = x_filter_update == FilterUpdate::Reset;
+    diagnostics.filter_reset_x = stage.x_filter_update == FilterUpdate::Reset;
     diagnostics.pre_eligibility_filtered_x_counts = filtered_x;
     diagnostics.filtered_integral_x_counts = tracking_filtered_integral_x;
     const float eligible_target_motion_magnitude_x =
         diagnostics.background_motion_use_x == AimBackgroundMotionUse::CONSUMED &&
-            x_filter_update != FilterUpdate::Reset
-        ? target_motion_maintenance_magnitude_x
-        : target_motion_maintenance_magnitude_x * pending_alignment_weight;
+            stage.x_filter_update != FilterUpdate::Reset
+        ? stage.target_motion_maintenance_magnitude_x
+        : stage.target_motion_maintenance_magnitude_x * stage.pending_alignment_weight;
     diagnostics.target_motion_maintenance_x_counts =
-        x_error_direction * eligible_target_motion_magnitude_x;
-    const float same_direction_integral_x = std::max(0.0f, x_error_direction * tracking_filtered_integral_x);
+        stage.x_error_direction * eligible_target_motion_magnitude_x;
+    const float same_direction_integral_x = std::max(0.0f, stage.x_error_direction * tracking_filtered_integral_x);
     const float preserved_integral_magnitude_x =
         diagnostics.background_motion_use_x == AimBackgroundMotionUse::CONSUMED
         ? std::min(same_direction_integral_x, std::max(0.0f,
-              x_error_direction * tracking_target_velocity_counts_per_second_x * controller_dt))
+              stage.x_error_direction * tracking_target_velocity_counts_per_second_x * stage.controller_dt))
         : same_direction_integral_x;
     const float current_position_filtered_x =
         diagnostics.background_motion_use_x == AimBackgroundMotionUse::CONSUMED &&
-            x_filter_update != FilterUpdate::Reset
-        ? filtered_x - tracking_filtered_proportional_x + tracking_proportional_input_x
+            stage.x_filter_update != FilterUpdate::Reset
+        ? filtered_x - tracking_filtered_proportional_x + stage.tracking_proportional_input_x
         : filtered_x;
-    const float eligible_filtered_x = x_error_direction * std::min(
-        std::max(0.0f, x_error_direction * current_position_filtered_x),
-        std::max(target_motion_position_headroom_x, preserved_integral_magnitude_x));
+    const float eligible_filtered_x = stage.x_error_direction * std::min(
+        std::max(0.0f, stage.x_error_direction * current_position_filtered_x),
+        std::max(stage.target_motion_position_headroom_x, preserved_integral_magnitude_x));
     const float opening_motion_headroom_x =
         diagnostics.background_motion_use_x == AimBackgroundMotionUse::CONSUMED &&
-            x_filter_update != FilterUpdate::Reset
-        ? opening_x_weight * std::max(0.0f,
-              eligible_target_motion_magnitude_x - target_motion_position_headroom_x)
+            stage.x_filter_update != FilterUpdate::Reset
+        ? stage.opening_x_weight * std::max(0.0f,
+              eligible_target_motion_magnitude_x - stage.target_motion_position_headroom_x)
         : 0.0f;
     const float remaining_motion_headroom_x = std::max(
-        0.0f, target_motion_position_headroom_x + opening_motion_headroom_x -
-            std::max(0.0f, x_error_direction * eligible_filtered_x));
-    const float integral_x_toward_target = std::max(0.0f, x_error_direction * feedforward_x);
+        0.0f, stage.target_motion_position_headroom_x + opening_motion_headroom_x -
+            std::max(0.0f, stage.x_error_direction * eligible_filtered_x));
+    const float integral_x_toward_target = std::max(0.0f, stage.x_error_direction * feedforward_x);
     const float target_motion_request_magnitude_x = std::min(
         remaining_motion_headroom_x,
         std::max(0.0f, eligible_target_motion_magnitude_x -
-            integral_x_toward_target * (1.0f - opening_x_weight)));
-    const float target_motion_request_x = x_error_direction * target_motion_request_magnitude_x;
-    float applied_maintenance_request_x = target_motion_request_x;
-    float motion_compensated_x = eligible_filtered_x + applied_maintenance_request_x;
+            integral_x_toward_target * (1.0f - stage.opening_x_weight)));
+    const float target_motion_request_x = stage.x_error_direction * target_motion_request_magnitude_x;
+    stage.applied_maintenance_request_x = target_motion_request_x;
+    float motion_compensated_x = eligible_filtered_x + stage.applied_maintenance_request_x;
     float current_supported_maintenance_x = 0.0f;
     if (diagnostics.background_motion_use_x == AimBackgroundMotionUse::CONSUMED &&
-            x_filter_update != FilterUpdate::Reset) {
+            stage.x_filter_update != FilterUpdate::Reset) {
         const float world_common = common_edge_motion(
             track.horizontal_raw_left_motion_x - frame.background_motion_x.dx_roi_pixels,
             track.horizontal_raw_right_motion_x - frame.background_motion_x.dx_roi_pixels);
@@ -518,61 +538,61 @@ bool Aim::Impl::control_tracking(const AimFrame& frame, const Track& track,
             const float current_supported_motion = std::fabs(0.5f * (
                 track.horizontal_raw_left_motion_x + track.horizontal_raw_right_motion_x) -
                 frame.background_motion_x.dx_roi_pixels) *
-                frame.source_pixels_per_roi_pixel_x / tracking_plant_pixels_per_count_x *
-                controller_dt / observation_dt;
+                frame.source_pixels_per_roi_pixel_x / stage.tracking_plant_pixels_per_count_x *
+                stage.controller_dt / observation_dt;
             const float supported_maintenance = std::copysign(current_supported_motion, world_common);
             if (std::isfinite(current_supported_motion)) {
                 current_supported_maintenance_x = supported_maintenance;
-                if (world_common * error_x != 0.0f) {
+                if (world_common * stage.error_x != 0.0f) {
                     const float maintenance_direction = std::copysign(1.0f, supported_maintenance);
                     const float integral_credit = std::min(
                         std::max(0.0f, maintenance_direction * tracking_filtered_integral_x),
                         std::max(0.0f, maintenance_direction * eligible_filtered_x));
-                    applied_maintenance_request_x = maintenance_direction * std::max(
+                    stage.applied_maintenance_request_x = maintenance_direction * std::max(
                         0.0f, std::fabs(supported_maintenance) - integral_credit);
-                    motion_compensated_x = eligible_filtered_x + applied_maintenance_request_x;
+                    motion_compensated_x = eligible_filtered_x + stage.applied_maintenance_request_x;
                     diagnostics.target_motion_maintenance_x_counts = supported_maintenance;
                 }
             }
         }
     }
-    const float residual_position_direction = background_role
-        ? (residual_position_request > 0.0f ? 1.0f : (residual_position_request < 0.0f ? -1.0f : 0.0f))
-        : x_error_direction;
+    const float residual_position_direction = stage.background_role
+        ? (stage.residual_position_request > 0.0f ? 1.0f : (stage.residual_position_request < 0.0f ? -1.0f : 0.0f))
+        : stage.x_error_direction;
     const float projected_pi = residual_position_direction *
         std::max(0.0f, residual_position_direction * filtered_x);
-    float residual_eligible_pi = background_role && !config.enable_delay_compensation
+    float residual_eligible_pi = stage.background_role && !config.enable_delay_compensation
         ? filtered_x : projected_pi;
     float residual_eligible_p = tracking_filtered_proportional_x *
         (filtered_x != 0.0f ? residual_eligible_pi / filtered_x : 1.0f);
-    if (residual_role && background_role && config.enable_delay_compensation) {
+    if (stage.residual_role && stage.background_role && config.enable_delay_compensation) {
         const float projected_p = residual_position_direction *
             std::max(0.0f, residual_position_direction * tracking_filtered_proportional_x);
         const float separated_pi = projected_p + tracking_filtered_integral_x;
         const float extra_pi = separated_pi - projected_pi;
         const bool supported_direction =
-            extra_pi * nominal_request > 0.0f || extra_pi * error_x > 0.0f;
+            extra_pi * stage.nominal_request > 0.0f || extra_pi * stage.error_x > 0.0f;
         const float support = supported_direction
-            ? std::min(1.0f, std::fabs(nominal_request) / std::fabs(extra_pi)) : 0.0f;
+            ? std::min(1.0f, std::fabs(stage.nominal_request) / std::fabs(extra_pi)) : 0.0f;
         residual_eligible_pi += support * extra_pi;
         residual_eligible_p += support * (projected_p - residual_eligible_p);
     }
-    if (residual_role) {
-        applied_maintenance_request_x = nominal_request;
-        motion_compensated_x = residual_eligible_pi + nominal_request;
+    if (stage.residual_role) {
+        stage.applied_maintenance_request_x = stage.nominal_request;
+        motion_compensated_x = residual_eligible_pi + stage.nominal_request;
     }
     const float allocation_total_before_cap = motion_compensated_x;
-    const float allocation_m_before_cap = residual_role ? nominal_request : 0.0f;
-    const float floating_position_before_cap = residual_role
+    const float allocation_m_before_cap = stage.residual_role ? stage.nominal_request : 0.0f;
+    const float floating_position_before_cap = stage.residual_role
         ? residual_eligible_p
         : (current_position_filtered_x != 0.0f
             ? (diagnostics.background_motion_use_x == AimBackgroundMotionUse::CONSUMED &&
-                    x_filter_update != FilterUpdate::Reset
-                ? tracking_proportional_input_x : tracking_filtered_proportional_x) *
+                    stage.x_filter_update != FilterUpdate::Reset
+                ? stage.tracking_proportional_input_x : tracking_filtered_proportional_x) *
                 (eligible_filtered_x / current_position_filtered_x)
             : 0.0f);
     float motion_compensated_y = filtered_y;
-    if (motion_compensated_y * error_y > 0.0f) {
+    if (motion_compensated_y * stage.error_y > 0.0f) {
         float unseen_y = 0.0f;
         const auto cutoff = frame.captured_at - std::chrono::duration_cast<
             std::chrono::steady_clock::duration>(std::chrono::duration<float>(config.control_delay_ms / 1000.0f));
@@ -584,31 +604,31 @@ bool Aim::Impl::control_tracking(const AimFrame& frame, const Track& track,
         }
         if (const auto external = external_motion_issued_sum(frame.external_motion, cutoff, current_controller_at))
             unseen_y += static_cast<float>(external->second);
-        const float direction_y = error_y > 0.0f ? 1.0f : -1.0f;
+        const float direction_y = stage.error_y > 0.0f ? 1.0f : -1.0f;
         const float remaining_y_counts = std::max(0.0f,
-            std::fabs(error_y) * config.counts_per_pixel_y / kControllerPendingCommandResponse -
+            std::fabs(stage.error_y) * config.counts_per_pixel_y / kControllerPendingCommandResponse -
             std::max(0.0f, direction_y * unseen_y));
         const float constrained_y = direction_y * std::min(std::fabs(motion_compensated_y), remaining_y_counts);
-        feedforward_y = std::clamp(feedforward_y + (constrained_y - motion_compensated_y) * anti_windup_alpha,
+        feedforward_y = std::clamp(feedforward_y + (constrained_y - motion_compensated_y) * stage.anti_windup_alpha,
             -kTrackingVerticalIntegralMaximumCounts, kTrackingVerticalIntegralMaximumCounts);
         motion_compensated_y = constrained_y;
     }
     const float allocation_y_before = std::clamp(motion_compensated_y,
         -config.max_counts_per_frame, config.max_counts_per_frame);
-    limit_tracking_vector(motion_compensated_x, motion_compensated_y, config.max_counts_per_frame);
-    feedforward_y = std::clamp(feedforward_y + (motion_compensated_y - allocation_y_before) * anti_windup_alpha,
+    limit_tracking_vector_stage(stage.coordinated_path, motion_compensated_x, motion_compensated_y, config.max_counts_per_frame);
+    feedforward_y = std::clamp(feedforward_y + (motion_compensated_y - allocation_y_before) * stage.anti_windup_alpha,
         -kTrackingVerticalIntegralMaximumCounts, kTrackingVerticalIntegralMaximumCounts);
-    const float accepted_maintenance_after_cap_x = residual_role
+    const float accepted_maintenance_after_cap_x = stage.residual_role
         ? allocation_m_before_cap * (allocation_total_before_cap != 0.0f
               ? motion_compensated_x / allocation_total_before_cap : 1.0f)
         : motion_compensated_x - eligible_filtered_x;
-    const float reported_filtered_x = residual_role
+    const float reported_filtered_x = stage.residual_role
         ? motion_compensated_x - accepted_maintenance_after_cap_x : eligible_filtered_x;
     diagnostics.modelled_response_x_counts = accepted_maintenance_after_cap_x;
-    const float error_direction_x = error_x > 0.0f ? 1.0f : (error_x < 0.0f ? -1.0f : 0.0f);
+    const float error_direction_x = stage.error_x > 0.0f ? 1.0f : (stage.error_x < 0.0f ? -1.0f : 0.0f);
     const float same_direction_request_x = std::max(0.0f, error_direction_x * motion_compensated_x);
     const bool derivative_closing_evidence_x =
-        !use_current_common_motion_x || error_x * current_common_motion_x < 0.0f;
+        !stage.use_current_common_motion_x || stage.error_x * stage.current_common_motion_x < 0.0f;
     const float closing_slope_x = derivative_closing_evidence_x
         ? std::max(0.0f, -error_direction_x * tracking_error_derivative_x) : 0.0f;
     const float derivative_damping_x = std::min(
@@ -620,7 +640,7 @@ bool Aim::Impl::control_tracking(const AimFrame& frame, const Track& track,
     const float before_transition_x = shaped_x;
     const float before_transition_y = shaped_y;
     if (target_transition_active) {
-        limit_tracking_vector(shaped_x, shaped_y, config.max_counts_per_frame * target_transition_weight);
+        limit_tracking_vector_stage(stage.coordinated_path, shaped_x, shaped_y, config.max_counts_per_frame * target_transition_weight);
     }
     const float transition_accept_x = before_transition_x != 0.0f ? shaped_x / before_transition_x : 1.0f;
     const float zone_radius = std::min(frame.roi_width, frame.roi_height) *
@@ -658,31 +678,31 @@ bool Aim::Impl::control_tracking(const AimFrame& frame, const Track& track,
     shaped_y *= soft_y;
     float accepted_soft_maintenance = accepted_maintenance_after_cap_x * transition_accept_x * soft_x;
     float soft_allocation_accept_x = 1.0f;
-    if (soft_x < 1.0f && residual_role && background_role &&
-            nominal_request != 0.0f && current_supported_maintenance_x != 0.0f) {
+    if (soft_x < 1.0f && stage.residual_role && stage.background_role &&
+            stage.nominal_request != 0.0f && current_supported_maintenance_x != 0.0f) {
         const float supported_fraction = static_cast<float>(std::clamp(
-            static_cast<double>(current_supported_maintenance_x) / nominal_request, 0.0, 1.0));
+            static_cast<double>(current_supported_maintenance_x) / stage.nominal_request, 0.0, 1.0));
         const float restored_maintenance = accepted_maintenance_after_cap_x *
             transition_accept_x * supported_fraction * (1.0f - soft_x);
         shaped_x += restored_maintenance;
         accepted_soft_maintenance += restored_maintenance;
         const float requested_soft_x = shaped_x;
         const float allocation_limit = config.max_counts_per_frame * target_transition_weight;
-        limit_tracking_vector(shaped_x, shaped_y, allocation_limit);
+        limit_tracking_vector_stage(stage.coordinated_path, shaped_x, shaped_y, allocation_limit);
         soft_allocation_accept_x = requested_soft_x != 0.0f
             ? shaped_x / requested_soft_x : (allocation_limit > 0.0f ? 1.0f : 0.0f);
         accepted_soft_maintenance *= soft_allocation_accept_x;
     }
     float position_accept_x = 1.0f;
-    const float supported_maintenance_fraction = residual_role && background_role && nominal_request != 0.0f
+    const float supported_maintenance_fraction = stage.residual_role && stage.background_role && stage.nominal_request != 0.0f
         ? static_cast<float>(std::clamp(static_cast<double>(current_supported_maintenance_x) /
-            nominal_request, 0.0, 1.0)) : 0.0f;
+            stage.nominal_request, 0.0, 1.0)) : 0.0f;
     const float protected_maintenance = accepted_maintenance_after_cap_x *
         transition_accept_x * supported_maintenance_fraction * soft_allocation_accept_x;
     const float position_x = shaped_x - protected_maintenance;
-    const float reference_x = error_x;
-    const float reference_y = error_y;
-    if (coordinated_path && position_x * reference_x > 0.0f && shaped_y * reference_y > 0.0f) {
+    const float reference_x = stage.error_x;
+    const float reference_y = stage.error_y;
+    if (stage.coordinated_path && position_x * reference_x > 0.0f && shaped_y * reference_y > 0.0f) {
         const float progress = std::min(position_x / reference_x, shaped_y / reference_y);
         const auto axis_weight = [&](float error) {
             if (config.deadzone_pixels <= 0.0f) return 1.0f;
@@ -691,7 +711,7 @@ bool Aim::Impl::control_tracking(const AimFrame& frame, const Track& track,
                 0.0f, 1.0f);
             return t * t * (3.0f - 2.0f * t);
         };
-        const float weight = std::min(axis_weight(error_x), axis_weight(error_y));
+        const float weight = std::min(axis_weight(stage.error_x), axis_weight(stage.error_y));
         const float synchronized_x = position_x + weight * (reference_x * progress - position_x);
         shaped_y += weight * (reference_y * progress - shaped_y);
         position_accept_x = synchronized_x / position_x;
@@ -699,7 +719,7 @@ bool Aim::Impl::control_tracking(const AimFrame& frame, const Track& track,
         accepted_soft_maintenance = protected_maintenance +
             (accepted_soft_maintenance - protected_maintenance) * position_accept_x;
         const float requested_x = shaped_x;
-        limit_tracking_vector(shaped_x, shaped_y, config.max_counts_per_frame * target_transition_weight);
+        limit_tracking_vector_stage(stage.coordinated_path, shaped_x, shaped_y, config.max_counts_per_frame * target_transition_weight);
         const float accept = requested_x != 0.0f ? shaped_x / requested_x : 1.0f;
         accepted_soft_maintenance *= accept;
         soft_allocation_accept_x *= accept;
@@ -710,12 +730,12 @@ bool Aim::Impl::control_tracking(const AimFrame& frame, const Track& track,
     shaped_y *= takeover_accept;
     accepted_soft_maintenance *= takeover_accept;
     soft_allocation_accept_x *= takeover_accept;
-    if (!residual_role && shaped_x != before_transition_x) {
-        feedforward_x = std::clamp(feedforward_x + (shaped_x - before_transition_x) * anti_windup_alpha,
+    if (!stage.residual_role && shaped_x != before_transition_x) {
+        feedforward_x = std::clamp(feedforward_x + (shaped_x - before_transition_x) * stage.anti_windup_alpha,
             -config.max_counts_per_frame, config.max_counts_per_frame);
     }
     if (shaped_y != before_transition_y) {
-        feedforward_y = std::clamp(feedforward_y + (shaped_y - before_transition_y) * anti_windup_alpha,
+        feedforward_y = std::clamp(feedforward_y + (shaped_y - before_transition_y) * stage.anti_windup_alpha,
             -kTrackingVerticalIntegralMaximumCounts, kTrackingVerticalIntegralMaximumCounts);
     }
     diagnostics.modelled_response_x_counts = accepted_soft_maintenance;
@@ -725,28 +745,27 @@ bool Aim::Impl::control_tracking(const AimFrame& frame, const Track& track,
     const float accepted_position_x = representable_float(floating_position_after)
         ? static_cast<float>(floating_position_after) * transition_accept_x * soft_x *
             soft_allocation_accept_x * position_accept_x : 0.0f;
-    if (residual_role) {
+    if (stage.residual_role) {
         const float accepted_m = accepted_soft_maintenance;
         const float accepted_pi = shaped_x - accepted_m;
         model_residual_x.counts = static_cast<float>(std::clamp(
             static_cast<double>(model_residual_x.counts) +
-                (background_role
-                    ? static_cast<double>(accepted_pi) - accepted_position_x - proposed_residual_counts
-                    : static_cast<double>(accepted_pi) - residual_pi_request) * anti_windup_alpha,
+                (stage.background_role
+                    ? static_cast<double>(accepted_pi) - accepted_position_x - stage.proposed_residual_counts
+                    : static_cast<double>(accepted_pi) - stage.residual_pi_request) * stage.anti_windup_alpha,
             -static_cast<double>(config.max_counts_per_frame),
             static_cast<double>(config.max_counts_per_frame)));
-        model_residual_x.float_total_rate = shaped_x / controller_dt;
-        model_residual_x.float_nominal_rate = accepted_m / controller_dt;
-        feedforward_x = dormant_legacy_integral;
+        model_residual_x.float_total_rate = shaped_x / stage.controller_dt;
+        model_residual_x.float_nominal_rate = accepted_m / stage.controller_dt;
     }
 
     model_residual_x.float_position_counts = accepted_position_x;
-    model_residual_x.previous_source_p = proportional_x;
+    model_residual_x.previous_source_p = stage.proportional_x;
     shaper_initialized = true;
-    if (y_filter_update == FilterUpdate::Reset) residual_y = 0.0f;
+    if (stage.y_filter_update == FilterUpdate::Reset) residual_y = 0.0f;
     const bool output_slew_enabled = config.output_slew_counts_per_second > 0.0f;
     const float output_slew_step = output_slew_enabled
-        ? config.output_slew_counts_per_second * controller_dt : 0.0f;
+        ? config.output_slew_counts_per_second * stage.controller_dt : 0.0f;
     const auto ramp_output_axis = [&](float requested, float previous) {
         if (!output_slew_enabled || requested == previous) return requested;
         if (requested == 0.0f) return 0.0f;
@@ -757,12 +776,12 @@ bool Aim::Impl::control_tracking(const AimFrame& frame, const Track& track,
     };
     const float ramped_x = ramp_output_axis(shaped_x, previous_command_x);
     const float ramped_y = ramp_output_axis(shaped_y, previous_command_y);
-    if (!residual_role && ramped_x != shaped_x) {
-        feedforward_x = std::clamp(feedforward_x + (ramped_x - shaped_x) * anti_windup_alpha,
+    if (!stage.residual_role && ramped_x != shaped_x) {
+        feedforward_x = std::clamp(feedforward_x + (ramped_x - shaped_x) * stage.anti_windup_alpha,
             -config.max_counts_per_frame, config.max_counts_per_frame);
     }
     if (ramped_y != shaped_y) {
-        feedforward_y = std::clamp(feedforward_y + (ramped_y - shaped_y) * anti_windup_alpha,
+        feedforward_y = std::clamp(feedforward_y + (ramped_y - shaped_y) * stage.anti_windup_alpha,
             -kTrackingVerticalIntegralMaximumCounts, kTrackingVerticalIntegralMaximumCounts);
     }
     shaped_x = ramped_x;
@@ -770,21 +789,30 @@ bool Aim::Impl::control_tracking(const AimFrame& frame, const Track& track,
     diagnostics.desired_x_counts = shaped_x;
     diagnostics.filtered_x_counts = reported_filtered_x;
     diagnostics.shaped_x_counts = shaped_x;
+}
+
+// 阶段 3：亚像素计数残差积累、符号保护与向量整数限幅
+void Aim::Impl::quantize_and_clamp_tracking(
+    const AimFrame& frame,
+    TrackingControlStage& stage,
+    AimControlDiagnostics& diagnostics,
+    AimCommand& command) noexcept {
+    using FilterUpdate = TrackingControlStage::FilterUpdate;
 
     command.sequence = frame.sequence;
     command.captured_at = frame.captured_at;
-    const int independently_rounded_x = static_cast<int>(std::lround(shaped_x));
+    stage.independently_rounded_x = static_cast<int>(std::lround(shaped_x));
     float quantized_x = shaped_x;
-    if (x_filter_update == FilterUpdate::Reset) {
+    if (stage.x_filter_update == FilterUpdate::Reset) {
         residual_x = 0.0f;
         quantization_request_direction_x = 0;
     }
     const bool quantization_residual_continuity_x = frame.lock_active &&
-        (x_error_magnitude > config.deadzone_pixels || applied_maintenance_request_x != 0.0f) &&
-        x_filter_update != FilterUpdate::Reset;
+        (stage.x_error_magnitude > config.deadzone_pixels || stage.applied_maintenance_request_x != 0.0f) &&
+        stage.x_filter_update != FilterUpdate::Reset;
     const bool quantization_residual_eligible_x =
         frame.lock_active &&
-        (x_error_magnitude > config.deadzone_pixels || applied_maintenance_request_x != 0.0f) &&
+        (stage.x_error_magnitude > config.deadzone_pixels || stage.applied_maintenance_request_x != 0.0f) &&
         std::fabs(shaped_x) > 0.001f;
     if (quantization_residual_eligible_x) {
         const int request_direction = shaped_x > 0.0f ? 1 : -1;
@@ -800,7 +828,7 @@ bool Aim::Impl::control_tracking(const AimFrame& frame, const Track& track,
             quantization_request_direction_x = 0;
             diagnostics.residual_before_quantization_x_counts = 0.0f;
             quantized_x = shaped_x;
-            command.dx_counts = independently_rounded_x;
+            command.dx_counts = stage.independently_rounded_x;
         }
     } else {
         if (!quantization_residual_continuity_x) {
@@ -808,11 +836,11 @@ bool Aim::Impl::control_tracking(const AimFrame& frame, const Track& track,
             quantization_request_direction_x = 0;
         }
         diagnostics.residual_before_quantization_x_counts = 0.0f;
-        command.dx_counts = independently_rounded_x;
+        command.dx_counts = stage.independently_rounded_x;
     }
     float quantized_y = shaped_y;
     const bool quantization_residual_eligible_y =
-        frame.lock_active && std::fabs(error_y) > config.deadzone_pixels && std::fabs(shaped_y) > 0.001f;
+        frame.lock_active && std::fabs(stage.error_y) > config.deadzone_pixels && std::fabs(shaped_y) > 0.001f;
     if (quantization_residual_eligible_y) {
         quantized_y += residual_y;
         command.dy_counts = static_cast<int>(std::lround(quantized_y));
@@ -825,33 +853,101 @@ bool Aim::Impl::control_tracking(const AimFrame& frame, const Track& track,
         residual_y = 0.0f;
         command.dy_counts = static_cast<int>(std::lround(shaped_y));
     }
-    const int quantized_command_y = command.dy_counts;
-    const int quantized_command_x = command.dx_counts;
-    limit_tracking_command(command.dx_counts, command.dy_counts, config.max_counts_per_frame);
+    stage.quantized_command_y = command.dy_counts;
+    stage.quantized_command_x = command.dx_counts;
+    limit_tracking_command_stage(stage.coordinated_path, command.dx_counts, command.dy_counts, config.max_counts_per_frame);
     residual_x = quantization_residual_eligible_x
-        ? (command.dx_counts == quantized_command_x
-            ? quantized_x - static_cast<float>(quantized_command_x) : 0.0f)
+        ? (command.dx_counts == stage.quantized_command_x
+            ? quantized_x - static_cast<float>(stage.quantized_command_x) : 0.0f)
         : (quantization_residual_continuity_x ? residual_x : 0.0f);
-    if (command.dx_counts != quantized_command_x) quantization_request_direction_x = 0;
-    residual_y = quantization_residual_eligible_y && command.dy_counts == quantized_command_y
-        ? quantized_y - static_cast<float>(quantized_command_y) : 0.0f;
+    if (command.dx_counts != stage.quantized_command_x) quantization_request_direction_x = 0;
+    residual_y = quantization_residual_eligible_y && command.dy_counts == stage.quantized_command_y
+        ? quantized_y - static_cast<float>(stage.quantized_command_y) : 0.0f;
+}
+
+// 阶段 4：更新死区/量化诊断、刷新历史滤波器/上帧指令并记入已发队列
+bool Aim::Impl::commit_tracking_diagnostics(
+    const AimFrame& frame,
+    std::chrono::steady_clock::time_point current_controller_at,
+    const TrackingControlStage& stage,
+    AimControlDiagnostics& diagnostics,
+    AimCommand& command) noexcept {
+    using FilterUpdate = TrackingControlStage::FilterUpdate;
+
     diagnostics.quantization_zero_x = command.dx_counts == 0 && std::fabs(shaped_x) > 0.001f;
     diagnostics.deadzone_quiet =
-        x_error_magnitude <= config.deadzone_pixels &&
-        vertical_error_magnitude <= config.deadzone_pixels &&
+        stage.x_error_magnitude <= config.deadzone_pixels &&
+        stage.vertical_error_magnitude <= config.deadzone_pixels &&
         command.dx_counts == 0 && command.dy_counts == 0;
-    if (x_filter_update == FilterUpdate::Reset) {
-        filtered_x = desired_x * config.smoothing;
-        tracking_filtered_integral_x = tracking_integral_input_x * config.smoothing;
-        tracking_filtered_proportional_x = tracking_proportional_input_x * config.smoothing;
+    if (stage.x_filter_update == FilterUpdate::Reset) {
+        filtered_x = stage.desired_x * config.smoothing;
+        tracking_filtered_integral_x = stage.tracking_integral_input_x * config.smoothing;
+        tracking_filtered_proportional_x = stage.tracking_proportional_input_x * config.smoothing;
     }
-    previous_command_x = command.dx_counts == quantized_command_x
+    previous_command_x = command.dx_counts == stage.quantized_command_x
         ? shaped_x : static_cast<float>(command.dx_counts);
-    previous_command_y = command.dy_counts == quantized_command_y
+    previous_command_y = command.dy_counts == stage.quantized_command_y
         ? shaped_y : static_cast<float>(command.dy_counts);
     record_issued_command(frame, current_controller_at,
         static_cast<float>(command.dx_counts), static_cast<float>(command.dy_counts));
     return command.dx_counts != 0 || command.dy_counts != 0;
+}
+
+bool Aim::Impl::control_tracking(const AimFrame& frame, const Track& track,
+                                 float feedback_target_x, float feedback_target_y,
+                                 std::chrono::steady_clock::time_point current_controller_at,
+                                 AimControlDiagnostics& diagnostics,
+                                 AimCommand& command) noexcept {
+    diagnostics.evaluated = true;
+    TrackingControlStage stage;
+    stage.coordinated_path = config.soft_zone_radius_percent > 0.0f &&
+        config.soft_zone_min_strength < 1.0f;
+    stage.controller_dt = controller_at == std::chrono::steady_clock::time_point{}
+        ? track.prediction_dt
+        : clamp_delta_seconds(std::chrono::duration<double>(
+              current_controller_at - controller_at).count());
+    diagnostics.controller_dt_ms = stage.controller_dt * 1000.0f;
+    controller_at = current_controller_at;
+    if (!frame.lock_active) controller_lock_active = false;
+
+    if (track.predicted) {
+        target_transition_gap = true;
+        vertical_takeover.gap = true;
+        model_residual_x = {};
+        const float leak = std::exp(-kTrackingIntegralLeakPerSecond * stage.controller_dt);
+        feedforward_x *= leak;
+        feedforward_y *= leak;
+        filtered_x *= leak;
+        tracking_filtered_integral_x *= leak;
+        tracking_filtered_proportional_x *= leak;
+        filtered_y *= leak;
+        shaped_x = filtered_x;
+        shaped_y = filtered_y;
+        residual_x = 0.0f;
+        quantization_request_direction_x = 0;
+        residual_y = 0.0f;
+        previous_command_x = 0.0f;
+        previous_command_y = 0.0f;
+        tracking_previous_error_x = 0.0f;
+        tracking_previous_control_center_x = 0.0f;
+        tracking_error_derivative_x = 0.0f;
+        tracking_error_derivative_initialized = false;
+        tracking_target_velocity_counts_per_second_x = 0.0f;
+        tracking_previous_velocity_measurement_valid_x = false;
+        tracking_world_motion_observed_x = false;
+        diagnostics.feedforward_x_counts = feedforward_x;
+        diagnostics.filtered_x_counts = filtered_x;
+        diagnostics.shaped_x_counts = shaped_x;
+        record_issued_command(frame, current_controller_at, 0.0f, 0.0f);
+        return false;
+    }
+
+    compute_tracking_demand(frame, track, feedback_target_x, feedback_target_y,
+                            current_controller_at, stage, diagnostics);
+    filter_and_shape_tracking(frame, track, feedback_target_x, feedback_target_y,
+                              current_controller_at, stage, diagnostics);
+    quantize_and_clamp_tracking(frame, stage, diagnostics, command);
+    return commit_tracking_diagnostics(frame, current_controller_at, stage, diagnostics, command);
 }
 
 bool Aim::Impl::control(const AimFrame& frame, const Track& track,

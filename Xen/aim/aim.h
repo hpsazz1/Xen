@@ -89,6 +89,18 @@ struct AimConfig {
     // 不改变基础移动、观测或轨迹状态更新。
     float max_prediction_lead_percent = 35.0f;
     float predicted_gain = 0.50f;
+    // 1 count 对应的主机像素数；0 表示按 1/counts_per_pixel_x 自动推导，默认 0.5215 兼容既有标定。
+    float plant_source_pixels_per_count_x = 0.5215f;
+    // 启用基于可靠背景光流的在线植物尺度自适应估计。
+    bool adapt_plant_scale = false;
+    // 按需开启 Y 轴有界预测（压枪持 Y 期间自动冻结为 0）。
+    bool enable_vertical_prediction = false;
+    // 光流短暂不可用（FOREGROUND/LOW_TEXTURE/INCONSISTENT <=150ms）时启用双轨世界速度备轨。
+    bool enable_dual_track_world_velocity = false;
+    // 预测建立所需同向运动证据时长（ms，默认 55ms，压缩原 150ms 建立期）。
+    float prediction_establishment_ms = 55.0f;
+    // 预测提前几何时域上限（ms，默认 32ms，解开原 16ms 硬截断）。
+    float max_prediction_horizon_ms = 32.0f;
 };
 
 // 背景测量只表示一对原始图像的 ROI 像素位移；真零与未测得严格分开。

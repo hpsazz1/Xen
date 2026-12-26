@@ -81,6 +81,7 @@ AimConfig make_config(bool delay, bool prediction) {
     config.enable_delay_compensation = delay;
     config.control_delay_ms = 15.0f;
     config.max_delay_compensation_ms = 44.0f;
+    config.max_prediction_horizon_ms = 16.0f;
     config.max_delay_compensation_percent = 15.0f;
     config.enable_prediction = prediction;
     config.max_prediction_lead_percent = 35.0f;

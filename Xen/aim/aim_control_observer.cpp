@@ -165,6 +165,19 @@ void Aim::Impl::update_tracking_world_observation_x(
                     tracking_velocity_measurement_epoch_x = frame.observation_epoch;
                     tracking_velocity_measurement_scale_x = frame.source_pixels_per_roi_pixel_x;
                     tracking_velocity_measurement_background_x = true;
+                    if (config.adapt_plant_scale && std::fabs(delayed_command_x) >= 1.5f) {
+                        const float instant_plant = std::clamp(
+                            -modelled_camera_motion_x / delayed_command_x, 0.05f, 10.0f);
+                        if (std::isfinite(instant_plant)) {
+                            if (online_plant_samples == 0) {
+                                online_plant_pixels_per_count_x =
+                                    effective_plant_source_pixels_per_count_x();
+                            }
+                            online_plant_pixels_per_count_x +=
+                                (instant_plant - online_plant_pixels_per_count_x) * 0.10f;
+                            ++online_plant_samples;
+                        }
+                    }
                 } else {
                     tracking_previous_velocity_measurement_valid_x = false;
                 }
@@ -254,9 +267,7 @@ void Aim::Impl::update_prediction_y_observer(
                                         float observer_gain_per_second,
                                         float& feedforward,
                                         float& world_motion_measurement,
-                                        bool& external_motion_evidence,
-                                        bool precise_background, float background_measurement,
-                                        float source_dt) {
+                                        bool& external_motion_evidence) {
         world_motion_measurement = 0.0f;
         if (frame_prediction_enabled && !config.enable_delay_compensation) {
             feedforward *= std::exp(-kControllerFeedforwardLeakPerSecond * controller_dt);
@@ -268,9 +279,8 @@ void Aim::Impl::update_prediction_y_observer(
             const float relative_motion_counts =
                 relative_velocity * source_scale * controller_dt *
                 counts_per_pixel * kControllerFeedforwardVelocityScale;
-            const float measurement = precise_background
-                ? background_measurement : delayed_command + relative_motion_counts;
-            const float measurement_dt = precise_background ? source_dt : controller_dt;
+            const float measurement = delayed_command + relative_motion_counts;
+            const float measurement_dt = controller_dt;
             world_motion_measurement = measurement;
             if (std::fabs(delayed_command) > 0.001f &&
                 std::fabs(relative_motion_counts) > kPredictionWorldMotionMinimumCounts &&
@@ -278,13 +288,7 @@ void Aim::Impl::update_prediction_y_observer(
                 external_motion_evidence = true;
             }
             const float alpha = 1.0f - std::exp(-observer_gain_per_second * measurement_dt);
-            if (precise_background) {
-                legacy_background_rate_x +=
-                    (background_measurement / source_dt - legacy_background_rate_x) * alpha;
-                feedforward = legacy_background_rate_x * controller_dt;
-            } else {
-                feedforward += (measurement - feedforward) * alpha;
-            }
+            feedforward += (measurement - feedforward) * alpha;
             if (frame_prediction_enabled && config.enable_delay_compensation &&
                 std::fabs(measurement) <= kPredictionWorldMotionMinimumCounts) {
                 feedforward *= std::exp(-kPredictionWorldMotionReleasePerSecond * measurement_dt);
@@ -306,5 +310,5 @@ void Aim::Impl::update_prediction_y_observer(
     update_feedforward((track.aim_y - frame.control_center_y) * frame.source_pixels_per_roi_pixel_y,
         track.vy, frame.source_pixels_per_roi_pixel_y, config.counts_per_pixel_y,
         delayed.second, kControllerFeedforwardObserverGainPerSecond, prediction_y_feedforward,
-        prediction_y_measurement, prediction_external_motion_evidence_y, false, 0.0f, controller_dt);
+        prediction_y_measurement, prediction_external_motion_evidence_y);
 }

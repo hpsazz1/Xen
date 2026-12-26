@@ -45,41 +45,12 @@ Aim::Impl::LeadProjection Aim::Impl::projected_aim_point(
     if (frame_prediction_enabled && track.state == TrackState::CONFIRMED && !track.predicted) {
         const float requested_delay_seconds =
             projection.observation_age_seconds + config.control_delay_ms / 1000.0f;
-        const float horizontal_maximum_seconds = kGeometricProjectionMaximumSeconds;
-        const float vertical_maximum_seconds = kGeometricProjectionMaximumSeconds;
-        projection.delay_seconds_x = std::clamp(
+        const float max_horizon_seconds = config.max_prediction_horizon_ms / 1000.0f;
+        const float capped_seconds = std::clamp(
             requested_delay_seconds, 0.0f,
-            std::min(config.max_delay_compensation_ms / 1000.0f, horizontal_maximum_seconds));
-        projection.delay_seconds_y = std::clamp(
-            requested_delay_seconds, 0.0f,
-            std::min(config.max_delay_compensation_ms / 1000.0f, vertical_maximum_seconds));
-        projection.delay_x = track.vx * projection.delay_seconds_x;
-        projection.delay_y = track.vy * projection.delay_seconds_y;
-        if (controller_track_id == track.id) {
-            const auto pending = execution_command_inventory(frame, control_at);
-            projection.delay_x -= pending.net_x * kControllerPendingCommandResponse /
-                config.counts_per_pixel_x / frame.source_pixels_per_roi_pixel_x;
-            projection.delay_y -= pending.net_y * kControllerPendingCommandResponse /
-                config.counts_per_pixel_y / frame.source_pixels_per_roi_pixel_y;
-        }
-        clamp_vector(projection.delay_x, projection.delay_y,
-            box_diagonal * config.max_delay_compensation_percent / 100.0f);
-        projection.delay_active =
-            (projection.delay_seconds_x > 0.0f || projection.delay_seconds_y > 0.0f) &&
-            std::hypot(projection.delay_x, projection.delay_y) > 0.0f;
-        projection.delay_compensated_x = base_x + projection.delay_x;
-        projection.delay_compensated_y = base_y + projection.delay_y;
-        projection.final_x = projection.delay_compensated_x;
-        projection.final_y = projection.delay_compensated_y;
-    }
-    if (frame_prediction_enabled) {
-        projection.delay_x = 0.0f;
-        projection.delay_y = 0.0f;
-        projection.delay_compensated_x = base_x;
-        projection.delay_compensated_y = base_y;
-        projection.final_x = base_x;
-        projection.final_y = base_y;
-        projection.delay_active = false;
+            std::min(config.max_delay_compensation_ms / 1000.0f, max_horizon_seconds));
+        projection.delay_seconds_x = capped_seconds;
+        projection.delay_seconds_y = capped_seconds;
     }
     if (lead_track_id != track.id) {
         lead_track_id = track.id;
@@ -187,7 +158,7 @@ Aim::Impl::LeadProjection Aim::Impl::projected_aim_point(
             stable_prediction_world_velocity(frame, track);
         const float world_velocity_magnitude = std::hypot(world_velocity_x, world_velocity_y);
         const float horizon_seconds =
-            std::min(projection.delay_seconds_y, kGeometricProjectionMaximumSeconds) *
+            std::min(projection.delay_seconds_y, config.max_prediction_horizon_ms / 1000.0f) *
             kPredictionAdditionalHorizonScale;
         const float activation_distance_x = std::max({
             0.25f,
@@ -202,11 +173,15 @@ Aim::Impl::LeadProjection Aim::Impl::projected_aim_point(
         const float forecast_limit_percent = std::min(
             config.max_prediction_lead_percent,
             config.max_delay_compensation_percent * kPredictionAdditionalHorizonScale);
-        const float reverse_takeover_distance = std::max(
-            config.deadzone_pixels * 2.0f,
+        const float reverse_takeover_distance_x = std::max(
+            config.deadzone_pixels * 2.0f / frame.source_pixels_per_roi_pixel_x,
+            box_diagonal * forecast_limit_percent / 100.0f);
+        const float reverse_takeover_distance_y = std::max(
+            config.deadzone_pixels * 2.0f / frame.source_pixels_per_roi_pixel_y,
             box_diagonal * forecast_limit_percent / 100.0f);
         const auto update_pullback_hold = [&](
                 float world_velocity, float base_error,
+                float reverse_takeover_distance,
                 float hold_direction, bool& hold,
                 float& hold_time, bool allow_timeout) {
             if (!hold) { hold_time = 0.0f; return; }
@@ -224,10 +199,12 @@ Aim::Impl::LeadProjection Aim::Impl::projected_aim_point(
         };
         update_pullback_hold(
             world_velocity_x, base_x - frame.control_center_x,
+            reverse_takeover_distance_x,
             prediction_pullback_direction_x,
             prediction_pullback_hold_x, prediction_pullback_hold_time_x, false);
         update_pullback_hold(
             world_velocity_y, base_y - frame.control_center_y,
+            reverse_takeover_distance_y,
             prediction_pullback_direction_y,
             prediction_pullback_hold_y, prediction_pullback_hold_time_y, true);
         if (lead_active && lead_axis_active_x &&
@@ -287,12 +264,12 @@ Aim::Impl::LeadProjection Aim::Impl::projected_aim_point(
                 std::fabs(lead_direction_x) > 0.001f &&
                 lead_direction_x * world_velocity_x < 0.0f &&
                 lead_direction_x * track.vx < 0.0f &&
-                -(base_x - frame.control_center_x) * lead_direction_x >= reverse_takeover_distance;
+                -(base_x - frame.control_center_x) * lead_direction_x >= reverse_takeover_distance_x;
             const bool reverse_takeover_y =
                 lead_axis_active_y && std::fabs(lead_direction_y) > 0.001f &&
                 lead_direction_y * world_velocity_y < 0.0f &&
                 lead_direction_y * track.vy < 0.0f &&
-                -(base_y - frame.control_center_y) * lead_direction_y >= reverse_takeover_distance;
+                -(base_y - frame.control_center_y) * lead_direction_y >= reverse_takeover_distance_y;
             if (!reverse_takeover_x && !reverse_takeover_y) {
                 if (std::fabs(lead_direction_x) > 0.001f) {
                     prediction_pullback_hold_x = true;
@@ -304,15 +281,25 @@ Aim::Impl::LeadProjection Aim::Impl::projected_aim_point(
                     prediction_pullback_direction_y = std::copysign(1.0f, lead_direction_y);
                     prediction_pullback_hold_time_y = 0.0f;
                 }
-                float held_lead_x = prediction_offset_x - projection.delay_x;
-                float held_lead_y = prediction_offset_y - projection.delay_y;
-                clamp_vector(held_lead_x, held_lead_y,
-                    box_diagonal * config.max_prediction_lead_percent / 100.0f);
-                prediction_offset_x = projection.delay_x + held_lead_x;
-                prediction_offset_y = projection.delay_y + held_lead_y;
-                projection.final_x = base_x + prediction_offset_x;
-                projection.final_y = base_y + prediction_offset_y;
-                projection.active = true;
+                if (prediction_forecast_applied) {
+                    slew_prediction_offset(projection.delay_x, projection.delay_y);
+                    const float remaining_lead_x = prediction_offset_x - projection.delay_x;
+                    const float remaining_lead_y = prediction_offset_y - projection.delay_y;
+                    if (std::hypot(remaining_lead_x, remaining_lead_y) > 0.001f) {
+                        lead_axis_active_x = std::fabs(remaining_lead_x) > activation_distance_x;
+                        lead_axis_active_y = std::fabs(remaining_lead_y) > activation_distance_y;
+                        projection.active = true;
+                        return projection;
+                    }
+                }
+                prediction_forecast_applied = false;
+                lead_active = false;
+                lead_axis_active_x = false;
+                lead_axis_active_y = false;
+                lead_timing.delay_candidate.reset();
+                delay_lead_scale = 0.0f;
+                prediction_offset_x = 0.0f;
+                prediction_offset_y = 0.0f;
                 return projection;
             }
             if (std::fabs(lead_direction_x) > 0.001f && !reverse_takeover_x) {
@@ -405,12 +392,19 @@ Aim::Impl::LeadProjection Aim::Impl::projected_aim_point(
     const float source_error_x = error_x * frame.source_pixels_per_roi_pixel_x;
     const float source_error_y = error_y * frame.source_pixels_per_roi_pixel_y;
     float prediction_velocity_x = track.vx;
+    float prediction_velocity_y = frame.recoil_y_owned ? 0.0f : track.vy;
     if (!config.enable_delay_compensation || config.control_delay_ms <= 0.0f) {
         const auto background_pair = prediction_background_pair_x(frame, track);
         if (background_pair.valid) prediction_velocity_x = background_pair.world_velocity_roi;
     }
     const float source_velocity_x = prediction_velocity_x * frame.source_pixels_per_roi_pixel_x;
-    const float source_velocity_y = 0.0f;
+    const float vertical_min_ratio = config.deadzone_pixels /
+        std::max(1.0f, frame.source_pixels_per_roi_pixel_y * static_cast<float>(frame.roi_height));
+    const bool vertical_sustained = config.enable_vertical_prediction && !frame.recoil_y_owned &&
+        axis_motion_is_consistent_for(track, true, kPredictionVerticalMotionEstablishmentSeconds, vertical_min_ratio);
+    const float source_velocity_y = vertical_sustained
+        ? prediction_velocity_y * frame.source_pixels_per_roi_pixel_y
+        : 0.0f;
     const float source_error_magnitude = std::hypot(source_error_x, source_error_y);
     const float source_velocity_magnitude = std::hypot(source_velocity_x, source_velocity_y);
     const float source_alignment = source_error_x * source_velocity_x + source_error_y * source_velocity_y;

@@ -529,4 +529,134 @@ std::vector<int> minimum_cost_assignment(const std::vector<std::vector<float>>& 
     return assignment;
 }
 
+void imm_kalman_init(AxisImmKalman& kf, float pos, float vel) noexcept {
+    kf.pos = {pos, pos};
+    kf.vel = {vel, vel};
+    kf.p_pp = {16.0f, 16.0f};
+    kf.p_pv = {0.0f, 0.0f};
+    kf.p_vv = {400.0f, 1200.0f};
+    kf.prob = {0.75f, 0.25f};
+    kf.innovation_var = 16.0f;
+    kf.initialized = true;
+}
+
+std::pair<float, float> imm_kalman_predict(
+        AxisImmKalman& kf, float dt, float q_cv, float q_maneuver) noexcept {
+    if (!kf.initialized) return {0.0f, 0.0f};
+    dt = std::clamp(dt, 0.0005f, 0.1f);
+    // 2x2 马尔可夫切换矩阵：稳态高保持 (0.96)，机动态快速回落 (0.88)
+    constexpr float p00 = 0.96f;
+    constexpr float p01 = 0.04f;
+    constexpr float p10 = 0.12f;
+    constexpr float p11 = 0.88f;
+
+    const float c0 = p00 * kf.prob[0] + p10 * kf.prob[1];
+    const float c1 = p01 * kf.prob[0] + p11 * kf.prob[1];
+    const float safe_c0 = std::max(c0, 1e-6f);
+    const float safe_c1 = std::max(c1, 1e-6f);
+
+    const std::array<float, 2> mu0{
+        (p00 * kf.prob[0]) / safe_c0, (p10 * kf.prob[1]) / safe_c0};
+    const std::array<float, 2> mu1{
+        (p01 * kf.prob[0]) / safe_c1, (p11 * kf.prob[1]) / safe_c1};
+
+    std::array<float, 2> mix_pos{};
+    std::array<float, 2> mix_vel{};
+    std::array<float, 2> mix_pp{};
+    std::array<float, 2> mix_pv{};
+    std::array<float, 2> mix_vv{};
+
+    for (int j = 0; j < 2; ++j) {
+        const auto& w = (j == 0) ? mu0 : mu1;
+        mix_pos[j] = w[0] * kf.pos[0] + w[1] * kf.pos[1];
+        mix_vel[j] = w[0] * kf.vel[0] + w[1] * kf.vel[1];
+        for (int i = 0; i < 2; ++i) {
+            const float dp = kf.pos[i] - mix_pos[j];
+            const float dv = kf.vel[i] - mix_vel[j];
+            mix_pp[j] += w[i] * (kf.p_pp[i] + dp * dp);
+            mix_pv[j] += w[i] * (kf.p_pv[i] + dp * dv);
+            mix_vv[j] += w[i] * (kf.p_vv[i] + dv * dv);
+        }
+    }
+
+    kf.prob[0] = safe_c0;
+    kf.prob[1] = safe_c1;
+    const float norm_c = kf.prob[0] + kf.prob[1];
+    if (norm_c > 0.0f) {
+        kf.prob[0] /= norm_c;
+        kf.prob[1] /= norm_c;
+    }
+
+    const float dt2 = dt * dt;
+    const float dt3 = dt2 * dt * 0.5f;
+    const float dt4 = dt2 * dt2 * 0.25f;
+    const std::array<float, 2> q{q_cv, q_maneuver};
+    for (int j = 0; j < 2; ++j) {
+        kf.pos[j] = mix_pos[j] + mix_vel[j] * dt;
+        kf.vel[j] = mix_vel[j];
+        const float pp = mix_pp[j] + 2.0f * dt * mix_pv[j] + dt2 * mix_vv[j] + dt4 * q[j];
+        const float pv = mix_pv[j] + dt * mix_vv[j] + dt3 * q[j];
+        const float vv = mix_vv[j] + dt2 * q[j];
+        kf.p_pp[j] = std::clamp(pp, 1e-4f, 1e6f);
+        kf.p_pv[j] = std::clamp(pv, -1e6f, 1e6f);
+        kf.p_vv[j] = std::clamp(vv, 1e-4f, 1e7f);
+    }
+
+    const float comb_pos = kf.prob[0] * kf.pos[0] + kf.prob[1] * kf.pos[1];
+    const float comb_vel = kf.prob[0] * kf.vel[0] + kf.prob[1] * kf.vel[1];
+    kf.innovation_var = std::max(
+        1.0f, kf.prob[0] * kf.p_pp[0] + kf.prob[1] * kf.p_pp[1]);
+    return {comb_pos, comb_vel};
+}
+
+std::pair<float, float> imm_kalman_update(
+        AxisImmKalman& kf, float z, float r_var) noexcept {
+    if (!kf.initialized) {
+        imm_kalman_init(kf, z, 0.0f);
+        return {z, 0.0f};
+    }
+    r_var = std::max(0.25f, r_var);
+    std::array<float, 2> likelihood{1e-6f, 1e-6f};
+    constexpr float kInvSqrt2Pi = 0.39894228f;
+    for (int j = 0; j < 2; ++j) {
+        const float y = z - kf.pos[j];
+        const float s = std::max(0.25f, kf.p_pp[j] + r_var);
+        const float exponent = -0.5f * (y * y) / s;
+        likelihood[j] = std::max(
+            1e-9f, (kInvSqrt2Pi / std::sqrt(s)) * std::exp(std::max(-30.0f, exponent)));
+        const float k0 = kf.p_pp[j] / s;
+        const float k1 = kf.p_pv[j] / s;
+        kf.pos[j] += k0 * y;
+        kf.vel[j] += k1 * y;
+        const float new_pp = (1.0f - k0) * kf.p_pp[j];
+        const float new_pv = (1.0f - k0) * kf.p_pv[j];
+        const float new_vv = kf.p_vv[j] - k1 * kf.p_pv[j];
+        kf.p_pp[j] = std::clamp(new_pp, 1e-4f, 1e6f);
+        kf.p_pv[j] = std::clamp(new_pv, -1e6f, 1e6f);
+        kf.p_vv[j] = std::clamp(new_vv, 1e-4f, 1e7f);
+    }
+
+    const float p0 = kf.prob[0] * likelihood[0];
+    const float p1 = kf.prob[1] * likelihood[1];
+    const float sum = p0 + p1;
+    if (sum > 0.0f) {
+        kf.prob[0] = std::clamp(p0 / sum, 0.02f, 0.98f);
+        kf.prob[1] = 1.0f - kf.prob[0];
+    }
+    const float comb_pos = kf.prob[0] * kf.pos[0] + kf.prob[1] * kf.pos[1];
+    const float comb_vel = kf.prob[0] * kf.vel[0] + kf.prob[1] * kf.vel[1];
+    kf.innovation_var = std::max(
+        1.0f, kf.prob[0] * kf.p_pp[0] + kf.prob[1] * kf.p_pp[1]);
+    return {comb_pos, comb_vel};
+}
+
+float imm_kalman_mahalanobis_sq(
+        const AxisImmKalman& kf, float z, float r_var) noexcept {
+    if (!kf.initialized) return 0.0f;
+    const float comb_pos = kf.prob[0] * kf.pos[0] + kf.prob[1] * kf.pos[1];
+    const float y = z - comb_pos;
+    const float s = std::max(1.0f, kf.innovation_var + std::max(0.25f, r_var));
+    return (y * y) / s;
+}
+
 } // namespace aim::detail

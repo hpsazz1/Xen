@@ -27,12 +27,16 @@ public:
         bool clock_reset = false) noexcept;
 
 private:
-    std::array<cv::Mat, 2> previous_gray_;
-    std::array<cv::Mat, 2> current_gray_;
-    std::array<cv::Mat, 2> previous_float_;
-    std::array<cv::Mat, 2> current_float_;
+    static constexpr std::size_t kGridCols = 4;
+    static constexpr std::size_t kGridRows = 3;
+    static constexpr std::size_t kPatchCount = kGridCols * kGridRows;
+
+    cv::Mat previous_gray_;
+    cv::Mat current_gray_;
+    cv::Mat previous_float_;
+    cv::Mat current_float_;
     cv::Mat window_;
-    std::array<bool, 2> previous_foreground_{};
+    std::array<bool, kPatchCount> previous_foreground_{};
     std::array<double, 8> geometry_{};
     std::uint64_t epoch_ = 1;
     std::uint64_t previous_sequence_ = 0;

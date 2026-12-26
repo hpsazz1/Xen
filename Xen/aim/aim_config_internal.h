@@ -64,7 +64,16 @@ inline bool valid_aim_config(const AimConfig& config) noexcept {
            config.max_prediction_lead_percent >= 1.0f &&
            config.max_prediction_lead_percent <= 50.0f &&
            std::isfinite(config.predicted_gain) &&
-           config.predicted_gain >= 0.0f && config.predicted_gain <= 1.0f;
+           config.predicted_gain >= 0.0f && config.predicted_gain <= 1.0f &&
+           std::isfinite(config.plant_source_pixels_per_count_x) &&
+           config.plant_source_pixels_per_count_x >= 0.0f &&
+           config.plant_source_pixels_per_count_x <= 20.0f &&
+           std::isfinite(config.prediction_establishment_ms) &&
+           config.prediction_establishment_ms >= 5.0f &&
+           config.prediction_establishment_ms <= 500.0f &&
+           std::isfinite(config.max_prediction_horizon_ms) &&
+           config.max_prediction_horizon_ms >= 1.0f &&
+           config.max_prediction_horizon_ms <= 100.0f;
 }
 
 } // namespace aim::detail

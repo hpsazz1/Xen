@@ -73,8 +73,8 @@ void test_translation_zero_and_owned_history() {
         expect(result.motion.previous_sequence == 1 && result.motion.sequence == 2 &&
                result.motion.observation_epoch == warm.observation_epoch,
                "测量保留实际帧对及epoch");
-        expect(result.motion.usable_patch_count == 2 && result.elapsed_ms >= 0,
-               "两空间patch及耗时必须实际产生");
+        expect(result.motion.usable_patch_count >= 2 && result.elapsed_ms >= 0,
+               "多网格空间patch及耗时必须实际产生");
     }
 }
 void test_exact_patch_identity() {
@@ -95,7 +95,7 @@ void test_exact_patch_identity() {
                 frame.detections.push_back(center);
             }
             const auto result = estimator.observe(second, frame);
-            expect(result.motion.status == Status::VALID && result.motion.usable_patch_count == 2,
+            expect(result.motion.status == Status::VALID && result.motion.usable_patch_count >= 2,
                    "固定纹理同背景patch仍须通过原置信与有效性检查");
             expect(result.motion.dx_roi_pixels == 0.0f,
                    "完全相同背景patch的位移必须严格为零，seed=" + std::to_string(seed));
@@ -115,7 +115,7 @@ void test_exact_patch_identity() {
         moved(right).copyTo(current(right));
         const auto second = capture(current, 201);
         const auto result = estimator.observe(second, input(second));
-        expect(result.motion.status == Status::VALID && result.motion.usable_patch_count == 2,
+        expect(result.motion.status == Status::VALID && result.motion.usable_patch_count >= 2,
                "单patch恒等不应改变另一侧小平移的原有效性");
         expect(result.motion.dx_roi_pixels * displacement > 0.0 &&
                    std::fabs(result.motion.dx_roi_pixels) < std::fabs(displacement),
@@ -134,35 +134,51 @@ void test_quality_and_foreground() {
     estimator.reset();
     first = capture(original, 3);
     auto frame = input(first);
-    Detection obstruction;
-    obstruction.x1 = 20; obstruction.y1 = 60;
-    obstruction.x2 = 30; obstruction.y2 = 80;
-    frame.detections.push_back(obstruction);
+    // 局部小前景遮挡仅影响少数网格，4x3 多网格中位数聚合仍能从剩余干净背景块恢复精确相机位移。
+    Detection small_obstruction;
+    small_obstruction.x1 = 20; small_obstruction.y1 = 60;
+    small_obstruction.x2 = 30; small_obstruction.y2 = 80;
+    frame.detections.push_back(small_obstruction);
     estimator.observe(first, frame);
     second = capture(translated(original, 2), 4);
+    const auto partial_fg = estimator.observe(second, input(second));
+    expect(partial_fg.motion.status == Status::VALID &&
+               std::fabs(partial_fg.motion.dx_roi_pixels - 2.0f) < 0.2f,
+           "4x3 多网格下局部小前景遮挡仍应从其余背景网格稳定产出背景平移");
+
+    // 覆盖全 ROI 的大前景框（上一帧/当前帧/两帧）必须拒绝为 FOREGROUND。
+    estimator.reset();
+    first = capture(original, 5);
+    frame = input(first);
+    Detection full_obstruction;
+    full_obstruction.x1 = 5; full_obstruction.y1 = 5;
+    full_obstruction.x2 = 315; full_obstruction.y2 = 315;
+    frame.detections.push_back(full_obstruction);
+    estimator.observe(first, frame);
+    second = capture(translated(original, 2), 6);
     expect(estimator.observe(second, input(second)).motion.status == Status::FOREGROUND,
-           "上一帧任意检测遮挡也必须拒绝");
-    auto third = capture(translated(original, 4), 5);
+           "上一帧全覆盖检测遮挡必须拒绝");
+    auto third = capture(translated(original, 4), 7);
     frame = input(third);
-    frame.detections.push_back(obstruction);
+    frame.detections.push_back(full_obstruction);
     expect(estimator.observe(third, frame).motion.status == Status::FOREGROUND,
-           "当前帧任意检测遮挡必须拒绝");
-    auto both = capture(translated(original, 6), 6);
+           "当前帧全覆盖检测遮挡必须拒绝");
+    auto both = capture(translated(original, 6), 8);
     frame = input(both);
-    frame.detections.push_back(obstruction);
+    frame.detections.push_back(full_obstruction);
     expect(estimator.observe(both, frame).motion.status == Status::FOREGROUND,
-           "前后两帧同时遮挡也不得产出背景");
+           "前后两帧同时全遮挡也不得产出背景");
 
     estimator.reset();
-    first = capture(original, 6);
+    first = capture(original, 9);
     estimator.observe(first, input(first));
     cv::Mat different = translated(original, 3);
     const cv::Mat reversed = translated(original, -3);
-    reversed(cv::Rect(208, 48, 96, 160)).copyTo(
-        different(cv::Rect(208, 48, 96, 160)));
-    second = capture(different, 7);
+    reversed(cv::Rect(160, 0, 160, 320)).copyTo(
+        different(cv::Rect(160, 0, 160, 320)));
+    second = capture(different, 10);
     expect(estimator.observe(second, input(second)).motion.status == Status::INCONSISTENT,
-           "左右背景不同向不能平均成零");
+           "左右背景各半反向时中位数一致率不足，不得平均成零");
 }
 void test_pair_geometry_reset_and_unsupported() {
     const auto original = texture();

@@ -6042,6 +6042,8 @@ void test_delayed_prediction_candidate_clears_on_predicted_loss() {
         PredictionTimingDriver driver(
             PredictionTimingAxis::HORIZONTAL,
             PredictionTimingDelay::ENABLED);
+        driver.config.prediction_establishment_ms = 150.0f;
+        driver.aim = FixedCameraPredictionAim(driver.config);
         std::uint64_t sequence = 1;
         double elapsed_seconds = 0.0;
         float position_x = 100.0f;
@@ -6121,6 +6123,8 @@ void test_delayed_prediction_candidate_clears_on_identity_switch() {
     PredictionTimingDriver driver(
         PredictionTimingAxis::HORIZONTAL,
         PredictionTimingDelay::ENABLED);
+    driver.config.prediction_establishment_ms = 150.0f;
+    driver.aim = FixedCameraPredictionAim(driver.config);
     std::uint64_t sequence = 1;
     double elapsed_seconds = 0.0;
     float selected_position_x = 100.0f;
@@ -12549,6 +12553,7 @@ void test_prediction_direct_feedforward_has_no_absolute_velocity_mode() {
     config.max_delay_compensation_ms = 16.0f;
     config.max_delay_compensation_percent = 15.0f;
     config.enable_prediction = true;
+    config.prediction_establishment_ms = 150.0f;
     Aim aim(config);
     const auto base = std::chrono::steady_clock::now() +
         std::chrono::seconds(1);
@@ -13169,6 +13174,7 @@ void test_prediction_uses_world_motion_without_inventory_projection() {
     config.max_delay_compensation_ms = 16.0f;
     config.max_delay_compensation_percent = 15.0f;
     config.enable_prediction = true;
+    config.prediction_establishment_ms = 150.0f;
     Aim aim(config);
     const auto base = std::chrono::steady_clock::now() +
         std::chrono::seconds(1);
@@ -13298,6 +13304,7 @@ void test_prediction_survives_short_world_motion_measurement_dips() {
     config.max_delay_compensation_ms = 16.0f;
     config.max_delay_compensation_percent = 15.0f;
     config.enable_prediction = true;
+    config.prediction_establishment_ms = 150.0f;
     Aim aim(config);
 
     constexpr float kFrameSeconds = 1.0f / 60.0f;
@@ -13597,6 +13604,7 @@ void test_prediction_closed_loop_keeps_visible_left_lead_without_pullback() {
     config.max_delay_compensation_ms = 16.0f;
     config.max_delay_compensation_percent = 15.0f;
     config.enable_prediction = true;
+    config.prediction_establishment_ms = 150.0f;
     Aim aim(config);
 
     const auto base = std::chrono::steady_clock::now() +
@@ -13771,6 +13779,7 @@ void test_horizontal_prediction_does_not_block_vertical_height_correction() {
     config.max_delay_compensation_ms = 16.0f;
     config.max_delay_compensation_percent = 15.0f;
     config.enable_prediction = true;
+    config.prediction_establishment_ms = 150.0f;
     Aim aim(config);
 
     const auto base = std::chrono::steady_clock::now() +
@@ -13931,6 +13940,7 @@ void test_vertical_pullback_hold_releases_while_horizontal_prediction_continues(
     config.max_delay_compensation_ms = 16.0f;
     config.max_delay_compensation_percent = 15.0f;
     config.enable_prediction = true;
+    config.prediction_establishment_ms = 150.0f;
     Aim aim(config);
     AimConfig y_basic_config=config;
     y_basic_config.enable_prediction=false;
@@ -14184,6 +14194,7 @@ void test_horizontal_prediction_rejects_delayed_vertical_camera_feedback() {
     config.max_delay_compensation_ms = 44.0f;
     config.max_delay_compensation_percent = 15.0f;
     config.enable_prediction = true;
+    config.max_prediction_horizon_ms = 16.0f;
     Aim aim(config);
 
     const auto base = std::chrono::steady_clock::now() +
@@ -14420,6 +14431,7 @@ void test_long_delay_prediction_distributes_horizontal_hold_command() {
     config.max_delay_compensation_ms = 44.0f;
     config.max_delay_compensation_percent = 15.0f;
     config.enable_prediction = true;
+    config.max_prediction_horizon_ms = 16.0f;
     Aim aim(config);
 
     const auto base = std::chrono::steady_clock::now() +
@@ -14535,6 +14547,7 @@ void test_real_cadence_prediction_closes_public_point_error() {
     config.max_delay_compensation_ms = 44.0f;
     config.max_delay_compensation_percent = 15.0f;
     config.enable_prediction = true;
+    config.max_prediction_horizon_ms = 16.0f;
     Aim aim(config);
 
     const auto base = std::chrono::steady_clock::now() +
@@ -14652,6 +14665,7 @@ void test_variable_real_cadence_prediction_closes_public_point_error(bool animat
     config.max_delay_compensation_ms = 44.0f;
     config.max_delay_compensation_percent = 15.0f;
     config.enable_prediction = true;
+    config.max_prediction_horizon_ms = 16.0f;
     Aim aim(config);
 
     const auto base = std::chrono::steady_clock::now() +
@@ -14818,6 +14832,7 @@ void test_prediction_lead_is_stable_across_bursty_frame_intervals() {
     config.max_delay_compensation_ms = 16.0f;
     config.max_delay_compensation_percent = 15.0f;
     config.enable_prediction = true;
+    config.prediction_establishment_ms = 150.0f;
     Aim aim(config);
 
     const auto base = std::chrono::steady_clock::now() +
@@ -14939,6 +14954,7 @@ void test_prediction_pullback_hold_releases_after_real_reversal() {
     config.max_delay_compensation_ms = 16.0f;
     config.max_delay_compensation_percent = 15.0f;
     config.enable_prediction = true;
+    config.prediction_establishment_ms = 150.0f;
     Aim aim(config);
 
     const auto base = std::chrono::steady_clock::now() +
@@ -15625,6 +15641,7 @@ void test_horizontal_prediction_startup_rejects_static_camera_feedback() {
     config.max_delay_compensation_ms = 44.0f;
     config.max_delay_compensation_percent = 15.0f;
     config.enable_prediction = true;
+    config.max_prediction_horizon_ms = 16.0f;
     Aim aim(config);
 
     const auto base = std::chrono::steady_clock::now() +
@@ -17747,6 +17764,76 @@ void test_weapon_class_head_preference() {
     }
 }
 
+void test_phase3_compressed_establishment_dual_track_and_vertical_prediction() {
+    // 1. 验证默认 55ms 建立期在 90ms 内快速激活，且 32ms 时域上限不再被 16ms 硬截断，
+    //    以及光流短暂 FOREGROUND 遮挡期间由双轨世界速度接力保持有界提前。
+    AimConfig config;
+    config.min_confirmed_hits = 1;
+    config.deadzone_pixels = 0.0f;
+    config.smoothing = 1.0f;
+    config.counts_per_pixel_x = 0.5f;
+    config.counts_per_pixel_y = 0.5f;
+    config.plant_source_pixels_per_count_x = 0.0f; // 自动推导 1 / counts_per_pixel_x = 2.0
+    config.max_counts_per_frame = 50.0f;
+    config.acquisition_range_percent = 120.0f;
+    config.enable_delay_compensation = true;
+    config.control_delay_ms = 30.0f;
+    config.max_delay_compensation_ms = 40.0f;
+    config.max_delay_compensation_percent = 30.0f;
+    config.enable_prediction = true;
+    config.enable_vertical_prediction = true;
+    config.enable_dual_track_world_velocity = true;
+    Aim aim(config);
+    const auto base = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    int first_lead_frame = -1;
+    bool maintained_during_fg_gap = false;
+    bool saw_vertical_lead = false;
+    bool vertical_zeroed_on_recoil = false;
+    for (int i = 0; i < 40; ++i) {
+        AimFrame f;
+        f.sequence = static_cast<std::uint64_t>(i + 1);
+        f.captured_at = base + std::chrono::milliseconds(i * 10);
+        f.control_at = f.captured_at + std::chrono::milliseconds(2);
+        f.roi_width = f.roi_height = 320;
+        f.control_center_x = 160.0f;
+        f.control_center_y = 160.0f;
+        f.lock_active = true;
+        f.observation_epoch = 1;
+        f.recoil_y_owned = (i >= 32);
+        const float cx = 160.0f + i * 2.5f;
+        const float cy = 160.0f + i * 1.8f;
+        f.detections = {{cx - 20.0f, cy - 40.0f, cx + 20.0f, cy + 40.0f, 0.95f, 0}};
+        if (i > 0) {
+            const bool fg_gap = (i >= 18 && i <= 23);
+            f.background_motion_x = {
+                fg_gap ? AimBackgroundMotionStatus::FOREGROUND : AimBackgroundMotionStatus::VALID,
+                static_cast<std::uint64_t>(i), f.sequence,
+                f.captured_at - std::chrono::milliseconds(10), f.captured_at,
+                1, 0.0f, 0.9f, 0.0f, fg_gap ? 0 : 8};
+        }
+        const auto r = aim.process(f);
+        expect(r.status == AimStatus::SUCCESS && r.has_target, "Phase3 预测验证帧须处理成功");
+        if (first_lead_frame < 0 && r.target.lead_active && r.target.lead_x > 0.25f) {
+            first_lead_frame = i;
+        }
+        if (i == 22 && r.target.lead_active && r.target.lead_x > 0.25f) {
+            maintained_during_fg_gap = true;
+        }
+        if (i >= 12 && i < 32 && r.target.lead_active && r.target.lead_y > 0.10f) {
+            saw_vertical_lead = true;
+        }
+        if (i >= 35 && std::fabs(r.target.lead_y) <= 0.001f) {
+            vertical_zeroed_on_recoil = true;
+        }
+    }
+    expect(first_lead_frame >= 0 && first_lead_frame <= 9,
+           "Phase3 压缩建立期后必须在 90ms 内建立 X 预测，首帧=" + std::to_string(first_lead_frame));
+    expect(maintained_during_fg_gap,
+           "Phase3 光流短暂 FOREGROUND 遮挡期间双轨世界速度必须保持有界 X 提前");
+    expect(saw_vertical_lead && vertical_zeroed_on_recoil,
+           "Phase3 开放 Y 轴有界预测且压枪接管 Y 后必须立即冻结归零");
+}
+
 int main() {
     test_weapon_class_head_preference();
     test_delayed_tracking_original_half_gain_conservation();
@@ -17907,6 +17994,7 @@ int main() {
     test_short_glide_preserves_base_tracking_hold();
     test_prediction_layer_keeps_base_tracking_hold_continuous();
     test_prediction_adds_continuous_delay_derived_lead();
+    test_phase3_compressed_establishment_dual_track_and_vertical_prediction();
 
     Log::shutdown();
     if (failures != 0) {

@@ -20,6 +20,8 @@
 
 namespace aim::detail {
 
+struct TrackingControlStage;
+
 // 固定 240 Hz 下 51 个连续观测约覆盖 0.21 秒。窗口长度用于分离短周期
 // 人体轮廓形变与轨迹平移，不代表人物速度档位；拟合仍使用真实采集时间。
 inline constexpr std::size_t kTrackHorizontalTrendSampleCount = 51;
@@ -75,7 +77,6 @@ inline constexpr float kTrackingIntegralGainPerSecond = 12.0f;
 inline constexpr float kTrackingIntegralLeakPerSecond = 6.0f;
 inline constexpr float kTrackingAntiWindupGainPerSecond = 30.0f;
 inline constexpr float kTrackingVerticalIntegralMaximumCounts = 4.0f;
-inline constexpr float kTrackingPlantSourcePixelsPerCountX = 0.5215f;
 inline constexpr float kTrackingTargetMotionFilterTimeSeconds = 0.008f;
 inline constexpr float kTrackingErrorDerivativeFilterTimeSeconds = 0.020f;
 inline constexpr float kTrackingErrorDerivativeGainSeconds = 0.002f;
@@ -84,7 +85,7 @@ inline constexpr float kPredictionDirectFeedforwardMinimumDeltaSeconds = 0.008f;
 inline constexpr float kPredictionDirectFeedforwardScale = 1.10f;
 inline constexpr int kPredictionOppositePublicBrakeMaximumFrames = 0;
 inline constexpr float kPredictionAdditionalHorizonScale = 1.50f;
-inline constexpr float kGeometricProjectionMaximumSeconds = 0.016f;
+inline constexpr float kGeometricProjectionMaximumSeconds = 0.032f;
 inline constexpr float kPredictionWorldMotionGainPerSecond = 2.0f;
 inline constexpr float kPredictionWorldMotionReleasePerSecond = 120.0f;
 inline constexpr float kPredictionOffsetMaximumSlewDiagonalsPerSecond = 1.5f;
@@ -92,12 +93,13 @@ inline constexpr float kPredictionPullbackHoldTimeoutSeconds = 0.30f;
 inline constexpr int kPredictionStaticReleaseConfirmFrames = 12;
 inline constexpr float kPredictionStaticReleaseConfirmSeconds = 12.0f / 240.0f;
 inline constexpr float kPredictionWorldMotionMinimumCounts = 0.25f;
-inline constexpr float kPredictionHorizontalMotionEstablishmentSeconds = 0.15f;
-inline constexpr float kPredictionVerticalMotionEstablishmentSeconds = 0.25f;
+inline constexpr float kPredictionHorizontalMotionEstablishmentSeconds = 0.055f;
+inline constexpr float kPredictionVerticalMotionEstablishmentSeconds = 0.080f;
 inline constexpr int kPredictionEstablishmentLowMotionGraceFrames = 1;
 inline constexpr auto kPredictionLeadReentryDuration = std::chrono::milliseconds(40);
 inline constexpr auto kPredictionLeadRearmCenteredDuration = std::chrono::milliseconds(50);
 inline constexpr float kPredictionLeadRampPerSecond = 30.0f;
+inline constexpr float kImmMahalanobisGateChi2 = 16.0f;
 
 struct Observation {
     float x1 = 0.0f;
@@ -159,6 +161,19 @@ struct CurrentBodyAnchor {
     float x = 0.0f;
     float visible_min_x = 0.0f;
     float visible_max_x = 0.0f;
+};
+
+// 双模型交互多模型卡尔曼滤波器（Model 0: 匀速 CV，Model 1: 机动急停/变向），
+// 将中心位置与速度状态 (pos, vel) 与检测框宽高形变解耦。
+struct AxisImmKalman {
+    std::array<float, 2> pos{0.0f, 0.0f};
+    std::array<float, 2> vel{0.0f, 0.0f};
+    std::array<float, 2> p_pp{16.0f, 16.0f};
+    std::array<float, 2> p_pv{0.0f, 0.0f};
+    std::array<float, 2> p_vv{400.0f, 900.0f};
+    std::array<float, 2> prob{0.75f, 0.25f};
+    float innovation_var = 16.0f;
+    bool initialized = false;
 };
 
 struct Track {
@@ -228,6 +243,10 @@ struct Track {
     bool matched_observation_head_only = false;
     bool matched_observation_aim_from_head = false;
     std::optional<CurrentBodyAnchor> current_body_anchor;
+    AxisImmKalman imm_x{};
+    AxisImmKalman imm_y{};
+    float filtered_width = 0.0f;
+    float filtered_height = 0.0f;
 };
 
 struct IssuedCommand {
@@ -378,6 +397,14 @@ std::pair<float, float> point_from_ratio(float x1, float y1, float x2, float y2,
 float current_horizontal_aim_x(const Track& track) noexcept;
 std::vector<int> minimum_cost_assignment(const std::vector<std::vector<float>>& costs);
 
+void imm_kalman_init(AxisImmKalman& kf, float pos, float vel = 0.0f) noexcept;
+std::pair<float, float> imm_kalman_predict(
+    AxisImmKalman& kf, float dt, float q_cv, float q_maneuver) noexcept;
+std::pair<float, float> imm_kalman_update(
+    AxisImmKalman& kf, float z, float r_var) noexcept;
+float imm_kalman_mahalanobis_sq(
+    const AxisImmKalman& kf, float z, float r_var) noexcept;
+
 } // namespace aim::detail
 
 struct Aim::Impl {
@@ -495,6 +522,8 @@ struct Aim::Impl {
     };
 
     AimConfig config;
+
+    // --- TrackerState ---
     std::vector<aim::detail::Track> tracks;
     std::uint64_t next_track_id = 1;
     std::uint64_t last_sequence = 0;
@@ -504,39 +533,12 @@ struct Aim::Impl {
     std::uint64_t leading_track_id = 0;
     int leading_frames = 0;
     int switch_cooldown = 0;
-    float prediction_axis_measurement_x = 0.0f;
-    float prediction_y_feedforward = 0.0f;
-    float prediction_y_measurement = 0.0f;
-    bool frame_prediction_enabled = false;
-    bool prediction_source_gap_preserved = false;
-    std::chrono::steady_clock::time_point prediction_last_valid_source_at{};
-    std::uint64_t prediction_policy_track_id = 0;
-    std::uint64_t prediction_policy_epoch = 0;
-    std::uint64_t controller_track_id = 0;
-    float filtered_x = 0.0f;
-    float tracking_filtered_integral_x = 0.0f;
-    float tracking_filtered_proportional_x = 0.0f;
-    float filtered_y = 0.0f;
-    float shaped_x = 0.0f;
-    float shaped_y = 0.0f;
-    float residual_x = 0.0f;
-    int quantization_request_direction_x = 0;
-    float residual_y = 0.0f;
-    bool recoil_y_owned = false;
-    struct ModelResidualX {
-        bool active = false;
-        bool background_active = false;
-        float previous_source_p = 0.0f;
-        float counts = 0.0f;
-        float float_total_rate = 0.0f;
-        float float_nominal_rate = 0.0f;
-        float float_position_counts = 0.0f;
-    } model_residual_x;
-    float feedforward_x = 0.0f;
-    float legacy_background_rate_x = 0.0f;
-    float legacy_feedforward_interval_x = 0.0f;
-    bool legacy_background_rate_active_x = false;
-    float feedforward_y = 0.0f;
+    float acquisition_range_radius = 0.0f;
+    float active_range_radius = 0.0f;
+    bool range_locked = false;
+    bool range_allows_control = false;
+
+    // --- ObserverState ---
     float tracking_previous_error_x = 0.0f;
     float tracking_previous_control_center_x = 0.0f;
     float tracking_error_derivative_x = 0.0f;
@@ -551,26 +553,29 @@ struct Aim::Impl {
     bool tracking_world_motion_observed_x = false;
     float world_motion_measurement_x = 0.0f;
     float world_motion_measurement_y = 0.0f;
-    float prediction_world_velocity_x = 0.0f;
-    float prediction_world_velocity_y = 0.0f;
-    aim::detail::AxisMotionEvidence prediction_world_interval_evidence{};
-    float prediction_world_interval_position = 0.0f;
-    float prediction_world_interval_velocity = 0.0f;
-    float prediction_motion_candidate_x_seconds = 0.0f;
-    float prediction_motion_candidate_y_seconds = 0.0f;
-    int prediction_candidate_low_motion_x_frames = 0;
-    int prediction_candidate_low_motion_y_frames = 0;
-    bool prediction_external_motion_evidence_x = false;
-    bool prediction_external_motion_evidence_y = false;
-    bool prediction_forecast_applied = false;
-    float prediction_offset_x = 0.0f;
-    float prediction_offset_y = 0.0f;
-    float prediction_control_offset_x = 0.0f;
-    float prediction_control_offset_y = 0.0f;
-    float prediction_pending_projection_x = 0.0f;
-    int prediction_opposite_public_brake_x_frames = 0;
-    int prediction_low_motion_x_frames = 0;
-    int prediction_low_motion_y_frames = 0;
+    float online_plant_pixels_per_count_x = 0.0f;
+    int online_plant_samples = 0;
+
+    // --- ControllerState ---
+    std::uint64_t controller_track_id = 0;
+    float filtered_x = 0.0f;
+    float tracking_filtered_integral_x = 0.0f;
+    float tracking_filtered_proportional_x = 0.0f;
+    float filtered_y = 0.0f;
+    float shaped_x = 0.0f;
+    float shaped_y = 0.0f;
+    bool recoil_y_owned = false;
+    struct ModelResidualX {
+        bool active = false;
+        bool background_active = false;
+        float previous_source_p = 0.0f;
+        float counts = 0.0f;
+        float float_total_rate = 0.0f;
+        float float_nominal_rate = 0.0f;
+        float float_position_counts = 0.0f;
+    } model_residual_x;
+    float feedforward_x = 0.0f;
+    float feedforward_y = 0.0f;
     std::array<aim::detail::IssuedCommand, aim::detail::kControllerCommandHistoryCapacity> issued_commands{};
     std::size_t issued_command_next = 0;
     std::size_t issued_command_count = 0;
@@ -596,6 +601,41 @@ struct Aim::Impl {
         std::chrono::steady_clock::time_point at{};
     } vertical_takeover;
     bool shaper_initialized = false;
+
+    // --- QuantizerState ---
+    float residual_x = 0.0f;
+    int quantization_request_direction_x = 0;
+    float residual_y = 0.0f;
+
+    // --- PredictionState ---
+    float prediction_axis_measurement_x = 0.0f;
+    float prediction_y_feedforward = 0.0f;
+    float prediction_y_measurement = 0.0f;
+    bool frame_prediction_enabled = false;
+    bool prediction_source_gap_preserved = false;
+    std::chrono::steady_clock::time_point prediction_last_valid_source_at{};
+    std::uint64_t prediction_policy_track_id = 0;
+    std::uint64_t prediction_policy_epoch = 0;
+    float prediction_world_velocity_x = 0.0f;
+    float prediction_world_velocity_y = 0.0f;
+    aim::detail::AxisMotionEvidence prediction_world_interval_evidence{};
+    float prediction_world_interval_position = 0.0f;
+    float prediction_world_interval_velocity = 0.0f;
+    float prediction_motion_candidate_x_seconds = 0.0f;
+    float prediction_motion_candidate_y_seconds = 0.0f;
+    int prediction_candidate_low_motion_x_frames = 0;
+    int prediction_candidate_low_motion_y_frames = 0;
+    bool prediction_external_motion_evidence_x = false;
+    bool prediction_external_motion_evidence_y = false;
+    bool prediction_forecast_applied = false;
+    float prediction_offset_x = 0.0f;
+    float prediction_offset_y = 0.0f;
+    float prediction_control_offset_x = 0.0f;
+    float prediction_control_offset_y = 0.0f;
+    float prediction_pending_projection_x = 0.0f;
+    int prediction_opposite_public_brake_x_frames = 0;
+    int prediction_low_motion_x_frames = 0;
+    int prediction_low_motion_y_frames = 0;
     std::uint64_t lead_track_id = 0;
     bool lead_active = false;
     bool lead_axis_active_x = false;
@@ -612,11 +652,19 @@ struct Aim::Impl {
     float lead_direction_x = 0.0f;
     float lead_direction_y = 0.0f;
     float delay_lead_scale = 0.0f;
-    float acquisition_range_radius = 0.0f;
-    float active_range_radius = 0.0f;
-    bool range_locked = false;
-    bool range_allows_control = false;
     AimStatus logged_status = AimStatus::NOT_RUN;
+
+    float effective_plant_source_pixels_per_count_x() const noexcept {
+        if (config.adapt_plant_scale && online_plant_samples >= 4 &&
+            std::isfinite(online_plant_pixels_per_count_x) &&
+            online_plant_pixels_per_count_x > 0.05f) {
+            return online_plant_pixels_per_count_x;
+        }
+        if (config.plant_source_pixels_per_count_x > 0.0f) {
+            return config.plant_source_pixels_per_count_x;
+        }
+        return config.counts_per_pixel_x > 0.0f ? 1.0f / config.counts_per_pixel_x : 1.0f;
+    }
 
     struct LeadProjection {
         float base_x = 0.0f;
@@ -707,6 +755,25 @@ struct Aim::Impl {
     void update_prediction_y_observer(const AimFrame& frame, const aim::detail::Track& track,
                                       std::chrono::steady_clock::time_point at) noexcept;
 
+    void compute_tracking_demand(const AimFrame& frame, const aim::detail::Track& track,
+                                 float feedback_target_x, float feedback_target_y,
+                                 std::chrono::steady_clock::time_point current_controller_at,
+                                 aim::detail::TrackingControlStage& stage,
+                                 AimControlDiagnostics& diagnostics) noexcept;
+    void filter_and_shape_tracking(const AimFrame& frame, const aim::detail::Track& track,
+                                   float feedback_target_x, float feedback_target_y,
+                                   std::chrono::steady_clock::time_point current_controller_at,
+                                   aim::detail::TrackingControlStage& stage,
+                                   AimControlDiagnostics& diagnostics) noexcept;
+    void quantize_and_clamp_tracking(const AimFrame& frame,
+                                     aim::detail::TrackingControlStage& stage,
+                                     AimControlDiagnostics& diagnostics,
+                                     AimCommand& command) noexcept;
+    bool commit_tracking_diagnostics(const AimFrame& frame,
+                                     std::chrono::steady_clock::time_point current_controller_at,
+                                     const aim::detail::TrackingControlStage& stage,
+                                     AimControlDiagnostics& diagnostics,
+                                     AimCommand& command) noexcept;
     bool control_tracking(const AimFrame& frame, const aim::detail::Track& track,
                           float feedback_target_x, float feedback_target_y,
                           std::chrono::steady_clock::time_point current_controller_at,

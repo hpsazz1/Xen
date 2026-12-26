@@ -106,6 +106,8 @@ ReverseReplay reverse_scale_replay(float scale, bool pause = true) {
     config.enable_prediction = config.enable_delay_compensation = true;
     config.control_delay_ms = 15;
     config.max_delay_compensation_ms = 44;
+    config.max_prediction_horizon_ms = 16.0f;
+    config.prediction_establishment_ms = 150.0f;
     config.max_delay_compensation_percent = 15;
     config.max_prediction_lead_percent = 35;
     config.counts_per_pixel_x = config.counts_per_pixel_y = .5f;

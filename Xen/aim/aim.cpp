@@ -315,12 +315,16 @@ AimResult Aim::process(const AimFrame& frame) noexcept {
                     kPredictionOffsetMaximumSlewDiagonalsPerSecond,
                     target->prediction_dt, committed_offset_x, committed_offset_y);
                 impl_->prediction_offset_x = committed_offset_x;
-                impl_->prediction_offset_y = committed_offset_y;
+                impl_->prediction_offset_y = frame.recoil_y_owned ? 0.0f : committed_offset_y;
                 projection.final_x = projection.base_x + committed_offset_x;
-                projection.final_y = projection.base_y + committed_offset_y;
+                projection.final_y = projection.base_y + impl_->prediction_offset_y;
                 projection.active = std::hypot(committed_offset_x - projection.delay_x,
-                    committed_offset_y - projection.delay_y) > 0.001f;
+                    impl_->prediction_offset_y - projection.delay_y) > 0.001f;
                 impl_->prediction_forecast_applied = projection.active;
+            }
+            if (frame.recoil_y_owned) {
+                impl_->prediction_offset_y = 0.0f;
+                projection.final_y = projection.delay_compensated_y = projection.base_y;
             }
             impl_->update_prediction_y_observer(frame, *target, control_at);
             result.has_target = true;

@@ -109,17 +109,20 @@ CameraMotionMeasurement CameraMotionEstimator::observe(
              captured.timing.source_time_basis != previous_source_basis_)) {
             reset();
         }
-        const int patch_width = captured.width * 96 / 320;
-        const int patch_height = captured.height * 160 / 320;
-        const std::array<cv::Rect, 2> patches{
-            cv::Rect(captured.width * 16 / 320, captured.height * 48 / 320,
-                     patch_width, patch_height),
-            cv::Rect(captured.width * 208 / 320, captured.height * 48 / 320,
-                     patch_width, patch_height)};
-        std::array<bool, 2> foreground{};
-        for (std::size_t index = 0; index < patches.size(); ++index) {
-            cv::cvtColor(captured.bgr(patches[index]), current_gray_[index],
-                         cv::COLOR_BGR2GRAY);
+        std::array<cv::Rect, kPatchCount> patches{};
+        const int cell_width = captured.width / static_cast<int>(kGridCols);
+        const int cell_height = captured.height / static_cast<int>(kGridRows);
+        for (std::size_t row = 0; row < kGridRows; ++row) {
+            for (std::size_t col = 0; col < kGridCols; ++col) {
+                patches[row * kGridCols + col] = cv::Rect(
+                    static_cast<int>(col) * cell_width,
+                    static_cast<int>(row) * cell_height,
+                    cell_width, cell_height);
+            }
+        }
+        cv::cvtColor(captured.bgr, current_gray_, cv::COLOR_BGR2GRAY);
+        std::array<bool, kPatchCount> foreground{};
+        for (std::size_t index = 0; index < kPatchCount; ++index) {
             foreground[index] = std::any_of(
                 frame.detections.begin(), frame.detections.end(),
                 [&](const Detection& detection) {
@@ -129,61 +132,93 @@ CameraMotionMeasurement CameraMotionEstimator::observe(
         if (initialized_) {
             motion.previous_sequence = previous_sequence_;
             motion.previous_captured_at = previous_at_;
-            const bool foreground_present =
-                foreground[0] || foreground[1] ||
-                previous_foreground_[0] || previous_foreground_[1];
-            const bool textured = has_texture(previous_gray_[0]) &&
-                has_texture(previous_gray_[1]) && has_texture(current_gray_[0]) &&
-                has_texture(current_gray_[1]);
-            if (foreground_present) {
-                motion.status = AimBackgroundMotionStatus::FOREGROUND;
-            } else if (!textured) {
-                motion.status = AimBackgroundMotionStatus::LOW_TEXTURE;
-            } else {
-                if (window_.size() != patches[0].size()) {
-                    cv::createHanningWindow(window_, patches[0].size(), CV_32F);
-                }
-                std::array<cv::Point2d, 2> shifts;
-                std::array<double, 2> responses{};
-                for (std::size_t index = 0; index < patches.size(); ++index) {
-                    // phaseCorrelate 可能原地乘窗，每对都从未加窗灰度重建。
-                    previous_gray_[index].convertTo(previous_float_[index], CV_32F);
-                    current_gray_[index].convertTo(current_float_[index], CV_32F);
-                    shifts[index] = cv::phaseCorrelate(
-                        previous_float_[index], current_float_[index],
-                        window_, &responses[index]);
-                    if (std::isfinite(responses[index]) &&
-                        responses[index] >= kMinimumPhaseResponse &&
-                        std::isfinite(shifts[index].x) &&
-                        std::isfinite(shifts[index].y) &&
-                        std::fabs(shifts[index].x) < patch_width * 0.5 &&
-                        std::fabs(shifts[index].y) < patch_height * 0.5) {
-                        // 相同灰度输入的观测位移严格为零，避免加窗相关的
-                        // 浮点残差携带虚假方向；不按速度或位移容差归零。
-                        // 保留原响应/有效性检查，仍按真实帧对消费有效零观测。
-                        if (cv::norm(previous_gray_[index], current_gray_[index],
-                                     cv::NORM_INF) == 0.0) {
-                            shifts[index] = cv::Point2d{};
-                        }
-                        ++motion.usable_patch_count;
+            if (window_.size() != patches[0].size()) {
+                cv::createHanningWindow(window_, patches[0].size(), CV_32F);
+            }
+            struct PatchShift {
+                double dx = 0.0;
+                double dy = 0.0;
+                double response = 0.0;
+            };
+            std::vector<PatchShift> candidates;
+            candidates.reserve(kPatchCount);
+            int clean_cells = 0;
+            int textured_cells = 0;
+            for (std::size_t index = 0; index < kPatchCount; ++index) {
+                if (foreground[index] || previous_foreground_[index]) continue;
+                ++clean_cells;
+                const cv::Mat prev_patch = previous_gray_(patches[index]);
+                const cv::Mat curr_patch = current_gray_(patches[index]);
+                if (!has_texture(prev_patch) || !has_texture(curr_patch)) continue;
+                ++textured_cells;
+                // phaseCorrelate 可能原地乘窗，每对都从未加窗灰度重建。
+                prev_patch.convertTo(previous_float_, CV_32F);
+                curr_patch.convertTo(current_float_, CV_32F);
+                double response = 0.0;
+                cv::Point2d shift = cv::phaseCorrelate(
+                    previous_float_, current_float_, window_, &response);
+                if (std::isfinite(response) &&
+                    response >= kMinimumPhaseResponse &&
+                    std::isfinite(shift.x) &&
+                    std::isfinite(shift.y) &&
+                    std::fabs(shift.x) < cell_width * 0.5 &&
+                    std::fabs(shift.y) < cell_height * 0.5) {
+                    // 相同灰度输入的观测位移严格为零，避免加窗相关的浮点残差携带虚假方向。
+                    if (cv::norm(prev_patch, curr_patch, cv::NORM_INF) == 0.0) {
+                        shift = cv::Point2d{};
                     }
+                    candidates.push_back({shift.x, shift.y, response});
                 }
-                if (std::isfinite(responses[0]) && std::isfinite(responses[1])) {
-                    motion.min_response = static_cast<float>(
-                        std::min(responses[0], responses[1]));
+            }
+            if (clean_cells < 2) {
+                motion.status = AimBackgroundMotionStatus::FOREGROUND;
+            } else if (textured_cells < 2) {
+                motion.status = AimBackgroundMotionStatus::LOW_TEXTURE;
+            } else if (candidates.size() < 2) {
+                motion.status = AimBackgroundMotionStatus::INCONSISTENT;
+            } else {
+                const auto median_of = [](std::vector<double>& values) {
+                    std::sort(values.begin(), values.end());
+                    const std::size_t n = values.size();
+                    return (n % 2 == 1)
+                        ? values[n / 2]
+                        : 0.5 * (values[n / 2 - 1] + values[n / 2]);
+                };
+                std::vector<double> xs;
+                std::vector<double> ys;
+                xs.reserve(candidates.size());
+                ys.reserve(candidates.size());
+                for (const auto& c : candidates) {
+                    xs.push_back(c.dx);
+                    ys.push_back(c.dy);
                 }
-                const double disagreement_x = std::fabs(shifts[0].x - shifts[1].x);
-                const double disagreement_y = std::fabs(shifts[0].y - shifts[1].y);
-                if (std::isfinite(disagreement_x) && std::isfinite(disagreement_y)) {
-                    motion.disagreement_roi_pixels = static_cast<float>(
-                        std::max(disagreement_x, disagreement_y));
-                }
+                const double med_x = median_of(xs);
+                const double med_y = median_of(ys);
                 const double agreement = std::min(captured.width, captured.height) *
                     kPatchAgreementRoiRatio;
-                if (motion.usable_patch_count == 2 &&
-                    disagreement_x <= agreement && disagreement_y <= agreement) {
+                std::vector<PatchShift> inliers;
+                inliers.reserve(candidates.size());
+                double max_disagreement = 0.0;
+                for (const auto& c : candidates) {
+                    const double err_x = std::fabs(c.dx - med_x);
+                    const double err_y = std::fabs(c.dy - med_y);
+                    max_disagreement = std::max({max_disagreement, err_x, err_y});
+                    if (err_x <= agreement && err_y <= agreement) {
+                        inliers.push_back(c);
+                    }
+                }
+                motion.disagreement_roi_pixels = static_cast<float>(max_disagreement);
+                motion.usable_patch_count = static_cast<int>(inliers.size());
+                if (inliers.size() >= 2 && inliers.size() * 2 > candidates.size()) {
+                    double sum_dx = 0.0;
+                    double min_resp = inliers[0].response;
+                    for (const auto& c : inliers) {
+                        sum_dx += c.dx;
+                        min_resp = std::min(min_resp, c.response);
+                    }
+                    motion.min_response = static_cast<float>(min_resp);
                     motion.dx_roi_pixels = static_cast<float>(
-                        (shifts[0].x + shifts[1].x) * 0.5);
+                        sum_dx / static_cast<double>(inliers.size()));
                     motion.status = AimBackgroundMotionStatus::VALID;
                 } else {
                     motion.status = AimBackgroundMotionStatus::INCONSISTENT;
@@ -191,9 +226,7 @@ CameraMotionMeasurement CameraMotionEstimator::observe(
             }
         }
         // 无效测量也推进图像身份；后续只比较真实相邻消费图，不复用旧位移。
-        for (std::size_t index = 0; index < patches.size(); ++index) {
-            std::swap(previous_gray_[index], current_gray_[index]);
-        }
+        std::swap(previous_gray_, current_gray_);
         previous_foreground_ = foreground;
         geometry_ = geometry;
         previous_sequence_ = frame.sequence;
