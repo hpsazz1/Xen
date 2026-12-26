@@ -251,36 +251,16 @@ void Overlay::Impl::render_sidebar(const RuntimeSnapshot& snapshot) {
         "配置模型、推理后端、采集来源与检测阈值，并查看同帧 ROI 检测预览。");
     nav_item(
         "瞄准", WorkspacePage::AIM,
-        "配置追踪手感、跟枪加速度、延迟补偿与预测控制参数。");
+        "配置追踪手感、延迟补偿、移动预测与敌我筛选。");
     nav_item(
         "辅助", WorkspacePage::AUXILIARY,
-        "配置自动扳机、自动急停、自动压枪与身法辅助。");
+        "配置自动扳机、最新急停与自动压枪。");
+    nav_item(
+        "采集", WorkspacePage::COLLECTION,
+        "控制训练素材采集（默认开启并自动写入程序目录 cache/datasets）。");
     nav_item(
         "设置", WorkspacePage::SETTINGS,
         "配置键鼠后端、按键绑定、物理输出安全门、日志、统计和窗口偏好。");
-
-    ImGui::Dummy(ImVec2(0.0f, 6.0f));
-    ImGui::Separator();
-    ImGui::Dummy(ImVec2(0.0f, 4.0f));
-    ImGui::PushFont(small_font);
-    if (ImGui::Selectable(show_dev_pages ? "v 开发工具" : "> 开发工具",
-                          false, ImGuiSelectableFlags_None, ImVec2(0.0f, 24.0f))) {
-        show_dev_pages = !show_dev_pages;
-    }
-    show_help_tooltip("按需展开采集、训练与调试工具页；日常对局无需打开。");
-    ImGui::PopFont();
-    if (show_dev_pages || active_page == WorkspacePage::COLLECTION ||
-        active_page == WorkspacePage::TRAINING || active_page == WorkspacePage::DEBUG) {
-        nav_item(
-            "采集", WorkspacePage::COLLECTION,
-            "按需保存原图与预标注素材；需要先启动 CPU 画面 Runtime。");
-        nav_item(
-            "训练", WorkspacePage::TRAINING,
-            "检查素材、生成预标注、外部审核、导出数据集、离线训练和评估候选模型。");
-        nav_item(
-            "调试", WorkspacePage::DEBUG,
-            "固定时长急停实验、输入回看、射击节奏、扳机调试、弹道工具及运行诊断。");
-    }
 
     const float footer_y = ImGui::GetWindowHeight() - 72.0f;
     if (ImGui::GetCursorPosY() < footer_y) {
@@ -422,8 +402,7 @@ void Overlay::Impl::render_page_heading(bool can_save, OverlayActions& actions) 
     ImGui::PopFont();
 
     if (!show_log_panel && active_page != WorkspacePage::OVERVIEW &&
-        active_page != WorkspacePage::COLLECTION &&
-        active_page != WorkspacePage::TRAINING) {
+        active_page != WorkspacePage::COLLECTION) {
         const float button_width = 96.0f;
         ImGui::SetCursorPos(ImVec2(
             ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - button_width, 12.0f));

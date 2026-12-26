@@ -18,6 +18,7 @@
 #include "log/log.h"
 #include "overlay/overlay.h"
 #include "runtime/runtime.h"
+#include "model_workspace/loaded_model_schema.h"
 #include "model_workspace/model_workspace.h"
 #include "grenade_web/server.h"
 #include "movement/radar_assist.h"
@@ -196,6 +197,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                     workspace_settings, workspace_error)) {
         append_message(app_message, workspace_error);
     }
+    // 采集数据根目录固化至程序目录 cache/datasets，且启动 Runtime 后默认自动开启采集。
+    workspace_settings.root_directory = app::detail::path_to_utf8(
+        release_environment.root / L"cache" / L"datasets");
+    bool auto_collection_enabled = true;
+    std::uint64_t auto_collection_attempted_generation = 0;
     std::shared_ptr<IMouseController> input_device;
     if (auto created_mouse = MouseDeviceFactory::create(config.mouse)) {
         input_device = std::shared_ptr<IMouseController>(
@@ -678,8 +684,42 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             }
         }
 
+        if (actions.workspace_action == model_workspace::Action::STOP_COLLECTION) {
+            auto_collection_enabled = false;
+        } else if (actions.workspace_action == model_workspace::Action::START_COLLECTION) {
+            auto_collection_enabled = true;
+        }
         app::detail::route_workspace_action(model_workspace, actions.workspace_action,
             workspace_settings, runtime, snapshot, config.detector, resolve_detector_config, app_message);
+
+        // Runtime 进入 CPU 画面运行态后默认自动启动采集（每代模型仅自动尝试一次；手动停止后不重拉）。
+        if (auto_collection_enabled &&
+            snapshot.state == RuntimeState::RUNNING &&
+            snapshot.detector_reload_state != DetectorReloadState::LOADING &&
+            !snapshot.d3d11_cuda_interop && !snapshot.d3d11_directml_interop &&
+            snapshot.detector_generation != 0 &&
+            auto_collection_attempted_generation != snapshot.detector_generation &&
+            !overlay.close_requested() && !report_lifecycle.stopping()) {
+            const auto ws_now = model_workspace.poll(&workspace_settings);
+            if (!ws_now.collection.active && !ws_now.collection.draining && !ws_now.job_running) {
+                auto_collection_attempted_generation = snapshot.detector_generation;
+                const auto schema_state = model_workspace::loaded_schema_state(
+                    workspace_settings.schema_model_path, workspace_settings.schema_model_sha256,
+                    workspace_settings.class_names, workspace_settings.class_schema_confirmed,
+                    snapshot.active_model_path, snapshot.active_model_sha256, snapshot.active_model_class_names);
+                if (schema_state != model_workspace::LoadedSchemaState::MATCHED &&
+                    schema_state != model_workspace::LoadedSchemaState::UNAVAILABLE &&
+                    schema_state != model_workspace::LoadedSchemaState::NAMES_INVALID) {
+                    model_workspace.sync_loaded_model_schema(workspace_settings, snapshot.active_model_path,
+                        snapshot.active_model_sha256, snapshot.active_model_class_names);
+                }
+                if (workspace_settings.class_schema_confirmed) {
+                    std::string auto_collect_msg;
+                    app::detail::route_workspace_action(model_workspace, model_workspace::Action::START_COLLECTION,
+                        workspace_settings, runtime, snapshot, config.detector, resolve_detector_config, auto_collect_msg);
+                }
+            }
+        }
 
         if (actions.refresh_models_requested) {
             if (refresh_models()) {

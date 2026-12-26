@@ -15,74 +15,94 @@ void Overlay::Impl::render_aim_config(
         const RuntimeSnapshot& snapshot, AppConfig& app_config, bool can_edit) {
     ImGui::TextWrapped("停止运行后可编辑并保存参数；下次启动生效。");
     ImGui::BeginDisabled(!can_edit);
-    if (ImGui::Button("一键仅自瞄测试（关闭扳机 / 急停 / 压枪）")) {
-        app_config.trigger.enabled = false;
-        app_config.trigger.require_stop = false;
-        app_config.trigger.calibrated_speed_allow = false;
-        app_config.auto_stop.enabled = false;
-        app_config.auto_stop.cycle_enabled = false;
-        app_config.auto_stop.corrected_cycle_timing = false;
-        app_config.auto_stop.ak47_stable_speed = 0;
-        app_config.recoil.enabled = false;
+    begin_config_panel("aim_only_mode_panel", "仅自瞄测试模式");
+    const bool currently_aim_only =
+        !app_config.trigger.enabled && !app_config.auto_stop.enabled && !app_config.recoil.enabled;
+    bool aim_only_checked = currently_aim_only;
+    if (ImGui::Checkbox("启用仅自瞄测试（自动关闭扳机 / 急停 / 压枪）", &aim_only_checked)) {
+        if (aim_only_checked) {
+            aim_only_backup.valid = true;
+            aim_only_backup.trigger_enabled = app_config.trigger.enabled;
+            aim_only_backup.trigger_require_stop = app_config.trigger.require_stop;
+            aim_only_backup.trigger_calibrated_speed_allow = app_config.trigger.calibrated_speed_allow;
+            aim_only_backup.auto_stop_enabled = app_config.auto_stop.enabled;
+            aim_only_backup.auto_stop_cycle_enabled = app_config.auto_stop.cycle_enabled;
+            aim_only_backup.auto_stop_corrected_cycle_timing = app_config.auto_stop.corrected_cycle_timing;
+            aim_only_backup.auto_stop_ak47_stable_speed = app_config.auto_stop.ak47_stable_speed;
+            aim_only_backup.recoil_enabled = app_config.recoil.enabled;
+            app_config.trigger.enabled = false;
+            app_config.trigger.require_stop = false;
+            app_config.trigger.calibrated_speed_allow = false;
+            app_config.auto_stop.enabled = false;
+            app_config.auto_stop.cycle_enabled = false;
+            app_config.auto_stop.corrected_cycle_timing = false;
+            app_config.auto_stop.ak47_stable_speed = 0;
+            app_config.recoil.enabled = false;
+        } else if (aim_only_backup.valid) {
+            app_config.trigger.enabled = aim_only_backup.trigger_enabled;
+            app_config.trigger.require_stop = aim_only_backup.trigger_require_stop;
+            app_config.trigger.calibrated_speed_allow = aim_only_backup.trigger_calibrated_speed_allow;
+            app_config.auto_stop.enabled = aim_only_backup.auto_stop_enabled;
+            app_config.auto_stop.cycle_enabled = aim_only_backup.auto_stop_cycle_enabled;
+            app_config.auto_stop.corrected_cycle_timing = aim_only_backup.auto_stop_corrected_cycle_timing;
+            app_config.auto_stop.ak47_stable_speed = aim_only_backup.auto_stop_ak47_stable_speed;
+            app_config.recoil.enabled = aim_only_backup.recoil_enabled;
+        } else {
+            // 启动时即处于仅自瞄状态：取消勾选时一键恢复最新急停 + 自动扳机 + 压枪组合
+            app_config.gsi.enabled = true;
+            app_config.auto_stop.enabled = true;
+            app_config.auto_stop.experimental_hud_model = true;
+            app_config.auto_stop.calibrated_speed_shadow = true;
+            app_config.auto_stop.cycle_enabled = true;
+            app_config.auto_stop.corrected_cycle_timing = true;
+            if (app_config.auto_stop_cycle_file.empty()) {
+                app_config.auto_stop_cycle_file = "assets/p3-cycle-profiles.json";
+            }
+            app_config.trigger.enabled = true;
+            app_config.trigger.fire_enabled = true;
+            app_config.trigger.require_stop = true;
+            app_config.trigger.allow_estimated_stop = true;
+            app_config.trigger.calibrated_speed_allow = true;
+            app_config.trigger.fire_mode = TriggerFireMode::SINGLE;
+            app_config.trigger.hold_virtual_key = app_config.auto_stop.activation_virtual_key;
+            app_config.recoil.enabled = true;
+        }
     }
-    show_help_tooltip("自动联动关闭自动扳机、自动急停、循环急停与压枪，避免依赖校验拦截，保存后可直接单独测试自瞄/延迟补偿/预测。");
-    ImGui::Dummy(ImVec2(0.0f, 6.0f));
+    show_help_tooltip("勾选后联动关闭自动扳机、急停与压枪便于单独测试自瞄；取消勾选恢复原有或默认辅助组合，保存配置后生效。");
+    ImGui::SameLine();
+    draw_badge(currently_aim_only ? "仅自瞄测试中" : "正常联合模式",
+        currently_aim_only ? kWarning : kSuccess,
+        currently_aim_only ? kWarningSoft : kSuccessSoft);
+    end_config_panel();
+    ImGui::Dummy(ImVec2(0.0f, 8.0f));
     render_basic_aim_form(app_config);
     ImGui::Dummy(ImVec2(0.0f, 8.0f));
-    render_prediction_form(app_config);
-    ImGui::Dummy(ImVec2(0.0f, 8.0f));
-    if (ImGui::CollapsingHeader("高级瞄准参数与自动敌我筛选")) {
-        if (begin_form("advanced_aim_form", 170.0f)) {
-            form_row("目标置信度", "Aim 接受新目标的最低置信度；其余追踪确认与切换迟滞自动处理。");
-            if (slider_float_control("aim_high_confidence", &app_config.aim.high_confidence, 0.05f, 1.0f, "%.2f")) {
-                app_config.aim.low_confidence = std::clamp(
-                    app_config.aim.high_confidence * 0.4f, 0.05f, app_config.aim.high_confidence);
-            }
-            form_row("身体瞄准范围", "基础瞄点在身体框内允许使用的横向有效范围（百分比）。");
-            slider_float_control("body_aim_range_percent", &app_config.aim.body_aim_range_percent, 1.0f, 100.0f, "%.0f%%");
-            form_row("中心死区 / px", "接近控制中心时衰减微小抖动的范围（主机 FOV 像素）。");
-            slider_float_control("deadzone_pixels", &app_config.aim.deadzone_pixels, 0.0f, 50.0f, "%.2f");
-            form_row("软化区范围 / %", "中心圆内渐进减弱 Aim 强度，0 关闭。");
-            slider_float_control("soft_zone_radius_percent", &app_config.aim.soft_zone_radius_percent, 0.0f, 100.0f, "%.1f%%");
-            form_row("中心保留强度", "软化区中心保留的位置纠偏比例（0～1，1 不减弱）。");
-            slider_float_control("soft_zone_min_strength", &app_config.aim.soft_zone_min_strength, 0.0f, 1.0f, "%.2f");
-            form_row("最大补偿延迟", "延迟补偿模式采用的最大补偿时长（ms，不得小于控制延迟）。");
-            slider_float_control("max_delay_compensation_ms", &app_config.aim.max_delay_compensation_ms, 0.0f, 100.0f, "%.1f ms");
-            form_row("最大补偿距离", "延迟补偿模式下的最大提前距离（目标框对角线百分比）。");
-            slider_float_control("max_delay_compensation_percent", &app_config.aim.max_delay_compensation_percent, 1.0f, 50.0f, "%.0f%%");
-            ImGui::EndTable();
+    begin_config_panel("aim_target_filter_panel", "目标与敌我筛选");
+    const auto& player = snapshot.weapon_snapshot;
+    const bool gsi_current = snapshot.state == RuntimeState::RUNNING && player.identity_match &&
+        !(player.player_health && *player.player_health == 0) &&
+        weapon::Clock::now() < player.valid_until;
+    const bool team_current = gsi_current && player.team != weapon::Team::UNKNOWN;
+    if (begin_form("aim_target_filter_form", 170.0f)) {
+        form_row("搜索范围", "ROI 内的目标获取范围圆比例（%）。");
+        slider_float_control("aim_acquisition_range_percent", &app_config.aim.acquisition_range_percent, 5.0f, 150.0f, "%.0f%%");
+        form_row("身体瞄准高度", "身体框内从顶部向下的基础比例（0=头顶，0.30=胸口偏上）。");
+        slider_float_control("body_aim_height_ratio", &app_config.aim.body_aim_height_ratio, 0.0f, 1.0f, "%.2f");
+        form_row("目标置信度", "Aim 接受新目标的最低置信度。");
+        if (slider_float_control("aim_high_confidence", &app_config.aim.high_confidence, 0.05f, 1.0f, "%.2f")) {
+            app_config.aim.low_confidence = std::clamp(
+                app_config.aim.high_confidence * 0.4f, 0.05f, app_config.aim.high_confidence);
         }
-        ImGui::Separator();
-        const auto& player = snapshot.weapon_snapshot;
-        const bool gsi_current = snapshot.state == RuntimeState::RUNNING && player.identity_match &&
-            !(player.player_health && *player.player_health == 0) &&
-            weapon::Clock::now() < player.valid_until;
-        const bool team_current = gsi_current && player.team != weapon::Team::UNKNOWN;
-        ImGui::TextWrapped("GSI 阵营：%s", team_current ? weapon::team_name(player.team) : "未知 / 未就绪");
-        if (begin_form("team_filter_form", 170.0f)) {
-            form_row("自动排除友军", "正式回合自动仅锁敌方，热身/冻结阶段不限。");
-            if (toggle_switch("##team_filter_enabled", &app_config.team_filter.enabled) && app_config.team_filter.enabled)
-                app_config.gsi.enabled = true;
-            const auto render_ids = [&](const char* label, const char* id, std::vector<int>& ids) {
-                form_row(label, "默认 CT 为 0、1，T 为 2、3。");
-                ImGui::PushID(id);
-                for (std::size_t i = 0; i < ids.size(); ++i) {
-                    ImGui::PushID(static_cast<int>(i));
-                    ImGui::SetNextItemWidth(110.0f);
-                    ImGui::InputInt("##class_id", &ids[i]);
-                    ImGui::SameLine();
-                    const bool remove = ImGui::SmallButton("移除");
-                    ImGui::PopID();
-                    if (remove) { ids.erase(ids.begin() + i); break; }
-                }
-                if (ImGui::SmallButton("添加类别")) ids.push_back(-1);
-                ImGui::PopID();
-            };
-            render_ids("CT 模型类别", "ct_classes", app_config.team_filter.ct_class_ids);
-            render_ids("T 模型类别", "t_classes", app_config.team_filter.t_class_ids);
-            ImGui::EndTable();
-        }
+        form_row("自动排除友军", "正式回合自动仅锁敌方（默认 CT 0/1、T 2/3），热身/冻结阶段不限。");
+        if (toggle_switch("##team_filter_enabled", &app_config.team_filter.enabled) && app_config.team_filter.enabled)
+            app_config.gsi.enabled = true;
+        ImGui::SameLine();
+        ImGui::TextDisabled("GSI 阵营：%s", team_current ? weapon::team_name(player.team) : "未知 / 未就绪");
+        ImGui::EndTable();
     }
+    end_config_panel();
+    ImGui::Dummy(ImVec2(0.0f, 8.0f));
+    render_prediction_form(app_config);
     ImGui::EndDisabled();
 }
 
@@ -95,16 +115,12 @@ void Overlay::Impl::render_basic_aim_form(AppConfig& app_config) {
         slider_float_control("counts_per_pixel_y", &app_config.aim.counts_per_pixel_y, 0.01f, 4.0f, "%.3f");
         form_row("平滑更新比例", "每次更新采用新请求的比例（0～1）；越大越跟手，越小越柔顺。");
         slider_float_control("smoothing", &app_config.aim.smoothing, 0.0f, 1.0f, "%.3f");
-        form_row("单帧最大步长", "限制单帧二维相对移动总 counts（建议 240Hz 设为 10～16）。");
+        form_row("单帧最大步长", "限制单帧二维相对移动总 counts（240Hz 推荐 12～14）。");
         slider_float_control("max_counts", &app_config.aim.max_counts_per_frame, 1.0f, 200.0f, "%.0f");
-        form_row("跟枪加速度上限", "限制输出变化率（counts/s，0 为不限）；240Hz 建议 0（不限）或 >=600，避免滞后。");
-        slider_float_control("output_slew_counts_per_second", &app_config.aim.output_slew_counts_per_second, 0.0f, 2000.0f, "%.0f /s");
-        form_row("起手过渡时间", "锁定新目标时的起手爬坡时长（ms，0=立即全速，建议 0～30ms，默认旧值 100ms 偏慢）。");
+        form_row("起手过渡时间", "锁定新目标时的起手爬坡时长（ms，推荐 15～30ms）。");
         slider_float_control("target_transition_ms", &app_config.aim.target_transition_ms, 0.0f, 200.0f, "%.0f ms");
-        form_row("搜索范围", "ROI 内的目标获取范围圆比例（%）。");
-        slider_float_control("aim_acquisition_range_percent", &app_config.aim.acquisition_range_percent, 5.0f, 150.0f, "%.0f%%");
-        form_row("身体瞄准高度", "身体框内从顶部向下的基础比例（0=头顶，0.30=胸口偏上）。");
-        slider_float_control("body_aim_height_ratio", &app_config.aim.body_aim_height_ratio, 0.0f, 1.0f, "%.2f");
+        form_row("中心死区 / px", "接近控制中心时衰减微小抖动的范围（主机 FOV 像素）。");
+        slider_float_control("deadzone_pixels", &app_config.aim.deadzone_pixels, 0.0f, 50.0f, "%.2f");
         ImGui::EndTable();
     }
     end_config_panel();
@@ -113,16 +129,20 @@ void Overlay::Impl::render_basic_aim_form(AppConfig& app_config) {
 void Overlay::Impl::render_prediction_form(AppConfig& app_config) {
     begin_config_panel("prediction_panel", "延迟补偿与移动预测");
     if (begin_form("prediction_form", 170.0f)) {
-        form_row("启用延迟补偿", "新生成的 App 配置默认开启。开启目标运动的链路延迟补偿，消除高刷跟枪相位滞后。");
+        form_row("启用延迟补偿", "开启目标运动的链路延迟补偿，消除高刷跟枪相位滞后。新生成的 App 配置默认开启。");
         toggle_switch("##enable_delay_compensation", &app_config.aim.enable_delay_compensation);
-        form_row("控制延迟", "控制时刻到画面生效的链路延迟（ms，默认 15ms）。");
-        slider_float_control("control_delay_ms", &app_config.aim.control_delay_ms, 0.0f, 100.0f, "%.1f ms");
+        if (app_config.aim.enable_delay_compensation) {
+            form_row("控制延迟", "控制时刻到画面生效的链路延迟（ms，实测推荐 20～24ms）。");
+            slider_float_control("control_delay_ms", &app_config.aim.control_delay_ms, 0.0f, 100.0f, "%.1f ms");
+        }
         form_row("启用移动预测", "根据 4x3 相机光流与 IMM 速度生成 X 轴提前量；静止目标自动回退基础瞄点。");
         toggle_switch("##enable_prediction", &app_config.aim.enable_prediction);
-        form_row("最大提前距离", "预测提前量相对目标框对角线的上限（%）。");
-        slider_float_control("max_prediction_lead_percent", &app_config.aim.max_prediction_lead_percent, 1.0f, 50.0f, "%.0f%%");
-        form_row("预测提前时域上限", "预测提前的时间上限（ms，建议 35～60ms，越大对高速移动靶提前越明显）。");
-        slider_float_control("max_prediction_horizon_ms", &app_config.aim.max_prediction_horizon_ms, 10.0f, 80.0f, "%.0f ms");
+        if (app_config.aim.enable_prediction) {
+            form_row("最大提前距离", "预测提前量相对目标框对角线的上限（%）。");
+            slider_float_control("max_prediction_lead_percent", &app_config.aim.max_prediction_lead_percent, 1.0f, 50.0f, "%.0f%%");
+            form_row("预测提前时域上限", "预测提前的时间上限（ms，推荐 35～60ms）。");
+            slider_float_control("max_prediction_horizon_ms", &app_config.aim.max_prediction_horizon_ms, 10.0f, 80.0f, "%.0f ms");
+        }
         ImGui::EndTable();
     }
     end_config_panel();

@@ -196,8 +196,10 @@ struct RecoilPanel::Impl {
         if (form("recoil_settings")) {
             row("启用压枪", "在射击、GSI武器和已验证弹道匹配时补偿；启用本身不移动。");
             ImGui::Checkbox("##recoil_enabled", &c.enabled);
-            row("Aim混合模式", "开启时压枪弹序独占Y，Aim继续X；结束后恢复Aim Y。关闭时仅压枪。");
+            row("Aim 混合模式", "开启时压枪弹序独占 Y，Aim 继续 X；结束后恢复 Aim Y。");
             ImGui::Checkbox("##recoil_mixed", &c.mixed_aim);
+            row("游戏灵敏度", "与实际游戏灵敏度保持一致（须匹配弹道曲线）。");
+            ImGui::InputDouble("##recoil_sensitivity", &c.sensitivity, 0, 0, "%.4f");
             ImGui::EndTable();
         }
         std::string missing;

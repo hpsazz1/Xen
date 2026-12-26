@@ -189,11 +189,9 @@ const char* page_title(WorkspacePage page) noexcept {
     switch (page) {
         case WorkspacePage::OVERVIEW: return "概览";
         case WorkspacePage::DETECTION: return "检测与画面来源";
-        case WorkspacePage::COLLECTION: return "采集";
-        case WorkspacePage::TRAINING: return "训练";
         case WorkspacePage::AIM: return "瞄准控制";
         case WorkspacePage::AUXILIARY: return "辅助";
-        case WorkspacePage::DEBUG: return "调试";
+        case WorkspacePage::COLLECTION: return "采集";
         case WorkspacePage::SETTINGS: return "设置";
     }
     return "概览";
@@ -203,11 +201,9 @@ const char* page_context(WorkspacePage page) noexcept {
     switch (page) {
         case WorkspacePage::OVERVIEW: return "运行状态";
         case WorkspacePage::DETECTION: return "模型与画面";
-        case WorkspacePage::COLLECTION: return "按需保存训练素材";
-        case WorkspacePage::TRAINING: return "审核、训练与候选模型";
         case WorkspacePage::AIM: return "追踪与控制";
-        case WorkspacePage::AUXILIARY: return "移动与辅助";
-        case WorkspacePage::DEBUG: return "测试、回看与运行诊断";
+        case WorkspacePage::AUXILIARY: return "扳机、急停与压枪";
+        case WorkspacePage::COLLECTION: return "自动保存训练素材";
         case WorkspacePage::SETTINGS: return "输入安全、运行与窗口";
     }
     return "运行状态";

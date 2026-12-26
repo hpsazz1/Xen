@@ -58,11 +58,9 @@ using OverlayMetricHistory =
 enum class WorkspacePage {
     OVERVIEW,
     DETECTION,
-    COLLECTION,
-    TRAINING,
     AIM,
     AUXILIARY,
-    DEBUG,
+    COLLECTION,
     SETTINGS,
 };
 
@@ -168,7 +166,17 @@ struct Overlay::Impl {
     bool close_requested = false;
     bool programmatic_shutdown = false;
     bool show_log_panel = false;
-    bool show_dev_pages = false;
+    struct AimOnlyBackup {
+        bool valid = false;
+        bool trigger_enabled = false;
+        bool trigger_require_stop = false;
+        bool trigger_calibrated_speed_allow = false;
+        bool auto_stop_enabled = false;
+        bool auto_stop_cycle_enabled = false;
+        bool auto_stop_corrected_cycle_timing = false;
+        int auto_stop_ak47_stable_speed = 0;
+        bool recoil_enabled = false;
+    } aim_only_backup{};
     bool preview_requested = false;
     bool detached_preview_requested = false;
     std::shared_ptr<const RuntimePreviewFrame> detached_preview_frame;
@@ -202,7 +210,6 @@ struct Overlay::Impl {
     std::string previous_weapon_raw_name;
     int previous_ammo_clip = 0;
     bool previous_ammo_valid = false;
-    int trigger_general_class = 0;
     overlay::detail::HotkeyCaptureState hotkey_capture_state;
     std::array<bool, 256> capture_device_keys{};
     bool capture_device_valid = false;
@@ -295,7 +302,7 @@ struct Overlay::Impl {
     void render_detector_tuning(AppConfig& app_config);
     void render_capture_form(AppConfig& app_config);
 
-    // 辅助与调试页 (overlay_auxiliary_page.cpp)
+    // 辅助页 (overlay_auxiliary_page.cpp)
     void render_auxiliary_config(
             const RuntimeSnapshot& snapshot, AppConfig& app_config,
             bool can_edit, OverlayActions& actions);
@@ -303,10 +310,6 @@ struct Overlay::Impl {
                                AppConfig& app_config,
                                bool can_edit,
                                const std::array<bool, 256>& key_active);
-    void render_trigger_debug(AppConfig& app_config, bool can_edit);
-    void render_debug(const RuntimeSnapshot& snapshot, AppConfig& app_config,
-                      bool can_edit, OverlayActions& actions,
-                      const debug_session::Snapshot* debug_snapshot);
 
     // 瞄准与键鼠安全输入页 (overlay_aim_input_page.cpp)
     void render_aim_config(const RuntimeSnapshot& snapshot,
@@ -353,10 +356,6 @@ struct Overlay::Impl {
                            model_workspace::Settings& settings,
                            const model_workspace::Snapshot& workspace,
                            OverlayActions& actions);
-    void render_training(const RuntimeSnapshot& runtime,
-                         model_workspace::Settings& settings,
-                         const model_workspace::Snapshot& workspace,
-                         OverlayActions& actions);
     void render_workspace(
             const RuntimeSnapshot& snapshot,
             const std::shared_ptr<const RuntimePreviewFrame>& preview,
