@@ -121,18 +121,21 @@ function Invoke-AuxPowerShell {
     return [pscustomobject]@{ ExitCode = $code; Output = ($raw -join "`n") }
 }
 
-$recorderExts = @('.mkv', '.mp4', '.flv', '.ts', '.mov', '.jsonl', '.log')
+$recorderExts = @('.mkv', '.mp4', '.flv', '.ts', '.mov', '.jsonl', '.json', '.log', '.png')
 $localTargets = @(
     @{ Label = '主机 OBS 日志';        Path = (Join-Path $env:APPDATA 'obs-studio\logs');            Exclude = '';              Exts = @() },
     @{ Label = '主机 XenRecorder';     Path = (Join-Path $env:USERPROFILE 'Videos\XenRecorder');     Exclude = 'libobs-config'; Exts = $recorderExts },
-    @{ Label = '主机 Xen logs';        Path = 'E:\Xen\logs';                                         Exclude = '';              Exts = @() }
+    @{ Label = '主机 Xen logs';        Path = 'E:\Xen\logs';                                         Exclude = '';              Exts = @() },
+    @{ Label = '主机 Xen temp';        Path = 'E:\Xen\temp';                                         Exclude = '';              Exts = @() }
 )
 
 $auxLabels = @{
-    aux_xen_logs = '辅机 Xen logs'
-    aux_xen_rt   = '辅机 Xen runtime缓存'
-    aux_obs_logs = '辅机 OBS 日志'
-    aux_rec      = '辅机 XenRecorder'
+    aux_xen_logs  = '辅机 Xen logs'
+    aux_xen_rt    = '辅机 Xen runtime缓存'
+    aux_xen_dbg   = '辅机 Xen debug缓存'
+    aux_xen_delta = '辅机历史差量备份(留1)'
+    aux_obs_logs  = '辅机 OBS 日志'
+    aux_rec       = '辅机 XenRecorder'
 }
 
 $auxScanScript = @'
@@ -141,8 +144,9 @@ $ProgressPreference = 'SilentlyContinue'
 $targets = @(
     @{ Key = 'aux_xen_logs'; Path = 'C:\XenLab\releases\Xen-current\logs';                 Exclude = '';              Exts = @() },
     @{ Key = 'aux_xen_rt';   Path = 'C:\XenLab\releases\Xen-current\cache\runtime';        Exclude = '';              Exts = @() },
+    @{ Key = 'aux_xen_dbg';  Path = 'C:\XenLab\releases\Xen-current\cache\debug';          Exclude = '';              Exts = @() },
     @{ Key = 'aux_obs_logs'; Path = 'C:\Users\FoxOS_User\AppData\Roaming\obs-studio\logs'; Exclude = '';              Exts = @() },
-    @{ Key = 'aux_rec';      Path = 'C:\Users\FoxOS_User\Videos\XenRecorder';              Exclude = 'libobs-config'; Exts = @('.mkv','.mp4','.flv','.ts','.mov','.jsonl','.log') }
+    @{ Key = 'aux_rec';      Path = 'C:\Users\FoxOS_User\Videos\XenRecorder';              Exclude = 'libobs-config'; Exts = @('.mkv','.mp4','.flv','.ts','.mov','.jsonl','.json','.log','.png') }
 )
 $procs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '^(Xen|XenRecorder|obs64)' } | ForEach-Object { "$($_.ProcessName)($($_.Id))" })
 $rows = @()
@@ -168,6 +172,19 @@ foreach ($t in $targets) {
     }
     $rows += [pscustomobject]@{ Key = $t.Key; Path = $t.Path; Exists = $exists; Files = $files; Bytes = $bytes }
 }
+$pkgRoot = 'C:\XenLab\releases\Xen-current'
+$deltaFiles = 0; $deltaBytes = [int64]0
+if (Test-Path -LiteralPath $pkgRoot) {
+    $deltas = @(Get-ChildItem -LiteralPath $pkgRoot -Directory -Force | Where-Object { $_.Name -like '.worker-delta-*' } | Sort-Object LastWriteTime -Descending)
+    if ($deltas.Count -gt 1) {
+        foreach ($old in ($deltas | Select-Object -Skip 1)) {
+            foreach ($f in (Get-ChildItem -LiteralPath $old.FullName -Recurse -File -Force)) {
+                $deltaFiles++; $deltaBytes += $f.Length
+            }
+        }
+    }
+}
+$rows += [pscustomobject]@{ Key = 'aux_xen_delta'; Path = "$pkgRoot\.worker-delta-*"; Exists = (Test-Path -LiteralPath $pkgRoot); Files = $deltaFiles; Bytes = $deltaBytes }
 @{ Procs = $procs; Rows = $rows } | ConvertTo-Json -Depth 4 -Compress
 '@
 
@@ -177,8 +194,9 @@ $ProgressPreference = 'SilentlyContinue'
 $targets = @(
     @{ Key = 'aux_xen_logs'; Path = 'C:\XenLab\releases\Xen-current\logs';                 Exclude = '';              Exts = @() },
     @{ Key = 'aux_xen_rt';   Path = 'C:\XenLab\releases\Xen-current\cache\runtime';        Exclude = '';              Exts = @() },
+    @{ Key = 'aux_xen_dbg';  Path = 'C:\XenLab\releases\Xen-current\cache\debug';          Exclude = '';              Exts = @() },
     @{ Key = 'aux_obs_logs'; Path = 'C:\Users\FoxOS_User\AppData\Roaming\obs-studio\logs'; Exclude = '';              Exts = @() },
-    @{ Key = 'aux_rec';      Path = 'C:\Users\FoxOS_User\Videos\XenRecorder';              Exclude = 'libobs-config'; Exts = @('.mkv','.mp4','.flv','.ts','.mov','.jsonl','.log') }
+    @{ Key = 'aux_rec';      Path = 'C:\Users\FoxOS_User\Videos\XenRecorder';              Exclude = 'libobs-config'; Exts = @('.mkv','.mp4','.flv','.ts','.mov','.jsonl','.json','.log','.png') }
 )
 $rows = @()
 foreach ($t in $targets) {
@@ -228,6 +246,30 @@ foreach ($t in $targets) {
         RemovedFiles = $removed; FreedBytes = $freed; SkippedFiles = $skipped; AfterFiles = $afterFiles
     }
 }
+$pkgRoot = 'C:\XenLab\releases\Xen-current'
+$dBefore = 0; $dBytes = [int64]0; $dRemoved = 0; $dFreed = [int64]0; $dSkipped = 0; $dAfter = 0
+if (Test-Path -LiteralPath $pkgRoot) {
+    $deltas = @(Get-ChildItem -LiteralPath $pkgRoot -Directory -Force | Where-Object { $_.Name -like '.worker-delta-*' } | Sort-Object LastWriteTime -Descending)
+    if ($deltas.Count -gt 1) {
+        foreach ($old in ($deltas | Select-Object -Skip 1)) {
+            $oldFiles = @(Get-ChildItem -LiteralPath $old.FullName -Recurse -File -Force)
+            $dBefore += $oldFiles.Count
+            foreach ($f in $oldFiles) { $dBytes += $f.Length }
+            try {
+                Remove-Item -LiteralPath $old.FullName -Recurse -Force -ErrorAction Stop
+                $dRemoved += $oldFiles.Count
+                foreach ($f in $oldFiles) { $dFreed += $f.Length }
+            } catch {
+                $dSkipped += $oldFiles.Count
+                $dAfter += $oldFiles.Count
+            }
+        }
+    }
+}
+$rows += [pscustomobject]@{
+    Key = 'aux_xen_delta'; Path = "$pkgRoot\.worker-delta-*"; BeforeFiles = $dBefore; BeforeBytes = $dBytes
+    RemovedFiles = $dRemoved; FreedBytes = $dFreed; SkippedFiles = $dSkipped; AfterFiles = $dAfter
+}
 $rows | ConvertTo-Json -Depth 3 -Compress
 '@
 
@@ -235,7 +277,7 @@ Write-Host '============================================================' -Foreg
 Write-Host '  Xen 主辅机测试产物一键清理' -ForegroundColor Cyan
 if ($DryRun) { Write-Host '  [模式] 仅预览 (DryRun)，不会删除任何文件' -ForegroundColor Yellow }
 Write-Host '============================================================' -ForegroundColor Cyan
-Write-Host '保留项: E:\Xen-videos、libobs-config、sync-host-time.log' -ForegroundColor DarkGray
+Write-Host '保留项: human-motion(人手轨迹)、datasets(自动采集素材)、config.ini、settings.json、models、tensorrt、radar、grenade、recoil、最新回滚锚点、libobs-config' -ForegroundColor DarkGray
 Write-Host ''
 
 $totalFiles = 0
