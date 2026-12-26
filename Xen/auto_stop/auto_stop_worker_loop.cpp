@@ -399,7 +399,8 @@ bool AutoStopWorker::Impl::RunContext::handle_cycle_moving(RunStepState& step) {
     const auto id = self.allocate_request();
     std::unique_lock transition(self.mutex);
     if (!id || id <= self.last_request_id || cycle_tracking_revision != self.tracking_revision ||
-        cycle_generation != self.cancel_generation.load() || Clock::now() >= self.tracking_target_until) {
+        cycle_generation != self.cancel_generation.load() || Clock::now() >= self.tracking_target_until ||
+        !self.state.target_available) {
         transition.unlock();
         clear_cycle_state();
         return false;
@@ -875,6 +876,29 @@ void AutoStopWorker::Impl::RunContext::run_loop() noexcept {
             if (active_id && independent && !step.session_ready && !tracking_loss_hold(tracking_now))
                 cancel_active(false, "source_or_target_revoked");
             if (handle_cycle_resume(step)) continue;
+            // 循环急停模式下，制动停稳后若准星持续离开目标准入范围达 220ms 仍未开火，
+            // 正常归还 WASD 释放控制权（避免准星偏离后长期锁死玩家移动）；
+            // 站桩锁存模式（cycle_enabled=false）及准星在目标内时保持既有锁存与复用策略。
+            if (self.config.cycle_enabled && active_id && independent && estimated && software_mask == 0 &&
+                self.manual_fire_id.load() == 0 && cycle_phase == CyclePhase::NONE &&
+                !self.mouse->left_button_cleanup_required()) {
+                bool admission_now = false;
+                { std::lock_guard<std::mutex> lock(self.mutex); admission_now = self.state.target_available; }
+                if (!admission_now) {
+                    if (estimated_outside_since == Clock::time_point{}) estimated_outside_since = tracking_now;
+                } else {
+                    estimated_outside_since = {};
+                }
+                if (estimated_outside_since != Clock::time_point{} &&
+                    tracking_now - estimated_outside_since >= std::chrono::milliseconds(220)) {
+                    cancel_active(false, "estimated_wait_outside_target",
+                        false, false, false, true);
+                    target_consumed = false;
+                    std::unique_lock<std::mutex> lock(self.mutex);
+                    self.wake.wait_for(lock, std::chrono::milliseconds(1));
+                    continue;
+                }
+            }
             if (active_id && (!step.input_ok || !step.events_ok ||
                 (independent && (!intent.input_continuous || intent.epoch != active_input_epoch)) ||
                 (!independent_acquired && !mask_only && !intent.history_valid) || !self.permission(input) ||

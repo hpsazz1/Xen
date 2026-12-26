@@ -142,6 +142,8 @@ void AutoStopWorker::Impl::RunContext::mark_estimated() {
     if (estimated) return;
     report_hud();
     estimated = true;
+    estimated_at = Clock::now();
+    estimated_outside_since = {};
     {
         std::lock_guard<std::mutex> lock(self.mutex);
         self.estimated_id = independent ? active_id : 0;
@@ -405,6 +407,8 @@ bool AutoStopWorker::Impl::RunContext::cancel_active(
     independent = false;
     independent_acquired = false;
     estimated = false;
+    estimated_at = {};
+    estimated_outside_since = {};
     mask_only = masked_hold = false;
     masked_zero_ack_ns = 0;
     if (!retain_release && !resumed && !retain_input) { history.reset(); intent = {}; }

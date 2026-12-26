@@ -816,9 +816,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                         }
                     }
                 }
+                keyboard.close();
                 KeyboardListener replacement(config.keyboard, input_device);
                 if (replacement.open()) {
-                    keyboard.close();
                     keyboard = std::move(replacement);
                     active_keyboard_config = config.keyboard;
                     if (input_reloaded) {
@@ -833,6 +833,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                       "但配置文件回滚失败。";
                     }
                 } else {
+                    (void)keyboard.open();
                     app_message = "配置已保存，但快捷键重载失败。";
                 }
             } else {

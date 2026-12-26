@@ -93,6 +93,8 @@ public:
         bool mask_only = false, masked_hold = false;
         std::int64_t masked_zero_ack_ns = 0;
         Clock::time_point lease_end{};
+        Clock::time_point estimated_at{};
+        Clock::time_point estimated_outside_since{};
         // 仅 corrected_cycle_timing 使用：MOVING为真实横移（无软件覆盖），COUNTER/ZERO_WAIT为当前请求的固定时序。
         using CyclePhase = AutoStopCyclePhase;
         CyclePhase cycle_phase = CyclePhase::NONE;
