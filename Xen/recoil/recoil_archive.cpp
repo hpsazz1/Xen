@@ -1,5 +1,6 @@
 #include "recoil/recoil_archive.h"
 #include "recoil/recoil_calibration.h"
+#include "common/session_envelope.h"
 #include <nlohmann/json.hpp>
 #include <atomic>
 #include <condition_variable>
@@ -84,8 +85,14 @@ public:
             {"firing_source",RecoilFiringSourceName(begin->firing_source)},
             {"profile",profile_key},{"weapon_generation",begin->weapon_generation},{"device_epoch",begin->device_epoch},
             {"records_count",records.size()},{"incomplete_reason",incomplete_reason},{"missing_sequence_ranges",missing_ranges}};
+        const auto envelope = xen::common::capture_session_envelope(config.acquisition_run_id);
+        const auto profile_schema_version = begin->profile ? Json(begin->profile->schema_version) : Json(nullptr);
         Json root={{"session_id",config.acquisition_run_id},{"acquisition_run_id",config.acquisition_run_id},
-            {"recoil",{{"schema",2},{"physical_acceptance",nullptr},
+            {"session_envelope",{
+                {"run_id",envelope.run_id},
+                {"steady_ns",std::to_string(envelope.steady_ns)},
+                {"system_unix_ns",std::to_string(envelope.system_unix_ns)}}},
+            {"recoil",{{"schema",2},{"profile_schema_version",profile_schema_version},{"physical_acceptance",nullptr},
             {"config",{{"enabled",config.recoil.enabled},{"mixed_aim",config.recoil.mixed_aim},
                 {"hold_virtual_key",config.recoil.hold_virtual_key},{"game_build",config.recoil.game_build},
                 {"conditions",config.recoil.conditions},{"input_path",config.recoil.input_path},

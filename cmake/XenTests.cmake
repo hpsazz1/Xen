@@ -1251,6 +1251,9 @@
     add_test(NAME weapon_fire_test_cli_tests COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
         "${PROJECT_SOURCE_DIR}/tests/weapon_fire_test_cli_tests.py" --executable "$<TARGET_FILE:auto_stop_counterpulse>"
         --powershell-executable "${XEN_WINDOWS_POWERSHELL}")
+    add_test(NAME analyze_session_timeline_tests COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
+        "${PROJECT_SOURCE_DIR}/tests/analyze_session_timeline_tests.py")
+    set_tests_properties(analyze_session_timeline_tests PROPERTIES TIMEOUT 30)
     # 同一专项一次构建依赖图，避免逐目标重复运行运行库部署前置步骤。
     add_custom_target(debug_workspace_validation DEPENDS xen_app auto_stop_counterpulse
         debug_runner_tests debug_session_tests debug_panel_tests recoil_editor_job_tests

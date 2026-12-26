@@ -1,4 +1,6 @@
 #include "input_training/input_training_internal.h"
+#include "common/session_envelope.h"
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -520,6 +522,18 @@ public:
             for (const auto& timing : evaluator.result.timings) summary << timing.from << ',' << timing.to << ',' << timing.delta_ns << ','
                 << static_cast<int>(timing.grade) << ',' << timing.atomic_ambiguous << ',' << timing.uncertainty_crosses_boundary << '\n';
             publish_file(directory / "summary.csv", summary.str());
+            if (timed_out()) { status = Status::STOP_TIMEOUT; return; }
+            const auto envelope = xen::common::capture_session_envelope(directory.filename().string());
+            const nlohmann::json envelope_json = {
+                {"schema", 1},
+                {"run_id", envelope.run_id},
+                {"steady_ns", std::to_string(envelope.steady_ns)},
+                {"system_unix_ns", std::to_string(envelope.system_unix_ns)},
+                {"chunks", chunks},
+                {"received_events", evaluator.result.received_events},
+                {"dropped_events", dropped.load()}
+            };
+            publish_file(directory / "session_envelope.json", envelope_json.dump(2) + "\n");
             if (timed_out()) { status = Status::STOP_TIMEOUT; return; }
             std::ostringstream manifest;
             manifest << "XEN_INPUT_TRAINING_V1\n" << chunks << ' ' << evaluator.result.received_events << ' '

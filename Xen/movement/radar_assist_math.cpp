@@ -1,4 +1,6 @@
 #include "movement/radar_assist_internal.h"
+#include "common/angle.h"
+#include "common/timing.h"
 #include "radar/radar.h"
 
 #include <algorithm>
@@ -10,10 +12,7 @@ namespace movement::radar_assist {
 namespace detail {
 
 double wrap_signed_deg(double deg) noexcept {
-    if (!std::isfinite(deg)) return 0.0;
-    double v = std::fmod(deg + 180.0, 360.0);
-    if (v < 0.0) v += 360.0;
-    return v - 180.0;
+    return xen::common::angle::wrap_signed_degrees(deg);
 }
 
 bool ack(const KeyboardReceipt& r) noexcept {
@@ -24,7 +23,7 @@ bool sleep_while_active(int total_ms, const std::function<bool()>& active) {
     const auto deadline = Clock::now() + std::chrono::milliseconds(std::max(0, total_ms));
     while (Clock::now() < deadline) {
         if (!active || !active()) return false;
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        xen::common::timing::wait_high_resolution(std::chrono::milliseconds(1));
     }
     return active && active();
 }

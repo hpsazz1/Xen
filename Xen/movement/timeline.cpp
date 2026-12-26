@@ -1,4 +1,6 @@
 #include "movement/timeline.h"
+#include "common/timing.h"
+#include "log/log.h"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <array>
@@ -453,7 +455,7 @@ Result run_plan(IMouseController& device, const Plan& p, const movement::Config&
                         last_pin_report_ms = held_ms;
                         callbacks.pin_hold_progress(held_ms);
                     }
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    xen::common::timing::wait_high_resolution(std::chrono::milliseconds(1));
                 }
             }
         }
@@ -573,7 +575,7 @@ Result run_plan(IMouseController& device, const Plan& p, const movement::Config&
             if (callbacks.progress) callbacks.progress({static_cast<int>(std::min(elapsed, static_cast<double>(total))), total, result.sent_dx});
             if (elapsed >= total && turns_done) { result.outcome = Outcome::COMPLETED; break; }
             // 单调时钟上的累计目标避免逐动作sleep漂移；调度精度不是游戏实际施加精度。
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            xen::common::timing::wait_high_resolution(std::chrono::milliseconds(1));
         }
     } catch (const std::exception& e) { result.error = e.what(); }
       catch (...) { result.error = "身法执行发生未知异常"; }
@@ -588,6 +590,10 @@ Result run_plan(IMouseController& device, const Plan& p, const movement::Config&
     if (debt) result.cleanup_known = ack(device.cleanup_wasd_keyboard()) && result.cleanup_known;
     if (!result.cleanup_known) { result.outcome = Outcome::FAILED; result.error = "身法清理未确认，禁止再次输出"; }
     result.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - run_begin).count();
+    LOG_INFO("movement_timeline",
+             "plan={} map={} outcome={} elapsed_ms={:.2f} target_ms={} sent_dx={} cleanup_known={} steady_ns={}",
+             p.name, p.map, static_cast<int>(result.outcome), result.elapsed_ms, duration_ms(p),
+             result.sent_dx, result.cleanup_known, xen::common::timing::steady_now_ns());
     return result;
 }
 }

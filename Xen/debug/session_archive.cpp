@@ -6,6 +6,8 @@
 #endif
 #include "debug/session_archive.h"
 #include "debug/session_archive_internal.h"
+#include "common/session_envelope.h"
+#include "common/timing.h"
 #include <nlohmann/json.hpp>
 #include <atomic>
 #include <condition_variable>
@@ -19,8 +21,8 @@
 namespace {
 using Json = nlohmann::json;
 using Clock = std::chrono::steady_clock;
-std::int64_t steady_ns() { return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count(); }
-std::int64_t system_ns() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count(); }
+std::int64_t steady_ns() { return xen::common::timing::steady_now_ns(); }
+std::int64_t system_ns() { return xen::common::timing::system_unix_now_ns(); }
 bool same_failure_snapshot(const RuntimeSnapshot& left, const RuntimeSnapshot& right) noexcept {
     return left.state == right.state && left.capture_status == right.capture_status &&
         left.detection_status == right.detection_status && left.last_error == right.last_error &&
@@ -87,6 +89,12 @@ struct SessionArchive::Impl {
         const auto s = status();
         publish(std::filesystem::path(config.directory) / "manifest.json", {
             {"schema",1}, {"session_id",config.report_config.session_id}, {"closed",closed},
+            {"session_envelope",{
+                {"run_id",config.report_config.session_id},
+                {"started_steady_ns",std::to_string(started)},
+                {"ended_steady_ns",std::to_string(ended)},
+                {"started_system_unix_ns",std::to_string(started_system)},
+                {"ended_system_unix_ns",std::to_string(ended_system)}}},
             {"started_steady_ns",std::to_string(started)}, {"ended_steady_ns",std::to_string(ended)},
             {"started_system_unix_ns",std::to_string(started_system)}, {"ended_system_unix_ns",std::to_string(ended_system)},
             {"queue_capacity_batches",config.queue_capacity}, {"max_batch_samples",10000},
@@ -355,8 +363,8 @@ bool SessionArchive::submit(std::span<const RuntimePipelineSample> samples, cons
 bool SessionArchive::mark(const std::string& label) noexcept {
     try {
         Impl::Batch batch; batch.marker=true; batch.label=label.substr(0,256); batch.steady=steady_ns(); batch.system=system_ns();
-        std::unique_lock lock(impl_->mutex, std::try_to_lock);
-        if (!lock || !impl_->state.active || impl_->stopping || impl_->queue.size()>=impl_->config.queue_capacity) return false;
+        std::unique_lock lock(impl_->mutex);
+        if (!impl_->state.active || impl_->stopping || impl_->queue.size()>=impl_->config.queue_capacity + 128) return false;
         impl_->queue.push_back(std::move(batch)); lock.unlock(); impl_->wake.notify_one(); return true;
     } catch (...) { return false; }
 }
@@ -366,8 +374,8 @@ bool SessionArchive::mark_video_sync(const std::string& metadata_json) noexcept 
         if (!value.is_object() || metadata_json.size() > 8192) return false;
         Impl::Batch batch; batch.marker = true; batch.label = "video_sync"; batch.video_sync = metadata_json;
         batch.steady = steady_ns(); batch.system = system_ns();
-        std::unique_lock lock(impl_->mutex, std::try_to_lock);
-        if (!lock || !impl_->state.active || impl_->stopping || impl_->queue.size() >= impl_->config.queue_capacity) return false;
+        std::unique_lock lock(impl_->mutex);
+        if (!impl_->state.active || impl_->stopping || impl_->queue.size() >= impl_->config.queue_capacity + 128) return false;
         impl_->queue.push_back(std::move(batch)); lock.unlock(); impl_->wake.notify_one(); return true;
     } catch (...) { return false; }
 }

@@ -14,6 +14,12 @@ target_include_directories(imgui PUBLIC
     ${imgui_SOURCE_DIR}/misc/cpp)
 target_link_libraries(imgui PRIVATE d3d11 dxgi)
 
+# ─── Common 公共底座模块 ─────────────────────────────────
+
+add_library(xen_common STATIC
+    Xen/common/timing.cpp)
+target_include_directories(xen_common PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
+
 # ─── Log 模块 ───────────────────────────────────────────
 
 add_library(log STATIC
@@ -165,7 +171,7 @@ target_link_libraries(mouse PUBLIC log PRIVATE user32 ws2_32 shell32 ole32 uuid)
 
 add_library(movement STATIC Xen/movement/movement.cpp Xen/movement/timeline.cpp Xen/movement/recording.cpp)
 target_include_directories(movement PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
-target_link_libraries(movement PUBLIC mouse nlohmann_json::nlohmann_json PRIVATE log Threads::Threads)
+target_link_libraries(movement PUBLIC mouse nlohmann_json::nlohmann_json xen_common PRIVATE log Threads::Threads)
 
 add_library(auto_stop_worker STATIC
     Xen/auto_stop/auto_stop_worker.cpp
@@ -191,7 +197,7 @@ target_link_libraries(recoil PUBLIC nlohmann_json::nlohmann_json PRIVATE bcrypt)
 add_library(recoil_worker STATIC Xen/recoil/recoil_worker.cpp)
 target_link_libraries(recoil_worker PUBLIC recoil trigger_worker mouse PRIVATE Threads::Threads)
 add_library(recoil_archive STATIC Xen/recoil/recoil_archive.cpp)
-target_link_libraries(recoil_archive PUBLIC recoil_worker PRIVATE Threads::Threads)
+target_link_libraries(recoil_archive PUBLIC recoil_worker xen_common PRIVATE Threads::Threads)
 add_library(keyboard STATIC
     Xen/keyboard/keyboard.cpp)
 target_include_directories(keyboard PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
@@ -242,7 +248,7 @@ target_link_libraries(model_workspace PUBLIC data_collection
 
 add_library(input_training STATIC Xen/input_training/input_training.cpp)
 target_include_directories(input_training PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
-target_link_libraries(input_training PRIVATE nlohmann_json::nlohmann_json Threads::Threads)
+target_link_libraries(input_training PUBLIC xen_common PRIVATE nlohmann_json::nlohmann_json Threads::Threads)
 
 add_library(runtime STATIC
     Xen/runtime/runtime.cpp
@@ -273,7 +279,7 @@ add_library(xen_debug STATIC
 target_include_directories(xen_debug PUBLIC
     ${PROJECT_SOURCE_DIR}/Xen
     ${OpenCV_INCLUDE_DIRS})
-target_link_libraries(xen_debug PUBLIC log aim mouse auto_stop auto_stop_worker trigger recoil weapon)
+target_link_libraries(xen_debug PUBLIC log aim mouse auto_stop auto_stop_worker trigger recoil weapon xen_common)
 
 add_library(benchmark STATIC
     Xen/benchmark/benchmark.cpp
@@ -305,7 +311,7 @@ add_library(debug_session STATIC
     Xen/debug_session/movement_library_internal.cpp)
 add_library(grenade_alignment STATIC Xen/grenade_alignment/grenade_alignment.cpp Xen/grenade_alignment/reference.cpp Xen/grenade_alignment/waitable_timer.cpp)
 target_include_directories(grenade_alignment PUBLIC ${PROJECT_SOURCE_DIR}/Xen ${OpenCV_INCLUDE_DIRS})
-target_link_libraries(grenade_alignment PUBLIC capture movement mouse nlohmann_json::nlohmann_json
+target_link_libraries(grenade_alignment PUBLIC capture movement mouse nlohmann_json::nlohmann_json xen_common
     PRIVATE log ${OpenCV_LIBS} bcrypt)
 # 雷达位置服务：纯算法与数据模型，不依赖OBS/Runtime，可独立单测。
 add_library(radar STATIC
@@ -321,7 +327,7 @@ add_library(radar STATIC
     Xen/radar/service_io.cpp
     Xen/radar/yaw_assist.cpp)
 target_include_directories(radar PUBLIC ${PROJECT_SOURCE_DIR}/Xen ${OpenCV_INCLUDE_DIRS})
-target_link_libraries(radar PUBLIC nlohmann_json::nlohmann_json
+target_link_libraries(radar PUBLIC nlohmann_json::nlohmann_json xen_common
     PRIVATE log ${OpenCV_LIBS})
 add_library(movement_radar_assist STATIC
     Xen/movement/radar_assist.cpp
@@ -329,7 +335,7 @@ add_library(movement_radar_assist STATIC
     Xen/movement/radar_assist_flying.cpp
     Xen/movement/radar_assist_cycle.cpp)
 target_include_directories(movement_radar_assist PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
-target_link_libraries(movement_radar_assist PUBLIC movement radar weapon config
+target_link_libraries(movement_radar_assist PUBLIC movement radar weapon config xen_common
     PRIVATE log Threads::Threads)
 target_include_directories(debug_session PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
 target_link_libraries(debug_session PUBLIC runtime weapon nlohmann_json::nlohmann_json

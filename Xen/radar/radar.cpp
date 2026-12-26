@@ -1,4 +1,5 @@
 #include "radar/radar.h"
+#include "common/angle.h"
 
 #include <algorithm>
 #include <array>
@@ -7,10 +8,7 @@
 
 namespace radar {
 double wrap_degrees(double value) noexcept {
-    if (!std::isfinite(value)) return 0;
-    value = std::fmod(value, 360.0);
-    if (value < 0) value += 360.0;
-    return value;
+    return xen::common::angle::wrap_degrees(value);
 }
 std::string normalize_map_name(std::string_view map) {
     while (!map.empty() && (map.front() == ' ' || map.front() == '\t' || map.front() == '\r' || map.front() == '\n'))
