@@ -42,9 +42,12 @@ target_link_libraries(crash PUBLIC log)
 
 set(XEN_DETECTOR_SOURCES
     Xen/detector/detector.cpp
+    Xen/detector/detector_impl.cpp
     Xen/detector/session.cpp
+    Xen/detector/session_setup.cpp
     Xen/detector/preprocess.cpp
-    Xen/detector/postprocess.cpp)
+    Xen/detector/postprocess.cpp
+    Xen/detector/postprocess_tasks.cpp)
 if(XEN_ONNXRUNTIME_HAS_CUDA)
     list(APPEND XEN_DETECTOR_SOURCES
         Xen/detector/cuda_preprocess.cu)
@@ -306,12 +309,25 @@ target_link_libraries(grenade_alignment PUBLIC capture movement mouse nlohmann_j
     PRIVATE log ${OpenCV_LIBS} bcrypt)
 # 雷达位置服务：纯算法与数据模型，不依赖OBS/Runtime，可独立单测。
 add_library(radar STATIC
-    Xen/radar/radar.cpp Xen/radar/detector.cpp Xen/radar/calibration.cpp
-    Xen/radar/anchors.cpp Xen/radar/movement_anchors.cpp Xen/radar/service.cpp Xen/radar/yaw_assist.cpp)
+    Xen/radar/radar.cpp
+    Xen/radar/detector.cpp
+    Xen/radar/detector_circle.cpp
+    Xen/radar/detector_fallback.cpp
+    Xen/radar/calibration.cpp
+    Xen/radar/anchors.cpp
+    Xen/radar/movement_anchors.cpp
+    Xen/radar/service.cpp
+    Xen/radar/service_vision.cpp
+    Xen/radar/service_io.cpp
+    Xen/radar/yaw_assist.cpp)
 target_include_directories(radar PUBLIC ${PROJECT_SOURCE_DIR}/Xen ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(radar PUBLIC nlohmann_json::nlohmann_json
     PRIVATE log ${OpenCV_LIBS})
-add_library(movement_radar_assist STATIC Xen/movement/radar_assist.cpp)
+add_library(movement_radar_assist STATIC
+    Xen/movement/radar_assist.cpp
+    Xen/movement/radar_assist_math.cpp
+    Xen/movement/radar_assist_flying.cpp
+    Xen/movement/radar_assist_cycle.cpp)
 target_include_directories(movement_radar_assist PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
 target_link_libraries(movement_radar_assist PUBLIC movement radar weapon config
     PRIVATE log Threads::Threads)
