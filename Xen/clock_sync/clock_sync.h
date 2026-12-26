@@ -54,6 +54,9 @@ public:
     MappingResult map_utc_100ns(
         std::int64_t source_timestamp_100ns,
         std::chrono::steady_clock::time_point local_now) const noexcept;
+    MappingResult map_utc_ns(
+        std::uint64_t source_utc_ns,
+        std::chrono::steady_clock::time_point local_now) const noexcept;
     void close() noexcept;
     std::string last_error() const;
 

@@ -85,7 +85,11 @@ bool decode_channel_first(const float* data,
     const int64_t class_count = features - 4;
     if (class_count <= 0) return false;
 
-    dets.reserve(dets.size() + static_cast<size_t>(anchors));
+    const size_t initial_reserve = std::min<size_t>(
+        static_cast<size_t>(anchors), 256U);
+    if (dets.capacity() < dets.size() + initial_reserve) {
+        dets.reserve(dets.size() + initial_reserve);
+    }
     for (int64_t anchor = 0; anchor < anchors; ++anchor) {
         float best_confidence = -std::numeric_limits<float>::infinity();
         int best_class = -1;
@@ -119,7 +123,11 @@ bool decode_anchor_first_objectness(const float* data,
     const int64_t class_count = features - 5;
     if (class_count <= 0) return false;
 
-    dets.reserve(dets.size() + static_cast<size_t>(anchors));
+    const size_t initial_reserve = std::min<size_t>(
+        static_cast<size_t>(anchors), 256U);
+    if (dets.capacity() < dets.size() + initial_reserve) {
+        dets.reserve(dets.size() + initial_reserve);
+    }
     for (int64_t anchor = 0; anchor < anchors; ++anchor) {
         const float* row = data + anchor * features;
         const float objectness = row[4];
@@ -148,7 +156,11 @@ bool decode_end_to_end(const float* data,
                        int64_t detections,
                        float conf_threshold,
                        std::vector<Detection>& dets) {
-    dets.reserve(dets.size() + static_cast<size_t>(detections));
+    const size_t initial_reserve = std::min<size_t>(
+        static_cast<size_t>(detections), 256U);
+    if (dets.capacity() < dets.size() + initial_reserve) {
+        dets.reserve(dets.size() + initial_reserve);
+    }
     for (int64_t index = 0; index < detections; ++index) {
         const float* row = data + index * kEndToEndFeatures;
         const float confidence = row[4];
@@ -180,13 +192,17 @@ void nms_into(std::vector<Detection>& candidates,
               std::vector<Detection>& output,
               std::vector<unsigned char>& suppressed) {
     output.clear();
+    if (candidates.empty() || top_k <= 0) return;
+    if (candidates.size() == 1U) {
+        output.push_back(candidates[0]);
+        return;
+    }
     std::sort(candidates.begin(), candidates.end(),
         [](const Detection& a, const Detection& b) {
             return a.confidence > b.confidence;
         });
 
-    suppressed.resize(candidates.size());
-    std::fill(suppressed.begin(), suppressed.end(), 0U);
+    suppressed.assign(candidates.size(), 0U);
     output.reserve(std::min(
         candidates.size(), static_cast<size_t>(top_k)));
     for (size_t i = 0; i < candidates.size(); ++i) {
@@ -638,6 +654,8 @@ void nms(std::vector<Detection>& dets,
     try {
         std::vector<Detection> output;
         std::vector<unsigned char> suppressed;
+        output.reserve(std::min(dets.size(), static_cast<size_t>(top_k)));
+        suppressed.reserve(dets.size());
         nms_into(dets, nms_threshold, top_k, output, suppressed);
         dets = std::move(output);
     } catch (...) {

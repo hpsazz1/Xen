@@ -170,6 +170,36 @@ bool static_shape(const std::vector<int64_t>& shape) noexcept {
         [](int64_t dimension) { return dimension > 0; });
 }
 
+bool read_output_shape_fast(
+        const Ort::TensorTypeAndShapeInfo& info,
+        const std::vector<int64_t>* expected_static_shape,
+        std::vector<int64_t>& scratch_shape) {
+    if (expected_static_shape) {
+        size_t dim_count = 0;
+        const OrtStatusPtr count_status =
+            Ort::GetApi().GetDimensionsCount(info, &dim_count);
+        if (count_status) {
+            Ort::GetApi().ReleaseStatus(count_status);
+            return false;
+        }
+        if (dim_count == expected_static_shape->size() && dim_count <= 8U) {
+            std::array<int64_t, 8> dims{};
+            const OrtStatusPtr dim_status = Ort::GetApi().GetDimensions(
+                info, dims.data(), dim_count);
+            if (dim_status) {
+                Ort::GetApi().ReleaseStatus(dim_status);
+                return false;
+            }
+            return std::equal(
+                dims.begin(), dims.begin() + dim_count,
+                expected_static_shape->begin());
+        }
+        return false;
+    }
+    scratch_shape = info.GetShape();
+    return true;
+}
+
 std::uint64_t fnv1a_64_update(std::uint64_t hash,
                               const void* data,
                               size_t byte_count) noexcept {
@@ -295,6 +325,8 @@ bool Detector::Impl::load(const DetectorConfig& config) {
     }
     metadata_end_to_end = parse_bool_metadata(
         session.metadata_value("end2end"));
+    static_output_shapes = false;
+    cached_output_shapes.clear();
 
     if (model_task == detector::detail::ModelTask::DETECT) {
         // Detect 标准导出应只有一个输出。姿态、OBB 或未识别的多输出 head
@@ -328,7 +360,11 @@ bool Detector::Impl::load(const DetectorConfig& config) {
                 return false;
             }
             resolved_output_format = resolved;
+            cached_output_shapes = {declared_output_shape};
+            static_output_shapes = true;
         }
+        candidate_detections.reserve(256);
+        nms_suppressed.reserve(256);
     } else if (model_task == detector::detail::ModelTask::SEGMENT) {
         if (session.num_outputs() != 2) {
             LOG_ERROR(
@@ -395,7 +431,18 @@ bool Detector::Impl::load(const DetectorConfig& config) {
                 return false;
             }
             resolved_segmentation_contract = contract;
+            cached_output_shapes.resize(2);
+            cached_output_shapes[prediction_output_index] = prediction_shape;
+            cached_output_shapes[prototype_output_index] = prototype_shape;
+            static_output_shapes = true;
+            mask_logits.reserve(static_cast<size_t>(contract.prototype_height) *
+                                static_cast<size_t>(contract.prototype_width));
+            mask_input.reserve(static_cast<size_t>(width) *
+                               static_cast<size_t>(height));
         }
+        segmentation_candidates.reserve(256);
+        selected_segmentations.reserve(64);
+        nms_suppressed.reserve(256);
     } else if (model_task == detector::detail::ModelTask::POSE) {
         if (session.num_outputs() != 1) {
             LOG_ERROR(
@@ -442,7 +489,12 @@ bool Detector::Impl::load(const DetectorConfig& config) {
                 return false;
             }
             resolved_pose_contract = contract;
+            cached_output_shapes = {declared_output_shape};
+            static_output_shapes = true;
         }
+        pose_candidates.reserve(256);
+        selected_poses.reserve(64);
+        nms_suppressed.reserve(256);
     } else {
         if (session.num_outputs() != 1) {
             LOG_ERROR(
@@ -478,7 +530,12 @@ bool Detector::Impl::load(const DetectorConfig& config) {
                 return false;
             }
             resolved_obb_contract = contract;
+            cached_output_shapes = {declared_output_shape};
+            static_output_shapes = true;
         }
+        obb_candidates.reserve(256);
+        selected_obbs.reserve(64);
+        nms_suppressed.reserve(256);
     }
 
     active_provider = session.active_provider();
@@ -555,21 +612,35 @@ detector::detail::TaskRunResult Detector::Impl::finish_run(
             profile.status = DetectionStatus::INVALID_OUTPUT;
             return result;
         }
-        const auto output_shape = output_info.GetShape();
-        const OutputFormat requested = requested_output_format(
-            config, metadata_end_to_end, output_shape);
-        if (!detector::detail::resolve_output_format(
-                output_shape, requested, resolved) ||
-            (resolved_output_format.has_value() &&
-             *resolved_output_format != resolved)) {
-            profile.status = DetectionStatus::INVALID_OUTPUT;
-            return result;
+        std::vector<int64_t> dynamic_shape;
+        const std::vector<int64_t>* shape_ptr = nullptr;
+        if (static_output_shapes && !cached_output_shapes.empty() &&
+            resolved_output_format.has_value()) {
+            if (!read_output_shape_fast(
+                    output_info, &cached_output_shapes[0], dynamic_shape)) {
+                profile.status = DetectionStatus::INVALID_OUTPUT;
+                return result;
+            }
+            shape_ptr = &cached_output_shapes[0];
+            resolved = *resolved_output_format;
+        } else {
+            dynamic_shape = output_info.GetShape();
+            shape_ptr = &dynamic_shape;
+            const OutputFormat requested = requested_output_format(
+                config, metadata_end_to_end, *shape_ptr);
+            if (!detector::detail::resolve_output_format(
+                    *shape_ptr, requested, resolved) ||
+                (resolved_output_format.has_value() &&
+                 *resolved_output_format != resolved)) {
+                profile.status = DetectionStatus::INVALID_OUTPUT;
+                return result;
+            }
+            resolved_output_format = resolved;
         }
-        resolved_output_format = resolved;
 
         candidate_detections.clear();
         if (!detector::detail::decode_output(
-                (*outputs)[0].GetTensorData<float>(), output_shape,
+                (*outputs)[0].GetTensorData<float>(), *shape_ptr,
                 resolved, config.conf_threshold,
                 candidate_detections)) {
             profile.status = DetectionStatus::INVALID_OUTPUT;

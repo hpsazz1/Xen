@@ -7,6 +7,7 @@
 #include <bcrypt.h>
 
 #include "clock_sync/clock_sync_internal.h"
+#include "common/timing.h"
 
 #include <algorithm>
 #include <array>
@@ -121,14 +122,12 @@ bool parse_udp_url(const std::string& url,
 }
 
 std::uint64_t steady_now_ns() noexcept {
-    const auto value = std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
+    const auto value = xen::common::timing::steady_now_ns();
     return value > 0 ? static_cast<std::uint64_t>(value) : 0U;
 }
 
 std::uint64_t utc_now_ns() noexcept {
-    const auto value = std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
+    const auto value = xen::common::timing::system_unix_now_ns();
     return value > 0 ? static_cast<std::uint64_t>(value) : 0U;
 }
 
@@ -204,11 +203,16 @@ bool parse_response(std::span<const std::uint8_t> packet,
 bool AffineMapper::add_sample(const Sample& sample) noexcept {
     if (sample.source_session_id == 0 ||
         sample.requester_send_steady_ns == 0 ||
-        sample.source_receive_utc_ns == 0 ||
-        sample.source_send_utc_ns < sample.source_receive_utc_ns ||
         sample.requester_receive_steady_ns <
             sample.requester_send_steady_ns) {
         reset(MappingStatus::INVALID);
+        return false;
+    }
+    if (sample.source_receive_utc_ns == 0 ||
+        sample.source_send_utc_ns < sample.source_receive_utc_ns) {
+        if (sample_count_ == 0) {
+            reset(MappingStatus::INVALID);
+        }
         return false;
     }
     const std::uint64_t local_round_trip =
@@ -216,8 +220,9 @@ bool AffineMapper::add_sample(const Sample& sample) noexcept {
         sample.requester_send_steady_ns;
     const std::uint64_t source_processing =
         sample.source_send_utc_ns - sample.source_receive_utc_ns;
+    // 单次调度抖动或 NTP 微调造成的 source_processing > local_round_trip
+    // 仅作单样本离群拒绝，保留健康拟合窗口，避免 Runtime 频繁重置 Aim 轨迹。
     if (source_processing > local_round_trip) {
-        reset(MappingStatus::INVALID);
         return false;
     }
     if (source_session_id_ != 0 &&
@@ -504,6 +509,18 @@ struct Client::Impl {
         }
         const std::uint64_t source_utc_ns =
             static_cast<std::uint64_t>(timestamp_100ns) * 100U;
+        return map_ns(source_utc_ns, local_now);
+    }
+
+    MappingResult map_ns(std::uint64_t source_utc_ns,
+                         std::chrono::steady_clock::time_point local_now) const noexcept {
+        if (source_utc_ns == 0 ||
+            source_utc_ns > static_cast<std::uint64_t>(
+                std::numeric_limits<std::int64_t>::max())) {
+            MappingResult result;
+            result.status = MappingStatus::INVALID;
+            return result;
+        }
         std::lock_guard<std::mutex> lock(mapping_mutex);
         return mapper.map_utc_ns(
             source_utc_ns, local_now,
@@ -603,6 +620,8 @@ struct Server::Impl {
             close_socket();
             return set_error("生成源机时钟 session_id 失败");
         }
+        last_monotonic_utc_ns = 0;
+        last_monotonic_steady_ns = 0;
         set_error({});
         return true;
     }
@@ -630,7 +649,10 @@ struct Server::Impl {
             socket_handle, reinterpret_cast<char*>(request_packet.data()),
             static_cast<int>(request_packet.size()), 0,
             reinterpret_cast<sockaddr*>(&source), &source_size);
-        const std::uint64_t source_received_at = utc_now();
+        const bool production_clock = utc_now == utc_now_ns;
+        const std::uint64_t steady_received_at =
+            production_clock ? steady_now_ns() : 0U;
+        std::uint64_t source_received_at = utc_now();
         if (received != static_cast<int>(request_packet.size()) ||
             source_size != sizeof(source)) {
             return true;
@@ -638,13 +660,34 @@ struct Server::Impl {
         detail::Request request;
         if (!detail::parse_request(request_packet, request)) return true;
 
+        if (production_clock && source_received_at != 0) {
+            if (last_monotonic_utc_ns != 0 &&
+                steady_received_at >= last_monotonic_steady_ns) {
+                const std::uint64_t steady_elapsed =
+                    steady_received_at - last_monotonic_steady_ns;
+                const std::uint64_t monotonic_floor =
+                    last_monotonic_utc_ns + steady_elapsed;
+                if (source_received_at < last_monotonic_utc_ns) {
+                    // 源端 system_clock 发生 NTP 回拨时使用 steady 增量维持单调基准。
+                    source_received_at = monotonic_floor;
+                }
+            }
+            last_monotonic_utc_ns = source_received_at;
+            last_monotonic_steady_ns = steady_received_at;
+        }
+
         detail::Response response;
         response.request_id = request.request_id;
         response.requester_send_steady_ns =
             request.requester_send_steady_ns;
         response.source_session_id = session_id;
         response.source_receive_utc_ns = source_received_at;
-        response.source_send_utc_ns = utc_now();
+        response.source_send_utc_ns = production_clock && source_received_at != 0
+            ? source_received_at +
+                  (steady_now_ns() >= steady_received_at
+                       ? steady_now_ns() - steady_received_at
+                       : 0U)
+            : utc_now();
         // UTC可能在一次请求内回拨，或暂时无法取得有效值。
         // 丢弃本次不可信交换，保留服务等待后续请求；不伪造或钳位时间戳。
         if (response.source_receive_utc_ns == 0 ||
@@ -667,6 +710,8 @@ struct Server::Impl {
     void close() noexcept {
         close_socket();
         session_id = 0;
+        last_monotonic_utc_ns = 0;
+        last_monotonic_steady_ns = 0;
     }
 
     void close_socket() noexcept {
@@ -697,6 +742,8 @@ struct Server::Impl {
     SOCKET socket_handle = INVALID_SOCKET;
     bool winsock_ready = false;
     std::uint64_t session_id = 0;
+    std::uint64_t last_monotonic_utc_ns = 0;
+    std::uint64_t last_monotonic_steady_ns = 0;
     detail::ServerTestAccess::UtcNow utc_now = utc_now_ns;
     mutable std::mutex error_mutex;
     std::string error;
@@ -731,6 +778,13 @@ MappingResult Client::map_utc_100ns(
         std::chrono::steady_clock::time_point local_now) const noexcept {
     if (!impl_) return {};
     return impl_->map(source_timestamp_100ns, local_now);
+}
+
+MappingResult Client::map_utc_ns(
+        std::uint64_t source_utc_ns,
+        std::chrono::steady_clock::time_point local_now) const noexcept {
+    if (!impl_) return {};
+    return impl_->map_ns(source_utc_ns, local_now);
 }
 
 void Client::close() noexcept {

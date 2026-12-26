@@ -80,14 +80,6 @@ bool Runtime::Impl::initialize(
         set_error(validation_error);
         return false;
     }
-    if (gpu_interop_enabled()) {
-        // 预览目前只接受 CPU BGR。互操作会话强制关闭诊断支路，避免为
-        // UI 恢复逐帧 readback；后续应另做最高 10 FPS 的 GPU readback。
-        if (!preview_channel.set_enabled(false)) {
-            set_error("关闭不兼容的 ROI 预览失败");
-            return false;
-        }
-    }
     aim = std::make_unique<Aim>(config.aim);
     CaptureConfig capture_config = config.capture;
     capture_config.enable_performance_probes =

@@ -14,6 +14,7 @@
 
 #include "capture/udp_internal.h"
 #include "capture/xudp_internal.h"
+#include "common/timing.h"
 #include "log/log.h"
 
 #include <algorithm>
@@ -104,6 +105,9 @@ struct XudpSender::Impl {
             config = requested;
             stream_id = generated_stream_id;
             next_frame_id = 0;
+            last_utc_anchor_ns = 0;
+            last_steady_anchor_ns = 0;
+            last_sent_timestamp_ns = 0;
             stats_value = {};
             stats_value.stream_id = stream_id;
             jpeg.clear();
@@ -177,17 +181,59 @@ struct XudpSender::Impl {
             }
             const auto encoded_at = std::chrono::steady_clock::now();
             descriptor.frame_size = static_cast<std::uint32_t>(jpeg.size());
-            const auto sent_timestamp =
+            // 优先使用 DXGI 采集点时间戳并换算为单调源端 UTC 纳秒，排除 JPEG 编码耗时，
+            // 使辅机可经 clock_sync 直接对齐到采集真实时刻。
+            const auto capture_steady =
+                frame.timing.captured_at != std::chrono::steady_clock::time_point{}
+                    ? frame.timing.captured_at
+                    : started;
+            const auto capture_steady_raw =
                 std::chrono::duration_cast<std::chrono::nanoseconds>(
-                    encoded_at.time_since_epoch()).count();
-            if (sent_timestamp < 0) {
+                    capture_steady.time_since_epoch()).count();
+            const std::int64_t steady_now_ns =
+                xen::common::timing::steady_now_ns();
+            const std::int64_t utc_now_ns =
+                xen::common::timing::system_unix_now_ns();
+            if (capture_steady_raw < 0 || steady_now_ns <= 0 || utc_now_ns <= 0) {
                 record_failure(frame_id, started, encoded_at,
                                encoded_at, encoded_at);
-                set_error("发送端单调时钟不能表示为 XUDP 时间戳");
+                set_error("发送端时钟不能表示为 XUDP 时间戳");
                 return false;
             }
-            descriptor.sent_timestamp_ns =
-                static_cast<std::uint64_t>(sent_timestamp);
+            const std::uint64_t steady_now_u =
+                static_cast<std::uint64_t>(steady_now_ns);
+            std::uint64_t monotonic_utc_now =
+                static_cast<std::uint64_t>(utc_now_ns);
+            if (last_utc_anchor_ns != 0 &&
+                steady_now_u >= last_steady_anchor_ns &&
+                monotonic_utc_now < last_utc_anchor_ns) {
+                monotonic_utc_now =
+                    last_utc_anchor_ns + (steady_now_u - last_steady_anchor_ns);
+            }
+            last_utc_anchor_ns = monotonic_utc_now;
+            last_steady_anchor_ns = steady_now_u;
+            const std::uint64_t capture_steady_u =
+                static_cast<std::uint64_t>(capture_steady_raw);
+            const std::uint64_t capture_age_ns =
+                steady_now_u >= capture_steady_u
+                    ? (steady_now_u - capture_steady_u)
+                    : 0U;
+            std::uint64_t sent_timestamp =
+                monotonic_utc_now > capture_age_ns
+                    ? (monotonic_utc_now - capture_age_ns)
+                    : 0U;
+            if (sent_timestamp < last_sent_timestamp_ns) {
+                sent_timestamp = last_sent_timestamp_ns;
+            }
+            if (sent_timestamp > static_cast<std::uint64_t>(
+                    std::numeric_limits<std::int64_t>::max())) {
+                record_failure(frame_id, started, encoded_at,
+                               encoded_at, encoded_at);
+                set_error("发送端单调时钟超出 XUDP 时间戳上限");
+                return false;
+            }
+            last_sent_timestamp_ns = sent_timestamp;
+            descriptor.sent_timestamp_ns = sent_timestamp;
 
             const std::span<const std::uint8_t> payload(jpeg);
             if (!packetizer.prepare_frame(
@@ -278,6 +324,9 @@ struct XudpSender::Impl {
         jpeg_parameters.clear();
         stream_id = 0;
         next_frame_id = 0;
+        last_utc_anchor_ns = 0;
+        last_steady_anchor_ns = 0;
+        last_sent_timestamp_ns = 0;
         status_value.store(
             XudpSenderStatus::CLOSED, std::memory_order_release);
     }
@@ -489,6 +538,9 @@ struct XudpSender::Impl {
     XudpSenderStats stats_value;
     std::uint64_t stream_id = 0;
     std::uint64_t next_frame_id = 0;
+    std::uint64_t last_utc_anchor_ns = 0;
+    std::uint64_t last_steady_anchor_ns = 0;
+    std::uint64_t last_sent_timestamp_ns = 0;
 };
 
 const char* XudpSenderStatusName(XudpSenderStatus status) noexcept {

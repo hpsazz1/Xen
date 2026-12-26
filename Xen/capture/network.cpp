@@ -12,6 +12,56 @@
 
 namespace capture::detail {
 
+bool parse_udp_url(const std::string& url,
+                   std::string& bind_address,
+                   std::uint16_t& port) noexcept {
+    try {
+        constexpr std::string_view kPrefix = "udp://";
+        if (!std::string_view(url).starts_with(kPrefix)) return false;
+        const std::size_t authority_begin = kPrefix.size();
+        const std::size_t query = url.find('?', authority_begin);
+        const std::size_t slash = url.find('/', authority_begin);
+        if (slash != std::string::npos &&
+            (query == std::string::npos || slash < query)) {
+            return false;
+        }
+        const std::size_t authority_end = query;
+        const std::string authority = url.substr(
+            authority_begin,
+            authority_end == std::string::npos
+                ? std::string::npos
+                : authority_end - authority_begin);
+        if (authority.empty() || authority.front() == '[') return false;
+        const std::size_t colon = authority.rfind(':');
+        if (colon == std::string::npos || colon + 1 >= authority.size()) {
+            return false;
+        }
+
+        std::string parsed_address = authority.substr(0, colon);
+        if (!parsed_address.empty() && parsed_address.front() == '@') {
+            parsed_address.erase(parsed_address.begin());
+        }
+        if (parsed_address.empty()) parsed_address = "0.0.0.0";
+
+        unsigned int parsed_port = 0;
+        const std::string_view port_text(authority.data() + colon + 1,
+                                         authority.size() - colon - 1);
+        const auto result = std::from_chars(
+            port_text.data(), port_text.data() + port_text.size(),
+            parsed_port);
+        if (result.ec != std::errc{} ||
+            result.ptr != port_text.data() + port_text.size() ||
+            parsed_port == 0 || parsed_port > 65535) {
+            return false;
+        }
+        bind_address = std::move(parsed_address);
+        port = static_cast<std::uint16_t>(parsed_port);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 NetworkLatestFramePool::NetworkLatestFramePool() {
     for (auto& slot : pool_) {
         slot = std::make_shared<NetworkDecodedFrame>();

@@ -760,7 +760,15 @@ bool validate_app_config(const AppConfig& config,
              config.capture.udp_read_timeout_ms > 1000 ||
              config.capture.udp_disconnect_timeout_ms <
                  config.capture.udp_read_timeout_ms ||
-             config.capture.udp_disconnect_timeout_ms > 60000);
+             config.capture.udp_disconnect_timeout_ms > 60000 ||
+             (!config.capture.ndi_clock_sync_url.empty() &&
+              (config.capture.ndi_clock_sync_interval_ms < 50 ||
+               config.capture.ndi_clock_sync_interval_ms > 10000 ||
+               config.capture.ndi_clock_sync_timeout_ms < 10 ||
+               config.capture.ndi_clock_sync_timeout_ms > 5000 ||
+               config.capture.ndi_clock_mapping_max_age_ms <
+                   config.capture.ndi_clock_sync_interval_ms ||
+               config.capture.ndi_clock_mapping_max_age_ms > 60000)));
         const bool ndi_invalid =
             config.capture.backend == CaptureBackend::NDI &&
             (config.capture.ndi_source_name.empty() ||

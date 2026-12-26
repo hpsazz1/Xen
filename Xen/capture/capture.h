@@ -52,6 +52,8 @@ enum class SourceTimeBasis {
     UNAVAILABLE,
     // NDI SDK 在发送端收到该帧的提交时刻；不是相机曝光或桌面采集时刻。
     NDI_SDK_SUBMISSION,
+    // XUDP 发送端在采集完成点打戳并经单调源端 UTC 基准换算。
+    XUDP_CAPTURE,
 };
 
 enum class SourceClockStatus {
@@ -67,6 +69,8 @@ inline const char* SourceTimeBasisName(SourceTimeBasis basis) noexcept {
         case SourceTimeBasis::UNAVAILABLE: return "UNAVAILABLE";
         case SourceTimeBasis::NDI_SDK_SUBMISSION:
             return "NDI_SDK_SUBMISSION";
+        case SourceTimeBasis::XUDP_CAPTURE:
+            return "XUDP_CAPTURE";
     }
     return "UNKNOWN";
 }
@@ -262,6 +266,14 @@ public:
         return true;
     }
     virtual CaptureStatus grab(CapturedFrame& frame) noexcept = 0;
+    // 按需把 GPU 零拷贝帧回读为 CPU BGR（例如低频预览、采集或运动估计）；
+    // 默认不支持并返回 false，绝不在常规 grab() 热路径触发逐帧 D2H 同步。
+    virtual bool readback_frame(const CapturedFrame& frame,
+                                cv::Mat& bgr_out) noexcept {
+        (void)frame;
+        (void)bgr_out;
+        return false;
+    }
     virtual void close() noexcept = 0;
     virtual CaptureStatus status() const noexcept = 0;
     virtual std::string last_error() const = 0;

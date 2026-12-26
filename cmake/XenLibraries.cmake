@@ -56,7 +56,8 @@ set(XEN_DETECTOR_SOURCES
     Xen/detector/postprocess_tasks.cpp)
 if(XEN_ONNXRUNTIME_HAS_CUDA)
     list(APPEND XEN_DETECTOR_SOURCES
-        Xen/detector/cuda_preprocess.cu)
+        Xen/detector/cuda_preprocess.cu
+        Xen/detector/cuda_preprocess_host.cpp)
 endif()
 if(XEN_ONNXRUNTIME_HAS_DIRECTML)
     list(APPEND XEN_DETECTOR_SOURCES
@@ -79,7 +80,11 @@ target_link_libraries(detector
 if(XEN_ONNXRUNTIME_HAS_CUDA)
     # CUDA D3D11 interop 仅依赖 Windows 系统 d3d11 导入库，不新增可部署 DLL。
     target_link_libraries(detector PRIVATE CUDA::cudart d3d11)
-    target_compile_definitions(detector PRIVATE XEN_HAS_CUDA_RUNTIME=1)
+    target_compile_definitions(detector PRIVATE
+        XEN_HAS_CUDA_RUNTIME=1
+        # CUDA 13.2 的 cudafe++ 搭配 MSVC 14.52 STL 会触发 yvals_core.h STL1002
+        # 并引发 cudafe++ 0xC0000005；cuda_preprocess.cu 仅含极简核函数，放行 CUDA 编译单元。
+        $<$<COMPILE_LANGUAGE:CUDA>:_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH>)
     set_target_properties(detector PROPERTIES
         CUDA_STANDARD 20
         CUDA_STANDARD_REQUIRED ON
@@ -110,7 +115,7 @@ add_library(clock_sync STATIC
     Xen/clock_sync/clock_sync.cpp)
 target_include_directories(clock_sync PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
 target_link_libraries(clock_sync
-    PRIVATE Threads::Threads bcrypt ws2_32)
+    PRIVATE xen_common Threads::Threads bcrypt ws2_32)
 
 add_library(capture STATIC
     Xen/capture/capture.cpp
@@ -141,7 +146,7 @@ target_include_directories(sender PUBLIC
     ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(sender
     PUBLIC capture log
-    PRIVATE bcrypt ws2_32)
+    PRIVATE xen_common bcrypt ws2_32)
 
 add_library(aim STATIC
     Xen/aim/aim.cpp

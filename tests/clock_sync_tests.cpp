@@ -171,6 +171,49 @@ void test_affine_mapping_and_expiry() {
                warming.sample_count == 1 &&
                warming.source_session_id == restarted.source_session_id,
            "source session 改变必须清空旧映射并重新 WARMING");
+
+    // 单次 source_processing > local_round_trip 离群样本只能拒绝本样本，不能重置健康窗口。
+    clock_sync::detail::AffineMapper outlier_mapper;
+    std::uint64_t healthy_receive = 0;
+    for (std::uint64_t index = 0; index < 4; ++index) {
+        const std::uint64_t source_at_request =
+            kSourceOrigin + index * 250'000'000ULL;
+        clock_sync::detail::Sample sample;
+        sample.source_session_id = 11;
+        sample.requester_send_steady_ns =
+            local_from_source(source_at_request);
+        sample.source_receive_utc_ns =
+            source_at_request + kForwardDelayNs;
+        sample.source_send_utc_ns =
+            sample.source_receive_utc_ns + kProcessingNs;
+        sample.requester_receive_steady_ns = local_from_source(
+            sample.source_send_utc_ns + kReverseDelayNs);
+        healthy_receive = sample.requester_receive_steady_ns;
+        expect(outlier_mapper.add_sample(sample),
+               "离群回归前健康样本必须进入窗口");
+    }
+    clock_sync::detail::Sample jitter_outlier;
+    jitter_outlier.source_session_id = 11;
+    jitter_outlier.requester_send_steady_ns = healthy_receive + 10'000'000ULL;
+    jitter_outlier.requester_receive_steady_ns =
+        jitter_outlier.requester_send_steady_ns + 2'000'000ULL;
+    jitter_outlier.source_receive_utc_ns =
+        kSourceOrigin + 1'000'000'000ULL;
+    jitter_outlier.source_send_utc_ns =
+        jitter_outlier.source_receive_utc_ns + 5'000'000ULL;
+    expect(!outlier_mapper.add_sample(jitter_outlier),
+           "source_processing > local_round_trip 的单次抖动样本必须拒绝");
+    const auto after_outlier = outlier_mapper.map_utc_ns(
+        kSourceOrigin + 900'000'000ULL,
+        std::chrono::steady_clock::time_point(
+            std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                std::chrono::nanoseconds(healthy_receive + 15'000'000ULL))),
+        std::chrono::seconds(1));
+    expect(after_outlier.valid &&
+               after_outlier.status == clock_sync::MappingStatus::VALID &&
+               after_outlier.sample_count == 4 &&
+               after_outlier.source_session_id == 11,
+           "单样本离群拒绝后必须保留原健康拟合窗口与 VALID 状态，不得触发重置");
 }
 
 void test_mapping_signed_nanosecond_boundary() {

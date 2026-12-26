@@ -154,9 +154,9 @@ std::shared_ptr<RuntimeGrenadeControl> Runtime::acquire_grenade_control(
         if (impl_->grenade_active_id.load() || impl_->safety_gate.grenade_suspended()) {
             reason = "已有独占控制尚未归还"; return {};
         }
-        if (require_cpu_roi && (impl_->gpu_interop_enabled() || impl_->config.capture.roi_width != 320 ||
+        if (require_cpu_roi && (impl_->config.capture.roi_width != 320 ||
             impl_->config.capture.roi_height != 320)) {
-            reason = "道具对齐需要当前Runtime的320×320 CPU图像"; return {};
+            reason = "道具对齐需要当前Runtime的320×320图像"; return {};
         }
         const auto id = ++impl_->grenade_next_id;
         const auto generation = impl_->runtime_generation;
@@ -184,10 +184,16 @@ std::shared_ptr<RuntimeGrenadeControl> Runtime::acquire_grenade_control(
                     if (!copy_lock.owns_lock()) return CaptureStatus::NO_FRAME;
                     const auto latest = value->frame_queue.peek_latest();
                     if (!latest || latest->timing.sequence <= last_sequence) return CaptureStatus::NO_FRAME;
-                    if (latest->storage != CapturedFrameStorage::CPU_BGR || latest->width != 320 || latest->height != 320)
+                    if (latest->width != 320 || latest->height != 320)
                         return CaptureStatus::INVALID_CONFIG;
                     output = *latest;
-                    output.bgr = latest->bgr.clone();
+                    if (latest->storage == CapturedFrameStorage::CPU_BGR) {
+                        output.bgr = latest->bgr.clone();
+                    } else if (value->capture && value->capture->readback_frame(*latest, output.bgr)) {
+                        output.storage = CapturedFrameStorage::CPU_BGR;
+                    } else {
+                        return CaptureStatus::INVALID_CONFIG;
+                    }
                     output.bgr_storage.reset();
                     last_sequence = latest->timing.sequence;
                     return CaptureStatus::FRAME;
@@ -255,10 +261,6 @@ bool Runtime::start_data_collection(const data_collection::Config& config,
             }
             bound_config.expected_model_sha256 = impl_->active_model_sha256;
             loaded_names = current.active_model_class_names;
-            if (current.d3d11_cuda_interop || current.d3d11_directml_interop) {
-                error = "当前GPU纹理路径不支持图片采集，请停止后选择CPU图像路径";
-                return false;
-            }
         }
         // 只信当前代的模型元数据。旧模型无法解析 names 时仍允许工作区手工核对。
         const auto names = model_workspace::parse_model_class_names(loaded_names);
@@ -808,9 +810,6 @@ bool Runtime::load_input_training(const std::filesystem::path& directory) noexce
 
 bool Runtime::set_preview_enabled(bool enabled) noexcept {
     if (!impl_) return false;
-    if (enabled && impl_->gpu_interop_enabled()) {
-        return false;
-    }
     const bool succeeded = impl_->preview_channel.set_enabled(enabled);
     if (!succeeded) return false;
     try {

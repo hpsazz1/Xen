@@ -271,6 +271,19 @@ bool RuntimePreviewChannel::enabled() const noexcept {
     }
 }
 
+bool RuntimePreviewChannel::should_sample(
+        std::chrono::steady_clock::time_point now) const noexcept {
+    try {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!enabled_ || !session_active_) return false;
+        constexpr auto kMinimumInterval = std::chrono::milliseconds(100);
+        return last_sampled_at_.time_since_epoch().count() == 0 ||
+               now - last_sampled_at_ >= kMinimumInterval;
+    } catch (...) {
+        return false;
+    }
+}
+
 void RuntimePreviewChannel::set_session_active(bool active) noexcept {
     try {
         std::lock_guard<std::mutex> lock(mutex_);

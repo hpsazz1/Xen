@@ -324,6 +324,9 @@ void Runtime::Impl::pipeline_loop() noexcept {
     const bool probes_enabled = config.runtime.enable_performance_probes;
     std::chrono::steady_clock::time_point last_phantom_head_log_at{};
     std::uint64_t last_aim_target_track_id = 0;
+    cv::Mat gpu_readback_bgr;
+    std::uint64_t gpu_readback_sequence = 0;
+    bool gpu_readback_valid = false;
     while (!stop_requested.load(std::memory_order_acquire)) {
         std::uint64_t overwritten_frames_at_consume = 0;
         const auto frame = frame_queue.wait_latest(
@@ -331,6 +334,25 @@ void Runtime::Impl::pipeline_loop() noexcept {
             &overwritten_frames_at_consume);
         if (!frame) continue;
         last_sequence = frame->timing.sequence;
+        const auto ensure_cpu_frame = [&](CapturedFrame& cpu_view) -> bool {
+            if (frame->storage == CapturedFrameStorage::CPU_BGR) return true;
+            if (gpu_readback_sequence != frame->timing.sequence) {
+                gpu_readback_sequence = frame->timing.sequence;
+                gpu_readback_valid = capture &&
+                    capture->readback_frame(*frame, gpu_readback_bgr) &&
+                    !gpu_readback_bgr.empty();
+            }
+            if (!gpu_readback_valid) return false;
+            cpu_view = *frame;
+            cpu_view.bgr = gpu_readback_bgr;
+            cpu_view.bgr_storage.reset();
+            cpu_view.native_storage.reset();
+            cpu_view.native_synchronization.reset();
+            cpu_view.native_fence.reset();
+            cpu_view.native_fence_value = 0;
+            cpu_view.storage = CapturedFrameStorage::CPU_BGR;
+            return true;
+        };
         const auto pipeline_started = std::chrono::steady_clock::now();
         PipelineProfile profile;
         profile.capture_ms = frame->timing.capture_ms;
@@ -402,9 +424,18 @@ void Runtime::Impl::pipeline_loop() noexcept {
             // submission 时刻；source session 重启或拟合更新也可能让
             // 映射跳回。跨时间基准的旧轨迹不能混算 dt，先重置再消费。
             const auto frame_weapon_session = sample_aim_weapon_session();
+            const bool aim_dispatch_requested =
+                safety_gate.can_dispatch() && frame_weapon_session.allowed;
+            CapturedFrame motion_cpu_frame;
+            const CapturedFrame* motion_frame = frame.get();
+            if (frame->storage != CapturedFrameStorage::CPU_BGR &&
+                aim_dispatch_requested &&
+                ensure_cpu_frame(motion_cpu_frame)) {
+                motion_frame = &motion_cpu_frame;
+            }
             auto prepared = runtime::detail::prepare_aim_frame(
-                *frame, std::move(detections), observation_clock,
-                camera_motion, safety_gate.can_dispatch() && frame_weapon_session.allowed);
+                *motion_frame, std::move(detections), observation_clock,
+                camera_motion, aim_dispatch_requested);
             if (prepared.reset_aim || frame_weapon_session.reset_aim) {
                 if (auto stop = auto_stop_worker.load()) {
                     stop->publish_target({}); stop->publish_tracking_target({});
@@ -459,8 +490,12 @@ void Runtime::Impl::pipeline_loop() noexcept {
                 observation->epoch = aim_frame.observation_epoch;
                 observation->team_epoch = frame_weapon_session.team_epoch;
                 observation->sequence = aim_frame.sequence;
+                const bool clock_sync_expected =
+                    (config.capture.backend != CaptureBackend::NDI &&
+                     config.capture.backend != CaptureBackend::XUDP_JPEG) ||
+                    !config.capture.ndi_clock_sync_url.empty();
                 const bool use_source_time = frame->timing.source_time_timing_valid &&
-                    (config.capture.backend != CaptureBackend::NDI || !config.capture.ndi_clock_sync_url.empty());
+                    clock_sync_expected;
                 if (use_source_time) {
                     observation->observed_at = frame->timing.source_time_at;
                     observation->timing_valid = std::isfinite(frame->timing.source_clock_uncertainty_ms) &&
@@ -676,17 +711,26 @@ void Runtime::Impl::pipeline_loop() noexcept {
         const bool collect_frame = collection_frame_gate.accept(
             false, collection_source, frame->timing,
             std::chrono::steady_clock::now(),
-            config.capture.backend == CaptureBackend::NDI &&
+            (config.capture.backend == CaptureBackend::NDI ||
+             config.capture.backend == CaptureBackend::XUDP_JPEG) &&
                 !config.capture.ndi_clock_sync_url.empty());
         if (data_collector && collect_frame) {
-            if (startup_adapter.before_collection_offer)
-                startup_adapter.before_collection_offer(frame_detector_generation, profile.detector.status);
-            const auto collection_weapon = config.gsi.enabled
-                ? gsi_receiver->snapshot() : weapon::WeaponSnapshot{};
-            data_collector->offer(*frame, preview_detections,
-                profile.detector.status, frame_detector_generation,
-                runtime::detail::collection_game_context_allowed(config.gsi.enabled,
-                    collection_weapon, std::chrono::steady_clock::now()), frame_runtime_generation);
+            CapturedFrame collection_cpu_frame;
+            const CapturedFrame* collection_frame = frame.get();
+            if (frame->storage == CapturedFrameStorage::CPU_BGR ||
+                ensure_cpu_frame(collection_cpu_frame)) {
+                if (frame->storage != CapturedFrameStorage::CPU_BGR) {
+                    collection_frame = &collection_cpu_frame;
+                }
+                if (startup_adapter.before_collection_offer)
+                    startup_adapter.before_collection_offer(frame_detector_generation, profile.detector.status);
+                const auto collection_weapon = config.gsi.enabled
+                    ? gsi_receiver->snapshot() : weapon::WeaponSnapshot{};
+                data_collector->offer(*collection_frame, preview_detections,
+                    profile.detector.status, frame_detector_generation,
+                    runtime::detail::collection_game_context_allowed(config.gsi.enabled,
+                        collection_weapon, std::chrono::steady_clock::now()), frame_runtime_generation);
+            }
         }
         const float control_center_x = frame->source_pixels_per_pixel_x > 0.0
             ? static_cast<float>(
@@ -699,18 +743,27 @@ void Runtime::Impl::pipeline_loop() noexcept {
                 frame->source_pixels_per_pixel_y)
             : 0.0f;
         RuntimeServiceProfile service;
+        const auto preview_now = std::chrono::steady_clock::now();
+        const bool preview_due = frame->storage != CapturedFrameStorage::CPU_BGR &&
+            preview_channel.should_sample(preview_now);
         service.preview_attempted =
-            frame->storage == CapturedFrameStorage::CPU_BGR;
-        if (frame->storage == CapturedFrameStorage::CPU_BGR) {
+            frame->storage == CapturedFrameStorage::CPU_BGR || preview_due;
+        if (frame->storage == CapturedFrameStorage::CPU_BGR || preview_due) {
             const auto preview_started = probes_enabled
                 ? std::chrono::steady_clock::now()
                 : std::chrono::steady_clock::time_point{};
-            service.preview_published = preview_channel.publish(
-                frame->bgr, frame->timing.sequence,
-                control_center_x, control_center_y,
-                profile.detector.status, aim_result.status,
-                preview_detections, aim_result,
-                std::chrono::steady_clock::now());
+            CapturedFrame preview_cpu_frame;
+            const cv::Mat* preview_bgr = frame->storage == CapturedFrameStorage::CPU_BGR
+                ? &frame->bgr
+                : (ensure_cpu_frame(preview_cpu_frame) ? &preview_cpu_frame.bgr : nullptr);
+            if (preview_bgr) {
+                service.preview_published = preview_channel.publish(
+                    *preview_bgr, frame->timing.sequence,
+                    control_center_x, control_center_y,
+                    profile.detector.status, aim_result.status,
+                    preview_detections, aim_result,
+                    std::chrono::steady_clock::now());
+            }
             if (probes_enabled) {
                 service.preview_ms =
                     std::chrono::duration<double, std::milli>(

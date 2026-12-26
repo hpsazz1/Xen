@@ -129,26 +129,65 @@ void serialize_hash_descriptor(
     write_u64(bytes, 70, frame.sent_timestamp_ns);
 }
 
+struct SharedSha256Algorithm {
+    SharedSha256Algorithm() noexcept {
+        DWORD bytes = 0;
+        DWORD result_bytes = 0;
+        if (!nt_success(BCryptOpenAlgorithmProvider(
+                &algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0)) ||
+            !nt_success(BCryptGetProperty(
+                algorithm, BCRYPT_OBJECT_LENGTH,
+                reinterpret_cast<PUCHAR>(&bytes),
+                sizeof(bytes), &result_bytes, 0)) ||
+            bytes == 0) {
+            if (algorithm) {
+                BCryptCloseAlgorithmProvider(algorithm, 0);
+                algorithm = nullptr;
+            }
+            return;
+        }
+        object_bytes = bytes;
+    }
+
+    ~SharedSha256Algorithm() {
+        if (algorithm) {
+            BCryptCloseAlgorithmProvider(algorithm, 0);
+            algorithm = nullptr;
+        }
+    }
+
+    SharedSha256Algorithm(const SharedSha256Algorithm&) = delete;
+    SharedSha256Algorithm& operator=(const SharedSha256Algorithm&) = delete;
+
+    static const SharedSha256Algorithm& instance() noexcept {
+        static const SharedSha256Algorithm shared;
+        return shared;
+    }
+
+    BCRYPT_ALG_HANDLE algorithm = nullptr;
+    DWORD object_bytes = 0;
+};
+
 class Sha256Hasher {
 public:
     Sha256Hasher() noexcept {
-        DWORD object_bytes = 0;
-        DWORD result_bytes = 0;
-        if (!nt_success(BCryptOpenAlgorithmProvider(
-                &algorithm_, BCRYPT_SHA256_ALGORITHM, nullptr, 0)) ||
-            !nt_success(BCryptGetProperty(
-                algorithm_, BCRYPT_OBJECT_LENGTH,
-                reinterpret_cast<PUCHAR>(&object_bytes),
-                sizeof(object_bytes), &result_bytes, 0)) ||
-            object_bytes == 0) {
+        const auto& shared = SharedSha256Algorithm::instance();
+        algorithm_ = shared.algorithm;
+        object_bytes_ = shared.object_bytes;
+        if (!algorithm_ || object_bytes_ == 0) {
             close();
             return;
         }
-        try {
-            hash_object_.resize(object_bytes);
-        } catch (...) {
-            close();
-            return;
+        if (object_bytes_ <= inline_object_.size()) {
+            object_buffer_ = inline_object_.data();
+        } else {
+            try {
+                heap_object_.resize(object_bytes_);
+                object_buffer_ = heap_object_.data();
+            } catch (...) {
+                close();
+                return;
+            }
         }
         if (!create_hash()) {
             close();
@@ -162,11 +201,11 @@ public:
 
     bool compute(
         const XudpFrameDescriptor& descriptor,
-        std::span<const std::uint8_t> payload,
+        std::span<const std::uint8_t> frame_bytes,
         std::array<std::uint8_t, kXudpSha256Bytes>& output) noexcept {
         if (!hash_ || !valid_descriptor(descriptor) ||
-            payload.size() != descriptor.frame_size ||
-            payload.size() > std::numeric_limits<ULONG>::max()) {
+            frame_bytes.size() != descriptor.frame_size ||
+            frame_bytes.size() > std::numeric_limits<ULONG>::max()) {
             return false;
         }
         std::array<std::uint8_t, kHashDescriptorBytes> descriptor_bytes{};
@@ -175,8 +214,8 @@ public:
             hash_, descriptor_bytes.data(),
             static_cast<ULONG>(descriptor_bytes.size()), 0)) &&
             nt_success(BCryptHashData(
-                hash_, const_cast<PUCHAR>(payload.data()),
-                static_cast<ULONG>(payload.size()), 0)) &&
+                hash_, const_cast<PUCHAR>(frame_bytes.data()),
+                static_cast<ULONG>(frame_bytes.size()), 0)) &&
             nt_success(BCryptFinishHash(
                 hash_, output.data(), static_cast<ULONG>(output.size()), 0));
         if (!succeeded) {
@@ -190,10 +229,10 @@ public:
 
 private:
     bool create_hash() noexcept {
-        return algorithm_ && !hash_object_.empty() &&
+        return algorithm_ && object_buffer_ && object_bytes_ > 0 &&
                nt_success(BCryptCreateHash(
-                   algorithm_, &hash_, hash_object_.data(),
-                   static_cast<ULONG>(hash_object_.size()), nullptr, 0,
+                   algorithm_, &hash_, object_buffer_,
+                   object_bytes_, nullptr, 0,
                    BCRYPT_HASH_REUSABLE_FLAG));
     }
 
@@ -202,16 +241,18 @@ private:
             BCryptDestroyHash(hash_);
             hash_ = nullptr;
         }
-        if (algorithm_) {
-            BCryptCloseAlgorithmProvider(algorithm_, 0);
-            algorithm_ = nullptr;
-        }
-        hash_object_.clear();
+        algorithm_ = nullptr;
+        object_buffer_ = nullptr;
+        object_bytes_ = 0;
+        heap_object_.clear();
     }
 
     BCRYPT_ALG_HANDLE algorithm_ = nullptr;
     BCRYPT_HASH_HANDLE hash_ = nullptr;
-    std::vector<std::uint8_t> hash_object_;
+    DWORD object_bytes_ = 0;
+    std::uint8_t* object_buffer_ = nullptr;
+    std::array<std::uint8_t, 512> inline_object_{};
+    std::vector<std::uint8_t> heap_object_;
 };
 
 bool same_frame(const XudpPacketHeader& left,
@@ -246,7 +287,7 @@ bool compute_xudp_frame_sha256(
     const XudpFrameDescriptor& descriptor,
     std::span<const std::uint8_t> frame_payload,
     std::array<std::uint8_t, kXudpSha256Bytes>& sha256) noexcept {
-    Sha256Hasher hasher;
+    thread_local Sha256Hasher hasher;
     return hasher.compute(descriptor, frame_payload, sha256);
 }
 

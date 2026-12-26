@@ -346,7 +346,65 @@ public:
         }
     }
 
+    bool readback_frame(const CapturedFrame& frame,
+                        cv::Mat& bgr_out) noexcept override {
+        try {
+            if (frame.storage == CapturedFrameStorage::CPU_BGR) {
+                if (frame.bgr.empty()) return false;
+                frame.bgr.copyTo(bgr_out);
+                return true;
+            }
+            if (!gpu_interop_enabled() || !device_ || !context_ ||
+                frame.storage != gpu_storage() || !frame.native_storage ||
+                !frame.native_synchronization ||
+                frame.native_synchronization != interop_synchronization_) {
+                return false;
+            }
+            std::lock_guard<std::mutex> lock(*frame.native_synchronization);
+            ID3D11Texture2D* slot_texture = reusable_gpu_texture(frame);
+            if (!slot_texture) return false;
+            if (!readback_staging_) {
+                D3D11_TEXTURE2D_DESC staging_desc{};
+                staging_desc.Width = static_cast<UINT>(roi_width_);
+                staging_desc.Height = static_cast<UINT>(roi_height_);
+                staging_desc.MipLevels = 1;
+                staging_desc.ArraySize = 1;
+                staging_desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+                staging_desc.SampleDesc.Count = 1;
+                staging_desc.Usage = D3D11_USAGE_STAGING;
+                staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                if (FAILED(device_->CreateTexture2D(
+                        &staging_desc, nullptr, &readback_staging_))) {
+                    return false;
+                }
+            }
+            context_->CopySubresourceRegion(
+                readback_staging_.Get(), 0, 0, 0, 0,
+                slot_texture, 0, nullptr);
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            if (FAILED(context_->Map(
+                    readback_staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+                return false;
+            }
+            struct Unmap {
+                ID3D11DeviceContext* context = nullptr;
+                ID3D11Texture2D* texture = nullptr;
+                ~Unmap() {
+                    if (context && texture) context->Unmap(texture, 0);
+                }
+            } unmap{context_.Get(), readback_staging_.Get()};
+            cv::Mat bgra(roi_height_, roi_width_, CV_8UC4,
+                         mapped.pData, mapped.RowPitch);
+            bgr_out.create(roi_height_, roi_width_, CV_8UC3);
+            cv::cvtColor(bgra, bgr_out, cv::COLOR_BGRA2BGR);
+            return true;
+        } catch (...) {
+            return false;
+        }
+    }
+
     void close() noexcept override {
+        readback_staging_.Reset();
         staging_.Reset();
         duplication_.Reset();
         context4_.Reset();
@@ -623,6 +681,7 @@ private:
     ComPtr<ID3D11Fence> interop_fence_;
     ComPtr<IDXGIOutputDuplication> duplication_;
     ComPtr<ID3D11Texture2D> staging_;
+    ComPtr<ID3D11Texture2D> readback_staging_;
     std::shared_ptr<std::mutex> interop_synchronization_;
     std::shared_ptr<void> interop_fence_handle_;
     std::atomic<CaptureStatus> status_{CaptureStatus::CLOSED};

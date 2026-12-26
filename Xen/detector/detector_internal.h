@@ -57,6 +57,8 @@ struct Detector::Impl {
         resolved_pose_contract;
     std::optional<detector::detail::ObbContract>
         resolved_obb_contract;
+    bool static_output_shapes = false;
+    std::vector<std::vector<int64_t>> cached_output_shapes;
     int64_t pose_keypoint_count = 0;
     int64_t pose_keypoint_dimensions = 0;
     std::array<int64_t, 4> input_shape{1, 3, 0, 0};

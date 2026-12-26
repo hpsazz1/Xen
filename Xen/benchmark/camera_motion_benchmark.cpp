@@ -152,6 +152,8 @@ std::vector<InputRow> read_input(const std::string& path) {
         const auto basis = geometry.at("source_time_basis").get<std::string>();
         if (basis == "NDI_SDK_SUBMISSION")
             captured.timing.source_time_basis = SourceTimeBasis::NDI_SDK_SUBMISSION;
+        else if (basis == "XUDP_CAPTURE")
+            captured.timing.source_time_basis = SourceTimeBasis::XUDP_CAPTURE;
         else if (basis != "UNAVAILABLE") throw std::runtime_error("未知原source_time_basis");
         if (captured.timing.source_time_timing_valid) {
             if (captured.timing.source_clock_session_id == 0)

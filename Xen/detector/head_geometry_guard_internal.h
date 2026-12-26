@@ -198,7 +198,8 @@ inline std::uint32_t filter_giant_phantom_heads_in_place(
         int roi_width,
         int roi_height,
         float min_body_confidence = 0.0f,
-        std::vector<Detection>* raw_detections_out = nullptr) {
+        std::vector<Detection>* raw_detections_out = nullptr,
+        float min_head_confidence = 0.0f) {
     if (detections.empty() || roi_width <= 0 || roi_height <= 0 ||
         (head_class_ids.empty() && person_class_ids.empty())) {
         return 0;
@@ -206,7 +207,8 @@ inline std::uint32_t filter_giant_phantom_heads_in_place(
     const float roi_w = static_cast<float>(roi_width);
     const float roi_h = static_cast<float>(roi_height);
     const float roi_area = roi_w * roi_h;
-    bool any_oversized = false;
+    bool any_oversized_head = false;
+    bool any_oversized_body = false;
     for (const Detection& box : detections) {
         if (!finite_positive_box(box)) continue;
         const float w = box.x2 - box.x1;
@@ -215,8 +217,7 @@ inline std::uint32_t filter_giant_phantom_heads_in_place(
             if (w > kMaxHeadBoxRoiDimensionRatio * roi_w ||
                 h > kMaxHeadBoxRoiDimensionRatio * roi_h ||
                 (w * h) > kMaxHeadBoxRoiAreaRatio * roi_area) {
-                any_oversized = true;
-                break;
+                any_oversized_head = true;
             }
         } else if (class_id_in_list(person_class_ids, box.class_id)) {
             if (std::isfinite(box.confidence) && box.confidence < kGiantHeadlessBodyMaxConfidence &&
@@ -229,47 +230,70 @@ inline std::uint32_t filter_giant_phantom_heads_in_place(
                  (box.confidence < kThinPillarHeadlessBodyMaxConfidence &&
                   h > kThinPillarHeadlessBodyMinHeightRatio * roi_h &&
                   h > kThinPillarHeadlessBodyMinAspectRatio * w))) {
-                any_oversized = true;
-                break;
+                any_oversized_body = true;
             }
         }
     }
-    if (!any_oversized) return 0;
+    if (!any_oversized_head && !any_oversized_body) return 0;
 
     std::array<std::uint8_t, 128> stack_remove{};
     std::vector<std::uint8_t> heap_remove;
-    std::uint8_t* remove_flags = stack_remove.data();
-    if (detections.size() > stack_remove.size()) {
-        heap_remove.assign(detections.size(), 0);
-        remove_flags = heap_remove.data();
-    }
-
-    std::uint32_t filtered_count = 0;
-    for (std::size_t i = 0; i < detections.size(); ++i) {
-        if (is_giant_phantom_head(
-                detections[i], i, detections, person_class_ids, head_class_ids,
-                ct_class_ids, t_class_ids, roi_width, roi_height, min_body_confidence) ||
-            is_giant_phantom_body(
-                detections[i], i, detections, person_class_ids, head_class_ids,
-                ct_class_ids, t_class_ids, roi_width, roi_height, min_body_confidence)) {
-            remove_flags[i] = 1;
-            ++filtered_count;
+    const auto remove_matching = [&](auto&& predicate, bool& raw_saved) -> std::uint32_t {
+        std::uint8_t* remove_flags = stack_remove.data();
+        if (detections.size() > stack_remove.size()) {
+            heap_remove.assign(detections.size(), 0);
+            remove_flags = heap_remove.data();
+        } else {
+            std::fill_n(remove_flags, detections.size(), static_cast<std::uint8_t>(0));
         }
-    }
-    if (filtered_count == 0) return 0;
-    if (raw_detections_out) {
-        *raw_detections_out = detections;
-    }
-
-    std::size_t write_index = 0;
-    for (std::size_t i = 0; i < detections.size(); ++i) {
-        if (!remove_flags[i]) {
-            if (write_index != i) detections[write_index] = detections[i];
-            ++write_index;
+        std::uint32_t stage_filtered = 0;
+        for (std::size_t i = 0; i < detections.size(); ++i) {
+            if (predicate(detections[i], i)) {
+                remove_flags[i] = 1;
+                ++stage_filtered;
+            }
         }
+        if (stage_filtered == 0) return 0;
+        if (raw_detections_out && !raw_saved) {
+            *raw_detections_out = detections;
+            raw_saved = true;
+        }
+        std::size_t write_index = 0;
+        for (std::size_t i = 0; i < detections.size(); ++i) {
+            if (!remove_flags[i]) {
+                if (write_index != i) detections[write_index] = detections[i];
+                ++write_index;
+            }
+        }
+        detections.resize(write_index);
+        return stage_filtered;
+    };
+
+    // 两阶段过滤：先清除孤立幻影头框，再在剩余检测上清除无头巨型假身体框，
+    // 防止幻影头框反过来保护同位置幻影身体框。
+    bool raw_saved = false;
+    std::uint32_t total_filtered = 0;
+    if (any_oversized_head) {
+        total_filtered += remove_matching(
+            [&](const Detection& box, std::size_t idx) {
+                return is_giant_phantom_head(
+                    box, idx, detections, person_class_ids, head_class_ids,
+                    ct_class_ids, t_class_ids, roi_width, roi_height,
+                    min_body_confidence);
+            },
+            raw_saved);
     }
-    detections.resize(write_index);
-    return filtered_count;
+    if (any_oversized_body && !detections.empty()) {
+        total_filtered += remove_matching(
+            [&](const Detection& box, std::size_t idx) {
+                return is_giant_phantom_body(
+                    box, idx, detections, person_class_ids, head_class_ids,
+                    ct_class_ids, t_class_ids, roi_width, roi_height,
+                    min_head_confidence);
+            },
+            raw_saved);
+    }
+    return total_filtered;
 }
 
 } // namespace detector::detail

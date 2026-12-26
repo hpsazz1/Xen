@@ -89,6 +89,10 @@ private:
     std::uint64_t dropped_frames_ = 0;
 };
 
+bool parse_udp_url(const std::string& url,
+                   std::string& bind_address,
+                   std::uint16_t& port) noexcept;
+
 bool parse_xen_frame_metadata(std::string_view metadata,
                               XenFrameMetadata& parsed) noexcept;
 

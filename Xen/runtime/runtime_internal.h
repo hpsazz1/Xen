@@ -457,6 +457,7 @@ public:
 
     bool set_enabled(bool enabled) noexcept;
     bool enabled() const noexcept;
+    bool should_sample(std::chrono::steady_clock::time_point now) const noexcept;
     // 用户启用选择与 Runtime 会话活动状态分离。停止或故障时关闭会话，
     // 可以保留 UI 开关和预分配缓冲，但任何在途旧帧都不得再次发布。
     void set_session_active(bool active) noexcept;

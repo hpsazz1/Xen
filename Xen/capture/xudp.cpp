@@ -11,7 +11,8 @@
 
 #include "capture/xudp_internal.h"
 
-#include "capture/udp_internal.h"
+#include "capture/network_internal.h"
+#include "clock_sync/clock_sync.h"
 #include "log/log.h"
 
 #include <array>
@@ -45,6 +46,23 @@ bool terminal_status(CaptureStatus status) noexcept {
            status == CaptureStatus::FAILURE;
 }
 
+SourceClockStatus to_source_clock_status(
+        clock_sync::MappingStatus status) noexcept {
+    switch (status) {
+        case clock_sync::MappingStatus::UNSYNCHRONIZED:
+            return SourceClockStatus::UNSYNCHRONIZED;
+        case clock_sync::MappingStatus::WARMING:
+            return SourceClockStatus::WARMING;
+        case clock_sync::MappingStatus::VALID:
+            return SourceClockStatus::VALID;
+        case clock_sync::MappingStatus::STALE:
+            return SourceClockStatus::STALE;
+        case clock_sync::MappingStatus::INVALID:
+            return SourceClockStatus::INVALID;
+    }
+    return SourceClockStatus::UNSYNCHRONIZED;
+}
+
 class XudpCapture final : public ICapture {
 public:
     explicit XudpCapture(CaptureConfig config)
@@ -67,6 +85,24 @@ public:
                             "XUDP 地址格式非法，要求 udp://地址:端口");
             }
             if (!open_socket(bind_address, port)) return false;
+
+            if (!config_.ndi_clock_sync_url.empty()) {
+                clock_sync::ClientConfig clock_config;
+                clock_config.source_url = config_.ndi_clock_sync_url;
+                clock_config.exchange_interval_ms =
+                    config_.ndi_clock_sync_interval_ms;
+                clock_config.response_timeout_ms =
+                    config_.ndi_clock_sync_timeout_ms;
+                clock_config.maximum_mapping_age_ms =
+                    config_.ndi_clock_mapping_max_age_ms;
+                if (!clock_client_.open(clock_config)) {
+                    release_socket();
+                    return fail(CaptureStatus::FAILURE,
+                                clock_client_.last_error().empty()
+                                    ? "打开 XUDP 时钟同步客户端失败"
+                                    : clock_client_.last_error());
+                }
+            }
 
             frames_.reset();
             assembler_.reset();
@@ -142,6 +178,7 @@ public:
             if (worker_.joinable()) worker_.join();
         } catch (...) {
         }
+        clock_client_.close();
         release_socket();
         frames_.reset();
         assembler_.reset();
@@ -173,7 +210,15 @@ private:
                config_.udp_read_timeout_ms <= 1000 &&
                config_.udp_disconnect_timeout_ms >=
                    config_.udp_read_timeout_ms &&
-               config_.udp_disconnect_timeout_ms <= 60000;
+               config_.udp_disconnect_timeout_ms <= 60000 &&
+               (config_.ndi_clock_sync_url.empty() ||
+                (config_.ndi_clock_sync_interval_ms >= 50 &&
+                 config_.ndi_clock_sync_interval_ms <= 10000 &&
+                 config_.ndi_clock_sync_timeout_ms >= 10 &&
+                 config_.ndi_clock_sync_timeout_ms <= 5000 &&
+                 config_.ndi_clock_mapping_max_age_ms >=
+                     config_.ndi_clock_sync_interval_ms &&
+                 config_.ndi_clock_mapping_max_age_ms <= 60000));
     }
 
     bool open_socket(const std::string& bind_address,
@@ -263,6 +308,13 @@ private:
                 assembler_.record_invalid_frame();
                 return false;
             }
+            // 先申请发布槽再执行 imdecode；若消费者已占满全部槽位则直接跳过解码，
+            // 避免白做 JPEG 解压缩后再被丢弃。
+            auto write_slot = frames_.acquire_write();
+            if (!write_slot) {
+                frames_.record_drop();
+                return true;
+            }
             // imdecode 只在调用期间读取该 Mat；底层分片槽在下一包前保持有效。
             const cv::Mat encoded(
                 1, static_cast<int>(completed.jpeg.size()), CV_8UC1,
@@ -282,17 +334,12 @@ private:
                 assembler_.record_invalid_frame();
                 return false;
             }
-            auto write_slot = frames_.acquire_write();
-            if (!write_slot) {
-                // 消费者持有全部槽时丢弃已解码帧，继续排空网络以保持低延迟。
-                frames_.record_drop();
-                return true;
-            }
             decoded(cv::Rect(
                 geometry.decoded_roi_x, geometry.decoded_roi_y,
                 geometry.decoded_roi_width, geometry.decoded_roi_height))
                 .copyTo(write_slot->bgr);
             const auto finished = std::chrono::steady_clock::now();
+            write_slot->timing = {};
             write_slot->timing.sequence = ++sequence_;
             write_slot->timing.captured_at = finished;
             write_slot->timing.capture_ms =
@@ -312,7 +359,35 @@ private:
                 completed.descriptor.frame_rate_d;
             write_slot->timing.source_timestamp = static_cast<std::int64_t>(
                 completed.descriptor.sent_timestamp_ns);
-            write_slot->timing.source_timestamp_valid = true;
+            write_slot->timing.source_timestamp_valid =
+                completed.descriptor.sent_timestamp_ns > 0;
+            if (!config_.ndi_clock_sync_url.empty() &&
+                completed.descriptor.sent_timestamp_ns > 0) {
+                write_slot->timing.source_time_basis =
+                    SourceTimeBasis::XUDP_CAPTURE;
+                const auto mapped = clock_client_.map_utc_ns(
+                    completed.descriptor.sent_timestamp_ns, finished);
+                write_slot->timing.source_clock_status =
+                    to_source_clock_status(mapped.status);
+                write_slot->timing.source_clock_uncertainty_ms =
+                    mapped.uncertainty_ms;
+                write_slot->timing.source_clock_round_trip_ms =
+                    mapped.round_trip_ms;
+                write_slot->timing.source_clock_rate = mapped.clock_rate;
+                write_slot->timing.source_clock_mapping_age_ms =
+                    mapped.mapping_age_ms;
+                write_slot->timing.source_clock_sample_count =
+                    mapped.sample_count;
+                write_slot->timing.source_clock_session_id =
+                    mapped.source_session_id;
+                if (mapped.valid && mapped.local_time <= finished) {
+                    write_slot->timing.source_time_timing_valid = true;
+                    write_slot->timing.source_time_at = mapped.local_time;
+                } else if (mapped.valid) {
+                    write_slot->timing.source_clock_status =
+                        SourceClockStatus::INVALID;
+                }
+            }
             write_slot->roi_x = geometry.source_roi_x;
             write_slot->roi_y = geometry.source_roi_y;
             write_slot->source_width = geometry.source_width;
@@ -415,6 +490,7 @@ private:
     bool winsock_ready_ = false;
     std::array<std::uint8_t, kMaxUdpPacketBytes> packet_{};
     XudpFrameAssembler assembler_;
+    clock_sync::Client clock_client_;
     cv::Mat decoded_frame_;
     NetworkLatestFramePool frames_;
     std::thread worker_;

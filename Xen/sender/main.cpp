@@ -8,6 +8,7 @@
 #endif
 
 #include "capture/capture.h"
+#include "common/timing.h"
 #include "crash/crash.h"
 #include "log/log.h"
 #include "sender/report.h"
@@ -343,6 +344,17 @@ int run_sender(const SenderOptions& options) noexcept {
             stop_reason = "duration";
             break;
         }
+        // 将 pacing 前置到 DXGI grab 之前，未到发送周期时不执行 GPU->CPU 读回与颜色转换。
+        const auto pace_now = std::chrono::steady_clock::now();
+        if (!frame_pacer.due(pace_now)) {
+            const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(
+                frame_pacer.next_send_at() - pace_now);
+            if (remaining.count() > 0) {
+                xen::common::timing::wait_high_resolution(
+                    std::min(remaining, std::chrono::microseconds(50'000)));
+            }
+            continue;
+        }
         const CaptureStatus capture_status = capture->grab(frame);
         if (capture_status == CaptureStatus::NO_FRAME) continue;
         if (capture_status != CaptureStatus::FRAME) {
@@ -358,8 +370,6 @@ int run_sender(const SenderOptions& options) noexcept {
         if (stop_requested.load(std::memory_order_acquire)) break;
 
         const auto now = std::chrono::steady_clock::now();
-        // 超过目标采样率时直接跳过较早的新帧，不通过 sleep 持有并发送旧画面。
-        if (!frame_pacer.due(now)) continue;
         if (!geometry_logged) {
             LOG_INFO(
                 "sender",

@@ -1007,6 +1007,17 @@ int main() {
         expect(runtime::detail::filter_giant_phantom_heads(r25_walls_and_slits, aim_cfg, factions, 320, 320) == 6 &&
                    r25_walls_and_slits.empty(),
                "第25轮中低置信贴墙/桶架与极端瘦高无头门缝/石柱假框必须全部过滤");
+
+        // 11) 两阶段过滤回归：同一位置同时出现孤立幻影头框与无头幻影身体框时，
+        //     必须先清幻影头框，再清失去伪装头框保护的幻影身体框。
+        std::vector<Detection> coexisting_phantom{
+            {10.0f, 10.0f, 190.0f, 250.0f, 0.55f, 2}, // 巨大低置信身体框 (180x240, w>25%, h>65%)
+            {20.0f, 12.0f, 175.0f, 170.0f, 0.45f, 3}, // 巨大幻影头框 (155x158 > 45% ROI, 面积 < body 但不被 body 包含因未超出? 调整使头不被身体完全包容)
+        };
+        coexisting_phantom[1].x1 = 5.0f; // 略超出 body.x1 使之不被包含 -> 阶段1先清头 -> 阶段2 body 无头随之清除
+        expect(runtime::detail::filter_giant_phantom_heads(coexisting_phantom, aim_cfg, factions, 320, 320) == 2 &&
+                   coexisting_phantom.empty(),
+               "两阶段过滤必须先滤除幻影头框再滤除失去虚假头框保护的幻影身体框");
     }
     {
         // 跨阵营冲突守卫回归（基于第 22 轮实局 #10 T 队友误锁与 #16 真敌双阵营重框）：

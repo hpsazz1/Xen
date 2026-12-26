@@ -1761,6 +1761,102 @@ void test_xudp_jpeg_loopback() {
     capture->close();
 }
 
+void test_xudp_clock_sync_loopback() {
+    WinsockSession winsock;
+    expect(winsock.ready(), "Winsock 必须可用于 XUDP 时钟同步回环测试");
+    if (!winsock.ready()) return;
+    const unsigned short xudp_port = reserve_loopback_port();
+    const unsigned short clock_port = reserve_loopback_port();
+    expect(xudp_port != 0 && clock_port != 0 && xudp_port != clock_port,
+           "XUDP 时钟同步回环必须取得两个独立临时端口");
+    if (xudp_port == 0 || clock_port == 0 || xudp_port == clock_port) return;
+
+    clock_sync::Server clock_server;
+    const std::string clock_url =
+        "udp://127.0.0.1:" + std::to_string(clock_port);
+    const bool clock_opened = clock_server.open({clock_url});
+    expect(clock_opened,
+           "XUDP 回环必须启动 clock_sync::Server");
+    if (!clock_opened) return;
+    std::atomic<bool> stop_clock{false};
+    std::thread clock_thread([&]() {
+        while (!stop_clock.load(std::memory_order_acquire)) {
+            clock_server.serve_once(20);
+        }
+    });
+
+    std::vector<std::uint8_t> jpeg;
+    expect(cv::imencode(".jpg", cv::Mat(320, 320, CV_8UC3, cv::Scalar(64, 128, 192)), jpeg) &&
+               !jpeg.empty(),
+           "XUDP 时钟同步回环必须生成有效 JPEG");
+
+    CaptureConfig config;
+    config.backend = CaptureBackend::XUDP_JPEG;
+    config.udp_url = "udp://127.0.0.1:" + std::to_string(xudp_port);
+    config.udp_read_timeout_ms = 20;
+    config.udp_disconnect_timeout_ms = 1000;
+    config.ndi_clock_sync_url = clock_url;
+    config.ndi_clock_sync_interval_ms = 50;
+    config.ndi_clock_sync_timeout_ms = 40;
+    config.ndi_clock_mapping_max_age_ms = 500;
+    config.roi_width = 320;
+    config.roi_height = 320;
+    config.acquire_timeout_ms = 20;
+
+    auto capture = create_capture(config);
+    const bool opened = capture && capture->open();
+    expect(opened, "启用时钟同步的 XUDP Capture 必须成功打开");
+    if (!opened) {
+        stop_clock.store(true, std::memory_order_release);
+        clock_thread.join();
+        clock_server.close();
+        return;
+    }
+
+    const SOCKET sender = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    expect(sender != INVALID_SOCKET, "XUDP 时钟同步回环发送套接字必须创建成功");
+    if (sender != INVALID_SOCKET) {
+        sockaddr_in destination{};
+        destination.sin_family = AF_INET;
+        destination.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        destination.sin_port = htons(xudp_port);
+        const std::array<std::size_t, 3> order{{0, 1, 2}};
+        CapturedFrame frame;
+        bool mapped_valid = false;
+        const auto deadline = std::chrono::steady_clock::now() +
+                              std::chrono::milliseconds(1500);
+        std::uint64_t frame_id = 1;
+        while (std::chrono::steady_clock::now() < deadline && !mapped_valid) {
+            auto descriptor = make_xudp_descriptor(frame_id++, jpeg.size());
+            descriptor.sent_timestamp_ns = static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::system_clock::now().time_since_epoch())
+                    .count());
+            const auto packets = make_xudp_packets(descriptor, jpeg);
+            if (send_xudp_datagrams(sender, destination, packets, order) &&
+                capture->grab(frame) == CaptureStatus::FRAME &&
+                frame.timing.source_time_timing_valid) {
+                mapped_valid =
+                    frame.timing.source_time_basis ==
+                        SourceTimeBasis::XUDP_CAPTURE &&
+                    frame.timing.source_clock_status ==
+                        SourceClockStatus::VALID &&
+                    frame.timing.source_clock_sample_count >= 3 &&
+                    frame.timing.source_time_at <= frame.timing.captured_at;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        expect(mapped_valid,
+               "XUDP 接入 clock_sync::Server 后必须把采集 UTC 映射到本机 steady 有效区间");
+        closesocket(sender);
+    }
+
+    capture->close();
+    stop_clock.store(true, std::memory_order_release);
+    clock_thread.join();
+    clock_server.close();
+}
+
 void test_xudp_acceptance_lifetime() {
     capture::detail::XudpFrameAssembler assembler;
     capture::detail::XudpCompletedFrame completed;
@@ -2049,6 +2145,7 @@ int main(int argc, char** argv) {
         test_xudp_challenger_shares_three_slot_payload_budget();
         test_xudp_acceptance_lifetime();
         test_xudp_jpeg_loopback();
+        test_xudp_clock_sync_loopback();
         for (int kind = -1; kind < 3; ++kind)
             test_xudp_challenger_requires_decodable_frame(kind);
         Log::shutdown();
@@ -2092,6 +2189,7 @@ int main(int argc, char** argv) {
 #endif
     test_udp_mjpeg_loopback();
     test_xudp_jpeg_loopback();
+    test_xudp_clock_sync_loopback();
     Log::shutdown();
 
     if (failures != 0) {
