@@ -249,6 +249,8 @@ struct Track {
     float filtered_height = 0.0f;
     float reference_body_height = 0.0f;
     float collapse_last_height = 0.0f;
+    float last_observation_y1 = 0.0f;
+    float cumulative_world_y1_drop = 0.0f;
     int collapse_steps = 0;
     bool collapsed = false;
 };

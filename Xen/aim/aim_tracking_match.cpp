@@ -842,27 +842,60 @@ void Aim::Impl::update_matched_track(
                       obs_aspect_ratio >= kCollapseWideAspectRatio));
                 if (collapsed_now) {
                     track.collapsed = true;
-                    const float pad_x = obs_w * 0.25f + 12.0f;
-                    const float pad_y = obs_h * 0.25f + 12.0f;
-                    collapsed_zones.push_back({
-                        observation.x1 - pad_x,
-                        observation.y1 - pad_y,
-                        observation.x2 + pad_x,
-                        observation.y2 + pad_y,
-                        frame.captured_at + std::chrono::milliseconds(450)});
-                    if (collapsed_zones.size() > 8) {
-                        collapsed_zones.erase(collapsed_zones.begin());
-                    }
                 }
             } else {
                 track.collapse_last_height = 0.0f;
                 track.collapse_steps = 0;
             }
-        } else if (height_ratio >= kCollapseRecoverHeightRatio &&
-                   obs_aspect_ratio <= kCollapseRecoverAspectRatio) {
-            track.collapsed = false;
-            track.collapse_last_height = 0.0f;
-            track.collapse_steps = 0;
+            // 近距离/贴脸底部裁切兜底（全部采用无量纲 ROI 比例以保持尺度等价）：
+            // 当目标脚部顶出 ROI 底边（y2 >= 94% roi_height）且框高 >= 38% roi_height 时，
+            // 倒地过程因 Aim 同步向下拽镜头导致框高不变，改用「画面 y1 下移 + 本机向下控制补偿」累计世界头顶下坠量。
+            const bool bottom_clipped_close =
+                !track.collapsed &&
+                track.hits >= 3 &&
+                observation.y2 >= roi_height * 0.94f &&
+                track.reference_body_height >= roi_height * 0.38f;
+            if (bottom_clipped_close && track.last_observation_y1 > 0.0f) {
+                float last_down_px = 0.0f;
+                if (!issued_commands.empty() && issued_commands.back().dy_counts > 0.0f) {
+                    const auto cmd_age = frame.captured_at - issued_commands.back().issued_at;
+                    if (cmd_age >= std::chrono::milliseconds(0) &&
+                        cmd_age <= std::chrono::milliseconds(16)) {
+                        const float cpp_y = std::max(0.05f, config.counts_per_pixel_y);
+                        last_down_px = issued_commands.back().dy_counts /
+                            (cpp_y * std::max(0.01f, frame.source_pixels_per_roi_pixel_y));
+                    }
+                }
+                if (last_down_px > 0.0f) {
+                    const float frame_world_drop =
+                        (observation.y1 - track.last_observation_y1) + last_down_px;
+                    if (frame_world_drop > 0.0f) {
+                        track.cumulative_world_y1_drop += frame_world_drop;
+                    } else if (frame_world_drop < -track.reference_body_height * 0.02f) {
+                        track.cumulative_world_y1_drop = std::max(
+                            0.0f, track.cumulative_world_y1_drop + frame_world_drop * 2.0f);
+                    }
+                    if (track.cumulative_world_y1_drop >= track.reference_body_height * 0.45f) {
+                        track.collapsed = true;
+                    }
+                }
+            } else {
+                track.cumulative_world_y1_drop = 0.0f;
+            }
+            if (track.collapsed) {
+                const float pad_x = obs_w * 0.25f + obs_w * 0.15f;
+                const float pad_y = obs_h * 0.25f + obs_h * 0.15f;
+                collapsed_zones.push_back({
+                    observation.x1 - pad_x,
+                    observation.y1 - pad_y,
+                    observation.x2 + pad_x,
+                    observation.y2 + pad_y,
+                    frame.captured_at + std::chrono::milliseconds(350)});
+                if (collapsed_zones.size() > 8) {
+                    collapsed_zones.erase(collapsed_zones.begin());
+                }
+            }
         }
+        track.last_observation_y1 = observation.y1;
     }
 }

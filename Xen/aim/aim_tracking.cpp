@@ -174,6 +174,7 @@ void Aim::Impl::associate_stage(const std::vector<Observation>& observations,
     std::vector<std::size_t> track_indices;
     std::vector<std::size_t> observation_indices;
     for (std::size_t ti = 0; ti < tracks.size(); ++ti) {
+        if (tracks[ti].collapsed) continue;
         const bool tentative = tracks[ti].state == TrackState::TENTATIVE;
         if (!track_matched[ti] && tentative == tentative_stage) track_indices.push_back(ti);
     }
@@ -313,10 +314,11 @@ void Aim::Impl::update_tracks(const std::vector<Observation>& observations, cons
         imm_kalman_init(created_track.imm_y, (observation.y1 + observation.y2) * 0.5f, 0.0f);
         created_track.filtered_width = observation.x2 - observation.x1;
         created_track.filtered_height = observation.y2 - observation.y1;
+        created_track.last_observation_y1 = observation.y1;
         if (!observation.head_only) {
             created_track.reference_body_height = created_track.filtered_height;
         }
-        // 刚倒地位置 450ms 内冒出的扁平/低置信度尸体残影不立即重新锁定（正常高置信度站立活人不受影响）。
+        // 刚倒地位置 350ms 内冒出的扁平/低置信度尸体残影不立即重新锁定（正常高置信度站立活人不受影响）。
         if (!collapsed_zones.empty()) {
             const float cx = (observation.x1 + observation.x2) * 0.5f;
             const float cy = (observation.y1 + observation.y2) * 0.5f;
@@ -325,7 +327,7 @@ void Aim::Impl::update_tracks(const std::vector<Observation>& observations, cons
             const float aspect_ratio = obs_w / obs_h;
             const bool flat_or_weak =
                 (!observation.head_only && aspect_ratio >= 0.65f) ||
-                observation.confidence < 0.70f;
+                observation.confidence < 0.65f;
             if (flat_or_weak) {
                 for (const auto& zone : collapsed_zones) {
                     if (cx >= zone.x1 && cx <= zone.x2 && cy >= zone.y1 && cy <= zone.y2) {
@@ -364,6 +366,7 @@ void Aim::Impl::update_tracks(const std::vector<Observation>& observations, cons
 
     tracks.erase(std::remove_if(tracks.begin(), tracks.end(),
         [&](const Track& track) {
+            if (track.collapsed) return true;
             const int limit = track.state == TrackState::TENTATIVE ? 1 : config.max_lost_frames;
             return track.lost_frames > limit;
         }), tracks.end());

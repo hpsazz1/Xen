@@ -18173,6 +18173,11 @@ void test_corpse_collapse_releases_lock_without_affecting_crouch() {
     AimResult corpse_respawn;
     for (int i = 0; i < 3; ++i) corpse_respawn = step(168.0f, 204.0f, 44.0f, 54.0f, 0.52f);
     expect(!corpse_respawn.has_target, "倒地抑制期内原地扁平低置信度尸体残影不得被重新锁定");
+
+    // 5. 紧接着视角转向健康站立的新目标（高度 88px、置信度 0.94）必须立刻恢复锁定，不得被旧倒地轨迹粘住失效
+    AimResult second_target;
+    for (int i = 0; i < 4; ++i) second_target = step(175.0f, 170.0f, 36.0f, 88.0f, 0.94f);
+    expect(second_target.has_target, "目标 1 倒地后转向健康站立的目标 2 必须立刻重新锁定");
 }
 
 int main() {
