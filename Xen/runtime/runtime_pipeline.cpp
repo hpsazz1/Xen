@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -311,6 +312,67 @@ void Runtime::Impl::pipeline_loop() noexcept {
     std::uint64_t last_sequence = 0;
     runtime::detail::RuntimeObservationClock observation_clock;
     runtime::detail::CameraMotionEstimator camera_motion;
+    struct CameraMotionAsyncWorker {
+        runtime::detail::CameraMotionEstimator& estimator;
+        std::mutex mutex;
+        std::condition_variable cv;
+        const CapturedFrame* job_captured = nullptr;
+        const AimFrame* job_meta = nullptr;
+        bool job_clock_reset = false;
+        bool job_pending = false;
+        bool job_done = true;
+        bool stop = false;
+        std::thread worker;
+
+        explicit CameraMotionAsyncWorker(runtime::detail::CameraMotionEstimator& est)
+            : estimator(est) {
+            worker = std::thread([this]() noexcept {
+                for (;;) {
+                    const CapturedFrame* captured = nullptr;
+                    const AimFrame* meta = nullptr;
+                    bool clock_reset = false;
+                    {
+                        std::unique_lock<std::mutex> lock(mutex);
+                        cv.wait(lock, [this]() { return stop || job_pending; });
+                        if (stop && !job_pending) return;
+                        captured = job_captured;
+                        meta = job_meta;
+                        clock_reset = job_clock_reset;
+                        job_pending = false;
+                    }
+                    estimator.prepare(*captured, *meta, clock_reset);
+                    {
+                        std::lock_guard<std::mutex> lock(mutex);
+                        job_done = true;
+                    }
+                    cv.notify_one();
+                }
+            });
+        }
+        ~CameraMotionAsyncWorker() {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                stop = true;
+            }
+            cv.notify_one();
+            if (worker.joinable()) worker.join();
+        }
+        void start(const CapturedFrame* captured, const AimFrame* meta, bool clock_reset) noexcept {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                job_captured = captured;
+                job_meta = meta;
+                job_clock_reset = clock_reset;
+                job_pending = true;
+                job_done = false;
+            }
+            cv.notify_one();
+        }
+        void wait() noexcept {
+            std::unique_lock<std::mutex> lock(mutex);
+            cv.wait(lock, [this]() { return job_done; });
+        }
+    } bg_worker(camera_motion);
     runtime::detail::CollectionFrameGate collection_frame_gate;
     runtime::detail::AimWeaponSessionGate aim_weapon_session;
     runtime::detail::AimPartGate aim_part_gate;
@@ -381,17 +443,34 @@ void Runtime::Impl::pipeline_loop() noexcept {
 
         std::vector<Detection> detections;
         std::uint64_t frame_detector_generation = 0;
+        bool bg_async_started = false;
+        double bg_wait_ms = 0.0;
+        runtime::detail::RuntimeObservationClock preview_clock = observation_clock;
+        AimFrame bg_meta{};
+        bool bg_clock_reset = false;
+        if (aim_reset_requested.exchange(
+                false, std::memory_order_acq_rel)) {
+            aim->reset();
+            camera_motion.reset();
+            aim_part_gate.reset();
+            last_aim_target_track_id = 0;
+        }
+        if (frame->storage == CapturedFrameStorage::CPU_BGR) {
+            preview_clock = observation_clock;
+            bg_clock_reset = preview_clock.apply(frame->timing, bg_meta);
+            bg_meta.roi_width = frame->width;
+            bg_meta.roi_height = frame->height;
+            bg_meta.source_pixels_per_roi_pixel_x =
+                static_cast<float>(frame->source_pixels_per_pixel_x);
+            bg_meta.source_pixels_per_roi_pixel_y =
+                static_cast<float>(frame->source_pixels_per_pixel_y);
+            bg_worker.start(frame.get(), &bg_meta, bg_clock_reset);
+            bg_async_started = true;
+        }
         {
             // profile() 必须与同一次 detect() 使用同一代 Detector；重载只会
             // 在两帧之间取得此锁并交换指针。
             std::lock_guard<std::mutex> lock(detector_mutex);
-            if (aim_reset_requested.exchange(
-                    false, std::memory_order_acq_rel)) {
-                aim->reset();
-                camera_motion.reset();
-                aim_part_gate.reset();
-                last_aim_target_track_id = 0;
-            }
             if (frame->storage == CapturedFrameStorage::D3D11_BGRA8 ||
                 frame->storage ==
                     CapturedFrameStorage::D3D11_BGRA8_DIRECTML) {
@@ -407,6 +486,15 @@ void Runtime::Impl::pipeline_loop() noexcept {
             }
             profile.detector = detector->profile();
             frame_detector_generation = active_detector_generation;
+        }
+        if (bg_async_started) {
+            const auto bg_wait_started = std::chrono::steady_clock::now();
+            bg_worker.wait();
+            bg_wait_ms = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - bg_wait_started).count();
+            if (profile.detector.status != DetectionStatus::SUCCESS) {
+                camera_motion.discard_prepared();
+            }
         }
         if (profile.detector.status != DetectionStatus::SUCCESS) {
             if (auto stop = auto_stop_worker.load()) {
@@ -426,16 +514,24 @@ void Runtime::Impl::pipeline_loop() noexcept {
             const auto frame_weapon_session = sample_aim_weapon_session();
             const bool aim_dispatch_requested =
                 safety_gate.can_dispatch() && frame_weapon_session.allowed;
-            CapturedFrame motion_cpu_frame;
-            const CapturedFrame* motion_frame = frame.get();
-            if (frame->storage != CapturedFrameStorage::CPU_BGR &&
-                aim_dispatch_requested &&
-                ensure_cpu_frame(motion_cpu_frame)) {
-                motion_frame = &motion_cpu_frame;
+            runtime::detail::PreparedAimFrame prepared;
+            if (bg_async_started) {
+                observation_clock = preview_clock;
+                prepared = runtime::detail::finalize_aim_frame_from_prepared(
+                    std::move(bg_meta), bg_clock_reset, *frame, std::move(detections),
+                    camera_motion, aim_dispatch_requested, bg_wait_ms);
+            } else {
+                CapturedFrame motion_cpu_frame;
+                const CapturedFrame* motion_frame = frame.get();
+                if (frame->storage != CapturedFrameStorage::CPU_BGR &&
+                    aim_dispatch_requested &&
+                    ensure_cpu_frame(motion_cpu_frame)) {
+                    motion_frame = &motion_cpu_frame;
+                }
+                prepared = runtime::detail::prepare_aim_frame(
+                    *motion_frame, std::move(detections), observation_clock,
+                    camera_motion, aim_dispatch_requested);
             }
-            auto prepared = runtime::detail::prepare_aim_frame(
-                *motion_frame, std::move(detections), observation_clock,
-                camera_motion, aim_dispatch_requested);
             if (prepared.reset_aim || frame_weapon_session.reset_aim) {
                 if (auto stop = auto_stop_worker.load()) {
                     stop->publish_target({}); stop->publish_tracking_target({});

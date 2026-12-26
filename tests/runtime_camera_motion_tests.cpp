@@ -281,6 +281,32 @@ void test_high_speed_parallax_tolerates_mild_depth_spread() {
            result.motion.dx_roi_pixels >= 5.7f && result.motion.dx_roi_pixels <= 7.1f,
            "高速旋转叠加轻度近远景视差应保持VALID而非误判INCONSISTENT");
 }
+void test_prepare_finalize_matches_observe_exactly() {
+    const auto original = texture();
+    Estimator sync_est;
+    Estimator async_est;
+    Detection box;
+    box.x1 = 10; box.y1 = 10; box.x2 = 70; box.y2 = 90;
+    for (std::uint64_t seq = 1; seq <= 6; ++seq) {
+        cv::Mat img = (seq == 4) ? original : translated(original, static_cast<double>(seq) * 1.5);
+        auto cap = capture(img, seq);
+        auto frame = input(cap);
+        if (seq == 2 || seq == 5) frame.detections.push_back(box);
+        const bool clk_reset = (seq == 4);
+        const auto s = sync_est.observe(cap, frame, clk_reset);
+        AimFrame meta = frame;
+        meta.detections.clear();
+        async_est.prepare(cap, meta, clk_reset);
+        const auto a = async_est.finalize(frame.detections);
+        expect(s.observation_epoch == a.observation_epoch &&
+               s.motion.status == a.motion.status &&
+               s.motion.usable_patch_count == a.motion.usable_patch_count &&
+               s.motion.dx_roi_pixels == a.motion.dx_roi_pixels &&
+               s.motion.min_response == a.motion.min_response &&
+               s.motion.disagreement_roi_pixels == a.motion.disagreement_roi_pixels,
+               "prepare+finalize 两阶段结果必须与同步 observe 逐比特一致");
+    }
+}
 } // namespace
 
 int main() {
@@ -290,6 +316,7 @@ int main() {
     test_pair_geometry_reset_and_unsupported();
     test_stride_and_repeated_phase_inputs();
     test_high_speed_parallax_tolerates_mild_depth_spread();
+    test_prepare_finalize_matches_observe_exactly();
     if (failures == 0) std::cout << "runtime camera motion tests passed\n";
     return failures == 0 ? 0 : 1;
 }

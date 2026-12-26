@@ -34,32 +34,44 @@ bool has_texture(const cv::Mat& gray) {
 
 void CameraMotionEstimator::reset() noexcept {
     initialized_ = false;
+    prepared_ready_ = false;
+    prepared_has_early_result_ = false;
+    prepared_can_measure_ = false;
     previous_sequence_ = 0;
     previous_at_ = {};
     if (++epoch_ == 0) ++epoch_;
 }
 
-CameraMotionMeasurement CameraMotionEstimator::observe(
-    const CapturedFrame& captured, const AimFrame& frame,
+void CameraMotionEstimator::discard_prepared() noexcept {
+    prepared_ready_ = false;
+    prepared_has_early_result_ = false;
+    prepared_can_measure_ = false;
+    reset();
+}
+
+void CameraMotionEstimator::prepare(
+    const CapturedFrame& captured, const AimFrame& frame_meta,
     bool clock_reset) noexcept {
-    const auto started = std::chrono::steady_clock::now();
-    CameraMotionMeasurement result;
-    auto& motion = result.motion;
-    motion.sequence = frame.sequence;
-    motion.captured_at = frame.captured_at;
-    const auto finish = [&]() {
-        result.observation_epoch = epoch_;
+    prepared_ready_ = true;
+    prepared_has_early_result_ = false;
+    prepared_can_measure_ = false;
+    prepared_result_ = {};
+    auto& motion = prepared_result_.motion;
+    motion.sequence = frame_meta.sequence;
+    motion.captured_at = frame_meta.captured_at;
+    const auto finish_early = [&]() {
+        prepared_result_.observation_epoch = epoch_;
         motion.observation_epoch = epoch_;
-        result.elapsed_ms = std::chrono::duration<double, std::milli>(
-            std::chrono::steady_clock::now() - started).count();
-        return result;
+        prepared_has_early_result_ = true;
+        prepared_ready_ = true;
     };
     try {
         if (clock_reset) reset();
         if (captured.storage != CapturedFrameStorage::CPU_BGR) {
             reset();
             motion.status = AimBackgroundMotionStatus::UNSUPPORTED;
-            return finish();
+            finish_early();
+            return;
         }
         const std::array<double, 8> geometry{
             static_cast<double>(captured.width),
@@ -74,29 +86,31 @@ CameraMotionMeasurement CameraMotionEstimator::observe(
             captured.bgr.rows != captured.height ||
             captured.width < 16 || captured.height < 16 ||
             captured.source_width <= 0 || captured.source_height <= 0 ||
-            frame.roi_width != captured.width || frame.roi_height != captured.height ||
+            frame_meta.roi_width != captured.width || frame_meta.roi_height != captured.height ||
             !std::all_of(geometry.begin(), geometry.end(),
                          [](double value) { return std::isfinite(value); }) ||
             captured.source_pixels_per_pixel_x <= 0.0 ||
             captured.source_pixels_per_pixel_y <= 0.0 ||
-            frame.source_pixels_per_roi_pixel_x !=
+            frame_meta.source_pixels_per_roi_pixel_x !=
                 static_cast<float>(captured.source_pixels_per_pixel_x) ||
-            frame.source_pixels_per_roi_pixel_y !=
+            frame_meta.source_pixels_per_roi_pixel_y !=
                 static_cast<float>(captured.source_pixels_per_pixel_y)) {
             reset();
             motion.status = AimBackgroundMotionStatus::INVALID_GEOMETRY;
-            return finish();
+            finish_early();
+            return;
         }
         const auto expected_at = captured.timing.source_time_timing_valid
             ? captured.timing.source_time_at : captured.timing.captured_at;
-        if (frame.sequence == 0 || frame.sequence != captured.timing.sequence ||
-            frame.captured_at == std::chrono::steady_clock::time_point{} ||
-            frame.captured_at != expected_at ||
-            (initialized_ && (frame.sequence <= previous_sequence_ ||
-                              frame.captured_at <= previous_at_))) {
+        if (frame_meta.sequence == 0 || frame_meta.sequence != captured.timing.sequence ||
+            frame_meta.captured_at == std::chrono::steady_clock::time_point{} ||
+            frame_meta.captured_at != expected_at ||
+            (initialized_ && (frame_meta.sequence <= previous_sequence_ ||
+                              frame_meta.captured_at <= previous_at_))) {
             reset();
             motion.status = AimBackgroundMotionStatus::INVALID_PAIR;
-            return finish();
+            finish_early();
+            return;
         }
         motion.status = AimBackgroundMotionStatus::WARMING;
         if (initialized_ && geometry != geometry_) {
@@ -109,48 +123,41 @@ CameraMotionMeasurement CameraMotionEstimator::observe(
              captured.timing.source_time_basis != previous_source_basis_)) {
             reset();
         }
-        std::array<cv::Rect, kPatchCount> patches{};
         const int cell_width = captured.width / static_cast<int>(kGridCols);
         const int cell_height = captured.height / static_cast<int>(kGridRows);
         for (std::size_t row = 0; row < kGridRows; ++row) {
             for (std::size_t col = 0; col < kGridCols; ++col) {
-                patches[row * kGridCols + col] = cv::Rect(
+                auto& cell = prepared_patches_[row * kGridCols + col];
+                cell = {};
+                cell.rect = cv::Rect(
                     static_cast<int>(col) * cell_width,
                     static_cast<int>(row) * cell_height,
                     cell_width, cell_height);
             }
         }
         cv::cvtColor(captured.bgr, current_gray_, cv::COLOR_BGR2GRAY);
-        std::array<bool, kPatchCount> foreground{};
-        for (std::size_t index = 0; index < kPatchCount; ++index) {
-            foreground[index] = std::any_of(
-                frame.detections.begin(), frame.detections.end(),
-                [&](const Detection& detection) {
-                    return intersects(detection, patches[index]);
-                });
-        }
+        prepared_geometry_ = geometry;
+        prepared_sequence_ = frame_meta.sequence;
+        prepared_at_ = frame_meta.captured_at;
+        prepared_source_time_valid_ = captured.timing.source_time_timing_valid;
+        prepared_source_session_ = captured.timing.source_clock_session_id;
+        prepared_source_basis_ = captured.timing.source_time_basis;
+        prepared_width_ = captured.width;
+        prepared_height_ = captured.height;
         if (initialized_) {
+            prepared_can_measure_ = true;
             motion.previous_sequence = previous_sequence_;
             motion.previous_captured_at = previous_at_;
-            if (window_.size() != patches[0].size()) {
-                cv::createHanningWindow(window_, patches[0].size(), CV_32F);
+            if (window_.size() != prepared_patches_[0].rect.size()) {
+                cv::createHanningWindow(window_, prepared_patches_[0].rect.size(), CV_32F);
             }
-            struct PatchShift {
-                double dx = 0.0;
-                double dy = 0.0;
-                double response = 0.0;
-            };
-            std::vector<PatchShift> candidates;
-            candidates.reserve(kPatchCount);
-            int clean_cells = 0;
-            int textured_cells = 0;
             for (std::size_t index = 0; index < kPatchCount; ++index) {
-                if (foreground[index] || previous_foreground_[index]) continue;
-                ++clean_cells;
-                const cv::Mat prev_patch = previous_gray_(patches[index]);
-                const cv::Mat curr_patch = current_gray_(patches[index]);
+                if (previous_foreground_[index]) continue;
+                auto& cell = prepared_patches_[index];
+                const cv::Mat prev_patch = previous_gray_(cell.rect);
+                const cv::Mat curr_patch = current_gray_(cell.rect);
                 if (!has_texture(prev_patch) || !has_texture(curr_patch)) continue;
-                ++textured_cells;
+                cell.textured = true;
                 // phaseCorrelate 可能原地乘窗，每对都从未加窗灰度重建。
                 prev_patch.convertTo(previous_float_, CV_32F);
                 curr_patch.convertTo(current_float_, CV_32F);
@@ -167,7 +174,73 @@ CameraMotionMeasurement CameraMotionEstimator::observe(
                     if (cv::norm(prev_patch, curr_patch, cv::NORM_INF) == 0.0) {
                         shift = cv::Point2d{};
                     }
-                    candidates.push_back({shift.x, shift.y, response});
+                    cell.valid_shift = true;
+                    cell.dx = shift.x;
+                    cell.dy = shift.y;
+                    cell.response = response;
+                }
+            }
+        }
+        prepared_ready_ = true;
+    } catch (...) {
+        reset();
+        motion.status = AimBackgroundMotionStatus::ESTIMATION_FAILED;
+        finish_early();
+    }
+}
+
+CameraMotionMeasurement CameraMotionEstimator::finalize(
+    const std::vector<Detection>& detections) noexcept {
+    const auto started = std::chrono::steady_clock::now();
+    CameraMotionMeasurement result = prepared_result_;
+    const bool ready = prepared_ready_;
+    const bool early = prepared_has_early_result_;
+    const bool can_measure = prepared_can_measure_;
+    prepared_ready_ = false;
+    prepared_has_early_result_ = false;
+    prepared_can_measure_ = false;
+    const auto finish = [&]() {
+        result.observation_epoch = epoch_;
+        result.motion.observation_epoch = epoch_;
+        result.elapsed_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - started).count();
+        return result;
+    };
+    if (!ready) {
+        result.motion.status = AimBackgroundMotionStatus::ESTIMATION_FAILED;
+        return finish();
+    }
+    if (early) {
+        return finish();
+    }
+    try {
+        std::array<bool, kPatchCount> foreground{};
+        for (std::size_t index = 0; index < kPatchCount; ++index) {
+            foreground[index] = std::any_of(
+                detections.begin(), detections.end(),
+                [&](const Detection& detection) {
+                    return intersects(detection, prepared_patches_[index].rect);
+                });
+        }
+        auto& motion = result.motion;
+        if (can_measure) {
+            struct PatchShift {
+                double dx = 0.0;
+                double dy = 0.0;
+                double response = 0.0;
+            };
+            std::vector<PatchShift> candidates;
+            candidates.reserve(kPatchCount);
+            int clean_cells = 0;
+            int textured_cells = 0;
+            for (std::size_t index = 0; index < kPatchCount; ++index) {
+                if (foreground[index] || previous_foreground_[index]) continue;
+                ++clean_cells;
+                const auto& cell = prepared_patches_[index];
+                if (!cell.textured) continue;
+                ++textured_cells;
+                if (cell.valid_shift) {
+                    candidates.push_back({cell.dx, cell.dy, cell.response});
                 }
             }
             if (clean_cells < 2) {
@@ -195,7 +268,7 @@ CameraMotionMeasurement CameraMotionEstimator::observe(
                 const double med_x = median_of(xs);
                 const double med_y = median_of(ys);
                 const double agreement = std::max(
-                    std::min(captured.width, captured.height) * kPatchAgreementRoiRatio,
+                    std::min(prepared_width_, prepared_height_) * kPatchAgreementRoiRatio,
                     0.35 * std::hypot(med_x, med_y));
                 std::vector<PatchShift> inliers;
                 inliers.reserve(candidates.size());
@@ -229,19 +302,30 @@ CameraMotionMeasurement CameraMotionEstimator::observe(
         // 无效测量也推进图像身份；后续只比较真实相邻消费图，不复用旧位移。
         std::swap(previous_gray_, current_gray_);
         previous_foreground_ = foreground;
-        geometry_ = geometry;
-        previous_sequence_ = frame.sequence;
-        previous_at_ = frame.captured_at;
-        previous_source_time_valid_ = captured.timing.source_time_timing_valid;
-        previous_source_session_ = captured.timing.source_clock_session_id;
-        previous_source_basis_ = captured.timing.source_time_basis;
+        geometry_ = prepared_geometry_;
+        previous_sequence_ = prepared_sequence_;
+        previous_at_ = prepared_at_;
+        previous_source_time_valid_ = prepared_source_time_valid_;
+        previous_source_session_ = prepared_source_session_;
+        previous_source_basis_ = prepared_source_basis_;
         initialized_ = true;
         return finish();
     } catch (...) {
         reset();
-        motion.status = AimBackgroundMotionStatus::ESTIMATION_FAILED;
+        result.motion.status = AimBackgroundMotionStatus::ESTIMATION_FAILED;
         return finish();
     }
+}
+
+CameraMotionMeasurement CameraMotionEstimator::observe(
+    const CapturedFrame& captured, const AimFrame& frame,
+    bool clock_reset) noexcept {
+    const auto started = std::chrono::steady_clock::now();
+    prepare(captured, frame, clock_reset);
+    auto result = finalize(frame.detections);
+    result.elapsed_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - started).count();
+    return result;
 }
 
 } // namespace runtime::detail

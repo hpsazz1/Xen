@@ -379,6 +379,38 @@ inline PreparedAimFrame prepare_aim_frame(
     return result;
 }
 
+inline PreparedAimFrame finalize_aim_frame_from_prepared(
+        AimFrame prepared_meta, bool reset_aim,
+        const CapturedFrame& captured, std::vector<Detection> detections,
+        CameraMotionEstimator& estimator, bool lock_active,
+        double parallel_wait_ms = 0.0) {
+    PreparedAimFrame result;
+    result.reset_aim = reset_aim;
+    auto& frame = result.frame;
+    frame = std::move(prepared_meta);
+    frame.roi_width = captured.width;
+    frame.roi_height = captured.height;
+    frame.control_center_x = static_cast<float>(
+        (captured.source_width * 0.5 - captured.roi_x) /
+        captured.source_pixels_per_pixel_x);
+    frame.control_center_y = static_cast<float>(
+        (captured.source_height * 0.5 - captured.roi_y) /
+        captured.source_pixels_per_pixel_y);
+    frame.source_pixels_per_roi_pixel_x =
+        static_cast<float>(captured.source_pixels_per_pixel_x);
+    frame.source_pixels_per_roi_pixel_y =
+        static_cast<float>(captured.source_pixels_per_pixel_y);
+    frame.lock_active = lock_active;
+    frame.ease_first_activation = true;
+    frame.detections = std::move(detections);
+    const auto measured = estimator.finalize(frame.detections);
+    frame.observation_epoch = measured.observation_epoch;
+    frame.background_motion_x = measured.motion;
+    result.background_motion_ms = parallel_wait_ms + measured.elapsed_ms;
+    frame.control_at = std::chrono::steady_clock::now();
+    return result;
+}
+
 } // namespace runtime::detail
 
 #endif
