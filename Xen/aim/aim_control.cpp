@@ -101,6 +101,10 @@ void Aim::Impl::compute_tracking_demand(
         const float recoil_deadzone_x = std::max(config.deadzone_pixels, 4.5f);
         if (std::fabs(stage.error_x) <= recoil_deadzone_x) {
             stage.error_x = 0.0f;
+            filtered_x = 0.0f;
+            tracking_filtered_proportional_x = 0.0f;
+            residual_x = 0.0f;
+            quantization_request_direction_x = 0;
         } else {
             stage.error_x = std::copysign(
                 (std::fabs(stage.error_x) - recoil_deadzone_x) * 0.40f,

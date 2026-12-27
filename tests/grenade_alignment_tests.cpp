@@ -92,7 +92,7 @@ public:
                 scene_.y-=value.dy_counts/scene_.response_counts_per_pixel_y;
             }
         }
-        return {!scene_.command_failed,scene_.now,true,scene_.now,false,{}};
+        return {!scene_.command_failed,scene_.now,true,scene_.now,scene_.now,false,{}};
     }
     bool poll_input(InputSnapshot& value) noexcept override {
         value={};value.state_valid=true;value.status=InputMonitorStatus::READY;

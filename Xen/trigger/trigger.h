@@ -51,8 +51,8 @@ struct TriggerConfig {
     bool cycle_resume_each_shot = false;
     // 狙击枪身体锚点纵向比例；联动 AimConfig::body_aim_height_ratio（默认 0.16f）。
     float sniper_body_aim_height_ratio = 0.16f;
-    // 受控 1 步穿心预判（Lead Gate）提前量上限（ms，0 表示关闭，上限 20ms）。
-    float lead_gate_ms = 0.0f;
+    // 受控 1 步穿心预判（Lead Gate）提前量上限（ms，0 表示关闭，上限 20ms；默认 8ms 补偿端到端延迟）。
+    float lead_gate_ms = 8.0f;
     TriggerFireMode fire_mode = TriggerFireMode::SINGLE;
     std::vector<int> person_class_ids{0}, head_class_ids{1}, general_class_ids;
     std::vector<int> ct_class_ids, t_class_ids;

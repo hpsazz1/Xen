@@ -298,10 +298,13 @@ Match combine_consensus(const std::vector<PatchMatch>& matches, int side) {
         if (cluster.inliers.size() < 2) continue;
         for (const auto index : cluster.inliers) {
             cluster.mean += matches[index].shift;
-            cluster.residual += matches[index].shift.dot(matches[index].shift);
             cluster.score += matches[index].score;
         }
         cluster.mean *= 1.0 / static_cast<double>(cluster.inliers.size());
+        for (const auto index : cluster.inliers) {
+            const auto diff = matches[index].shift - cluster.mean;
+            cluster.residual += diff.dot(diff);
+        }
         clusters.push_back(std::move(cluster));
     }
     if (clusters.empty()) {
@@ -645,6 +648,8 @@ Match match(const cv::Mat& reference, const cv::Mat& current_bgr, cv::Point2d ce
         fallback.candidate_count = candidate_count;
         fallback.selected_count = static_cast<int>(selected.size());
         if (fallback.valid) return fallback;
+        auto rotation = match_rotation(reference,current,reference_magnitude,center,target_offset);
+        if (rotation.valid) return rotation;
         auto wide = match_wide(reference,current,center,target_offset);
         if (wide.valid) return wide;
     }

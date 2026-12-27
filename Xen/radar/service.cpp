@@ -574,6 +574,25 @@ UploadReply Service::process_frame(const std::vector<std::uint8_t>& jpeg, const 
     position.self_color_g = static_cast<int>(std::lround(self_color_g_));
     position.self_color_r = static_cast<int>(std::lround(self_color_r_));
     if (!detection.valid) {
+        // 自动锁色在 LIVE 对局中且小地图仍在正常渲染（candidate_players > 0，非全屏遮挡）时，
+        // 若同图同阵营存活且上次有效坐标距今不超过 600ms，保留上次有效位置与真实时间戳
+        // （age_ms 自然递增，绝不伪造刷新），避免瞬时单帧抖动误报雷达位置无效。
+        constexpr auto kTransientHoldWindow = std::chrono::milliseconds(600);
+        const bool hold_transient = self_color_mode_ == "auto" &&
+            phase_ == RoundPhase::LIVE && detection.candidate_players > 0 &&
+            has_latest_ && latest_.valid && local_alive_ &&
+            latest_.map == map_ && latest_.team == team_ &&
+            (now - latest_received_) <= kTransientHoldWindow;
+        if (hold_transient) {
+            latest_.candidate_players = detection.candidate_players;
+            latest_.fov_cone_score = detection.fov_cone_score;
+            latest_.self_color_locked = self_color_locked_;
+            latest_request_id_ = metadata.request_id;
+            publish_latest_snapshot_locked();
+            condition_.notify_all();
+            reply.reason = detection.reason;
+            return reply;
+        }
         position.reason = detection.reason;
         latest_ = std::move(position);
         latest_received_ = now;
