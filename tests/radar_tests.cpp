@@ -1391,6 +1391,18 @@ void multi_player_fov_self_lock_unit(const std::filesystem::path& root) {
     svc.update_game("de_ancient","T",radar::RoundPhase::FREEZETIME,freeze+760ms,true);
     (void)svc.submit_frame(packed_jpg,meta,freeze+770ms);
     expect(slot_at(freeze+770ms)==0,"新回合不能继承上一回合票数");
+    // 密集出生点被队友圆盘覆盖约 70%（仅露月牙弧 < 80px 但 >= 24px）时，若白色视野光锥明确指向同一号位，须正常确认。
+    {
+        cv::Mat crescent = bg_bgr.clone();
+        draw_player(crescent,{240,310},0,kBlue,true,false);
+        cv::circle(crescent,{245,310},10,kPurple,cv::FILLED,cv::LINE_AA);
+        const auto crescent_jpg = encode_jpg(crescent);
+        svc.update_game("de_ancient","T",radar::RoundPhase::FREEZETIME,freeze+771ms,true);
+        for (int i=0; i<3; ++i)
+            (void)svc.submit_frame(crescent_jpg,meta,freeze+772ms+i*2ms);
+        expect(slot_at(freeze+777ms)==1,
+               "密集出生点队友半遮挡仅露月牙弧时，白色视野光锥联合佐证须确认出生号位");
+    }
     svc.update_game("de_ancient","T",radar::RoundPhase::FREEZETIME,freeze+780ms,false);
     for (int i=0; i<3; ++i)
         (void)svc.submit_frame(packed_jpg,meta,freeze+790ms+i*30ms);

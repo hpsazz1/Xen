@@ -334,8 +334,11 @@ void Service::observe_freeze_spawn_locked(const cv::Mat& frame, const Position& 
             support+=carries_c4_ ? 48 : 32;
         evidence.observe(slot,support);
     }
-    // 至少看见约四分之一圆盘，并有独立可见区域。未核准的相邻点也参与消歧。
-    if (!evidence.distinct() || (cone_slot && evidence.slot!=cone_slot) ||
+    // 至少看见约四分之一圆盘并有独立可见区域；在密集出生点被队友圆盘半遮挡（仅露月牙弧 >= 24px）时，
+    // 若未遮挡的白色视野光锥已明确指向同一号位（cone_slot == evidence.slot），允许联合确认该出生号位。
+    const bool cone_corroborated = cone_slot != 0 && evidence.slot == cone_slot &&
+        evidence.best >= 24 && evidence.best - evidence.second >= std::max(6, evidence.best / 10);
+    if ((!evidence.distinct() && !cone_corroborated) || (cone_slot && evidence.slot!=cone_slot) ||
         std::any_of(spawns.begin(),spawns.end(),
                     [](const auto& pair){return !pair.second.verified;})) {
         // 手选在冻结期间只认可当前仍可辨认的圆盘。完全挡住时先撤销再重新投票。

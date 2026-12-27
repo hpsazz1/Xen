@@ -87,8 +87,9 @@ DenseIdentity dense_identity(const cv::Mat& frame, const cv::Mat& background,
         for (std::size_t i=0; i<supports.size(); ++i)
             supports[i].observe(slot,spawn_color_support(frame,p.x,p.y,kPlayerColors[i].bgr));
     }
-    // 只剩一个白尖也可能是重叠，检查盘面颜色数量而非白尖配对数量。
-    if (std::count_if(supports.begin(),supports.end(),[](const auto& s){ return s.best>=40; })<2)
+    // 只剩一个白尖也可能是重叠，检查盘面颜色数量而非白尖配对数量；
+    // 密集出生点被队友覆盖约 70% 时仅露 24~45px 月牙弧，允许进入光锥联合判定。
+    if (std::count_if(supports.begin(),supports.end(),[](const auto& s){ return s.best>=24; })<2)
         return {};
     DenseIdentity result;
     result.dense=true;
