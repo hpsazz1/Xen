@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""post_match_pipeline.py 强教师交叉复核与 CLI 预演单元测试。"""
+from __future__ import annotations
+
+import json
+import pathlib
+import subprocess
+import sys
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import post_match_pipeline as pmp
+
+
+class PostMatchPipelineTests(unittest.TestCase):
+    def test_student_only_positive_and_hard_negative(self) -> None:
+        # 正常高置信人体 + 头部 -> positive，保留学生框
+        decision, boxes, clss = pmp.classify_harvest_frame(
+            [(100, 80, 150, 200), (115, 82, 135, 102)],
+            [0.86, 0.78],
+            [0, 1],
+        )
+        self.assertEqual(decision, "positive")
+        self.assertEqual(clss, [0, 1])
+        self.assertEqual(len(boxes), 2)
+
+        # 巨型幻影头框（宽 > 144）-> hard_negative
+        decision, boxes, clss = pmp.classify_harvest_frame(
+            [(10, 10, 180, 180)],
+            [0.91],
+            [1],
+        )
+        self.assertEqual(decision, "hard_negative")
+        self.assertEqual(boxes, [])
+
+    def test_teacher_confirms_and_replaces_labels(self) -> None:
+        decision, boxes, clss = pmp.classify_harvest_frame(
+            student_xyxy=[(100, 80, 150, 200), (115, 82, 135, 102)],
+            student_confs=[0.80, 0.75],
+            student_clss=[0, 1],
+            teacher_xyxy=[(102, 79, 148, 201), (116, 81, 134, 100), (10, 10, 20, 20)],
+            teacher_confs=[0.93, 0.88, 0.30],
+            teacher_clss=[0, 1, 0],
+            teacher_conf=0.50,
+        )
+        self.assertEqual(decision, "positive")
+        self.assertEqual(clss, [0, 1])
+        self.assertEqual(boxes[0], (102.0, 79.0, 148.0, 201.0))
+
+    def test_teacher_disagrees_routes_to_hard_negative(self) -> None:
+        # 学生高置信误报人体，但强教师未检出有效人体 -> teacher_disagree_hn
+        decision, boxes, clss = pmp.classify_harvest_frame(
+            student_xyxy=[(100, 80, 150, 200), (115, 82, 135, 102)],
+            student_confs=[0.85, 0.74],
+            student_clss=[0, 1],
+            teacher_xyxy=[(100, 80, 150, 200)],
+            teacher_confs=[0.22],
+            teacher_clss=[0],
+            teacher_conf=0.50,
+        )
+        self.assertEqual(decision, "teacher_disagree_hn")
+        self.assertEqual(boxes, [])
+        self.assertEqual(clss, [])
+
+    def test_cli_harvest_dry_run_with_teacher(self) -> None:
+        res = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(ROOT / "scripts" / "post_match_pipeline.py"),
+                "--harvest",
+                "--dry-run",
+                "--tag",
+                "unit-check",
+                "--teacher-model",
+                "yolo26l.pt",
+                "--teacher-conf",
+                "0.55",
+                "--aux-root",
+                str(ROOT / "temp" / "__nonexistent_aux__"),
+                "--host-rec",
+                str(ROOT / "temp" / "__nonexistent_rec__"),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        payload = json.loads(res.stdout)
+        self.assertTrue(payload["harvest"]["dry_run"])
+        self.assertEqual(payload["harvest"]["teacher_model"], "yolo26l.pt")
+        self.assertAlmostEqual(payload["harvest"]["teacher_conf"], 0.55)
+
+
+if __name__ == "__main__":
+    unittest.main()

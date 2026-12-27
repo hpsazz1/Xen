@@ -217,6 +217,7 @@ private:
     // 在 JPEG 入队时绑定选择，防止切色前正在排队或检测的旧帧回写。
     std::atomic<std::uint64_t> color_revision_{0};
     bool self_color_locked_ = false;
+    bool warmup_color_dirty_ = false;
     double self_color_b_ = 0, self_color_g_ = 0, self_color_r_ = 0;
     std::vector<ColorVoteCluster> color_votes_;
     int total_color_votes_ = 0;

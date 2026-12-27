@@ -210,17 +210,74 @@ def run_audit(aux_root: pathlib.Path, host_rec: pathlib.Path) -> dict:
     return report
 
 
+def classify_harvest_frame(
+    student_xyxy,
+    student_confs,
+    student_clss,
+    teacher_xyxy=None,
+    teacher_confs=None,
+    teacher_clss=None,
+    teacher_conf: float = 0.50,
+) -> tuple[str, list[tuple[float, float, float, float]], list[int]]:
+    """根据现役小模型与可选强教师模型（如 YOLO26l/x）的预测结果决定样本归类。
+
+    返回 (decision, boxes_xyxy, classes)：
+    - "hard_negative"      : 现役小模型命中几何/单组件硬负特征
+    - "teacher_disagree_hn": 小模型高置信判正但强教师未检出人体，分流为高价值分歧硬负
+    - "positive"           : 确认正例（有教师时采用教师精确框生成 YOLO 预标注）
+    - "skip"               : 忽略
+    """
+    if len(student_confs) == 0:
+        return "skip", [], []
+
+    has_body = any(int(c) in (0, 2) for c in student_clss)
+    has_head = any(int(c) in (1, 3) for c in student_clss)
+    is_hn = any(
+        (int(cl) in (1, 3) and ((x2 - x1) > 144 or (y2 - y1) > 144 or (x2 - x1) * (y2 - y1) > 20480))
+        or (int(cl) in (0, 2) and not has_head and float(cf) < 0.70 and ((x2 - x1) > 1.15 * (y2 - y1) or ((y2 - y1) > 134 and (y2 - y1) > 5.0 * (x2 - x1))))
+        or (0.28 <= float(cf) <= 0.62 and (not has_body or not has_head))
+        for (x1, y1, x2, y2), cf, cl in zip(student_xyxy, student_confs, student_clss)
+    )
+    if is_hn:
+        return "hard_negative", [], []
+
+    if float(max(student_confs)) < 0.72 or not has_body:
+        return "skip", [], []
+
+    if teacher_xyxy is not None and teacher_confs is not None and teacher_clss is not None:
+        t_boxes: list[tuple[float, float, float, float]] = []
+        t_clss: list[int] = []
+        for box, cf, cl in zip(teacher_xyxy, teacher_confs, teacher_clss):
+            if float(cf) >= teacher_conf:
+                t_boxes.append((float(box[0]), float(box[1]), float(box[2]), float(box[3])))
+                t_clss.append(int(cl))
+        if any(cl in (0, 2) for cl in t_clss):
+            return "positive", t_boxes, t_clss
+        return "teacher_disagree_hn", [], []
+
+    s_boxes = [(float(b[0]), float(b[1]), float(b[2]), float(b[3])) for b in student_xyxy]
+    s_clss = [int(c) for c in student_clss]
+    return "positive", s_boxes, s_clss
+
+
 def run_harvest(aux_root: pathlib.Path, host_rec: pathlib.Path, out_root: pathlib.Path,
-                pt_model: pathlib.Path, step_s: float, dry_run: bool) -> dict:
+                pt_model: pathlib.Path, step_s: float, dry_run: bool,
+                teacher_model: pathlib.Path | None = None, teacher_conf: float = 0.50) -> dict:
     aux_ds = aux_root / "cache" / "datasets"
     videos = sorted(host_rec.glob("recording-*.mkv"), key=lambda p: p.stat().st_mtime) if host_rec.is_dir() else []
     aux_folders = [d for d in sorted(aux_ds.iterdir(), key=lambda p: p.stat().st_mtime) if d.is_dir()] if aux_ds.is_dir() else []
 
     if dry_run:
-        return {"dry_run": True, "out_root": str(out_root), "aux_folders": [d.name for d in aux_folders], "videos": [v.name for v in videos]}
+        return {
+            "dry_run": True,
+            "out_root": str(out_root),
+            "teacher_model": str(teacher_model) if teacher_model else None,
+            "teacher_conf": teacher_conf,
+            "aux_folders": [d.name for d in aux_folders],
+            "videos": [v.name for v in videos],
+        }
 
     import cv2
-    import numpy as np
     import torch
     from ultralytics import YOLO
 
@@ -248,7 +305,8 @@ def run_harvest(aux_root: pathlib.Path, host_rec: pathlib.Path, out_root: pathli
 
     device = "cuda:0" if torch.cuda.is_available() else "cpu"
     model = YOLO(str(pt_model))
-    pos_count = hn_count = total_scanned = 0
+    teacher = YOLO(str(teacher_model)) if teacher_model is not None else None
+    pos_count = hn_count = disagree_hn_count = total_scanned = 0
     matches_meta: dict = {}
 
     for idx, mkv in enumerate(videos, 1):
@@ -256,7 +314,7 @@ def run_harvest(aux_root: pathlib.Path, host_rec: pathlib.Path, out_root: pathli
         cap = cv2.VideoCapture(str(mkv))
         fps = cap.get(cv2.CAP_PROP_FPS) or 240.0
         dur_s = (cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0) / fps
-        m_pos = m_hn = m_scan = 0
+        m_pos = m_hn = m_disagree = m_scan = 0
         t = 30.0
         crops, times = [], []
         while t < dur_s - 10.0:
@@ -271,44 +329,81 @@ def run_harvest(aux_root: pathlib.Path, host_rec: pathlib.Path, out_root: pathli
             m_scan += 1
             if len(crops) >= 32:
                 results = model.predict(crops, imgsz=320, conf=0.25, iou=0.45, device=device, verbose=False)
-                for crop_i, ts_i, res in zip(crops, times, results):
+                pending_pos: list[tuple[int, object, float, list, list, list]] = []
+                for bi, (crop_i, ts_i, res) in enumerate(zip(crops, times, results)):
                     if res.boxes is None or len(res.boxes) == 0:
                         continue
                     xyxy = res.boxes.xyxy.cpu().numpy()
                     confs = res.boxes.conf.cpu().numpy()
                     clss = res.boxes.cls.cpu().numpy().astype(int)
-                    has_body = bool(np.any((clss == 0) | (clss == 2)))
-                    has_head = bool(np.any((clss == 1) | (clss == 3)))
-                    is_hn = any(
-                        (cl in (1, 3) and ((x2 - x1) > 144 or (y2 - y1) > 144 or (x2 - x1) * (y2 - y1) > 20480))
-                        or (cl in (0, 2) and not has_head and cf < 0.70 and ((x2 - x1) > 1.15 * (y2 - y1) or ((y2 - y1) > 134 and (y2 - y1) > 5.0 * (x2 - x1))))
-                        or (0.28 <= cf <= 0.62 and (not has_body or not has_head))
-                        for (x1, y1, x2, y2), cf, cl in zip(xyxy, confs, clss)
-                    )
-                    if is_hn and m_hn < 120:
+                    decision, boxes, out_clss = classify_harvest_frame(xyxy, confs, clss)
+                    if decision == "hard_negative" and m_hn < 120:
                         cv2.imwrite(str(hn_dir / f"{tag}_{int(ts_i):04d}s_hn.jpg"), crop_i, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
                         m_hn += 1
                         hn_count += 1
-                    elif float(confs.max()) >= 0.72 and has_body and m_pos < 120:
-                        fn = f"{tag}_{int(ts_i):04d}s_pos.jpg"
-                        cv2.imwrite(str(pos_dir / fn), crop_i, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
-                        lbl = [f"{cl} {(x1+x2)/640.0:.6f} {(y1+y2)/640.0:.6f} {(x2-x1)/320.0:.6f} {(y2-y1)/320.0:.6f}" for (x1, y1, x2, y2), cl in zip(xyxy, clss)]
-                        (pos_dir / fn.replace(".jpg", ".txt")).write_text("\n".join(lbl) + "\n", encoding="utf-8")
-                        m_pos += 1
-                        pos_count += 1
+                    elif decision == "positive" and m_pos < 120:
+                        if teacher is not None:
+                            pending_pos.append((bi, crop_i, ts_i, xyxy, confs, clss))
+                        else:
+                            fn = f"{tag}_{int(ts_i):04d}s_pos.jpg"
+                            cv2.imwrite(str(pos_dir / fn), crop_i, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+                            lbl = [f"{cl} {(x1+x2)/640.0:.6f} {(y1+y2)/640.0:.6f} {(x2-x1)/320.0:.6f} {(y2-y1)/320.0:.6f}" for (x1, y1, x2, y2), cl in zip(boxes, out_clss)]
+                            (pos_dir / fn.replace(".jpg", ".txt")).write_text("\n".join(lbl) + "\n", encoding="utf-8")
+                            m_pos += 1
+                            pos_count += 1
+                if teacher is not None and pending_pos:
+                    t_crops = [item[1] for item in pending_pos]
+                    t_results = teacher.predict(t_crops, imgsz=320, conf=teacher_conf, iou=0.45, device=device, verbose=False)
+                    for (_, crop_i, ts_i, s_xyxy, s_confs, s_clss), t_res in zip(pending_pos, t_results):
+                        if t_res.boxes is not None and len(t_res.boxes) > 0:
+                            t_xyxy = t_res.boxes.xyxy.cpu().numpy()
+                            t_confs = t_res.boxes.conf.cpu().numpy()
+                            t_clss = t_res.boxes.cls.cpu().numpy().astype(int)
+                        else:
+                            t_xyxy, t_confs, t_clss = [], [], []
+                        decision, boxes, out_clss = classify_harvest_frame(
+                            s_xyxy, s_confs, s_clss, t_xyxy, t_confs, t_clss, teacher_conf=teacher_conf
+                        )
+                        if decision == "positive" and m_pos < 120:
+                            fn = f"{tag}_{int(ts_i):04d}s_pos.jpg"
+                            cv2.imwrite(str(pos_dir / fn), crop_i, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+                            lbl = [f"{cl} {(x1+x2)/640.0:.6f} {(y1+y2)/640.0:.6f} {(x2-x1)/320.0:.6f} {(y2-y1)/320.0:.6f}" for (x1, y1, x2, y2), cl in zip(boxes, out_clss)]
+                            (pos_dir / fn.replace(".jpg", ".txt")).write_text("\n".join(lbl) + "\n", encoding="utf-8")
+                            m_pos += 1
+                            pos_count += 1
+                        elif decision == "teacher_disagree_hn" and m_hn < 120:
+                            cv2.imwrite(str(hn_dir / f"{tag}_{int(ts_i):04d}s_disagree_hn.jpg"), crop_i, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+                            m_hn += 1
+                            m_disagree += 1
+                            hn_count += 1
+                            disagree_hn_count += 1
                 crops.clear()
                 times.clear()
             t += step_s
         cap.release()
         total_scanned += m_scan
-        matches_meta[mkv.name] = {"duration_s": round(dur_s, 1), "scanned": m_scan, "positives": m_pos, "hard_negatives": m_hn}
+        matches_meta[mkv.name] = {
+            "duration_s": round(dur_s, 1),
+            "scanned": m_scan,
+            "positives": m_pos,
+            "hard_negatives": m_hn,
+            "teacher_disagreed_hard_negatives": m_disagree,
+        }
 
     manifest = {
         "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "model": str(pt_model),
+        "teacher_model": str(teacher_model) if teacher_model else None,
+        "teacher_conf": teacher_conf if teacher_model else None,
         "synced_aux_folders": synced_folders,
         "matches": matches_meta,
-        "totals": {"aux_images": aux_copied, "video_scanned": total_scanned, "video_positives": pos_count, "video_hard_negatives": hn_count},
+        "totals": {
+            "aux_images": aux_copied,
+            "video_scanned": total_scanned,
+            "video_positives": pos_count,
+            "video_hard_negatives": hn_count,
+            "teacher_disagreed_hard_negatives": disagree_hn_count,
+        },
     }
     (out_root / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return manifest
@@ -361,7 +456,9 @@ def main() -> int:
     ap.add_argument("--cleanup", action="store_true", help="清理已分析的主机录像与辅机旧日志/runtime/debug/已同步 datasets")
     ap.add_argument("--tag", default=time.strftime("%Y%m%d-%H%M"), help="harvest-<tag> 输出目录后缀")
     ap.add_argument("--step-sec", type=float, default=5.0, help="录像抽帧间隔秒数（默认 5.0）")
-    ap.add_argument("--model", type=pathlib.Path, default=DEFAULT_PT_MODEL, help="录像抽帧使用的 YOLO .pt 权重")
+    ap.add_argument("--model", type=pathlib.Path, default=DEFAULT_PT_MODEL, help="录像抽帧使用的现役轻量 YOLO .pt 权重")
+    ap.add_argument("--teacher-model", type=pathlib.Path, default=None, help="可选强教师模型 .pt 权重（如 YOLO26l/x），用于正例二次复核与分歧硬负挖掘")
+    ap.add_argument("--teacher-conf", type=float, default=0.50, help="强教师模型二次复核置信度门槛（默认 0.50）")
     ap.add_argument("--aux-root", type=pathlib.Path, default=AUX_ROOT_DEFAULT)
     ap.add_argument("--host-rec", type=pathlib.Path, default=HOST_REC_DEFAULT)
     ap.add_argument("--dry-run", action="store_true", help="仅预演，不写盘不删除")
@@ -376,7 +473,16 @@ def main() -> int:
     if args.audit:
         out["audit"] = run_audit(args.aux_root, args.host_rec)
     if args.harvest:
-        out["harvest"] = run_harvest(args.aux_root, args.host_rec, harvest_dir, args.model, args.step_sec, args.dry_run)
+        out["harvest"] = run_harvest(
+            args.aux_root,
+            args.host_rec,
+            harvest_dir,
+            args.model,
+            args.step_sec,
+            args.dry_run,
+            teacher_model=args.teacher_model,
+            teacher_conf=args.teacher_conf,
+        )
     if args.human_motion:
         res = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "scripts" / "fit_human_aim_profile.py")],
                              capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)

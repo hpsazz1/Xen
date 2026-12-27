@@ -1511,6 +1511,29 @@ void multi_player_fov_self_lock_unit(const std::filesystem::path& root) {
     expect(rep_live.valid && p_live && !p_live->self_color_locked &&
            p_live->marker_r > p_live->marker_b + 80,
            "WARMUP 切入 FREEZETIME 后必须清空旧锁并按新光锥即时识别新分配的自身颜色");
+
+    // 6. 热身期完成自动锁色后若经由 UNKNOWN / OVER 过渡再进入正式 LIVE/FREEZETIME，
+    // 也必须强制清除热身期残留颜色锁，禁止把热身误锁颜色带入正式对局。
+    svc.update_game("de_ancient", "T", radar::RoundPhase::WARMUP, t0 + 9s, true);
+    cv::Mat f_warmup_blue = bg_bgr.clone();
+    draw_player(f_warmup_blue, {160, 240}, 45.0, kBlue, true, false);
+    draw_player(f_warmup_blue, {260, 320}, 90.0, kOrange, false, false);
+    const auto warmup_jpg = encode_jpg(f_warmup_blue);
+    for (int i = 0; i < 4; ++i) {
+        svc.submit_frame(warmup_jpg, meta, t0 + 9100ms + i * 80ms);
+    }
+    const auto p_warmup = svc.latest(t0 + 9500ms);
+    expect(p_warmup && p_warmup->self_color_locked && p_warmup->self_color_b > p_warmup->self_color_r + 80,
+           "测试前置条件：热身阶段应已自动锁定蓝色");
+    // 模拟热身结束经过 OVER -> UNKNOWN 后进入正式对局 LIVE
+    svc.update_game("de_ancient", "T", radar::RoundPhase::OVER, t0 + 10s, true);
+    svc.update_game("de_ancient", "T", radar::RoundPhase::UNKNOWN, t0 + 10500ms, true);
+    svc.update_game("de_ancient", "T", radar::RoundPhase::LIVE, t0 + 11s, true);
+    const auto rep_after_gap = svc.submit_frame(encode_jpg(f_live), meta, t0 + 11200ms);
+    const auto p_after_gap = svc.latest(t0 + 11300ms);
+    expect(rep_after_gap.valid && p_after_gap && !p_after_gap->self_color_locked &&
+           p_after_gap->marker_r > p_after_gap->marker_b + 80,
+           "WARMUP 经 OVER/UNKNOWN 进入正式 LIVE 时必须清除热身期颜色锁并按新光锥识别真实颜色");
     std::filesystem::remove_all(cache);
 }
 void async_latest_frame_pipeline_unit() {

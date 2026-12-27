@@ -131,9 +131,12 @@ void Service::update_game(const std::string& map, const std::string& team, Round
     carries_c4_ = carries_c4 && local_alive && normalized_team == "T";
     if (phase != RoundPhase::FREEZETIME || phase_ != phase) spawn_request_issued_ = false;
     const bool map_switched = !normalized_map.empty() && !map_.empty() && normalized_map != map_;
+    const bool entering_formal_phase = phase == RoundPhase::FREEZETIME || phase == RoundPhase::LIVE;
+    const bool warmup_dirty_reset = warmup_color_dirty_ && entering_formal_phase;
     const bool warmup_transition = (phase == RoundPhase::WARMUP && phase_ != RoundPhase::WARMUP &&
         phase_ != RoundPhase::UNKNOWN) ||
-        (phase_ == RoundPhase::WARMUP && (phase == RoundPhase::FREEZETIME || phase == RoundPhase::LIVE));
+        (phase_ == RoundPhase::WARMUP && entering_formal_phase) ||
+        warmup_dirty_reset;
     if (map_switched) {
         reset_self_color_locked();
         bg_map_.clear();
@@ -147,6 +150,10 @@ void Service::update_game(const std::string& map, const std::string& team, Round
         roi_track_map_.clear();
         load_cached_background_locked(normalized_map);
     } else if (warmup_transition) {
+        if (warmup_dirty_reset) {
+            LOG_INFO("radar", "进入正式阶段 phase={}，清除热身期残留自动锁色与投票并重新学习",
+                     round_phase_name(phase));
+        }
         reset_self_color_locked();
     }
     if (phase_ != phase || map_ != normalized_map || team_ != normalized_team) {
@@ -191,6 +198,7 @@ void Service::reset_self_color_locked() {
     confirmed_spawn_.reset();
     freeze_spawn_ = {};
     self_color_locked_ = false;
+    warmup_color_dirty_ = false;
     self_color_b_ = self_color_g_ = self_color_r_ = 0;
     if (const auto* selected=player_color(self_color_mode_)) {
         self_color_locked_=true;
@@ -236,6 +244,9 @@ void Service::record_self_color_vote_locked(int b, int g, int r) {
         color_votes_.push_back({static_cast<double>(b), static_cast<double>(g), static_cast<double>(r), 1});
     }
     ++total_color_votes_;
+    if (phase_ == RoundPhase::WARMUP) {
+        warmup_color_dirty_ = true;
+    }
     for (const auto& cluster : color_votes_) {
         if (cluster.votes >= 3 && cluster.votes * 5 >= total_color_votes_ * 3) {
             self_color_locked_ = true;
