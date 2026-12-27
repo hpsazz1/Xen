@@ -1405,7 +1405,7 @@ void test_report_preserves_same_frame_source_timing_fields() {
         std::chrono::nanoseconds(18014398509471983LL));
     external.covered_until = std::chrono::steady_clock::time_point(
         std::chrono::nanoseconds(18014398509503991LL));
-    for (std::uint64_t index = 0; index < 10; ++index) {
+    for (std::uint64_t index = 0; index < 34; ++index) {
         external.events.push_back({9007199254740993ULL + index,
             std::chrono::steady_clock::time_point(std::chrono::nanoseconds(18014398509481983LL + index)),
             static_cast<int>(index), -static_cast<int>(index),
@@ -1414,14 +1414,14 @@ void test_report_preserves_same_frame_source_timing_fields() {
     external.revision = external.events.back().id;
     samples[0].aim_motion.capture(motion_frame);
     static_assert(std::is_trivially_copyable_v<RuntimeAimMotionEvidence>);
-    expect(samples[0].aim_motion.event_count == 8 &&
+    expect(samples[0].aim_motion.event_count == 32 &&
                samples[0].aim_motion.events_truncated &&
-               samples[0].aim_motion.source_event_count == 10 &&
+               samples[0].aim_motion.source_event_count == 34 &&
                samples[0].aim_motion.events.front().id == 9007199254740995ULL &&
                samples[0].aim_motion.events.back().id == external.revision &&
                samples[0].aim_motion.events.front().dx_counts == 2 &&
                samples[0].aim_motion.events.front().dy_counts == -2,
-           "同帧外部账只截取固定8条尾部并保留截断与源总数，不复制整个队列");
+           "同帧外部账只截取固定32条尾部并保留截断与源总数，不复制整个队列");
     // 后续改变原动态账，已经进入固定大小样本的尾部不能跟随修改。
     motion_frame.recoil_y_owned = false;
     external.events.clear();
@@ -1627,12 +1627,12 @@ void test_report_preserves_same_frame_source_timing_fields() {
         {"aim_recoil_y_owned", {"true", "false", "false"}, false},
         {"aim_external_motion_enabled", {"true", "true", "false"}, false},
         {"aim_external_motion_complete", {"true", "true", "false"}, false},
-        {"aim_external_motion_revision", {"9007199254741002", "0", "0"}, true},
+        {"aim_external_motion_revision", {"9007199254741026", "0", "0"}, true},
         {"aim_external_motion_covered_from_ns", {"18014398509471983", "18014398509471983", "0"}, true},
         {"aim_external_motion_covered_until_ns", {"18014398509503991", "18014398509503991", "0"}, true},
-        {"aim_external_motion_source_event_count", {"10", "0", "0"}, true},
+        {"aim_external_motion_source_event_count", {"34", "0", "0"}, true},
         {"aim_external_motion_source_first_event_id", {"9007199254740993", "0", "0"}, true},
-        {"aim_external_motion_event_count", {"8", "0", "0"}, false},
+        {"aim_external_motion_event_count", {"32", "0", "0"}, false},
         {"aim_external_motion_events_truncated", {"true", "false", "false"}, false}};
     expect(csv_rows.size() == samples.size() && json_rows.size() == samples.size(),
            "CSV/JSON 必须分别导出三条同帧时间证据样本");
@@ -1660,7 +1660,7 @@ void test_report_preserves_same_frame_source_timing_fields() {
     const auto event_column = static_cast<std::size_t>(event_header - header.begin());
     std::ostringstream expected_events;
     expected_events << '[';
-    for (std::uint64_t index = 2; index < 10; ++index) {
+    for (std::uint64_t index = 2; index < 34; ++index) {
         if (index != 2) expected_events << ',';
         expected_events << "{\"id\":\"" << 9007199254740993ULL + index
                         << "\",\"issued_at_ns\":\"" << 18014398509471983LL + index

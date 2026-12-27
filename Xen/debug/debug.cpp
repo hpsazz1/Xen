@@ -143,7 +143,7 @@ bool DebugReport::start(const DebugReportConfig& config,
         last_error_.clear();
         active_ = true;
         error.clear();
-        LOG_INFO("debug", "Debug 报告已开始: csv={}, json={}, capacity={}",
+        LOG_DEBUG("debug", "Debug 报告已开始: csv={}, json={}, capacity={}",
                  config_.csv_path, config_.json_path, config_.max_samples);
         return true;
     } catch (...) {
@@ -216,7 +216,7 @@ bool DebugReport::finalize(const RuntimeSnapshot& final_snapshot,
         active_ = false;
         error.clear();
         last_error_.clear();
-        LOG_INFO("debug", "Debug 报告已发布: samples={}, success={}, failed={}",
+        LOG_DEBUG("debug", "Debug 报告已发布: samples={}, success={}, failed={}",
                  summary_.sample_count, summary_.successful_samples,
                  summary_.failed_samples);
         return true;

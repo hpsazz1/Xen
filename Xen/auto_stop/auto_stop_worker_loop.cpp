@@ -106,6 +106,28 @@ bool AutoStopWorker::Impl::RunContext::handle_rescue_edge(RunStepState& step) {
     normal_switch = normal_switch && step.input_ok && step.events_ok && intent.input_continuous &&
         self.allowed && self.allowed() && self.source_permission() && !input.virtual_keys[0x23] &&
         !self.movement_blocked() && !self.paused.load() && !self.arbiter->faulted_.load();
+    bool has_keyboard_debt = (active_id != 0 || software_mask != 0 || debt);
+    if (!has_keyboard_debt) {
+        std::lock_guard<std::mutex> lock(self.mutex);
+        has_keyboard_debt = self.state.cleanup_unknown || self.state.recovery_pending;
+    }
+    if (normal_switch && !has_keyboard_debt) {
+        self.cancel_generation.fetch_add(1, std::memory_order_acq_rel);
+        {
+            std::lock_guard<std::mutex> lock(self.mutex);
+            self.pending_id = 0;
+            self.target_until = {};
+            self.tracking_target_until = {};
+            self.target_lost_since = {};
+            ++self.state.rescue_attempts;
+            ++self.state.rescue_succeeded;
+        }
+        target_consumed = false;
+        LOG_DEBUG("auto_stop", "常规切枪无债务快速通过：vk={}，snapshot_seq={}，held={}",
+            reported_release_keys, input.sequence, unsigned(intent.held_mask));
+        emit(AutoStopExecutionKind::RESCUE, "cleanup_acknowledged");
+        return true;
+    }
     {
         std::lock_guard lock(self.mutex);
         LOG_INFO("auto_stop", "监听报告救援边沿：vk={}，snapshot_seq={}，wasd_epoch={}，wasd_seq={}，held={}，continuous={}，trusted={}，trust_generation={}，recovery_pending={}，only_weapon_keys={}，input_ok={}，events_ok={}，focused={}，allowed={}，fault={}，manual={}，normal_switch={}",

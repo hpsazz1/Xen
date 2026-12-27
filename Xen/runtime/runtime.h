@@ -197,7 +197,7 @@ struct RuntimeFrameTimingEvidence {
     bool control_steady_valid = false;
 };
 
-inline constexpr std::size_t kRuntimeExternalMotionEventCapacity = 8;
+inline constexpr std::size_t kRuntimeExternalMotionEventCapacity = 32;
 
 // 固化交给Aim的同一份输入账。只保留固定尾部，离线按id去重/查缺；
 // truncated只描述导出截断，不能改写源账complete或把缺测当零位移。
