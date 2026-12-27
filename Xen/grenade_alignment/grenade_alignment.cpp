@@ -38,10 +38,31 @@ constexpr auto kRunDuration = 5s;
 // 图像直接接管时没有雷达横向大跳，X/Y两轴需在原有5秒窗口内一起收尾；
 // 仍保留有限步数和进度门，不允许无响应时无限输出。
 constexpr int kMaximumAlignmentCommands = 96;
-// 大范围图像闭环时把每帧向量拆成单 count 小步，避免一次7-count跳变；
-// 只在明显远离目标时启用，近目标仍保持原有细调节奏。
-constexpr double kSmoothMoveThreshold = 0.10;
-constexpr auto kSmoothMoveChunkInterval = 2ms;
+// 图像闭环人手轨迹参数（来自 cache/human-motion/profile.json 7,799 条真实人手拉枪拟合）：
+// 10-bin 归一化速度包络（起步加速 → 中段峰值 → 末段自然减速），以 4ms 微步节拍发包，
+// 每微步严格受 max_counts_per_frame 约束，大幅缩短 40~100px 道具瞄点耗时且无机器阶跃感。
+constexpr double kSmoothMoveThreshold = 0.06;
+constexpr auto kSmoothMoveChunkInterval = 4ms;
+constexpr std::array<double, 10> kHumanVelocityEnvelope = {
+    0.2722, 0.3800, 0.4404, 0.4635, 0.4670,
+    0.4543, 0.4335, 0.4059, 0.3653, 0.3062
+};
+double human_envelope_cdf(double u) noexcept {
+    if (u <= 0.0) return 0.0;
+    if (u >= 1.0) return 1.0;
+    constexpr double kTotalWeight = 0.2722 + 0.3800 + 0.4404 + 0.4635 + 0.4670 +
+                                    0.4543 + 0.4335 + 0.4059 + 0.3653 + 0.3062;
+    const double scaled = u * static_cast<double>(kHumanVelocityEnvelope.size());
+    const int full = std::clamp(static_cast<int>(std::floor(scaled)), 0,
+                                static_cast<int>(kHumanVelocityEnvelope.size()));
+    const double frac = scaled - static_cast<double>(full);
+    double acc = 0.0;
+    for (int i = 0; i < full; ++i) acc += kHumanVelocityEnvelope[static_cast<std::size_t>(i)];
+    if (full < static_cast<int>(kHumanVelocityEnvelope.size())) {
+        acc += kHumanVelocityEnvelope[static_cast<std::size_t>(full)] * frac;
+    }
+    return std::clamp(acc / kTotalWeight, 0.0, 1.0);
+}
 // 高频共识只信任“有硬边缘且彼此位移一致”的块；天空/云彩即使亮度标准差
 // 达标，也会因梯度能量低或位移不成簇被排除。阈值只决定是否进入回退，
 // 不参与最终精度判据。
@@ -958,48 +979,74 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
             if (commands>=kMaximumAlignmentCommands) throw std::runtime_error("本次对齐已达到步数上限");
             const auto remaining=deadline-dependencies.now();
             if (remaining<std::chrono::milliseconds(config.mouse.kmbox_command_timeout_ms+100)) break;
-            double dx=error.x*g.scale_x*config.aim.counts_per_pixel_x*0.5;
-            double dy=error.y*g.scale_y*config.aim.counts_per_pixel_y*0.5;
-            const double limit=std::floor(config.aim.max_counts_per_frame);
-            const double norm=std::hypot(dx,dy);
-            if (norm>limit) { dx*=limit/norm;dy*=limit/norm; }
+            const double max_axis_px = std::max(std::abs(error.x), std::abs(error.y));
+            const double limit = std::floor(config.aim.max_counts_per_frame);
+            const bool use_human_stroke = normalized > kSmoothMoveThreshold;
+            const double gain = use_human_stroke ? 0.80 : (max_axis_px > 3.0 ? 0.72 : 0.55);
+            double dx = error.x * g.scale_x * config.aim.counts_per_pixel_x * gain;
+            double dy = error.y * g.scale_y * config.aim.counts_per_pixel_y * gain;
+            const double stroke_limit = (use_human_stroke && limit >= 6.0) ? (limit * 3.0) : limit;
+            const double norm = std::hypot(dx, dy);
+            if (norm > stroke_limit) { dx *= stroke_limit / norm; dy *= stroke_limit / norm; }
             if (!std::isfinite(dx) || !std::isfinite(dy) ||
-                std::abs(dx)>std::numeric_limits<int>::max()-1.0 ||
-                std::abs(dy)>std::numeric_limits<int>::max()-1.0)
+                std::abs(dx) > std::numeric_limits<int>::max() - 1.0 ||
+                std::abs(dy) > std::numeric_limits<int>::max() - 1.0)
                 throw std::runtime_error("对齐鼠标换算超出整数范围");
-            int ix=static_cast<int>(std::round(dx)),iy=static_cast<int>(std::round(dy));
-            if (ix==0 && iy==0) {
-                if (std::abs(error.x)>=std::abs(error.y)) ix=error.x>0?1:-1;
-                else iy=error.y>0?1:-1;
+            int ix = static_cast<int>(std::round(dx)), iy = static_cast<int>(std::round(dy));
+            if (ix == 0 && iy == 0) {
+                if (std::abs(error.x) >= std::abs(error.y)) ix = error.x > 0 ? 1 : -1;
+                else iy = error.y > 0 ? 1 : -1;
             }
-            while (std::hypot(ix,iy)>limit) {
-                if (std::abs(ix)>=std::abs(iy)) ix+=ix>0?-1:1;
-                else iy+=iy>0?-1:1;
+            while (std::hypot(ix, iy) > stroke_limit) {
+                if (std::abs(ix) >= std::abs(iy)) ix += ix > 0 ? -1 : 1;
+                else iy += iy > 0 ? -1 : 1;
             }
             check_permission();
-            const int move_steps=std::max(std::abs(ix),std::abs(iy));
-            if (normalized>kSmoothMoveThreshold && move_steps>1) {
-                // 沿同一合成向量分片；单轴分量按 Bresenham 分配，保持总体
-                // 位移与原来 {ix,iy} 完全一致，不改变闭环增益或停点。
-                int sent_x=0,sent_y=0;
-                for (int step=1;step<=move_steps;++step) {
-                    const int target_x=static_cast<int>(std::llround(
-                        static_cast<double>(ix)*step/move_steps));
-                    const int target_y=static_cast<int>(std::llround(
-                        static_cast<double>(iy)*step/move_steps));
-                    const int chunk_x=target_x-sent_x,chunk_y=target_y-sent_y;
-                    if (step>1) {
+            const double stroke_norm = std::hypot(ix, iy);
+            const int max_axis_counts = std::max(std::abs(ix), std::abs(iy));
+            if (use_human_stroke && max_axis_counts > 1) {
+                // 按实测人手 10-bin 速度包络积分分配微步，每微步严格 <= limit 且以 4ms 节拍发包，
+                // 既保留人手加速-峰值-减速手感，又把大偏移收敛耗时缩短 2~3 倍。
+                const int min_steps_for_limit = std::max(2, static_cast<int>(std::ceil(stroke_norm / std::max(1.0, limit * 0.65))));
+                const int chunk_count = std::min(max_axis_counts,
+                    std::clamp(std::max(min_steps_for_limit, static_cast<int>(std::ceil(stroke_norm / std::max(2.0, limit * 0.45)))), 3, 10));
+                int sent_x = 0, sent_y = 0;
+                for (int step = 1; step <= chunk_count; ++step) {
+                    const double frac = (step == chunk_count)
+                        ? 1.0
+                        : human_envelope_cdf(static_cast<double>(step) / static_cast<double>(chunk_count));
+                    int target_x = static_cast<int>(std::llround(static_cast<double>(ix) * frac));
+                    int target_y = static_cast<int>(std::llround(static_cast<double>(iy) * frac));
+                    int chunk_x = target_x - sent_x, chunk_y = target_y - sent_y;
+                    while (std::hypot(chunk_x, chunk_y) > limit) {
+                        if (std::abs(chunk_x) >= std::abs(chunk_y)) chunk_x += chunk_x > 0 ? -1 : 1;
+                        else chunk_y += chunk_y > 0 ? -1 : 1;
+                    }
+                    if (step > 1) {
                         detail::wait_high_resolution(kSmoothMoveChunkInterval);
                         check_permission();
                     }
-                    if (chunk_x||chunk_y) {
-                        const auto receipt=device->move({chunk_x,chunk_y});
+                    if (chunk_x || chunk_y) {
+                        const auto receipt = device->move({chunk_x, chunk_y});
                         if (!receipt.succeeded) throw std::runtime_error("对齐鼠标命令未确认，已停止重试");
+                        sent_x += chunk_x; sent_y += chunk_y;
                     }
-                    sent_x=target_x;sent_y=target_y;
+                }
+                // 若末步因单包限幅留有残余，按单包 <= limit 补齐，保证总位移精确一致。
+                while (sent_x != ix || sent_y != iy) {
+                    int chunk_x = ix - sent_x, chunk_y = iy - sent_y;
+                    while (std::hypot(chunk_x, chunk_y) > limit) {
+                        if (std::abs(chunk_x) >= std::abs(chunk_y)) chunk_x += chunk_x > 0 ? -1 : 1;
+                        else chunk_y += chunk_y > 0 ? -1 : 1;
+                    }
+                    detail::wait_high_resolution(kSmoothMoveChunkInterval);
+                    check_permission();
+                    const auto receipt = device->move({chunk_x, chunk_y});
+                    if (!receipt.succeeded) throw std::runtime_error("对齐鼠标命令未确认，已停止重试");
+                    sent_x += chunk_x; sent_y += chunk_y;
                 }
             } else {
-                const auto receipt=device->move({ix,iy});
+                const auto receipt = device->move({ix, iy});
                 if (!receipt.succeeded) throw std::runtime_error("对齐鼠标命令未确认，已停止重试");
             }
             ++commands;

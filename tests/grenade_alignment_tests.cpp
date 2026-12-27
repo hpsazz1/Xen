@@ -53,6 +53,7 @@ struct Scene {
     // 分开表达配置换算与实际鼠标响应，覆盖实机末段的细步进和不可达量化点。
     double response_counts_per_pixel_x=0.4,response_counts_per_pixel_y=0.4;
     double configured_counts_per_pixel_x=0.4,configured_counts_per_pixel_y=0.4;
+    float max_counts_per_frame=4.0f;
     std::uint64_t sequence=0;
     bool stale=false,repeated=false,geometry_change=false,receiver_change=false;
     bool no_frame=false,no_response=false,unrelated=false,network=false,source_clock_missing=false;
@@ -201,7 +202,7 @@ AppConfig config(const Scene& scene) {
     result.keyboard.grenade_assist_enabled=scene.local_cancel;
     result.aim.counts_per_pixel_x=static_cast<float>(scene.configured_counts_per_pixel_x);
     result.aim.counts_per_pixel_y=static_cast<float>(scene.configured_counts_per_pixel_y);
-    result.aim.max_counts_per_frame=4;result.aim.control_delay_ms=15;
+    result.aim.max_counts_per_frame=scene.max_counts_per_frame;result.aim.control_delay_ms=15;
     return result;
 }
 grenade_alignment::Result run(Scene& scene,bool verify=false,std::function<bool()> permission={}) {
@@ -447,6 +448,22 @@ void smooth_large_move() {
         "大范围图像移动必须保持原有闭环收敛："+result.error);
     expect(scene.moves>result.evidence.value("commands",0),
         "大范围图像移动必须拆成多片小步，不能每帧一次大跳");
+    // 实测人手包络模式（max_counts_per_frame=13.5）：大偏移须在极少闭环步数内完成平滑人手轨迹收敛，且单包不越限。
+    {
+        Scene fast;
+        fast.x=80;fast.y=-40;
+        fast.response_counts_per_pixel_x=fast.response_counts_per_pixel_y=0.4;
+        fast.configured_counts_per_pixel_x=fast.configured_counts_per_pixel_y=0.4;
+        fast.max_counts_per_frame=13.5f;
+        const auto fast_result=run(fast);
+        expect(fast_result.aligned&&!fast_result.canceled,
+            "人手轨迹加速模式必须稳定收敛至精对精度："+fast_result.error);
+        expect(fast_result.evidence.value("commands",99)<=6,
+            "人手轨迹加速模式 72px 偏移闭环帧数应显著压缩（<=6 帧）");
+        for (const auto& cmd:fast.commands)
+            expect(std::hypot(cmd.dx_counts,cmd.dy_counts)<=13.0+1e-6,
+                "人手轨迹单次微步不得超出 max_counts_per_frame");
+    }
 }
 void sparse_texture_coverage() {
     // 两处地图细节都落在原六块固定取样之间；模拟天空中天线/屋檐等稀疏纹理。
