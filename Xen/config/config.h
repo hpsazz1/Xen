@@ -59,6 +59,12 @@ struct GrenadeAlignmentConfig {
     // 图像对齐的最终误差容限（像素）；默认保持亚像素，实机可按鼠标最小步进放宽。
     double max_error_px = 0.35;
     double comfort_error_px = 0.28;
+    // 方案A：非出生点道具在进入走位半径内时，通过辅机 KMBOX 硬件 WASD 平滑自动走位到 <=5u 后衔接视觉精对。
+    // 出生点道具始终不触发自动走位；默认关闭，辅机生产配置开启。
+    bool auto_walk_enabled = false;
+    double auto_walk_radius_units = 100.0;
+    // 出生点道具雷达号位误认/未确认容错：同图同阵营时放行交由视觉精对核验，避免因出生号位误判卡死无法投掷。
+    bool relax_spawn_station_check = false;
 };
 
 struct RadarConfig {

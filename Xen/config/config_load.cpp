@@ -170,6 +170,12 @@ bool load_app_config(const std::string& path,
             ini.GetDoubleValue("grenade_alignment", "max_error_px", candidate.grenade_alignment.max_error_px);
         candidate.grenade_alignment.comfort_error_px =
             ini.GetDoubleValue("grenade_alignment", "comfort_error_px", candidate.grenade_alignment.comfort_error_px);
+        candidate.grenade_alignment.auto_walk_enabled =
+            ini.GetBoolValue("grenade_alignment", "auto_walk_enabled", candidate.grenade_alignment.auto_walk_enabled);
+        candidate.grenade_alignment.auto_walk_radius_units =
+            ini.GetDoubleValue("grenade_alignment", "auto_walk_radius_units", candidate.grenade_alignment.auto_walk_radius_units);
+        candidate.grenade_alignment.relax_spawn_station_check =
+            ini.GetBoolValue("grenade_alignment", "relax_spawn_station_check", candidate.grenade_alignment.relax_spawn_station_check);
         candidate.radar = {};
         candidate.radar.enabled = ini.GetBoolValue("radar", "enabled", false);
         candidate.radar.cache_root = ini.GetValue("radar", "cache_root", "cache/radar");

@@ -53,8 +53,33 @@ bool runtime_available(const Context& context, Mode mode);
 std::shared_ptr<RuntimeGrenadeControl> borrow_grenade_control(const Context& context, std::atomic_bool& canceled);
 grenade_alignment::SharedStream shared_stream(const std::shared_ptr<RuntimeGrenadeControl>& control);
 void admit(const Context& context, Mode mode);
+struct GrenadeStationCheck {
+    std::uint64_t spawn_generation = 0;
+    bool is_spawn_plan = false;
+    bool needs_auto_walk = false;
+    double target_x = 0.0;
+    double target_y = 0.0;
+    double initial_distance_u = 0.0;
+};
+
+struct GrenadeAutoWalkOutcome {
+    bool arrived = false;
+    bool canceled = false;
+    bool cleanup_known = true;
+    double final_distance_u = 0.0;
+    int walk_steps = 0;
+    std::string message;
+};
+
 bool same_spawn(const Context& context, std::uint64_t generation);
-std::uint64_t check_grenade_station(const Context& context, const Json& plan);
+GrenadeStationCheck check_grenade_station(const Context& context, const Json& plan);
+GrenadeAutoWalkOutcome run_grenade_auto_walk(
+    const Context& context,
+    double target_x,
+    double target_y,
+    double max_walk_radius_u,
+    const std::function<bool()>& permitted,
+    const std::function<void(const std::string&)>& on_status);
 
 } // namespace detail
 

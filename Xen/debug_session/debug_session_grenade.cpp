@@ -245,14 +245,15 @@ bool Session::align_grenade(const Context& context) noexcept {
         impl_->aligned_grenade.store(nullptr);
         impl_->check_posture_cleanup();
         if (snapshot()->cleanup_unknown) throw std::runtime_error("蹲姿释放未确认，不能开始新的对齐");
-        const auto spawn_generation=check_grenade_station(context,source->plan);
+        const auto station = check_grenade_station(context, source->plan);
+        const auto spawn_generation = station.spawn_generation;
         const auto epoch = ++impl_->grenade_epoch;
         const auto revision = impl_->repeat_revision.load();
         const auto path = s->grenade_selected_path;
-        impl_->guidance("aligning","正在对齐；左键取消",path);
-        LOG_INFO("debug_session", "道具手动精对开始 path={} epoch={} spawn_gen={}",
-                 path, epoch, spawn_generation);
-        return impl_->launch(State::RUNNING,true,[this,context,source,epoch,revision,path,spawn_generation] {
+        impl_->guidance("aligning", station.needs_auto_walk ? "正在自动走位到位；WASD/左键取消" : "正在对齐；左键取消", path);
+        LOG_INFO("debug_session", "道具手动精对开始 path={} epoch={} spawn_gen={} auto_walk={} dist={:.1f}",
+                 path, epoch, spawn_generation, station.needs_auto_walk, station.initial_distance_u);
+        return impl_->launch(State::RUNNING,true,[this,context,source,epoch,revision,path,spawn_generation,station] {
             std::shared_ptr<RuntimeGrenadeControl> control;
             std::shared_ptr<detail::GrenadePosture> posture;
             const auto permitted = [this,epoch,revision,&control,&posture,&context,spawn_generation] {
@@ -265,6 +266,52 @@ bool Session::align_grenade(const Context& context) noexcept {
                 const auto reference = grenade_alignment::load_reference(std::filesystem::u8path(path),source->plan);
                 control=borrow_grenade_control(context,impl_->canceled);
                 if (!permitted()) return;
+                Json auto_walk_evidence = {{"executed", false}};
+                if (station.needs_auto_walk) {
+                    const auto walk = run_grenade_auto_walk(
+                        context, station.target_x, station.target_y,
+                        context.config.grenade_alignment.auto_walk_radius_units,
+                        permitted,
+                        [this, epoch, path](const std::string& status) {
+                            impl_->guidance("aligning", status, path, epoch);
+                        });
+                    auto_walk_evidence = {
+                        {"executed", true},
+                        {"arrived", walk.arrived},
+                        {"canceled", walk.canceled},
+                        {"cleanup_known", walk.cleanup_known},
+                        {"initial_distance_u", station.initial_distance_u},
+                        {"final_distance_u", walk.final_distance_u},
+                        {"walk_steps", walk.walk_steps},
+                        {"message", walk.message},
+                    };
+                    LOG_INFO("debug_session",
+                             "道具自动走位结束 path={} arrived={} canceled={} cleanup_known={} dist={:.1f}->{:.1f} steps={} msg={}",
+                             path, walk.arrived, walk.canceled, walk.cleanup_known,
+                             station.initial_distance_u, walk.final_distance_u, walk.walk_steps, walk.message);
+                    if (!walk.cleanup_known) {
+                        if (control) control->finish(false);
+                        impl_->grenade_posture_fault->store(true);
+                        impl_->update([&](Snapshot& next) {
+                            next.cleanup_unknown = true;
+                            next.state = State::FAILED;
+                            next.message = "道具自动走位键盘释放未确认，已锁存故障";
+                        });
+                        impl_->guidance("failed", "键盘释放未确认，已停止", {}, epoch);
+                        return;
+                    }
+                    if (!walk.arrived) {
+                        if (impl_->grenade_epoch.load() != epoch) return;
+                        impl_->guidance(walk.canceled ? "hidden" : "failed", walk.message, {}, epoch);
+                        impl_->update([&](Snapshot& next) {
+                            if (impl_->grenade_epoch.load() != epoch) return;
+                            next.state = walk.canceled ? State::CANCELED : State::FAILED;
+                            next.message = walk.message;
+                        });
+                        return;
+                    }
+                    impl_->guidance("aligning", "走位到位，正在视觉精对；左键取消", path, epoch);
+                }
                 const bool crouch = source->plan.value("crouch",false);
                 if (crouch) {
                     if (!control) throw std::runtime_error("蹲姿自动找点需要先启动Runtime，以保持同一输入控制链");
@@ -290,6 +337,7 @@ bool Session::align_grenade(const Context& context) noexcept {
                 if (result.emergency_stop) cancel("急停键已取消对齐并撤销测试许可");
                 auto evidence = result.evidence;
                 if (spawn_generation) evidence["spawn_generation"]=spawn_generation;
+                evidence["auto_walk"] = auto_walk_evidence;
                 evidence["image_probe"] = image_probe_evidence;
                 evidence["code_identity"] = code_identity(); evidence["plan"] = source->plan;
                 evidence["reference_revision"] = reference.revision;

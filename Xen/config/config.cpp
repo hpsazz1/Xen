@@ -435,6 +435,9 @@ ConfigWriteResult save_config_file(const std::string& path,
         ini.SetBoolValue("grenade_alignment", "hf_consensus", config.grenade_alignment.hf_consensus);
         ini.SetDoubleValue("grenade_alignment", "max_error_px", config.grenade_alignment.max_error_px);
         ini.SetDoubleValue("grenade_alignment", "comfort_error_px", config.grenade_alignment.comfort_error_px);
+        ini.SetBoolValue("grenade_alignment", "auto_walk_enabled", config.grenade_alignment.auto_walk_enabled);
+        ini.SetDoubleValue("grenade_alignment", "auto_walk_radius_units", config.grenade_alignment.auto_walk_radius_units);
+        ini.SetBoolValue("grenade_alignment", "relax_spawn_station_check", config.grenade_alignment.relax_spawn_station_check);
         ini.SetBoolValue("radar", "enabled", config.radar.enabled);
         ini.SetValue("radar", "cache_root", config.radar.cache_root.c_str());
         ini.SetValue("radar", "hud_fingerprint", config.radar.hud_fingerprint.c_str());

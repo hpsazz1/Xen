@@ -410,6 +410,10 @@ void confirmed_station(const std::filesystem::path& root,const std::filesystem::
         h.context.radar=radar;
         require(!h.session.align_grenade(h.context) && h.session.snapshot()->message.find("容限 5")!=std::string::npos,
                 "同坐标的普通方案仍须通过 5u 站位校验");
+        h.context.config.grenade_alignment.auto_walk_enabled = true;
+        h.context.config.grenade_alignment.auto_walk_radius_units = 10.0;
+        require(!h.session.align_grenade(h.context) && h.session.snapshot()->message.find("超出自动走位范围")!=std::string::npos,
+                "开启自动走位但超出走位半径时必须拒绝并提示先靠近");
     }
     Harness h(root/"fixed",model,true);
     h.context.radar=radar;
@@ -426,6 +430,18 @@ void confirmed_station(const std::filesystem::path& root,const std::filesystem::
     radar->departed=false;
     radar->fixed.slot=5;
     require(!h.session.align_grenade(h.context),"无实测也不能借用相邻号位");
+    // 开启出生点容错后，雷达误认号位时出生点道具不触发自动走位且放行交由视觉精对。
+    h.context.config.grenade_alignment.relax_spawn_station_check = true;
+    h.context.config.grenade_alignment.auto_walk_enabled = true;
+    h.align();
+    require(h.session.snapshot()->result &&
+            h.session.snapshot()->result->contains("auto_walk") &&
+            !h.session.snapshot()->result->at("auto_walk").at("executed").get<bool>(),
+            "出生点道具开启容错后应放行视觉精对且绝不触发自动走位");
+    h.session.cancel_grenade("容错验证后清理");
+    h.session.poll(); h.assert_released();
+    h.context.config.grenade_alignment.relax_spawn_station_check = false;
+    h.context.config.grenade_alignment.auto_walk_enabled = false;
     radar->fixed.slot=6;
     h.align();
     h.device->set_throw_key_held(true);
