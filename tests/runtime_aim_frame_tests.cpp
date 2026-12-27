@@ -1018,6 +1018,26 @@ int main() {
         expect(runtime::detail::filter_giant_phantom_heads(coexisting_phantom, aim_cfg, factions, 320, 320) == 2 &&
                    coexisting_phantom.empty(),
                "两阶段过滤必须先滤除幻影头框再滤除失去虚假头框保护的幻影身体框");
+
+        // 12) 远古遗迹 VIP 匪口细长墙边（14x155, h=48.4%, h/w=11.1, conf=0.54）与荒漠迷城横躺尸体/矮箱
+        //     （22x18, w/h=1.22, conf=0.42; 68x48, w/h=1.42, conf=0.62）必须过滤；
+        //     伴随头框或高置信度（>=0.70）的扁平近身/蹲姿目标必须保留。
+        std::vector<Detection> wall_and_flat_props{
+            {165.0f, 100.0f, 179.0f, 255.0f, 0.54f, 2}, // VIP 墙边细长竖条 (14x155)
+            {150.0f, 150.0f, 172.0f, 168.0f, 0.42f, 0}, // 矮箱子 (22x18)
+            {120.0f, 180.0f, 188.0f, 228.0f, 0.62f, 0}, // 横躺尸体 (68x48)
+        };
+        expect(runtime::detail::filter_giant_phantom_heads(wall_and_flat_props, aim_cfg, factions, 320, 320) == 3 &&
+                   wall_and_flat_props.empty(),
+               "VIP细长墙边与无头低置信扁平尸体/箱子假框必须全部过滤");
+        std::vector<Detection> flat_with_head_or_high_conf{
+            {120.0f, 180.0f, 188.0f, 228.0f, 0.62f, 0}, // 带头框
+            {145.0f, 178.0f, 160.0f, 194.0f, 0.55f, 1},
+            {100.0f, 140.0f, 160.0f, 185.0f, 0.78f, 2}, // 高置信度 >= 0.70
+        };
+        expect(runtime::detail::filter_giant_phantom_heads(flat_with_head_or_high_conf, aim_cfg, factions, 320, 320) == 0 &&
+                   flat_with_head_or_high_conf.size() == 3,
+               "伴随头框或高置信度目标不得被扁平假框守卫误杀");
     }
     {
         // 跨阵营冲突守卫回归（基于第 22 轮实局 #10 T 队友误锁与 #16 真敌双阵营重框）：

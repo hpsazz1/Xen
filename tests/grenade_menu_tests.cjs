@@ -757,6 +757,35 @@ check('cycle_station_generation 递增时循环切换同站位点位，仅输出
     assert.equal(hud.plan_id,'a');
     assert.equal(hud.station_plan_index,1);
 });
+check('同出生号位多道具坐标存在1.6u微小偏移时仍合并推荐并支持循环切换',()=>{
+    const elbow={...pin('elbow','CT-Spawn-3 Elbow Smoke',[-352.49,1726.20,28.69],'de_ancient','CT'),sybz:1,usage_count_3m:564};
+    const bdoors={...pin('bdoors','CT-Spawn-3 B Doors Smoke',[-351.71,1727.63,28.79],'de_ancient','CT'),sybz:1,usage_count_3m:306};
+    reset([elbow,bdoors]);
+    state.map='de_ancient';state.team='CT';state.roundPhase='freezetime';
+    state.heldItem='smoke';state.inventory=['smoke'];
+    state.stationRadar={maps:{de_ancient:{CT:{plans:{
+        elbow:{utility:'smoke',setpos:[-352.49,1726.20,28.69]},
+        bdoors:{utility:'smoke',setpos:[-351.71,1727.63,28.79]}
+    }}}}};
+    state.radar={valid:true,map:'de_ancient',team:'CT',freeze_spawn:{slot:3,x:-352.0,y:1727.0,binding_radius:25,generation:'g3'}};
+    const picked=autoPick(state.radar,'smoke',visiblePlans(),state.stationRadar,'de_ancient','CT',200,['smoke'],'freezetime');
+    assert.equal(picked?.id,'elbow');
+    assert.equal(picked?._stationPlanCount,2);
+    assert.equal(picked?._stationPlanIndex,1);
+    state.selected='elbow';state.pending=null;
+    const next=cycleStationPlan();
+    assert.equal(next?.id,'bdoors');
+});
+check('后端清空 actual_plan_id 后自动推荐立即重选而不卡在未启用状态',()=>{
+    const elbow={...pin('elbow','CT-Spawn-3 Elbow Smoke',[-352.49,1726.20,28.69],'de_ancient','CT'),sybz:1,usage_count_3m:564};
+    reset([elbow]);
+    state.map='de_ancient';state.team='CT';state.roundPhase='freezetime';state.serviceGeneration='gen1';
+    state.heldItem='smoke';state.inventory=['smoke'];state.selected='elbow';state.pending=null;
+    state.stationRadar={maps:{de_ancient:{CT:{plans:{elbow:{utility:'smoke',setpos:[-352.49,1726.20,28.69]}}}}}};
+    state.radar={valid:true,map:'de_ancient',team:'CT',freeze_spawn:{slot:3,x:-352.0,y:1727.0,binding_radius:25,generation:'g3'}};
+    applySelection({generation:'gen1',actual_plan_id:'',guidance:{state:'hidden',plan_id:'',message:''}});
+    assert.equal(state.pending?.planId,'elbow');
+});
 check('实际 OBS 菜单六个选项为同名单选，默认自动',()=>{
     const radios=[...html.matchAll(/<input type="radio" name="radar-color" value="(\w+)"/g)];
     assert.deepEqual(radios.map(m=>m[1]),['auto','yellow','blue','green','orange','purple']);

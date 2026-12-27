@@ -184,6 +184,11 @@ function target(plan){const name=title(plan),space=name.search(/\s/);return spac
 function planName(plan){return plan.name_zh||plan.name||'';}
 function stationAnchor(plan){const p=plan&&plan.anchor&&plan.anchor.position;if(!Array.isArray(p)||p.length<3)return null;const values=p.slice(0,3);return values.every(Number.isFinite)?values:null;}
 function stationPositionKey(plan){
+  const slot=spawnStationNumber(plan);
+  if(slot>0){
+    const team=plan?.team||state.team||'';
+    return team?`${team}${slot}`:String(slot);
+  }
   const p=stationAnchor(plan);
   // 0.1u 网格会把 1422.94/1422.97 这种同一站位的 setpos 落在两个格子里；
   // 0.5u 仍按实际站位聚类，不按名称合并，只吸收小于半个单位的测量/取整差。
@@ -869,7 +874,7 @@ async function refreshReferences(){
 }
 function applySelection(value){if(state.colorSaving||!value||value.generation!==state.serviceGeneration)return;const waiting=Boolean(state.pending);
   if(state.pending&&value.request_id===state.pending.requestId&&value.state!=='pending'){state.selected=value.state==='selected'?value.plan_id:null;state.pending=null;$('action-note').textContent=value.state==='selected'?'已选中 '+planName(findPlan(value.plan_id)||{name:value.plan_id,map:state.map}):value.reason||'选择未完成';updateChoice();renderImages();rememberSelection();if(state.selected&&!imageReady(state.refs.get(state.selected),'aim'))refreshReferences();}
-  if(!waiting){const selected=typeof value.actual_plan_id==='string'?findPlan(value.actual_plan_id)?.id||null:null;if(selected!==state.selected){state.selected=selected;if(selected)state.plan=findPlan(selected);updateChoice();renderImages();rememberSelection();if(selected&&!imageReady(state.refs.get(selected),'aim'))refreshReferences();}}
+  if(!waiting){const selected=typeof value.actual_plan_id==='string'?findPlan(value.actual_plan_id)?.id||null:null;if(selected!==state.selected){state.selected=selected;if(selected)state.plan=findPlan(selected);updateChoice();renderImages();rememberSelection();if(selected&&!imageReady(state.refs.get(selected),'aim'))refreshReferences();if(!selected&&state.autoSelect)maybeAutoSelect();}}
   const guidance=value.guidance;
   if(state.autoHold&&!state.autoSelect&&guidance?.state==='hidden'&&typeof guidance.message==='string'&&guidance.message.includes('投掷动作已完成')){
     resumeAutoSelection();

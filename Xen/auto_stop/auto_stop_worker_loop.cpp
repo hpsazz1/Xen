@@ -107,15 +107,24 @@ bool AutoStopWorker::Impl::RunContext::handle_rescue_edge(RunStepState& step) {
         self.allowed && self.allowed() && self.source_permission() && !input.virtual_keys[0x23] &&
         !self.movement_blocked() && !self.paused.load() && !self.arbiter->faulted_.load();
     bool has_keyboard_debt = (active_id != 0 || software_mask != 0 || debt);
-    if (!has_keyboard_debt) {
+    bool fault_or_manual = false;
+    {
         std::lock_guard<std::mutex> lock(self.mutex);
-        has_keyboard_debt = self.state.cleanup_unknown || self.state.recovery_pending;
+        if (!has_keyboard_debt) has_keyboard_debt = self.state.cleanup_unknown;
+        fault_or_manual = self.fault || self.arbiter->faulted_.load() || self.manual_fire_id.load() != 0;
     }
-    if (normal_switch && !has_keyboard_debt) {
+    // 常规切枪（1-5/Q）在零键盘债务且无硬件故障/人工开火时，跳过冗余键盘清理与高频 INFO 刷屏；
+    // 若非 normal_switch（如 GSI 会话失信），仍严格锁存 recovery_pending 等待自动重核验。
+    if (only_weapon_keys && !has_keyboard_debt && !fault_or_manual &&
+        step.input_ok && step.events_ok && !input.virtual_keys[0x23]) {
         self.cancel_generation.fetch_add(1, std::memory_order_acq_rel);
         {
             std::lock_guard<std::mutex> lock(self.mutex);
             self.pending_id = 0;
+            if (!normal_switch) {
+                self.state.recovery_pending = true;
+                self.state.block_reason = AutoStopBlockReason::RECOVERY_PENDING;
+            }
             self.target_until = {};
             self.tracking_target_until = {};
             self.target_lost_since = {};
@@ -123,8 +132,8 @@ bool AutoStopWorker::Impl::RunContext::handle_rescue_edge(RunStepState& step) {
             ++self.state.rescue_succeeded;
         }
         target_consumed = false;
-        LOG_DEBUG("auto_stop", "常规切枪无债务快速通过：vk={}，snapshot_seq={}，held={}",
-            reported_release_keys, input.sequence, unsigned(intent.held_mask));
+        LOG_DEBUG("auto_stop", "常规切枪无债务快速通过：vk={}，snapshot_seq={}，held={}，normal_switch={}",
+            reported_release_keys, input.sequence, unsigned(intent.held_mask), normal_switch);
         emit(AutoStopExecutionKind::RESCUE, "cleanup_acknowledged");
         return true;
     }

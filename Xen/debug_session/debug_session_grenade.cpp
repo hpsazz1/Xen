@@ -68,7 +68,12 @@ void Session::update_map(const weapon::MapSnapshot& map) noexcept {
             impl_->invalidate_grenade("地图上下文已变化，请重新选择道具");
         if (prior->movement_voice_selected && (!map.valid || prior->movement_voice_epoch != map.context_epoch)) {
             ++impl_->repeat_revision; impl_->repeat_plan.store(nullptr);
-            impl_->update([](Snapshot& s) { s.repeat_ready = false; s.repeat_unavailable_reason = "语音方案的地图已失效，请重新选择"; });
+            impl_->update([](Snapshot& s) {
+                s.repeat_ready = false;
+                s.movement_voice_selected = false;
+                if (s.movement_test_mode == Mode::GRENADE_TEST) s.grenade_selected_path.clear();
+                s.repeat_unavailable_reason = "语音方案的地图已失效，请重新选择";
+            });
         }
         impl_->update([&](Snapshot& s) { s.movement_map = map; });
     } catch (...) {}
