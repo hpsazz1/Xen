@@ -131,6 +131,7 @@ struct Recorder::Impl {
         std::string id;
         std::int64_t requested_ns = 0;
         std::uint64_t render_gaps = 0, packet_gaps = 0;
+        std::uint64_t render_lagged = 0, encoder_skipped = 0, output_dropped = 0;
     };
     std::vector<Pending> pending;
     std::vector<EncodedMarker> completed;
@@ -239,8 +240,12 @@ struct Recorder::Impl {
         for (std::size_t i = 0; i < pending.size();) {
             const auto& item = pending[i];
             EncodedMarker result; result.id = item.id;
-            if (!state.packet_timing_valid) {
-                result.error = "本段存在渲染/编码重复或诊断缺口，无法仅凭CTS确认可见内容";
+            const bool marker_timing_clean =
+                state.render_lagged_frames == item.render_lagged &&
+                state.encoder_skipped_frames == item.encoder_skipped &&
+                state.output_dropped_frames == item.output_dropped;
+            if (!marker_timing_clean) {
+                result.error = "本标记期间存在渲染/编码重复或输出丢帧，无法仅凭CTS确认可见内容";
             } else if (state.render_queue_gaps != item.render_gaps || state.packet_queue_gaps != item.packet_gaps) {
                 result.error = "标记期间诊断队列存在缺口，无法确认首个编码可见帧";
             } else {
@@ -480,7 +485,15 @@ bool Recorder::mark(const std::string& id) noexcept {
         if (!impl_->state.running || impl_->state.stopping || id.empty() || id.size() > 128 ||
             impl_->pending.size() + impl_->completed.size() >= kPendingCapacity ||
             std::find(impl_->recent_ids.begin(), impl_->recent_ids.end(), id) != impl_->recent_ids.end()) return false;
-        impl_->pending.push_back({id, steady_ns(), impl_->state.render_queue_gaps, impl_->packets.dropped.load()});
+        impl_->update_statistics();
+        impl_->pending.push_back({
+            id, steady_ns(),
+            impl_->state.render_queue_gaps,
+            impl_->packets.dropped.load(),
+            impl_->state.render_lagged_frames,
+            impl_->state.encoder_skipped_frames,
+            impl_->state.output_dropped_frames,
+        });
         impl_->pending_count.store(impl_->pending.size(), std::memory_order_release);
         if (!impl_->marker.mark(id)) {
             impl_->pending.pop_back(); impl_->pending_count.store(impl_->pending.size(), std::memory_order_release); return false;
