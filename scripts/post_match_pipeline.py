@@ -409,7 +409,13 @@ def run_harvest(aux_root: pathlib.Path, host_rec: pathlib.Path, out_root: pathli
     return manifest
 
 
-def run_cleanup(aux_root: pathlib.Path, host_rec: pathlib.Path, harvest_root: pathlib.Path | None, dry_run: bool) -> dict:
+def run_cleanup(
+    aux_root: pathlib.Path,
+    host_rec: pathlib.Path,
+    harvest_root: pathlib.Path | None,
+    dry_run: bool,
+    harvest_base: pathlib.Path | None = HARVEST_BASE_DEFAULT,
+) -> dict:
     freed_host = freed_aux = 0
     if host_rec.is_dir():
         for f in host_rec.iterdir():
@@ -440,12 +446,40 @@ def run_cleanup(aux_root: pathlib.Path, host_rec: pathlib.Path, harvest_root: pa
                 freed_aux += remove_path(item)
     for f in (aux_root / "logs").glob("xen.*.log") if (aux_root / "logs").is_dir() else []:
         freed_aux += remove_path(f)
-    if harvest_root and (harvest_root / "aux_collected").is_dir():
-        for synced in (harvest_root / "aux_collected").iterdir():
-            if synced.is_dir():
-                freed_aux += remove_path(aux_root / "cache" / "datasets" / synced.name)
 
-    return {"dry_run": dry_run, "freed_host_gb": round(freed_host / (1 << 30), 2), "freed_aux_gb": round(freed_aux / (1 << 30), 2)}
+    # 汇总本轮及历史 harvest-*/aux_collected/ 中已完整落盘（非空）的会话目录，
+    # 即使 --cleanup 与 --harvest 分开执行也会清理辅机对应已同步目录，避免下次归集重复拷贝历史目录。
+    synced_names: set[str] = set()
+    aux_collected_roots: list[pathlib.Path] = []
+    if harvest_root and (harvest_root / "aux_collected").is_dir():
+        aux_collected_roots.append(harvest_root / "aux_collected")
+    if harvest_base and harvest_base.is_dir():
+        for hdir in sorted(harvest_base.glob("harvest-*")):
+            ac = hdir / "aux_collected"
+            if ac.is_dir() and ac not in aux_collected_roots:
+                aux_collected_roots.append(ac)
+    for ac_root in aux_collected_roots:
+        for synced in ac_root.iterdir():
+            if synced.is_dir() and any(synced.iterdir()):
+                synced_names.add(synced.name)
+
+    removed_synced = 0
+    aux_ds_root = aux_root / "cache" / "datasets"
+    if aux_ds_root.is_dir():
+        for name in sorted(synced_names):
+            target = aux_ds_root / name
+            if target.is_dir():
+                before_exists = target.exists()
+                freed_aux += remove_path(target)
+                if before_exists and (dry_run or not target.exists()):
+                    removed_synced += 1
+
+    return {
+        "dry_run": dry_run,
+        "freed_host_gb": round(freed_host / (1 << 30), 2),
+        "freed_aux_gb": round(freed_aux / (1 << 30), 2),
+        "removed_synced_aux_datasets": removed_synced,
+    }
 
 
 def main() -> int:
@@ -488,7 +522,13 @@ def main() -> int:
                              capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
         out["human_motion"] = json.loads(res.stdout) if res.returncode == 0 and res.stdout.strip().startswith("{") else {"exit": res.returncode, "stderr": res.stderr.strip()}
     if args.cleanup:
-        out["cleanup"] = run_cleanup(args.aux_root, args.host_rec, harvest_dir if args.harvest else None, args.dry_run)
+        out["cleanup"] = run_cleanup(
+            args.aux_root,
+            args.host_rec,
+            harvest_dir if (args.harvest or harvest_dir.is_dir()) else None,
+            args.dry_run,
+            harvest_base=HARVEST_BASE_DEFAULT,
+        )
 
     print(json.dumps(out, indent=2, ensure_ascii=False))
     return 0

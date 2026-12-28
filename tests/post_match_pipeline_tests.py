@@ -95,6 +95,26 @@ class PostMatchPipelineTests(unittest.TestCase):
         self.assertEqual(payload["harvest"]["teacher_model"], "yolo26l.pt")
         self.assertAlmostEqual(payload["harvest"]["teacher_conf"], 0.55)
 
+    def test_cleanup_removes_already_synced_aux_datasets_without_harvest(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            aux_root = base / "aux_root"
+            host_rec = base / "rec"
+            harvest_base = base / "harvests"
+            (aux_root / "cache" / "datasets" / "sess-synced").mkdir(parents=True)
+            (aux_root / "cache" / "datasets" / "sess-synced" / "a.jpg").write_bytes(b"1234")
+            (aux_root / "cache" / "datasets" / "sess-unsynced").mkdir(parents=True)
+            (aux_root / "cache" / "datasets" / "sess-unsynced" / "b.jpg").write_bytes(b"5678")
+            (harvest_base / "harvest-20261228" / "aux_collected" / "sess-synced").mkdir(parents=True)
+            (harvest_base / "harvest-20261228" / "aux_collected" / "sess-synced" / "a.jpg").write_bytes(b"1234")
+
+            res = pmp.run_cleanup(aux_root, host_rec, harvest_root=None, dry_run=False, harvest_base=harvest_base)
+            self.assertEqual(res["removed_synced_aux_datasets"], 1)
+            self.assertFalse((aux_root / "cache" / "datasets" / "sess-synced").exists())
+            self.assertTrue((aux_root / "cache" / "datasets" / "sess-unsynced").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
