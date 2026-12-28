@@ -115,6 +115,39 @@ class PostMatchPipelineTests(unittest.TestCase):
             self.assertFalse((aux_root / "cache" / "datasets" / "sess-synced").exists())
             self.assertTrue((aux_root / "cache" / "datasets" / "sess-unsynced").exists())
 
+    def test_dual_teacher_sample_classification(self) -> None:
+        # 双教师均确认同框人体与头 -> clean_positive
+        verdict = pmp.classify_dual_teacher_sample(
+            student_boxes=[(0, 100, 80, 150, 200, 0.82), (1, 115, 82, 135, 102, 0.76)],
+            cs2_teacher_boxes=[(0, 101, 79, 149, 201, 0.78), (1, 114, 81, 136, 103, 0.72)],
+            coco_person_boxes=[(98, 78, 152, 202, 0.85)],
+        )
+        self.assertEqual(verdict, "clean_positive")
+
+        # 学生触发但双教师均判无人 -> teacher_disagree_hn
+        verdict = pmp.classify_dual_teacher_sample(
+            student_boxes=[(0, 100, 80, 150, 200, 0.68)],
+            cs2_teacher_boxes=[(0, 100, 80, 150, 200, 0.12)],
+            coco_person_boxes=[],
+        )
+        self.assertEqual(verdict, "teacher_disagree_hn")
+
+        # 仅单边教师认可（如 COCO 判非人体壁灯） -> drop_ambiguous
+        verdict = pmp.classify_dual_teacher_sample(
+            student_boxes=[(0, 100, 80, 150, 200, 0.72)],
+            cs2_teacher_boxes=[(0, 100, 80, 150, 200, 0.60)],
+            coco_person_boxes=[],
+        )
+        self.assertEqual(verdict, "drop_ambiguous")
+
+        # CS2 教师发现未标注的高置信漏检目标 -> drop_ambiguous
+        verdict = pmp.classify_dual_teacher_sample(
+            student_boxes=[(0, 100, 80, 150, 200, 0.82)],
+            cs2_teacher_boxes=[(0, 100, 80, 150, 200, 0.80), (2, 10, 20, 60, 120, 0.75)],
+            coco_person_boxes=[(100, 80, 150, 200, 0.88)],
+        )
+        self.assertEqual(verdict, "drop_ambiguous")
+
 
 if __name__ == "__main__":
     unittest.main()

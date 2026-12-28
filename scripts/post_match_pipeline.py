@@ -26,6 +26,8 @@ HOST_REC_DEFAULT = pathlib.Path(r"C:\Users\Administrator\Videos\XenRecorder")
 AUX_ROOT_DEFAULT = pathlib.Path(r"\\192.168.3.20\XenLab$\releases\Xen-current")
 HARVEST_BASE_DEFAULT = ROOT / "cache" / "datasets"
 DEFAULT_PT_MODEL = ROOT / "cache" / "model-training-20261227" / "runs" / "v7-maxperf-rtx5070ti" / "weights" / "best.pt"
+DEFAULT_CS2_TEACHER = ROOT / "cache" / "model-training-20261229" / "90K-v26n-1.0.pt"
+DEFAULT_COCO_TEACHER = ROOT / "cache" / "model-training-20261229" / "yolo26l.pt"
 
 
 def pct(values: list[float], q: float) -> float:
@@ -260,12 +262,83 @@ def classify_harvest_frame(
     return "positive", s_boxes, s_clss
 
 
+def _box_iou(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
+    ix1, iy1 = max(a[0], b[0]), max(a[1], b[1])
+    ix2, iy2 = min(a[2], b[2]), min(a[3], b[3])
+    iw, ih = max(0.0, ix2 - ix1), max(0.0, iy2 - iy1)
+    inter = iw * ih
+    if inter <= 0.0:
+        return 0.0
+    aa = max(0.0, a[2] - a[0]) * max(0.0, a[3] - a[1])
+    ab = max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
+    return inter / max(1e-9, aa + ab - inter)
+
+
+def classify_dual_teacher_sample(
+    student_boxes: list[tuple[int, float, float, float, float, float]],
+    cs2_teacher_boxes: list[tuple[int, float, float, float, float, float]],
+    coco_person_boxes: list[tuple[float, float, float, float, float]],
+    min_student_conf: float = 0.60,
+    min_cs2_conf: float = 0.45,
+    min_coco_conf: float = 0.35,
+    disagree_max_conf: float = 0.25,
+) -> str:
+    """双强教师交叉仲裁辅机采集帧：
+    - student_boxes     : [(class_id, x1, y1, x2, y2, conf), ...]
+    - cs2_teacher_boxes : 跨架构 CS2 4 类教师预测 [(class_id, x1, y1, x2, y2, conf), ...]
+    - coco_person_boxes : 通用视觉大教师（COCO person）预测 [(x1, y1, x2, y2, conf), ...]
+
+    返回：
+    - "teacher_disagree_hn": 学生触发但双教师均判无人 -> 高价值硬负样本
+    - "clean_positive"     : 双教师一致认可且无遗漏高置信目标 -> 可直接入训的黄金正例
+    - "drop_ambiguous"     : 仅单边认可或存在低置信/漏标冲突 -> 丢弃
+    """
+    if not student_boxes:
+        return "drop_ambiguous"
+    max_cs2 = max((b[5] for b in cs2_teacher_boxes), default=0.0)
+    max_coco = max((b[4] for b in coco_person_boxes), default=0.0)
+    if max_cs2 < disagree_max_conf and max_coco < disagree_max_conf:
+        return "teacher_disagree_hn"
+
+    if any(b[5] < min_student_conf for b in student_boxes):
+        return "drop_ambiguous"
+
+    matched_cs2: set[int] = set()
+    for cid, x1, y1, x2, y2, _ in student_boxes:
+        best_k, best_i = -1, 0.0
+        for k, (tcid, tx1, ty1, tx2, ty2, tcf) in enumerate(cs2_teacher_boxes):
+            if tcid == cid and tcf >= min_cs2_conf:
+                iv = _box_iou((x1, y1, x2, y2), (tx1, ty1, tx2, ty2))
+                if iv > best_i:
+                    best_i, best_k = iv, k
+        if best_k < 0 or best_i < 0.45:
+            return "drop_ambiguous"
+        matched_cs2.add(best_k)
+        if cid in (0, 2):
+            coco_ok = any(
+                cf >= min_coco_conf and _box_iou((x1, y1, x2, y2), (cx1, cy1, cx2, cy2)) >= 0.30
+                for cx1, cy1, cx2, cy2, cf in coco_person_boxes
+            )
+            if not coco_ok:
+                return "drop_ambiguous"
+
+    if any(k not in matched_cs2 and b[5] >= 0.55 for k, b in enumerate(cs2_teacher_boxes)):
+        return "drop_ambiguous"
+    return "clean_positive"
+
+
 def run_harvest(aux_root: pathlib.Path, host_rec: pathlib.Path, out_root: pathlib.Path,
                 pt_model: pathlib.Path, step_s: float, dry_run: bool,
-                teacher_model: pathlib.Path | None = None, teacher_conf: float = 0.50) -> dict:
+                teacher_model: pathlib.Path | None = None, teacher_conf: float = 0.50,
+                cs2_teacher_model: pathlib.Path | None = None,
+                coco_teacher_model: pathlib.Path | None = None) -> dict:
     aux_ds = aux_root / "cache" / "datasets"
     videos = sorted(host_rec.glob("recording-*.mkv"), key=lambda p: p.stat().st_mtime) if host_rec.is_dir() else []
     aux_folders = [d for d in sorted(aux_ds.iterdir(), key=lambda p: p.stat().st_mtime) if d.is_dir()] if aux_ds.is_dir() else []
+    dual_enabled = bool(
+        cs2_teacher_model and coco_teacher_model
+        and cs2_teacher_model.is_file() and coco_teacher_model.is_file()
+    )
 
     if dry_run:
         return {
@@ -273,6 +346,9 @@ def run_harvest(aux_root: pathlib.Path, host_rec: pathlib.Path, out_root: pathli
             "out_root": str(out_root),
             "teacher_model": str(teacher_model) if teacher_model else None,
             "teacher_conf": teacher_conf,
+            "dual_teacher_enabled": dual_enabled,
+            "cs2_teacher_model": str(cs2_teacher_model) if cs2_teacher_model else None,
+            "coco_teacher_model": str(coco_teacher_model) if coco_teacher_model else None,
             "aux_folders": [d.name for d in aux_folders],
             "videos": [v.name for v in videos],
         }
@@ -390,11 +466,93 @@ def run_harvest(aux_root: pathlib.Path, host_rec: pathlib.Path, out_root: pathli
             "teacher_disagreed_hard_negatives": m_disagree,
         }
 
+    # 辅机实时采集样本自动双强教师交叉清洗分流（主机 RTX GPU 批量执行，零影响辅机 240Hz 热路径）
+    dual_stats = {"clean_positives": 0, "teacher_disagreed_hn": 0, "dropped_ambiguous": 0}
+    if dual_enabled and synced_folders:
+        clean_pos_dir = out_root / "clean_positives"
+        disagree_dir = out_root / "teacher_disagreed_hn"
+        clean_pos_dir.mkdir(parents=True, exist_ok=True)
+        disagree_dir.mkdir(parents=True, exist_ok=True)
+        t_cs2 = YOLO(str(cs2_teacher_model))
+        t_coco = YOLO(str(coco_teacher_model))
+        aux_cands: list[dict] = []
+        for sname in synced_folders:
+            sdir = aux_dir / sname
+            for jf in sorted(sdir.glob("*.json")):
+                if jf.name == "session.json":
+                    continue
+                try:
+                    obj = json.loads(jf.read_text(encoding="utf-8", errors="replace"))
+                except Exception:
+                    continue
+                dets = obj.get("detections", [])
+                if not dets:
+                    continue
+                img_path = None
+                for ext in (".png", ".jpg", ".jpeg"):
+                    cand = sdir / f"{jf.stem}{ext}"
+                    if cand.is_file():
+                        img_path = cand
+                        break
+                if img_path is None:
+                    continue
+                w_img = float(obj.get("width", 320) or 320)
+                h_img = float(obj.get("height", 320) or 320)
+                s_boxes = [
+                    (int(d["class_id"]), float(d["x1"]), float(d["y1"]), float(d["x2"]), float(d["y2"]), float(d.get("confidence", 0)))
+                    for d in dets
+                    if 0 <= int(d.get("class_id", -1)) <= 3 and float(d["x2"]) > float(d["x1"]) and float(d["y2"]) > float(d["y1"])
+                ]
+                if s_boxes:
+                    aux_cands.append({"path": img_path, "stem": f"{sname}_{jf.stem}", "w": w_img, "h": h_img, "s_boxes": s_boxes})
+        for bi in range(0, len(aux_cands), 64):
+            batch = aux_cands[bi:bi + 64]
+            paths = [str(c["path"]) for c in batch]
+            r_cs2_list = t_cs2.predict(paths, imgsz=320, conf=0.20, iou=0.45, device=device, verbose=False)
+            r_coco_list = t_coco.predict(paths, imgsz=320, conf=0.20, iou=0.45, classes=[0], device=device, verbose=False)
+            for cand, r_cs2, r_coco in zip(batch, r_cs2_list, r_coco_list):
+                cs2_b = [
+                    (int(cl), float(x1), float(y1), float(x2), float(y2), float(cf))
+                    for (x1, y1, x2, y2), cf, cl in zip(
+                        r_cs2.boxes.xyxy.cpu().numpy(),
+                        r_cs2.boxes.conf.cpu().numpy(),
+                        r_cs2.boxes.cls.cpu().numpy().astype(int),
+                    )
+                ] if (r_cs2.boxes is not None and len(r_cs2.boxes) > 0) else []
+                coco_b = [
+                    (float(x1), float(y1), float(x2), float(y2), float(cf))
+                    for (x1, y1, x2, y2), cf in zip(
+                        r_coco.boxes.xyxy.cpu().numpy(),
+                        r_coco.boxes.conf.cpu().numpy(),
+                    )
+                ] if (r_coco.boxes is not None and len(r_coco.boxes) > 0) else []
+                verdict = classify_dual_teacher_sample(cand["s_boxes"], cs2_b, coco_b)
+                if verdict == "clean_positive":
+                    dst_img = clean_pos_dir / f"{cand['stem']}{cand['path'].suffix}"
+                    shutil.copy2(cand["path"], dst_img)
+                    w_img, h_img = cand["w"], cand["h"]
+                    lbl = [
+                        f"{cid} {max(0.0, min(1.0, (x1+x2)*0.5/w_img)):.6f} {max(0.0, min(1.0, (y1+y2)*0.5/h_img)):.6f} "
+                        f"{max(1e-4, min(1.0, (x2-x1)/w_img)):.6f} {max(1e-4, min(1.0, (y2-y1)/h_img)):.6f}"
+                        for cid, x1, y1, x2, y2, _ in cand["s_boxes"]
+                    ]
+                    (clean_pos_dir / f"{cand['stem']}.txt").write_text("\n".join(lbl) + "\n", encoding="utf-8")
+                    dual_stats["clean_positives"] += 1
+                elif verdict == "teacher_disagree_hn":
+                    shutil.copy2(cand["path"], disagree_dir / f"{cand['stem']}{cand['path'].suffix}")
+                    (disagree_dir / f"{cand['stem']}.txt").write_text("", encoding="utf-8")
+                    dual_stats["teacher_disagreed_hn"] += 1
+                else:
+                    dual_stats["dropped_ambiguous"] += 1
+
     manifest = {
         "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "model": str(pt_model),
         "teacher_model": str(teacher_model) if teacher_model else None,
         "teacher_conf": teacher_conf if teacher_model else None,
+        "dual_teacher_enabled": dual_enabled,
+        "cs2_teacher_model": str(cs2_teacher_model) if dual_enabled else None,
+        "coco_teacher_model": str(coco_teacher_model) if dual_enabled else None,
         "synced_aux_folders": synced_folders,
         "matches": matches_meta,
         "totals": {
@@ -403,6 +561,9 @@ def run_harvest(aux_root: pathlib.Path, host_rec: pathlib.Path, out_root: pathli
             "video_positives": pos_count,
             "video_hard_negatives": hn_count,
             "teacher_disagreed_hard_negatives": disagree_hn_count,
+            "dual_teacher_clean_positives": dual_stats["clean_positives"],
+            "dual_teacher_disagreed_hn": dual_stats["teacher_disagreed_hn"],
+            "dual_teacher_dropped_ambiguous": dual_stats["dropped_ambiguous"],
         },
     }
     (out_root / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -491,8 +652,11 @@ def main() -> int:
     ap.add_argument("--tag", default=time.strftime("%Y%m%d-%H%M"), help="harvest-<tag> 输出目录后缀")
     ap.add_argument("--step-sec", type=float, default=5.0, help="录像抽帧间隔秒数（默认 5.0）")
     ap.add_argument("--model", type=pathlib.Path, default=DEFAULT_PT_MODEL, help="录像抽帧使用的现役轻量 YOLO .pt 权重")
-    ap.add_argument("--teacher-model", type=pathlib.Path, default=None, help="可选强教师模型 .pt 权重（如 YOLO26l/x），用于正例二次复核与分歧硬负挖掘")
+    ap.add_argument("--teacher-model", type=pathlib.Path, default=None, help="可选强教师模型 .pt 权重（如 YOLO26l/x），用于视频正例二次复核")
     ap.add_argument("--teacher-conf", type=float, default=0.50, help="强教师模型二次复核置信度门槛（默认 0.50）")
+    ap.add_argument("--cs2-teacher", type=pathlib.Path, default=DEFAULT_CS2_TEACHER, help="双强教师之跨架构 CS2 4 类模型 .pt（默认 90K-v26n-1.0.pt）")
+    ap.add_argument("--coco-teacher", type=pathlib.Path, default=DEFAULT_COCO_TEACHER, help="双强教师之通用大视觉 COCO 模型 .pt（默认 yolo26l.pt）")
+    ap.add_argument("--no-dual-teacher", action="store_true", help="显式关闭辅机素材双强教师自动清洗分流")
     ap.add_argument("--aux-root", type=pathlib.Path, default=AUX_ROOT_DEFAULT)
     ap.add_argument("--host-rec", type=pathlib.Path, default=HOST_REC_DEFAULT)
     ap.add_argument("--dry-run", action="store_true", help="仅预演，不写盘不删除")
@@ -516,6 +680,8 @@ def main() -> int:
             args.dry_run,
             teacher_model=args.teacher_model,
             teacher_conf=args.teacher_conf,
+            cs2_teacher_model=None if args.no_dual_teacher else args.cs2_teacher,
+            coco_teacher_model=None if args.no_dual_teacher else args.coco_teacher,
         )
     if args.human_motion:
         res = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "scripts" / "fit_human_aim_profile.py")],
