@@ -209,8 +209,12 @@ void Session::maintain_grenade(const Context& context, bool input_healthy) noexc
                         const auto source = impl_->repeat_plan.load();
                         if (source) {
                             if (const auto dist = plan_station_distance(source->plan, pos->world_x, pos->world_y);
-                                dist && *dist > 10.0) {
-                                moved_away = true;
+                                dist && *dist > 25.0) {
+                                if (impl_->grenade_away_streak.fetch_add(1) + 1 >= 3) {
+                                    moved_away = true;
+                                }
+                            } else {
+                                impl_->grenade_away_streak.store(0);
                             }
                         }
                     }
@@ -226,6 +230,8 @@ void Session::maintain_grenade(const Context& context, bool input_healthy) noexc
                     }
                 }
                 if (moved_away) {
+                    impl_->grenade_away_streak.store(0);
+                    LOG_INFO("debug_session", "道具等待投掷已取消：已离开对齐点位");
                     cancel_grenade("已离开对齐点位，已解除等待状态");
                     return;
                 }
@@ -248,6 +254,7 @@ bool Session::align_grenade(const Context& context) noexcept {
         if (!context.config.mouse.allow_send_input || !source->context.config.mouse.allow_send_input ||
             source->context.device != context.device) throw std::runtime_error("道具输出许可或设备已变化，请重新启用");
         impl_->aligned_grenade.store(nullptr);
+        impl_->grenade_away_streak.store(0);
         impl_->check_posture_cleanup();
         if (snapshot()->cleanup_unknown) throw std::runtime_error("蹲姿释放未确认，不能开始新的对齐");
         const auto station = check_grenade_station(context, source->plan);
@@ -379,6 +386,7 @@ bool Session::align_grenade(const Context& context) noexcept {
         },true,true);
     } catch (const std::exception& error) {
         try {
+            LOG_WARN("debug_session", "道具对齐前置拦截：{}", error.what());
             impl_->invalidate_grenade(error.what());
             if (snapshot()->cleanup_unknown) return false;
             impl_->guidance("failed",error.what(),snapshot()->grenade_selected_path);
@@ -483,6 +491,7 @@ bool Session::throw_grenade(const Context& context) noexcept {
         },true,true);
     } catch (const std::exception& error) {
         try {
+            LOG_WARN("debug_session", "道具投掷前置拦截：{}", error.what());
             impl_->invalidate_grenade(error.what());
             if (snapshot()->cleanup_unknown) return false;
             impl_->guidance("failed",error.what(),snapshot()->grenade_selected_path);

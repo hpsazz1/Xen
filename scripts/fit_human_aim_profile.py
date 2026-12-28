@@ -155,10 +155,13 @@ def fit_profile(motion_dir: Path) -> dict:
     slews = [x["slew_cps"] for x in fit_set]
     decels = [x["decel_ratio"] for x in fit_set]
 
-    # 按安全边界映射为 Xen [aim] 运动学参数
-    max_counts = round(clamp(percentile(v_peaks, 0.65), 6.0, 10.5), 2)
+    # 按安全边界映射为 Xen [aim] 运动学参数：
+    # 实测 240Hz 下 slew 过低（~250）会导致压枪扫射与 AD 急停横移时跟枪滞后；
+    # 取 ROI 起手斜率的 2.8 倍响应系数并夹紧在 [480, 960]（240Hz 单帧增量 2.0~4.0 counts，约 12~16ms 丝滑达峰），
+    # 兼顾扫射锁头跟手度与无首帧瞬跳手感。
+    max_counts = round(clamp(percentile(v_peaks, 0.70), 7.5, 10.0), 2)
     transition_ms = round(clamp(percentile(t_peaks, 0.50), 25.0, 85.0), 1)
-    slew = round(clamp(percentile(slews, 0.85), 180.0, 650.0), 1)
+    slew = round(clamp(percentile(slews, 0.85) * 2.8, 480.0, 960.0), 1)
     # 末端减速占比越高（越柔和），smoothing 越低；反之越跟手
     decel_p50 = percentile(decels, 0.50)
     smoothing = round(clamp(0.68 - decel_p50 * 0.45, 0.28, 0.58), 3)
@@ -272,10 +275,10 @@ def run_self_test() -> int:
         assert prof["valid_strokes"] == 40, f"expected 40, got {prof['valid_strokes']}"
         assert prof["ready_to_apply"] is True
         rec = prof["recommended_aim_config"]
-        assert 6.0 <= rec["max_counts_per_frame"] <= 10.5
+        assert 7.5 <= rec["max_counts_per_frame"] <= 10.0
         assert 0.28 <= rec["smoothing"] <= 0.58
         assert 25.0 <= rec["target_transition_ms"] <= 85.0
-        assert 180.0 <= rec["output_slew_counts_per_second"] <= 650.0
+        assert 480.0 <= rec["output_slew_counts_per_second"] <= 960.0
         print("SELF-TEST PASS:", json.dumps(rec, ensure_ascii=False))
     return 0
 

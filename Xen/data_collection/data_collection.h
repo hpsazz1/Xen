@@ -24,10 +24,10 @@ struct Config {
     // 连续保存到用户结束或真实写入失败；只约束瞬时缓存和队列。
     int interval_ms = 1000;
     float novelty_threshold = 0.04f;
-    int exploration_interval_ms = 10000;
+    int exploration_interval_ms = 25000;
     std::size_t queue_capacity = 8;
     std::uint64_t buffer_bytes = 32ULL * 1024 * 1024;
-    float uncertain_confidence = 0.5f;
+    float uncertain_confidence = 0.58f;
     std::uint64_t exploration_seed = 0; // 0 在启动时生成并记录实际种子。
 };
 struct Snapshot {

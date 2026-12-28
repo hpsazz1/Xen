@@ -349,7 +349,15 @@ void Collector::offer(const CapturedFrame& frame, std::span<const Detection> det
         if (detections.size() > 1024) { ++p.state.dropped; return; }
         const auto now = Clock::now();
         const bool manual = p.state.manual_pending;
-        if (!manual && p.last_check != Clock::time_point{} && now - p.last_check < std::chrono::milliseconds(p.config.interval_ms)) return;
+        const bool has_uncertain_hint = status == DetectionStatus::SUCCESS && !detections.empty() &&
+            std::any_of(detections.begin(), detections.end(), [&](const Detection& d) {
+                return std::isfinite(d.confidence) && d.confidence < p.config.uncertain_confidence;
+            });
+        // 低置信/头皮位边界难例允许以半间隔快速捕获，避免 200~500ms 短暂露头被 1s 节流漏采。
+        const int effective_interval_ms = has_uncertain_hint
+            ? std::max(250, p.config.interval_ms / 2)
+            : p.config.interval_ms;
+        if (!manual && p.last_check != Clock::time_point{} && now - p.last_check < std::chrono::milliseconds(effective_interval_ms)) return;
         p.last_check = now;
         if (!manual && !automatic_allowed) { ++p.state.filtered; return; }
         std::array<unsigned char, 768> thumbnail{};

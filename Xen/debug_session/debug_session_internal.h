@@ -123,6 +123,7 @@ struct Session::Impl {
         std::uint64_t spawn_generation = 0;
     };
     std::atomic<std::shared_ptr<const AlignedGrenade>> aligned_grenade;
+    std::atomic<int> grenade_away_streak{0};
     void check_posture_cleanup() {
         if (!grenade_posture_fault->exchange(false)) return;
         canceled = true;
