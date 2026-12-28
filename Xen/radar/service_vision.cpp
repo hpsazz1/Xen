@@ -109,7 +109,12 @@ DenseIdentity dense_identity(const cv::Mat& frame, const cv::Mat& background,
     if (best<17 || best-second<4) return result;
     result.cone_slot=winner;
     for (std::size_t i=0; i<supports.size(); ++i) {
-        if (supports[i].slot!=winner || !supports[i].distinct()) continue;
+        if (supports[i].slot!=winner) continue;
+        // 密集出生点被队友半遮挡时仅露 24~79px 月牙弧；白色视野光锥已明确指向同一号位时，
+        // 允许凭唯一月牙弧完成首局自身颜色学习，避免冻结期反复等待 7~13 秒才锁色。
+        const bool crescent_corroborated = supports[i].best >= 24 &&
+            supports[i].best - supports[i].second >= std::max(6, supports[i].best / 10);
+        if (!supports[i].distinct() && !crescent_corroborated) continue;
         if (result.color) {
             result.color=nullptr; // 两种颜色均指向光锥顶点，等待独立证据。
             return result;

@@ -19,7 +19,7 @@ inline constexpr float kMaxHeadBoxRoiAreaRatio = 0.20f;
 //   1. conf < 0.85 且 宽 > 25% ROI 且 高 > 65% ROI（贴墙砖面、A区三箱迷彩捆绑带等）；
 //   2. conf < 0.85 且 高 > 85% ROI（贯通整高 ROI 的拱门石柱/箱体金属立柱/木箱竖棱等）；
 //   3. conf < 0.65 且 宽 > 17% ROI 且 高 > 52% ROI（香蕉道石墙角、A二楼楼梯墙、酒窖木桶架、自行车铁桶等）；
-//   4. conf < 0.80 且 高 > 42% ROI 且 高宽比 h/w > 5.0（极细长无头外墙石柱、远古遗迹匪口墙边、商店门缝阴影等）；
+//   4. conf < 0.80 且 高 > 18% ROI 且 高宽比 h/w > 5.0（极细长无头外墙石柱、灯柱、远古遗迹匪口墙边、商店门缝阴影等）；
 //   5. conf < 0.70 且 宽 > 1.15 * 高（无头横躺尸体、矮箱子、垃圾桶等扁平静态假框）；
 // 放行伴随同阵营头框或高置信度的真实贴脸/门洞/蹲姿敌人。
 inline constexpr float kTallHeadlessBodyMinWidthRatio = 0.25f;
@@ -29,7 +29,7 @@ inline constexpr float kGiantHeadlessBodyMaxConfidence = 0.85f;
 inline constexpr float kMidLowConfHeadlessBodyMinWidthRatio = 0.17f;
 inline constexpr float kMidLowConfHeadlessBodyMinHeightRatio = 0.52f;
 inline constexpr float kMidLowConfHeadlessBodyMaxConfidence = 0.65f;
-inline constexpr float kThinPillarHeadlessBodyMinHeightRatio = 0.42f;
+inline constexpr float kThinPillarHeadlessBodyMinHeightRatio = 0.18f;
 inline constexpr float kThinPillarHeadlessBodyMinAspectRatio = 5.0f;
 inline constexpr float kThinPillarHeadlessBodyMaxConfidence = 0.80f;
 inline constexpr float kFlatHeadlessBodyMinWidthOverHeight = 1.15f;

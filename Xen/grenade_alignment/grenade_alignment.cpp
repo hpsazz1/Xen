@@ -38,10 +38,10 @@ constexpr auto kRunDuration = 5s;
 // 图像直接接管时没有雷达横向大跳，X/Y两轴需在原有5秒窗口内一起收尾；
 // 仍保留有限步数和进度门，不允许无响应时无限输出。
 constexpr int kMaximumAlignmentCommands = 96;
-// 图像闭环人手轨迹参数（来自 cache/human-motion/profile.json 7,799 条真实人手拉枪拟合）：
+// 图像闭环人手轨迹参数（来自 cache/human-motion/profile.json 真实人手拉枪拟合）：
 // 10-bin 归一化速度包络（起步加速 → 中段峰值 → 末段自然减速），以 4ms 微步节拍发包，
-// 每微步严格受 max_counts_per_frame 约束，大幅缩短 40~100px 道具瞄点耗时且无机器阶跃感。
-constexpr double kSmoothMoveThreshold = 0.06;
+// 每微步严格受 max_counts_per_frame 约束，大幅缩短道具瞄点耗时且丝滑连贯无阶跃感。
+constexpr double kSmoothMoveThreshold = 0.015;
 constexpr auto kSmoothMoveChunkInterval = 4ms;
 constexpr std::array<double, 10> kHumanVelocityEnvelope = {
     0.2722, 0.3800, 0.4404, 0.4635, 0.4670,
@@ -813,6 +813,25 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
         bool cliff_probe_attempted = false;
         cv::Point2d move_origin_error{};
         Clock::time_point move_sent_at{};
+        // 物理鼠标换算基线：优先采用已标定的 plant_source_pixels_per_count_y（如 0.5215 px/count -> 1.92 counts/px），
+        // 避免误用 Aim 比例增益 counts_per_pixel（~0.40）导致每步仅收敛 15% 而呈现“一段一段走”；
+        // 并在首次观测到有效画面位移后在线平滑自校准（有界夹紧至 [0.5x, 5.0x]），兼容未标定场景。
+        const bool has_plant_scale = std::isfinite(config.aim.plant_source_pixels_per_count_y) &&
+            config.aim.plant_source_pixels_per_count_y > 0.05f &&
+            config.aim.plant_source_pixels_per_count_y < 10.0f;
+        const double base_cpp_y = has_plant_scale
+            ? (1.0 / static_cast<double>(config.aim.plant_source_pixels_per_count_y))
+            : static_cast<double>(config.aim.counts_per_pixel_y);
+        const double base_cpp_x = has_plant_scale
+            ? (base_cpp_y * (static_cast<double>(config.aim.counts_per_pixel_x) /
+                             static_cast<double>(config.aim.counts_per_pixel_y)))
+            : static_cast<double>(config.aim.counts_per_pixel_x);
+        double eff_cpp_x = base_cpp_x;
+        double eff_cpp_y = base_cpp_y;
+        int last_sent_x = 0, last_sent_y = 0;
+        bool has_last_sent = false;
+        std::string last_cmd_patch_mode;
+        int mode_flip_skips = 0;
         int stable_frames=0;
         bool settling=dependencies.settle_before_alignment&&!verify_only;
         int settling_frames=0;
@@ -959,6 +978,24 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
                                               std::abs(error.y - move_origin_error.y));
                 if (moved >= kObservedMoveThresholdPixels) {
                     awaiting_move_effect = false;
+                    // 在线物理灵敏度自校准：仅在同模式、同向有效位移 >= 0.5px 时更新，避免模式跳变污染增益。
+                    if (has_last_sent && !measured.coarse_only && measured.patch_mode == last_cmd_patch_mode) {
+                        const double dpx_x = move_origin_error.x - error.x;
+                        const double dpx_y = move_origin_error.y - error.y;
+                        if (std::abs(last_sent_x) >= 2 && dpx_x * last_sent_x > 0.0 && std::abs(dpx_x) >= 0.5) {
+                            const double measured_cpp_x = std::clamp(
+                                std::abs(static_cast<double>(last_sent_x)) / (std::abs(dpx_x) * g.scale_x),
+                                base_cpp_x * 0.5, base_cpp_x * 5.0);
+                            eff_cpp_x = eff_cpp_x * 0.30 + measured_cpp_x * 0.70;
+                        }
+                        if (std::abs(last_sent_y) >= 2 && dpx_y * last_sent_y > 0.0 && std::abs(dpx_y) >= 0.5) {
+                            const double measured_cpp_y = std::clamp(
+                                std::abs(static_cast<double>(last_sent_y)) / (std::abs(dpx_y) * g.scale_y),
+                                base_cpp_y * 0.5, base_cpp_y * 5.0);
+                            eff_cpp_y = eff_cpp_y * 0.30 + measured_cpp_y * 0.70;
+                        }
+                        has_last_sent = false;
+                    }
                 } else if (now - move_sent_at < in_flight_wait_limit) {
                     // 上一条鼠标指令尚未经“设备→游戏→采集/NDI”闭环回传到画面，
                     // 等待在途响应落定而不补发第二条重复指令，消除末段 2-count 过冲与乒乓震荡。
@@ -968,6 +1005,21 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
                     awaiting_move_effect = false;
                 }
             }
+            // 防止 hf_consensus 与 fallback_texture 边界交替闪烁导致 ±1 count 反向乒乓：
+            // 当上一步为 hf_consensus、本帧短暂回落至 fallback_texture 且误差反向跳变 > 2px 时，最多等待 2 帧复稳。
+            if (commands && last_cmd_patch_mode == "hf_consensus" &&
+                measured.patch_mode == "fallback_texture" && mode_flip_skips < 2) {
+                const bool flip_x = (last_sent_x != 0) && (error.x * move_origin_error.x < 0.0) &&
+                    (std::abs(error.x - move_origin_error.x) > 2.0);
+                const bool flip_y = (last_sent_y != 0) && (error.y * move_origin_error.y < 0.0) &&
+                    (std::abs(error.y - move_origin_error.y) > 2.0);
+                if (flip_x || flip_y) {
+                    ++mode_flip_skips;
+                    dependencies.sleep(2ms);
+                    continue;
+                }
+            }
+            mode_flip_skips = 0;
             // 同一反向增大门按轴复核，防止原来较大的另一轴掩盖视角突变。
             const double increased=std::max(std::abs(error.x)-std::abs(move_origin_error.x),
                                             std::abs(error.y)-std::abs(move_origin_error.y));
@@ -981,11 +1033,11 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
             if (remaining<std::chrono::milliseconds(config.mouse.kmbox_command_timeout_ms+100)) break;
             const double max_axis_px = std::max(std::abs(error.x), std::abs(error.y));
             const double limit = std::floor(config.aim.max_counts_per_frame);
-            const bool use_human_stroke = normalized > kSmoothMoveThreshold;
-            const double gain = use_human_stroke ? 0.80 : (max_axis_px > 3.0 ? 0.72 : 0.55);
-            double dx = error.x * g.scale_x * config.aim.counts_per_pixel_x * gain;
-            double dy = error.y * g.scale_y * config.aim.counts_per_pixel_y * gain;
-            const double stroke_limit = (use_human_stroke && limit >= 6.0) ? (limit * 3.0) : limit;
+            const bool use_human_stroke = (limit >= 6.0) ? (normalized > kSmoothMoveThreshold) : (normalized > 0.06);
+            const double gain = use_human_stroke ? 0.86 : (max_axis_px > 3.0 ? 0.75 : 0.60);
+            double dx = error.x * g.scale_x * eff_cpp_x * gain;
+            double dy = error.y * g.scale_y * eff_cpp_y * gain;
+            const double stroke_limit = (use_human_stroke && limit >= 6.0) ? (limit * 6.0) : limit;
             const double norm = std::hypot(dx, dy);
             if (norm > stroke_limit) { dx *= stroke_limit / norm; dy *= stroke_limit / norm; }
             if (!std::isfinite(dx) || !std::isfinite(dy) ||
@@ -1006,10 +1058,10 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
             const int max_axis_counts = std::max(std::abs(ix), std::abs(iy));
             if (use_human_stroke && max_axis_counts > 1) {
                 // 按实测人手 10-bin 速度包络积分分配微步，每微步严格 <= limit 且以 4ms 节拍发包，
-                // 既保留人手加速-峰值-减速手感，又把大偏移收敛耗时缩短 2~3 倍。
+                // 既保留人手加速-峰值-减速丝滑手感，又把大/中偏移一次连贯收敛到位。
                 const int min_steps_for_limit = std::max(2, static_cast<int>(std::ceil(stroke_norm / std::max(1.0, limit * 0.65))));
                 const int chunk_count = std::min(max_axis_counts,
-                    std::clamp(std::max(min_steps_for_limit, static_cast<int>(std::ceil(stroke_norm / std::max(2.0, limit * 0.45)))), 3, 10));
+                    std::clamp(std::max(min_steps_for_limit, static_cast<int>(std::ceil(stroke_norm / std::max(2.0, limit * 0.45)))), 3, 16));
                 int sent_x = 0, sent_y = 0;
                 for (int step = 1; step <= chunk_count; ++step) {
                     const double frac = (step == chunk_count)
@@ -1058,6 +1110,10 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
             awaiting_move_effect = true;
             move_origin_error = error;
             move_sent_at = dependencies.now();
+            last_sent_x = ix;
+            last_sent_y = iy;
+            has_last_sent = true;
+            last_cmd_patch_mode = measured.patch_mode;
             // ACK不是屏幕效果；后续只能消费命令完成及配置响应延时之后的新源帧。
             observe_after=move_sent_at+std::chrono::duration_cast<Clock::duration>(
                 std::chrono::duration<double,std::milli>(config.aim.control_delay_ms));

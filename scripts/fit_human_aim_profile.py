@@ -84,14 +84,11 @@ def analyze_stroke(obj: dict) -> dict | None:
     if v_peak_4ms < 1.5 or t_peak_ms < 12.0:
         return None
 
-    # 起手平均加速度斜率（折算 counts/s^2 -> 用于 output_slew_counts_per_second）
-    # 注意 Xen 的 output_slew_counts_per_second 定义为每帧步长每秒允许增加的 counts/s
-    # 即 delta(counts_per_frame) / dt_s，所以 slew = v_peak_4ms / (t_peak_ms / 1000)
+    # 起手平均加速度斜率（counts/frame/s -> 直接对应 Xen 的 output_slew_counts_per_second）
+    # Aim 中 output_slew_step = output_slew_counts_per_second * dt，用于限制相邻两帧步长增量，
+    # 因此真实量纲即为 v_peak_4ms / (t_peak_ms / 1000)，不得再乘以帧率 240Hz。
     t_accel_s = max(0.015, t_peak_ms / 1000.0)
-    # 转换为 counts/s 级别的 slew（Aim 中 max_delta = output_slew * dt，单帧最大步长变化量）
-    # 例如 slew=2600 @ 240Hz -> 单帧步长最多增加 2600/240 = 10.8 counts（实际用于速度/步长斜率）
-    v_peak_cps = v_peak_4ms * 240.0
-    slew_cps = v_peak_cps / (t_accel_s * 10.0)
+    slew_cps = v_peak_4ms / t_accel_s
 
     # 末端减速占比：峰值之后的减速平滑度
     decel_ms = max(1.0, total_t - t_peak_ms)
@@ -148,15 +145,20 @@ def fit_profile(motion_dir: Path) -> dict:
             "reason": "尚无有效纯人手轨迹样本，请正常游玩/练枪持续采集后再拟合。",
         }
 
-    v_peaks = [x["v_peak_4ms"] for x in parsed]
-    t_peaks = [x["t_peak_ms"] for x in parsed]
-    slews = [x["slew_cps"] for x in parsed]
-    decels = [x["decel_ratio"] for x in parsed]
+    # Aim 仅工作在 320x320 ROI 内（单边 <= 160px），优先基于 ROI 尺度拉枪（net <= 200 counts）
+    # 拟合峰值步长与起手斜率，避免全屏大幅转身把 max_counts_per_frame 拉爆。
+    roi_parsed = [x for x in parsed if x["net"] <= 200.0]
+    fit_set = roi_parsed if len(roi_parsed) >= 20 else parsed
+
+    v_peaks = [x["v_peak_4ms"] for x in fit_set]
+    t_peaks = [x["t_peak_ms"] for x in fit_set]
+    slews = [x["slew_cps"] for x in fit_set]
+    decels = [x["decel_ratio"] for x in fit_set]
 
     # 按安全边界映射为 Xen [aim] 运动学参数
-    max_counts = round(clamp(percentile(v_peaks, 0.85), 6.0, 13.5), 2)
+    max_counts = round(clamp(percentile(v_peaks, 0.65), 6.0, 10.5), 2)
     transition_ms = round(clamp(percentile(t_peaks, 0.50), 25.0, 85.0), 1)
-    slew = round(clamp(percentile(slews, 0.80), 1200.0, 4200.0), 1)
+    slew = round(clamp(percentile(slews, 0.85), 180.0, 650.0), 1)
     # 末端减速占比越高（越柔和），smoothing 越低；反之越跟手
     decel_p50 = percentile(decels, 0.50)
     smoothing = round(clamp(0.68 - decel_p50 * 0.45, 0.28, 0.58), 3)
@@ -270,10 +272,10 @@ def run_self_test() -> int:
         assert prof["valid_strokes"] == 40, f"expected 40, got {prof['valid_strokes']}"
         assert prof["ready_to_apply"] is True
         rec = prof["recommended_aim_config"]
-        assert 6.0 <= rec["max_counts_per_frame"] <= 13.5
+        assert 6.0 <= rec["max_counts_per_frame"] <= 10.5
         assert 0.28 <= rec["smoothing"] <= 0.58
         assert 25.0 <= rec["target_transition_ms"] <= 85.0
-        assert 1200.0 <= rec["output_slew_counts_per_second"] <= 4200.0
+        assert 180.0 <= rec["output_slew_counts_per_second"] <= 650.0
         print("SELF-TEST PASS:", json.dumps(rec, ensure_ascii=False))
     return 0
 

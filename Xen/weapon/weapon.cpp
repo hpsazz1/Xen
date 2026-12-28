@@ -412,6 +412,10 @@ Status GsiState::ingest(std::string_view body, const GsiConfig& config,
         if (team_epoch_ == std::numeric_limits<std::uint64_t>::max() || !control_state(incoming) || incoming.valid_until <= now) {
             incoming.team = Team::UNKNOWN;
             incoming.game_phase = GamePhase::UNKNOWN;
+        }
+        // RoundPhase 仅服务于只读雷达出生点与阶段展示，不依赖当前手持武器是否为合法枪械；
+        // 避免自由购买期或局内切刀/切雷/买枪触发短暂非控制态时反复抹除 freezetime/live 阶段。
+        if (!incoming.identity_match || !incoming.player_playing || incoming.valid_until <= now) {
             incoming.round_phase = RoundPhase::UNKNOWN;
         }
         incoming.team_epoch = team_epoch_;
