@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
-"""持续人手鼠标轨迹运动学拟合与辅机 Aim 参数自动更新工具。
+"""持续人手鼠标轨迹运动学拟合、全模块手感画像统一与实局遥测自校准工具。
 
 从 <辅机或本地>/cache/human-motion/strokes-*.jsonl 读取纯人手自由瞄准轨迹，
-提取个人拉枪的 240Hz 等效峰值速度、起手加速斜率（slew rate）、起手爬坡时长与末端减速阻尼，
-拟合出安全夹紧后的个人运动学配置并落盘 profile.json；可选 --apply-aux 备份并原子更新辅机 config.ini。
+统一产出 Schema 2 个人动力学画像（兼容 Schema 1）：
+  1. [aim] 运动学参数（max_counts_per_frame / smoothing / target_transition_ms / output_slew_counts_per_second）
+  2. [grenade_alignment] 10-bin 归一化人手速度包络（C++ grenade_alignment 启动自动加载，告别硬编码）
+  3. [recoil_profile] 真人微操直度/抖动与压枪跟手度建议
+  4. 可选 --telemetry-csv 结合实局 cache/runtime/*.csv 统计削顶率与帧耗，生成带安全夹紧的遥测自校准 diff 建议
+  5. 可选 --apply-aux 备份并原子更新辅机 config.ini。
 """
 from __future__ import annotations
 
 import argparse
+import csv
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -16,6 +21,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 AUX_PACKAGE_DEFAULT = Path(r"\\192.168.3.20\XenLab$\releases\Xen-current")
@@ -50,9 +56,10 @@ def analyze_stroke(obj: dict) -> dict | None:
     if straightness < 0.60 or net > 900.0:
         return None
 
-    # 展开时间轴（ms）与瞬时步长
+    # 展开时间轴（ms）、瞬时步长与垂直偏摆（衡量真人微操自然抖动）
     t_ms = 0.0
     pts: list[tuple[float, float]] = []
+    step_dys: list[float] = []
     for item in samples:
         if not isinstance(item, list) or len(item) != 3:
             continue
@@ -60,6 +67,7 @@ def analyze_stroke(obj: dict) -> dict | None:
         t_ms += max(0.0, float(dt_us)) / 1000.0
         dist = math.hypot(float(dx), float(dy))
         pts.append((t_ms, dist))
+        step_dys.append(abs(float(dy)))
     if len(pts) < 8 or pts[-1][0] < 35.0:
         return None
 
@@ -85,8 +93,6 @@ def analyze_stroke(obj: dict) -> dict | None:
         return None
 
     # 起手平均加速度斜率（counts/frame/s -> 直接对应 Xen 的 output_slew_counts_per_second）
-    # Aim 中 output_slew_step = output_slew_counts_per_second * dt，用于限制相邻两帧步长增量，
-    # 因此真实量纲即为 v_peak_4ms / (t_peak_ms / 1000)，不得再乘以帧率 240Hz。
     t_accel_s = max(0.015, t_peak_ms / 1000.0)
     slew_cps = v_peak_4ms / t_accel_s
 
@@ -94,7 +100,15 @@ def analyze_stroke(obj: dict) -> dict | None:
     decel_ms = max(1.0, total_t - t_peak_ms)
     decel_ratio = decel_ms / max(1.0, total_t)
 
-    # 10 段归一化速度包络（供可视化与长期轨迹演进对比）
+    # 末段微调抖动指标（末 25% 样本的平均步长变化）
+    tail_start = max(0, int(len(vel_series) * 0.75))
+    tail_vels = [v for _, v in vel_series[tail_start:]]
+    tail_mean = sum(tail_vels) / max(1, len(tail_vels))
+    tail_std = math.sqrt(
+        sum((v - tail_mean) ** 2 for v in tail_vels) / max(1, len(tail_vels))
+    )
+
+    # 10 段归一化速度包络（供可视化、长期演进与 GrenadeAlignment 动态加载）
     bins = [0.0] * 10
     counts = [0] * 10
     for ti, vi in vel_series:
@@ -111,11 +125,125 @@ def analyze_stroke(obj: dict) -> dict | None:
         "t_peak_ms": t_peak_ms,
         "slew_cps": slew_cps,
         "decel_ratio": decel_ratio,
+        "tail_vel_std": tail_std,
         "envelope": envelope,
     }
 
 
-def fit_profile(motion_dir: Path) -> dict:
+def analyze_runtime_telemetry(
+    telemetry_path: Path,
+    recommended_aim: dict[str, float],
+) -> dict[str, Any]:
+    """解析 cache/runtime/*.csv 实局遥测并计算削顶率、协作率与自校准建议。"""
+    csv_files = (
+        [telemetry_path]
+        if telemetry_path.is_file()
+        else sorted(telemetry_path.glob("*.csv"))
+    )
+    if not csv_files:
+        return {
+            "files_scanned": 0,
+            "rows_scanned": 0,
+            "available": False,
+            "reason": f"未找到遥测 CSV: {telemetry_path}",
+        }
+
+    max_cap = float(recommended_aim.get("max_counts_per_frame", 9.0))
+    clip_thresh = max_cap * 0.95
+    active_aim_frames = 0
+    clipped_dx_frames = 0
+    recoil_y_owned_frames = 0
+    recoil_y_conflict_frames = 0
+    abs_dx_samples: list[float] = []
+    total_ms_samples: list[float] = []
+    rows_scanned = 0
+
+    for f in csv_files:
+        try:
+            with f.open("r", encoding="utf-8", errors="replace", newline="") as fh:
+                reader = csv.DictReader(fh)
+                for row in reader:
+                    rows_scanned += 1
+                    try:
+                        total_ms = float(row.get("total_ms", "") or 0.0)
+                        if total_ms > 0.0:
+                            total_ms_samples.append(total_ms)
+                    except ValueError:
+                        pass
+
+                    raw_dx = row.get("aim_command_dx_counts")
+                    raw_dy = row.get("aim_command_dy_counts")
+                    recoil_owned = str(row.get("recoil_y_owned", "")).strip().lower() in {"1", "true", "yes"}
+                    dx_val = 0.0
+                    dy_val = 0.0
+                    try:
+                        if raw_dx is not None and raw_dx != "":
+                            dx_val = float(raw_dx)
+                        if raw_dy is not None and raw_dy != "":
+                            dy_val = float(raw_dy)
+                    except ValueError:
+                        continue
+
+                    if recoil_owned:
+                        recoil_y_owned_frames += 1
+                        if abs(dy_val) > 1e-6:
+                            recoil_y_conflict_frames += 1
+
+                    if abs(dx_val) > 1e-6 or abs(dy_val) > 1e-6:
+                        active_aim_frames += 1
+                        abs_dx_samples.append(abs(dx_val))
+                        if abs(dx_val) >= clip_thresh:
+                            clipped_dx_frames += 1
+        except OSError:
+            continue
+
+    clip_rate_pct = (
+        round(clipped_dx_frames / active_aim_frames * 100.0, 2)
+        if active_aim_frames > 0
+        else 0.0
+    )
+    adjustments: dict[str, Any] = {}
+    notes: list[str] = []
+    if active_aim_frames >= 50:
+        if clip_rate_pct > 12.0 and max_cap < 10.0:
+            new_cap = round(clamp(max_cap + 0.5, 7.5, 10.0), 2)
+            adjustments["max_counts_per_frame"] = {
+                "from": max_cap,
+                "to": new_cap,
+                "reason": f"实局 Aim X 轴削顶率 {clip_rate_pct:.2f}% > 12%，建议小步抬升上限改善大位移跟手度",
+            }
+        elif clip_rate_pct < 1.0 and max_cap > 8.0 and percentile(abs_dx_samples, 0.95) < max_cap * 0.65:
+            new_cap = round(clamp(max_cap - 0.4, 7.5, 10.0), 2)
+            adjustments["max_counts_per_frame"] = {
+                "from": max_cap,
+                "to": new_cap,
+                "reason": f"实局 P95 步长仅 {percentile(abs_dx_samples, 0.95):.2f} counts 且削顶率 <1%，可略收紧上限增强微调稳态",
+            }
+        else:
+            notes.append(f"Aim 削顶率 {clip_rate_pct:.2f}% 处于健康区间 [1%, 12%]，无需调整 max_counts_per_frame。")
+    if recoil_y_conflict_frames > 0:
+        notes.append(f"检测到 {recoil_y_conflict_frames} 帧 recoil_y_owned 期间 Aim |dy|>0，建议核查混合压枪契约。")
+
+    return {
+        "available": rows_scanned > 0,
+        "files_scanned": len(csv_files),
+        "rows_scanned": rows_scanned,
+        "active_aim_frames": active_aim_frames,
+        "dx_clip_rate_pct": clip_rate_pct,
+        "dx_abs_p95": round(percentile(abs_dx_samples, 0.95), 2),
+        "total_ms_p50": round(percentile(total_ms_samples, 0.50), 2),
+        "total_ms_p95": round(percentile(total_ms_samples, 0.95), 2),
+        "recoil_y_owned_frames": recoil_y_owned_frames,
+        "recoil_y_conflict_frames": recoil_y_conflict_frames,
+        "recommended_adjustments": adjustments,
+        "notes": notes,
+    }
+
+
+def fit_profile(
+    motion_dir: Path,
+    telemetry_path: Path | None = None,
+) -> dict[str, Any]:
     files = sorted(motion_dir.glob("strokes-*.jsonl"))
     parsed = []
     raw_lines = 0
@@ -135,7 +263,7 @@ def fit_profile(motion_dir: Path) -> dict:
 
     if not parsed:
         return {
-            "schema": 1,
+            "schema": 2,
             "updated_at_utc": datetime.now(timezone.utc).isoformat(),
             "source_dir": str(motion_dir),
             "files_scanned": len(files),
@@ -154,45 +282,76 @@ def fit_profile(motion_dir: Path) -> dict:
     t_peaks = [x["t_peak_ms"] for x in fit_set]
     slews = [x["slew_cps"] for x in fit_set]
     decels = [x["decel_ratio"] for x in fit_set]
+    straightnesses = [x["straightness"] for x in fit_set]
+    tail_stds = [x["tail_vel_std"] for x in fit_set]
 
     # 按安全边界映射为 Xen [aim] 运动学参数：
-    # 实测 240Hz 下 slew 过低（~250）会导致压枪扫射与 AD 急停横移时跟枪滞后；
-    # 取 ROI 起手斜率的 2.8 倍响应系数并夹紧在 [480, 960]（240Hz 单帧增量 2.0~4.0 counts，约 12~16ms 丝滑达峰），
-    # 兼顾扫射锁头跟手度与无首帧瞬跳手感。
     max_counts = round(clamp(percentile(v_peaks, 0.70), 7.5, 10.0), 2)
     transition_ms = round(clamp(percentile(t_peaks, 0.50), 25.0, 85.0), 1)
     slew = round(clamp(percentile(slews, 0.85) * 2.8, 480.0, 960.0), 1)
-    # 末端减速占比越高（越柔和），smoothing 越低；反之越跟手
     decel_p50 = percentile(decels, 0.50)
     smoothing = round(clamp(0.68 - decel_p50 * 0.45, 0.28, 0.58), 3)
 
     mean_env = [
-        round(sum(x["envelope"][i] for x in parsed) / len(parsed), 4)
+        round(max(0.05, sum(x["envelope"][i] for x in parsed) / len(parsed)), 4)
         for i in range(10)
     ]
 
-    return {
-        "schema": 1,
+    straight_p50 = round(percentile(straightnesses, 0.50), 3)
+    tail_std_p50 = round(percentile(tail_stds, 0.50), 3)
+    # 压枪横向跟手度与个人轨迹平滑度的统一建议
+    recoil_slew_match = round(clamp(slew / 700.0, 0.75, 1.35), 3)
+    recoil_hint = (
+        "手部微操稳健直度高，混合压枪保持标准横向跟手增益即可"
+        if straight_p50 >= 0.88
+        else "末段手部微调波动略高，建议混合压枪保持当前平滑阻尼避免过补"
+    )
+
+    recommended_aim = {
+        "max_counts_per_frame": max_counts,
+        "smoothing": smoothing,
+        "target_transition_ms": transition_ms,
+        "output_slew_counts_per_second": slew,
+    }
+
+    profile: dict[str, Any] = {
+        "schema": 2,
         "updated_at_utc": datetime.now(timezone.utc).isoformat(),
         "source_dir": str(motion_dir),
         "files_scanned": len(files),
         "raw_strokes": raw_lines,
         "valid_strokes": len(parsed),
+        "roi_strokes": len(roi_parsed),
         "ready_to_apply": len(parsed) >= 30,
         "metrics": {
             "v_peak_4ms_p50": round(percentile(v_peaks, 0.50), 2),
             "v_peak_4ms_p85": round(percentile(v_peaks, 0.85), 2),
             "t_peak_ms_p50": round(percentile(t_peaks, 0.50), 1),
             "decel_ratio_p50": round(decel_p50, 3),
+            "straightness_p50": straight_p50,
+            "tail_vel_std_p50": tail_std_p50,
             "normalized_velocity_envelope_10bins": mean_env,
         },
-        "recommended_aim_config": {
-            "max_counts_per_frame": max_counts,
-            "smoothing": smoothing,
-            "target_transition_ms": transition_ms,
-            "output_slew_counts_per_second": slew,
+        "recommended_aim_config": recommended_aim,
+        "grenade_alignment": {
+            "velocity_envelope_10bins": mean_env,
+            "v_peak_4ms_p50": round(percentile(v_peaks, 0.50), 2),
+            "recommended_max_counts_per_frame": max_counts,
+        },
+        "recoil_profile": {
+            "straightness_p50": straight_p50,
+            "micro_jitter_std_p50": tail_std_p50,
+            "recommended_slew_match_ratio": recoil_slew_match,
+            "humanized_tracking_hint": recoil_hint,
         },
     }
+
+    if telemetry_path is not None:
+        profile["telemetry_calibration"] = analyze_runtime_telemetry(
+            telemetry_path, recommended_aim
+        )
+
+    return profile
 
 
 def apply_to_config(config_path: Path, aim_cfg: dict) -> tuple[str, str, Path]:
@@ -239,39 +398,52 @@ def apply_to_config(config_path: Path, aim_cfg: dict) -> tuple[str, str, Path]:
 
 
 def run_self_test() -> int:
-    # 生成 40 条合成 Minimum-Jerk 钟形速度曲线人手轨迹进行端到端自检
+    # 生成 40 条合成 Minimum-Jerk 钟形速度曲线人手轨迹 + 合成遥测 CSV 进行端到端自检
     import tempfile
+
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
         f = d / "strokes-20261226.jsonl"
         lines = []
         for k in range(40):
-            # 160ms 总时长，总位移 180 counts，240Hz (4167us) 采样
             n = 38
-            total_disp = 160.0 + (k % 5) * 15.0
+            total_disp = 115.0 + (k % 5) * 8.0
             samples = []
             prev_s = 0.0
             total_c = 0.0
             net_x = 0
             for i in range(n):
                 tau = (i + 1) / n
-                # Minimum-jerk position: 10*t^3 - 15*t^4 + 6*t^5
                 s = total_disp * (10 * tau**3 - 15 * tau**4 + 6 * tau**5)
                 dx = int(round(s - prev_s))
                 prev_s += dx
                 net_x += dx
                 total_c += abs(dx)
                 samples.append([0 if i == 0 else 4167, dx, 0])
-            lines.append(json.dumps({
-                "ts": 1798284000 + k,
-                "dur_ms": (n - 1) * 4.167,
-                "total": total_c,
-                "net": abs(net_x),
-                "n": len(samples),
-                "s": samples,
-            }))
+            lines.append(
+                json.dumps(
+                    {
+                        "ts": 1798284000 + k,
+                        "dur_ms": (n - 1) * 4.167,
+                        "total": total_c,
+                        "net": abs(net_x),
+                        "n": len(samples),
+                        "s": samples,
+                    }
+                )
+            )
         f.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        prof = fit_profile(d)
+
+        # 合成高削顶率遥测 CSV（60 帧，25% 削顶）验证自校准建议
+        csv_path = d / "runtime_sample.csv"
+        csv_lines = ["total_ms,aim_command_dx_counts,aim_command_dy_counts,recoil_y_owned"]
+        for i in range(60):
+            dx = 9.5 if (i % 4 == 0) else 2.5
+            csv_lines.append(f"3.1,{dx},0.0,0")
+        csv_path.write_text("\n".join(csv_lines) + "\n", encoding="utf-8")
+
+        prof = fit_profile(d, telemetry_path=csv_path)
+        assert prof["schema"] == 2
         assert prof["valid_strokes"] == 40, f"expected 40, got {prof['valid_strokes']}"
         assert prof["ready_to_apply"] is True
         rec = prof["recommended_aim_config"]
@@ -279,27 +451,53 @@ def run_self_test() -> int:
         assert 0.28 <= rec["smoothing"] <= 0.58
         assert 25.0 <= rec["target_transition_ms"] <= 85.0
         assert 480.0 <= rec["output_slew_counts_per_second"] <= 960.0
+        assert len(prof["grenade_alignment"]["velocity_envelope_10bins"]) == 10
+        assert "recommended_slew_match_ratio" in prof["recoil_profile"]
+        tc = prof["telemetry_calibration"]
+        assert tc["available"] is True and tc["dx_clip_rate_pct"] >= 20.0
+        assert "max_counts_per_frame" in tc["recommended_adjustments"]
         print("SELF-TEST PASS:", json.dumps(rec, ensure_ascii=False))
     return 0
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="人手鼠标轨迹运动学拟合与辅机更新工具")
-    parser.add_argument("--input-dir", type=Path, default=AUX_MOTION_DIR_DEFAULT,
-                        help="strokes-*.jsonl 所在目录（默认辅机 cache/human-motion）")
-    parser.add_argument("--config", type=Path, default=AUX_CONFIG_DEFAULT,
-                        help="目标 config.ini 路径")
-    parser.add_argument("--min-strokes", type=int, default=30,
-                        help="允许写入配置的最少有效轨迹条数（默认 30）")
-    parser.add_argument("--apply-aux", action="store_true",
-                        help="将拟合参数备份并写入辅机 config.ini，同时优雅重启辅机生效")
-    parser.add_argument("--self-test", action="store_true", help="运行合成 Minimum-Jerk 自检")
+    parser = argparse.ArgumentParser(description="人手鼠标轨迹运动学拟合、统一画像与遥测自校准工具")
+    parser.add_argument(
+        "--input-dir",
+        type=Path,
+        default=AUX_MOTION_DIR_DEFAULT,
+        help="strokes-*.jsonl 所在目录（默认辅机 cache/human-motion）",
+    )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=AUX_CONFIG_DEFAULT,
+        help="目标 config.ini 路径",
+    )
+    parser.add_argument(
+        "--telemetry-csv",
+        type=Path,
+        default=None,
+        help="可选：实局 cache/runtime CSV 目录或单文件，生成遥测自校准建议",
+    )
+    parser.add_argument(
+        "--min-strokes",
+        type=int,
+        default=30,
+        help="允许写入配置的最少有效轨迹条数（默认 30）",
+    )
+    parser.add_argument(
+        "--apply-aux",
+        action="store_true",
+        help="将拟合参数备份并写入辅机 config.ini，同时优雅重启辅机生效",
+    )
+    parser.add_argument("--self-test", action="store_true", help="运行合成 Minimum-Jerk + 遥测自检")
     args = parser.parse_args()
 
     if args.self_test:
         return run_self_test()
 
-    profile = fit_profile(args.input_dir)
+    profile = fit_profile(args.input_dir, telemetry_path=args.telemetry_csv)
     if args.input_dir.exists():
         (args.input_dir / "profile.json").write_text(
             json.dumps(profile, ensure_ascii=False, indent=2) + "\n",

@@ -86,7 +86,7 @@ inline std::vector<Detection> enemy_detections(std::span<const Detection> origin
     constexpr float kAmbiguousSameBoxIou = 0.60f;
     constexpr float kAmbiguousFriendlyMinConfidence = 0.26f;
     constexpr float kAmbiguousEnemyBodyMaxConfidence = 0.80f;
-    constexpr float kAmbiguousEnemyHeadHighConfidence = 0.75f;
+    constexpr float kAmbiguousEnemyHeadHighConfidence = 0.72f;
     const auto has_high_conf_enemy_head = [&](const Detection& eb) noexcept {
         const float ebh = eb.y2 - eb.y1;
         if (!(ebh > 0.0f)) return false;

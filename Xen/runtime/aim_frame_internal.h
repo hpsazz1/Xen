@@ -4,6 +4,7 @@
 #include <limits>
 #include "auto_stop/auto_stop_worker.h"
 #include "detector/head_geometry_guard_internal.h"
+#include "detector/scene_state_guard_internal.h"
 #include "runtime/camera_motion_internal.h"
 #include "runtime/runtime_internal.h"
 #include "runtime/weapon_context_internal.h"
@@ -28,6 +29,14 @@ inline std::uint32_t filter_giant_phantom_heads(
         detections, aim_config.person_class_ids, aim_config.head_class_ids,
         team_filter.ct_class_ids, team_filter.t_class_ids,
         roi_width, roi_height, 0.0f, raw_detections_out);
+}
+
+inline bool suppress_flashbang_whiteout(
+        const cv::Mat& bgr_image,
+        std::vector<Detection>& detections,
+        detector::detail::SceneStateMetrics* metrics_out = nullptr) noexcept {
+    return detector::detail::suppress_flashbang_whiteout_detections(
+        bgr_image, detections, metrics_out);
 }
 
 struct AimWeaponSessionDecision {

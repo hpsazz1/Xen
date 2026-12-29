@@ -1048,6 +1048,50 @@ void reference_resources(const std::filesystem::path& root) {
     auto disk=expected;disk["actions"][0]["duration_ms"]=123;save(plans/"sample.json",disk.dump());
     rejects("磁盘方案变化不能沿用旧资源");
 }
+void human_envelope_profile_loading(const std::filesystem::path& root) {
+    using grenade_alignment::detail::kDefaultHumanVelocityEnvelope;
+    using grenade_alignment::detail::parse_human_velocity_envelope;
+    using grenade_alignment::detail::load_human_velocity_envelope;
+    using grenade_alignment::detail::human_envelope_cdf;
+
+    // 1) Schema 2 优先读取 grenade_alignment.velocity_envelope_10bins
+    const Json s2 = {
+        {"schema", 2},
+        {"grenade_alignment", {{"velocity_envelope_10bins", {0.1, 0.2, 0.3, 0.5, 0.8, 0.8, 0.5, 0.3, 0.2, 0.1}}}},
+        {"metrics", {{"normalized_velocity_envelope_10bins", {0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5}}}}
+    };
+    const auto env_s2 = parse_human_velocity_envelope(s2);
+    expect(std::abs(env_s2[0] - 0.1) < 1e-6 && std::abs(env_s2[4] - 0.8) < 1e-6,
+           "Schema 2 必须优先加载 grenade_alignment.velocity_envelope_10bins");
+
+    // 2) Schema 1 向后兼容读取 metrics.normalized_velocity_envelope_10bins
+    const Json s1 = {
+        {"schema", 1},
+        {"metrics", {{"normalized_velocity_envelope_10bins", {0.2, 0.3, 0.4, 0.5, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1}}}}
+    };
+    const auto env_s1 = parse_human_velocity_envelope(s1);
+    expect(std::abs(env_s1[4] - 0.6) < 1e-6,
+           "Schema 1 必须向后兼容读取 metrics.normalized_velocity_envelope_10bins");
+
+    // 3) 非法长度/负值/缺失文件必须安全回退默认包络
+    const Json bad_len = {{"grenade_alignment", {{"velocity_envelope_10bins", {0.2, 0.3}}}}};
+    const Json bad_neg = {{"grenade_alignment", {{"velocity_envelope_10bins", {0.2, -0.1, 0.4, 0.5, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1}}}}};
+    expect(parse_human_velocity_envelope(bad_len) == kDefaultHumanVelocityEnvelope &&
+               parse_human_velocity_envelope(bad_neg) == kDefaultHumanVelocityEnvelope &&
+               load_human_velocity_envelope(root / "nonexistent-profile.json") == kDefaultHumanVelocityEnvelope,
+           "非法或缺失的人手包络配置必须安全回退默认曲线");
+
+    // 4) 落盘文件加载与单调 CDF 验证
+    const auto prof_path = root / "human-profile-test.json";
+    save(prof_path, s2.dump());
+    const auto loaded = load_human_velocity_envelope(prof_path);
+    expect(loaded == env_s2 &&
+               human_envelope_cdf(0.0, loaded) == 0.0 &&
+               human_envelope_cdf(1.0, loaded) == 1.0 &&
+               human_envelope_cdf(0.3, loaded) < human_envelope_cdf(0.5, loaded) &&
+               human_envelope_cdf(0.5, loaded) < human_envelope_cdf(0.7, loaded),
+           "磁盘加载的人手包络必须严格单调归一化到 [0, 1]");
+}
 }
 
 int main(int argc,char** argv) {
@@ -1083,6 +1127,7 @@ int main(int argc,char** argv) {
             argc==3&&std::string(argv[1])=="--output-root"?std::filesystem::path(argv[2]):
             (std::filesystem::temp_directory_path() / "xen-grenade-alignment-tests");
         reference_resources(root);
+        human_envelope_profile_loading(root);
         save(root/"clock-recovery.json",clock_evidence.dump(2));
     } catch (const std::exception& error) {++failures;std::cerr<<"[异常] "<<error.what()<<'\n';}
     if (!failures) std::cout<<"grenade alignment tests passed\n";

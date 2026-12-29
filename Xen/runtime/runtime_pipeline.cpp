@@ -385,6 +385,7 @@ void Runtime::Impl::pipeline_loop() noexcept {
     };
     const bool probes_enabled = config.runtime.enable_performance_probes;
     std::chrono::steady_clock::time_point last_phantom_head_log_at{};
+    std::chrono::steady_clock::time_point last_whiteout_log_at{};
     std::uint64_t last_aim_target_track_id = 0;
     cv::Mat gpu_readback_bgr;
     std::uint64_t gpu_readback_sequence = 0;
@@ -566,6 +567,21 @@ void Runtime::Impl::pipeline_loop() noexcept {
                     LOG_INFO("runtime", "巨型幻影头框已过滤: count={}, roi={}x{}",
                              filtered_phantom_heads, aim_frame.roi_width, aim_frame.roi_height);
                     last_phantom_head_log_at = log_now;
+                }
+            }
+            if (!aim_frame.detections.empty() && !frame->bgr.empty()) {
+                detector::detail::SceneStateMetrics scene_metrics;
+                if (runtime::detail::suppress_flashbang_whiteout(
+                        frame->bgr, aim_frame.detections, &scene_metrics)) {
+                    const auto log_now = std::chrono::steady_clock::now();
+                    if (last_whiteout_log_at == std::chrono::steady_clock::time_point{} ||
+                        log_now - last_whiteout_log_at >= std::chrono::seconds(1)) {
+                        LOG_INFO("runtime",
+                                 "闪光白屏态已抑制检测输出: mean_luma={:.1f}, std={:.1f}, bright_ratio={:.2f}",
+                                 scene_metrics.mean_luma, scene_metrics.luma_stddev,
+                                 scene_metrics.bright_pixel_ratio);
+                        last_whiteout_log_at = log_now;
+                    }
                 }
             }
             // 部位偏好使用过滤后的检测：步枪/霰弹枪按准星到头框距离动态选头或身体，

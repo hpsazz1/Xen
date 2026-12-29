@@ -1119,6 +1119,41 @@ int main() {
         expect(filtered_dark.empty(),
                "规则E：中低置信敌方身体头区内存在压倒敌方头的明确友军头且无存活敌方头时必须抑制");
     }
+    // 闪光白屏状态感知守卫回归：
+    {
+        // 1) 全白闪光帧（BGR 约 250）：必须触发白屏抑制并清空幽灵检测框。
+        cv::Mat whiteout(320, 320, CV_8UC3, cv::Scalar(251, 250, 249));
+        std::vector<Detection> whiteout_dets{{140.0f, 140.0f, 180.0f, 200.0f, 0.72f, 0}};
+        detector::detail::SceneStateMetrics m_white{};
+        const bool suppressed = runtime::detail::suppress_flashbang_whiteout(
+            whiteout, whiteout_dets, &m_white);
+        expect(suppressed && whiteout_dets.empty() && m_white.evaluated && m_white.flashbang_whiteout,
+               "全白闪光帧必须触发白屏守卫并清空本帧检测框");
+
+        // 2) 明亮天空/雪地但含暗部人物轮廓：高方差或亮像素不足，必须放行不误杀。
+        cv::Mat bright_scene(320, 320, CV_8UC3, cv::Scalar(246, 246, 246));
+        cv::rectangle(bright_scene, cv::Rect(110, 80, 100, 180), cv::Scalar(45, 55, 60), cv::FILLED);
+        std::vector<Detection> bright_dets{{110.0f, 80.0f, 210.0f, 260.0f, 0.88f, 0}};
+        detector::detail::SceneStateMetrics m_bright{};
+        const bool bright_suppressed = runtime::detail::suppress_flashbang_whiteout(
+            bright_scene, bright_dets, &m_bright);
+        expect(!bright_suppressed && bright_dets.size() == 1 && m_bright.evaluated && !m_bright.flashbang_whiteout,
+               "明亮场景包含暗部人物轮廓时不得被闪光白屏守卫误拦截");
+
+        // 3) 正常灰暗对战帧：放行。
+        cv::Mat normal_scene(320, 320, CV_8UC3, cv::Scalar(90, 95, 100));
+        std::vector<Detection> normal_dets{{145.0f, 145.0f, 175.0f, 210.0f, 0.90f, 2}};
+        expect(!runtime::detail::suppress_flashbang_whiteout(normal_scene, normal_dets) &&
+                   normal_dets.size() == 1,
+               "正常亮度对战帧必须放行");
+
+        // 4) 空图像（例如 GPU-only 互操作无 CPU 缓冲）：安全放行。
+        cv::Mat empty_img;
+        std::vector<Detection> gpu_dets{{145.0f, 145.0f, 175.0f, 210.0f, 0.90f, 2}};
+        expect(!runtime::detail::suppress_flashbang_whiteout(empty_img, gpu_dets) &&
+                   gpu_dets.size() == 1,
+               "空 CPU 图像帧必须安全放行不得误清空");
+    }
     expect(failures == 0, "Runtime/Aim 组装合同失败");
     return failures ? 1 : 0;
 }

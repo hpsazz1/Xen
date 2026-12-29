@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <fstream>
 #include <limits>
 #include <map>
 #include <optional>
@@ -38,31 +39,85 @@ constexpr auto kRunDuration = 5s;
 // 图像直接接管时没有雷达横向大跳，X/Y两轴需在原有5秒窗口内一起收尾；
 // 仍保留有限步数和进度门，不允许无响应时无限输出。
 constexpr int kMaximumAlignmentCommands = 96;
-// 图像闭环人手轨迹参数（来自 cache/human-motion/profile.json 真实人手拉枪拟合）：
+// 图像闭环人手轨迹参数（优先实时加载 cache/human-motion/profile.json 真实人手拉枪拟合）：
 // 10-bin 归一化速度包络（起步加速 → 中段峰值 → 末段自然减速），以 4ms 微步节拍发包，
 // 每微步严格受 max_counts_per_frame 约束，大幅缩短道具瞄点耗时且丝滑连贯无阶跃感。
 constexpr double kSmoothMoveThreshold = 0.015;
 constexpr auto kSmoothMoveChunkInterval = 4ms;
-constexpr std::array<double, 10> kHumanVelocityEnvelope = {
-    0.2722, 0.3800, 0.4404, 0.4635, 0.4670,
-    0.4543, 0.4335, 0.4059, 0.3653, 0.3062
-};
-double human_envelope_cdf(double u) noexcept {
+
+bool extract_valid_envelope(const nlohmann::json& arr, std::array<double, 10>& out) noexcept {
+    if (!arr.is_array() || arr.size() != out.size()) return false;
+    double sum = 0.0;
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        if (!arr[i].is_number()) return false;
+        const double v = arr[i].get<double>();
+        if (!std::isfinite(v) || v <= 1e-4 || v > 100.0) return false;
+        out[i] = v;
+        sum += v;
+    }
+    return std::isfinite(sum) && sum > 1e-3;
+}
+} // anonymous namespace
+
+namespace detail {
+
+std::array<double, 10> parse_human_velocity_envelope(const nlohmann::json& doc) noexcept {
+    try {
+        if (!doc.is_object()) return kDefaultHumanVelocityEnvelope;
+        std::array<double, 10> parsed{};
+        if (doc.contains("grenade_alignment") && doc["grenade_alignment"].is_object() &&
+            doc["grenade_alignment"].contains("velocity_envelope_10bins") &&
+            extract_valid_envelope(doc["grenade_alignment"]["velocity_envelope_10bins"], parsed)) {
+            return parsed;
+        }
+        if (doc.contains("metrics") && doc["metrics"].is_object() &&
+            doc["metrics"].contains("normalized_velocity_envelope_10bins") &&
+            extract_valid_envelope(doc["metrics"]["normalized_velocity_envelope_10bins"], parsed)) {
+            return parsed;
+        }
+    } catch (...) {
+    }
+    return kDefaultHumanVelocityEnvelope;
+}
+
+std::array<double, 10> load_human_velocity_envelope(
+        const std::filesystem::path& profile_path) noexcept {
+    try {
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(profile_path, ec) || ec) {
+            return kDefaultHumanVelocityEnvelope;
+        }
+        std::ifstream in(profile_path, std::ios::binary);
+        if (!in.is_open()) return kDefaultHumanVelocityEnvelope;
+        const auto doc = nlohmann::json::parse(in, nullptr, false);
+        if (doc.is_discarded()) return kDefaultHumanVelocityEnvelope;
+        return parse_human_velocity_envelope(doc);
+    } catch (...) {
+        return kDefaultHumanVelocityEnvelope;
+    }
+}
+
+double human_envelope_cdf(double u, const std::array<double, 10>& envelope) noexcept {
     if (u <= 0.0) return 0.0;
     if (u >= 1.0) return 1.0;
-    constexpr double kTotalWeight = 0.2722 + 0.3800 + 0.4404 + 0.4635 + 0.4670 +
-                                    0.4543 + 0.4335 + 0.4059 + 0.3653 + 0.3062;
-    const double scaled = u * static_cast<double>(kHumanVelocityEnvelope.size());
+    double total_weight = 0.0;
+    for (double v : envelope) total_weight += v;
+    if (!std::isfinite(total_weight) || total_weight <= 1e-6) return u;
+    const double scaled = u * static_cast<double>(envelope.size());
     const int full = std::clamp(static_cast<int>(std::floor(scaled)), 0,
-                                static_cast<int>(kHumanVelocityEnvelope.size()));
+                                static_cast<int>(envelope.size()));
     const double frac = scaled - static_cast<double>(full);
     double acc = 0.0;
-    for (int i = 0; i < full; ++i) acc += kHumanVelocityEnvelope[static_cast<std::size_t>(i)];
-    if (full < static_cast<int>(kHumanVelocityEnvelope.size())) {
-        acc += kHumanVelocityEnvelope[static_cast<std::size_t>(full)] * frac;
+    for (int i = 0; i < full; ++i) acc += envelope[static_cast<std::size_t>(i)];
+    if (full < static_cast<int>(envelope.size())) {
+        acc += envelope[static_cast<std::size_t>(full)] * frac;
     }
-    return std::clamp(acc / kTotalWeight, 0.0, 1.0);
+    return std::clamp(acc / total_weight, 0.0, 1.0);
 }
+
+} // namespace detail
+
+namespace {
 // 高频共识只信任“有硬边缘且彼此位移一致”的块；天空/云彩即使亮度标准差
 // 达标，也会因梯度能量低或位移不成簇被排除。阈值只决定是否进入回退，
 // 不参与最终精度判据。
@@ -804,6 +859,8 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
         auto initial_frame_wait=Clock::time_point{};
         bool using_source_clock=false;
         auto observe_after=started;
+        // 在对齐开始前一次性加载实测人手 10-bin 速度包络（缺失/非法自动回退默认包络），零热路径 I/O。
+        const auto active_human_envelope = detail::load_human_velocity_envelope();
         double best_error=std::numeric_limits<double>::infinity();
         auto last_progress=dependencies.now();
         const auto in_flight_wait_limit = config.capture.backend != CaptureBackend::DESKTOP_DUPLICATION
@@ -1066,7 +1123,9 @@ Result detail::run_with_dependencies(const Reference& reference, const AppConfig
                 for (int step = 1; step <= chunk_count; ++step) {
                     const double frac = (step == chunk_count)
                         ? 1.0
-                        : human_envelope_cdf(static_cast<double>(step) / static_cast<double>(chunk_count));
+                        : detail::human_envelope_cdf(
+                              static_cast<double>(step) / static_cast<double>(chunk_count),
+                              active_human_envelope);
                     int target_x = static_cast<int>(std::llround(static_cast<double>(ix) * frac));
                     int target_y = static_cast<int>(std::llround(static_cast<double>(iy) * frac));
                     int chunk_x = target_x - sent_x, chunk_y = target_y - sent_y;
