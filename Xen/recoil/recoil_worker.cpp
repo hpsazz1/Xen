@@ -1,5 +1,6 @@
 #include "recoil/recoil_worker.h"
 #include "recoil/recoil_execution_events.h"
+#include "recoil/human_recoil_profile_internal.h"
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
@@ -13,45 +14,49 @@ public:
     std::shared_ptr<IMouseController> mouse;
     std::shared_ptr<AutoStopOutputArbiter> arbiter;
     std::shared_ptr<MotionLedger> ledger;
-    // 混合模式融合X：Runtime提交追踪增量，压枪线程在权限校验通过后合并进实际命令并回传回执。
+    // 混合模式融合追踪：Runtime提交追踪(X/Y)增量，压枪线程在权限校验通过后合并进实际命令并回传回执。
     std::mutex tracking_mutex;
     int tracking_x = 0;
+    int tracking_y = 0;
     struct PendingTrackingItem {
         std::uint64_t aim_sequence = 0;
         int dx_counts = 0;
+        int dy_counts = 0;
     };
     std::vector<PendingTrackingItem> pending_tracking_items;
     std::vector<RecoilTrackingCompletion> completed_tracking_items;
-    void submit_tracking_x(int dx, std::uint64_t aim_sequence) noexcept {
-        if (dx == 0) return;
+    void submit_tracking(int dx, int dy, std::uint64_t aim_sequence) noexcept {
+        if (dx == 0 && dy == 0) return;
         {
             std::lock_guard<std::mutex> lock(tracking_mutex);
             tracking_x += dx;
+            tracking_y += dy;
             if (aim_sequence != 0) {
                 if (pending_tracking_items.size() >= 64) {
                     const auto evicted = pending_tracking_items.front();
                     pending_tracking_items.erase(pending_tracking_items.begin());
                     tracking_x -= evicted.dx_counts;
+                    tracking_y -= evicted.dy_counts;
                     if (completed_tracking_items.size() >= 128) {
                         completed_tracking_items.erase(completed_tracking_items.begin());
                     }
                     completed_tracking_items.push_back(
-                        {evicted.aim_sequence, 0, false, RecoilClock::now()});
+                        {evicted.aim_sequence, 0, false, RecoilClock::now(), 0});
                 }
-                pending_tracking_items.push_back({aim_sequence, dx});
+                pending_tracking_items.push_back({aim_sequence, dx, dy});
             }
         }
         wake.notify_one();
     }
-    bool has_pending_tracking_x() noexcept {
+    bool has_pending_tracking() noexcept {
         std::lock_guard<std::mutex> lock(tracking_mutex);
-        return tracking_x != 0;
+        return tracking_x != 0 || tracking_y != 0;
     }
-    int take_tracking_x(std::vector<PendingTrackingItem>& taken) noexcept {
+    std::pair<int, int> take_tracking(std::vector<PendingTrackingItem>& taken) noexcept {
         std::lock_guard<std::mutex> lock(tracking_mutex);
         taken.swap(pending_tracking_items);
         pending_tracking_items.clear();
-        return std::exchange(tracking_x, 0);
+        return {std::exchange(tracking_x, 0), std::exchange(tracking_y, 0)};
     }
     void publish_tracking_completions(const std::vector<PendingTrackingItem>& items,
                                       bool succeeded, RecoilTime effective_at) noexcept {
@@ -63,13 +68,14 @@ public:
                     completed_tracking_items.erase(completed_tracking_items.begin());
                 }
                 completed_tracking_items.push_back(
-                    {item.aim_sequence, succeeded ? item.dx_counts : 0, succeeded, effective_at});
+                    {item.aim_sequence, succeeded ? item.dx_counts : 0, succeeded, effective_at,
+                     succeeded ? item.dy_counts : 0});
             }
         } catch (...) {}
     }
-    void discard_pending_tracking_x(RecoilTime at) noexcept {
+    void discard_pending_tracking(RecoilTime at) noexcept {
         std::vector<PendingTrackingItem> dropped;
-        (void)take_tracking_x(dropped);
+        (void)take_tracking(dropped);
         publish_tracking_completions(dropped, false, at);
     }
     std::vector<RecoilTrackingCompletion> consume_completed_tracking() noexcept {
@@ -82,6 +88,7 @@ public:
     std::function<TriggerFiringSignal()> firing;
     RecoilConfig config;
     RecoilController controller;
+    recoil::detail::RecoilHumanizer humanizer;
     std::shared_ptr<const RecoilCalibrationPermit> calibration_permit;
     std::unique_ptr<RecoilCalibrationBudget> calibration_budget;
     bool automated_debug_firing = false;
@@ -326,7 +333,7 @@ public:
                     state = controller.snapshot();
                     wake.wait_for(state_lock, std::chrono::milliseconds(1), [&] {
                         return stopping.load() || canceled.load() ||
-                            (config.mixed_aim && arbiter->recoil_y_owned() && has_pending_tracking_x());
+                            (config.mixed_aim && arbiter->recoil_y_owned() && has_pending_tracking());
                     });
                     continue;
                 }
@@ -378,21 +385,35 @@ public:
                         else if (calibration_budget&&!calibration_budget->reserve(intent.dx_counts,intent.dy_counts,RecoilClock::now()))
                             rejection=RecoilDispatchRejection::CALIBRATION_BUDGET;
                         if (rejection == RecoilDispatchRejection::NONE) {
-                            // 权限与上下文校验通过后再消费 tracking_x，避免拒发分支丢失位移导致漂移。
+                            // 权限与上下文校验通过后再消费融合追踪增量，避免拒发分支丢失位移导致漂移。
+                            int base_dx = intent.dx_counts;
+                            int base_dy = intent.dy_counts;
+                            if (config.humanize_enabled && !calibration_budget && before.profile &&
+                                before.profile->events.size() >= 40) {
+                                const auto last_planned = before.profile->events.back().time_ms;
+                                const double cur_ms = std::chrono::duration<double, std::milli>(
+                                    intent.planned_at - controller.snapshot().firing_started_at).count();
+                                const bool is_last = cur_ms + 1.0 >= last_planned;
+                                humanizer.apply(intent.session_id, base_dx, base_dy, is_last);
+                            }
+                            const MouseMoveCommand actual_recipe{
+                                std::clamp(base_dx, -32767, 32767), std::clamp(base_dy, -32767, 32767)};
                             std::vector<PendingTrackingItem> taken_tracking;
-                            const int tracking_x = config.mixed_aim ? take_tracking_x(taken_tracking) : 0;
+                            const auto [tracking_dx, tracking_dy] = config.mixed_aim
+                                ? take_tracking(taken_tracking) : std::pair<int, int>{0, 0};
                             const MouseMoveCommand command{
-                                std::clamp(intent.dx_counts + tracking_x, -32767, 32767), intent.dy_counts};
+                                std::clamp(actual_recipe.dx_counts + tracking_dx, -32767, 32767),
+                                std::clamp(actual_recipe.dy_counts + tracking_dy, -32767, 32767)};
                             if (command.dx_counts == 0 && command.dy_counts == 0) {
-                                // 混合瞄准X与压枪配方恰好抵消为零位移：物理无需发包，避免后端拒收(0,0)误锁共享输出故障；
-                                // 外部账本仍按压枪配方记账，与 Aim 内部已计入的 tracking_x 保持位移守恒。
+                                // 混合瞄准与压枪配方恰好抵消为零位移：物理无需发包，避免后端拒收(0,0)误锁共享输出故障；
+                                // 外部账本仍按实际压枪配方记账，与 Aim 内部已计入的追踪位移保持守恒。
                                 const auto noop_at = RecoilClock::now();
                                 backend_called_at = noop_at;
                                 backend_returned_at = noop_at;
                                 MouseMoveReceipt output;
                                 output.succeeded = true;
                                 output.backend_completed_at = noop_at;
-                                const bool recorded = ledger->record(recipe, output, true, noop_at);
+                                const bool recorded = ledger->record(actual_recipe, output, true, noop_at);
                                 receipt.status = recorded ? RecoilReceiptStatus::ACKNOWLEDGED : RecoilReceiptStatus::UNKNOWN;
                                 receipt.completed_at = noop_at;
                                 if (receipt.status == RecoilReceiptStatus::UNKNOWN) arbiter->latch_output_fault();
@@ -408,7 +429,7 @@ public:
                                 // 未知不能视作零后重试；同owner后续输出也失去可信账本。
                                 // planned_at是离散曲线的计划P，可因仲裁/ACK等待迟到；
                                 // 库存预计作用必须从本次真实后端提交C计时，不能回溯到P。
-                                const bool recorded=ledger->record(recipe, output, true, backend_called_at);
+                                const bool recorded=ledger->record(actual_recipe, output, true, backend_called_at);
                                 receipt.status = output.succeeded&&recorded ? RecoilReceiptStatus::ACKNOWLEDGED : RecoilReceiptStatus::UNKNOWN;
                                 receipt.completed_at = output.backend_completed_at;
                                 if (receipt.status==RecoilReceiptStatus::UNKNOWN) arbiter->latch_output_fault();
@@ -420,7 +441,7 @@ public:
                                    rejection == RecoilDispatchRejection::STOPPING ||
                                    rejection == RecoilDispatchRejection::ARBITER_OUTPUT_FAULT ||
                                    rejection == RecoilDispatchRejection::NOT_HELD) {
-                            discard_pending_tracking_x(now);
+                            discard_pending_tracking(now);
                         }
                     }
                     RecoilExecutionRecord execution{intent,receipt,before.profile,backend_called,controller.snapshot().firing_started_at,
@@ -441,9 +462,9 @@ public:
                         end_batch(RecoilBatchEndReason::STOPPED);
                     else finish_if_ended();
                 }
-                // 压枪占Y期间若没有待发配方，也要把已提交的追踪X增量尽快单独发出；
+                // 压枪占Y期间若没有待发配方，也要把已提交的追踪增量尽快单独发出；
                 // 发送前必须复核权限与账本上限，并记录 MotionLedger 单调时间戳及回传真实回执。
-                if (config.mixed_aim && arbiter->recoil_y_owned() && has_pending_tracking_x()) {
+                if (config.mixed_aim && arbiter->recoil_y_owned() && has_pending_tracking()) {
                     const auto current = input(true);
                     const auto check_now = RecoilClock::now();
                     const bool allow_fused = !stopping.load() && !canceled.load() && !source_blocked &&
@@ -452,9 +473,11 @@ public:
                         !arbiter->output_faulted();
                     if (allow_fused) {
                         std::vector<PendingTrackingItem> taken_tracking;
-                        const int pending = take_tracking_x(taken_tracking);
-                        if (pending != 0) {
-                            const MouseMoveCommand fused{std::clamp(pending, -32767, 32767), 0};
+                        const auto [pending_dx, pending_dy] = take_tracking(taken_tracking);
+                        if (pending_dx != 0 || pending_dy != 0) {
+                            const MouseMoveCommand fused{
+                                std::clamp(pending_dx, -32767, 32767),
+                                std::clamp(pending_dy, -32767, 32767)};
                             if (ledger->permits(fused, check_now)) {
                                 const auto called_at = RecoilClock::now();
                                 auto output = mouse->move(fused);
@@ -477,15 +500,15 @@ public:
                             }
                         }
                     } else if (stopping.load() || canceled.load() || source_blocked || !current.held) {
-                        discard_pending_tracking_x(check_now);
+                        discard_pending_tracking(check_now);
                     }
                 }
                 const auto settled = controller.snapshot();
                 const bool y_owned = !calibration_budget && !stopping.load() &&
                     (settled.phase == RecoilPhase::FIRING || settled.phase == RecoilPhase::PENDING);
                 arbiter->set_recoil_y_owned(y_owned);
-                if (!y_owned && has_pending_tracking_x()) {
-                    discard_pending_tracking_x(RecoilClock::now());
+                if (!y_owned && has_pending_tracking()) {
+                    discard_pending_tracking(RecoilClock::now());
                 }
                 lock.unlock();
                 {
@@ -494,12 +517,12 @@ public:
                     if(calibration_budget)calibration_state=calibration_budget->snapshot();
                     wake.wait_for(lock, std::chrono::milliseconds(1), [&] {
                         return stopping.load() || canceled.load() ||
-                            (config.mixed_aim && arbiter->recoil_y_owned() && has_pending_tracking_x());
+                            (config.mixed_aim && arbiter->recoil_y_owned() && has_pending_tracking());
                     });
                 }
             }
             if (arbiter) arbiter->set_recoil_y_owned(false);
-            discard_pending_tracking_x(RecoilClock::now());
+            discard_pending_tracking(RecoilClock::now());
             controller.cancel(RecoilReason::CANCELED, RecoilClock::now());
             end_batch(RecoilBatchEndReason::STOPPED);
             if(calibration_budget)calibration_budget->finish(RecoilCalibrationEnd::CANCELED);
@@ -507,7 +530,7 @@ public:
             if(calibration_budget)calibration_state=calibration_budget->snapshot();
         } catch (...) {
             if (arbiter) arbiter->set_recoil_y_owned(false);
-            discard_pending_tracking_x(RecoilClock::now());
+            discard_pending_tracking(RecoilClock::now());
             arbiter->latch_output_fault();
             try {end_batch(RecoilBatchEndReason::EXCEPTION);}catch(...){}
             if(calibration_budget)calibration_budget->finish(RecoilCalibrationEnd::UNKNOWN_RECEIPT);
@@ -535,6 +558,9 @@ bool RecoilWorker::start_impl(const RecoilConfig& config) noexcept {
             !impl_->context || !impl_->firing || impl_->mouse->left_button_cleanup_required() ||
             impl_->mouse->left_button_faulted()) return false;
         impl_->config = config; impl_->stopping.store(false); impl_->canceled.store(false);
+        if (config.humanize_enabled && !impl_->calibration_budget) {
+            impl_->humanizer.set_profile(recoil::detail::load_human_recoil_profile());
+        }
         impl_->thread = std::thread([this] { impl_->run(); }); return true;
     } catch (...) { return false; }
 }
@@ -559,7 +585,11 @@ bool RecoilWorker::start_calibration(const RecoilConfig& config,std::shared_ptr<
 void RecoilWorker::cancel() noexcept { impl_->canceled.store(true); impl_->wake.notify_one(); }
 void RecoilWorker::submit_tracking_x(int dx_counts, std::uint64_t aim_sequence) noexcept {
     if (!impl_ || dx_counts == 0) return;
-    impl_->submit_tracking_x(dx_counts, aim_sequence);
+    impl_->submit_tracking(dx_counts, 0, aim_sequence);
+}
+void RecoilWorker::submit_tracking(int dx_counts, int dy_counts, std::uint64_t aim_sequence) noexcept {
+    if (!impl_ || (dx_counts == 0 && dy_counts == 0)) return;
+    impl_->submit_tracking(dx_counts, dy_counts, aim_sequence);
 }
 std::vector<RecoilTrackingCompletion> RecoilWorker::consume_completed_tracking() noexcept {
     if (!impl_) return {};

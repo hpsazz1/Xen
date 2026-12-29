@@ -1,6 +1,7 @@
 #include "aim/aim.h"
 #include "log/log.h"
 #include "recoil/recoil_worker.h"
+#include "recoil/human_recoil_profile_internal.h"
 #include "weapon/weapon_catalog.h"
 #include <atomic>
 #include <algorithm>
@@ -240,11 +241,72 @@ void test_late_worker_issue_time(std::chrono::milliseconds backend_hold) {
     check(mismatches == 0, "迟到但刚执行的Recoil命令必须保留到实际C+D，不能按曲线P提前出库");
     check(after.events.front().issued_at == control, "Worker外部账本使用实际提交C并保留独立计划P");
 }
+
+void test_humanizer_conservation_and_aim_recoil_assist() {
+    // 1. 验证 Schema 2 人手画像解析与零均值严格位移守恒
+    const auto parsed = recoil::detail::parse_human_recoil_profile(nlohmann::json::parse(
+        R"({"schema":2,"recoil_profile":{"straightness_p50":0.92,"micro_jitter_std_p50":0.35,"recommended_slew_match_ratio":1.18}})"));
+    check(parsed.loaded && std::fabs(parsed.slew_match_ratio - 1.18) < 1e-6, "Schema2人手压枪画像解析正确");
+    recoil::detail::RecoilHumanizer humanizer(parsed, 1234567ULL);
+    int raw_sum_x = 0, raw_sum_y = 0, hum_sum_x = 0, hum_sum_y = 0;
+    bool observed_jitter = false;
+    for (int i = 0; i < 60; ++i) {
+        const int orig_x = (i % 3 == 0) ? 3 : -2;
+        const int orig_y = 4;
+        int dx = orig_x, dy = orig_y;
+        humanizer.apply(1, dx, dy, i == 59);
+        raw_sum_x += orig_x; raw_sum_y += orig_y;
+        hum_sum_x += dx; hum_sum_y += dy;
+        if (dx != orig_x || dy != orig_y) observed_jitter = true;
+    }
+    check(observed_jitter, "高密度多子步曲线确实叠加了温和微拟人抖动");
+    check(hum_sum_x == raw_sum_x && hum_sum_y == raw_sum_y, "RecoilHumanizer全弹匣累计位移严格守恒");
+    check(humanizer.debt_x() == 0 && humanizer.debt_y() == 0, "末步结束挂账必须归零");
+
+    // 2. 验证压枪占Y期间：X双态扫射转火限幅放开 + 可选大死区低通Y纠偏
+    AimConfig cfg;
+    cfg.min_confirmed_hits = 1;
+    cfg.control_delay_ms = 0.0f;
+    cfg.enable_prediction = cfg.enable_delay_compensation = false;
+    cfg.max_counts_per_frame = 14.0f;
+    cfg.counts_per_pixel_x = 0.5f;
+    cfg.counts_per_pixel_y = 0.5f;
+    cfg.smoothing = 0.5f;
+    cfg.recoil_y_assist_enabled = true;
+    cfg.recoil_y_deadzone_pixels = 14.0f;
+    cfg.recoil_y_gain = 0.25f;
+    cfg.recoil_y_max_counts_per_frame = 2.0f;
+    cfg.recoil_x_transfer_threshold_pixels = 28.0f;
+    cfg.recoil_x_transfer_max_counts_per_frame = 7.0f;
+    cfg.recoil_human_slew_match_ratio = 1.15f;
+    Aim aim(cfg);
+
+    const auto t0 = RecoilClock::now();
+    // 帧1：小竖直偏移（在死区内）+ 大横向转火偏移（+80px）
+    AimFrame f1;
+    f1.sequence = 1; f1.observation_epoch = 1; f1.captured_at = f1.control_at = t0;
+    f1.roi_width = f1.roi_height = 320; f1.control_center_x = f1.control_center_y = 160;
+    f1.lock_active = true; f1.recoil_y_owned = true;
+    f1.detections = {{220, 145, 260, 185, 0.95f, 0}}; // center (240, 165) => dx=+80, dy=+5 (死区内)
+    const auto r1 = aim.process(f1);
+    check(r1.status == AimStatus::SUCCESS && r1.has_command, "转火帧Aim输出成功");
+    check(r1.command.dx_counts > 3, "大偏移扫射转火横向限幅高于窄窗3 counts");
+    check(r1.command.dy_counts == 0, "大死区内不误触发Y纠偏");
+
+    // 帧2：大幅竖直高低差（目标下蹲偏低 +55px，超出死区）
+    AimFrame f2 = f1;
+    f2.sequence = 2; f2.captured_at = f2.control_at = t0 + 8ms;
+    f2.detections = {{145, 195, 185, 235, 0.95f, 0}}; // center (165, 215) => dy=+55 (远超死区)
+    const auto r2 = aim.process(f2);
+    check(r2.status == AimStatus::SUCCESS && r2.has_command, "高低差帧Aim输出成功");
+    check(r2.command.dy_counts > 0 && r2.command.dy_counts <= 2, "大死区外触发柔和低通Y纠偏且严格受2 counts上限约束");
+}
 }
 int main() {
     LogConfig config; config.enable_console = config.enable_file = config.enable_ringbuf = false;
     Log::init(config);
     try { test_live_worker_handoff(); test_late_worker_issue_time(5ms); test_late_worker_issue_time(15ms);
+        test_humanizer_conservation_and_aim_recoil_assist();
         Log::shutdown(); std::cout << "aim_recoil_integration_tests passed\n"; }
     catch (const std::exception& error) { Log::shutdown(); std::cerr << error.what() << '\n'; return 1; }
 }

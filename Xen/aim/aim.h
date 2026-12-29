@@ -105,6 +105,16 @@ struct AimConfig {
     float max_prediction_horizon_ms = 32.0f;
     // 新目标/重新按住接管时的起手过渡时长（ms，默认 100ms 保持既有契约，0=立即全速）。
     float target_transition_ms = 100.0f;
+    // 压枪占Y期间的可选大死区低通Y纠偏（默认关闭以保持既有单测/默认契约；开启后应对高低差/下蹲/中后段微漂）。
+    bool recoil_y_assist_enabled = false;
+    float recoil_y_deadzone_pixels = 14.0f;
+    float recoil_y_gain = 0.20f;
+    float recoil_y_max_counts_per_frame = 2.0f;
+    // 压枪占Y期间X轴双态跟枪/扫射转火自适应阈值与单帧限幅，联动 Schema 2 人手画像 slew_match_ratio。
+    // 默认维持 3.0f 以保持历史 aim_tests 契约；生产配置可放宽至 6.5~8.0f 提升扫射转火跟手度。
+    float recoil_x_transfer_threshold_pixels = 28.0f;
+    float recoil_x_transfer_max_counts_per_frame = 3.0f;
+    float recoil_human_slew_match_ratio = 1.0f;
 };
 
 // 背景测量只表示一对原始图像的 ROI 像素位移；真零与未测得严格分开。

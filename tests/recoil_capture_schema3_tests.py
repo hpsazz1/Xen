@@ -19,9 +19,9 @@ if "--store-test" in sys.argv:
     del sys.argv[arg:arg + 2]
 
 
-def fixture(weapon="weapon_ak47"):
+def fixture(weapon="weapon_ak47", measured_cycle_ms=None):
     canonical, gsi = tool.identity(weapon)
-    ms, _ = tool.cycle_for(tool.INTERVALS, canonical, gsi)
+    ms, _ = tool.cycle_for(tool.INTERVALS, canonical, gsi, measured_cycle_ms)
     # 模拟带有跨轴响应的墙面，X/Y 每发累计 0.4、2.4 counts，验证量化不漂移。
     def project(x, y):
         return [-2 * x + y, -x - 2 * y]
@@ -30,9 +30,12 @@ def fixture(weapon="weapon_ak47"):
                    for i, pair in enumerate(((10, 0), (-10, 0), (0, 10), (0, -10)))]
     points = [[200 + i * ms, *(v + 500 for v in project(0.4 * i, 2.4 * i))]
               for i in range(tool.CAPACITY[canonical])]
-    return {"weapon_id": weapon, "sensitivity": 1.25, "calibration": calibration,
-            "environment_fingerprint": "synthetic-fixed-camera",
-            "runs": [{"video_sha256": "a" * 64, "impacts": points}]}
+    doc = {"weapon_id": weapon, "sensitivity": 1.25, "calibration": calibration,
+           "environment_fingerprint": "synthetic-fixed-camera",
+           "runs": [{"video_sha256": "a" * 64, "impacts": points}]}
+    if measured_cycle_ms is not None:
+        doc["measured_cycle_ms"] = measured_cycle_ms
+    return doc
 
 
 def write(path, obj):
@@ -246,6 +249,69 @@ class RecoilCaptureTests(unittest.TestCase):
         self.assertAlmostEqual(tool.compare(self.input, self.output)["relative_reduction"], 0.5)
         self.assertEqual(self.index.read_bytes(), before)
         self.assertEqual(token, tool.read(self.output / "report.json")[1]["confirmation_sha256"])
+
+    def test_pchip_resample_conservation_and_cpp_loader(self):
+        doc = fixture("weapon_ak47")
+        write(self.input, doc)
+        out_pchip = self.root / "candidate-pchip"
+        rep = tool.generate(self.input, out_pchip, profiles=self.store, lead_ms=10, substep_ms=10)
+        cand = tool.read(out_pchip / "candidate.json")[1]
+        self.assertEqual(rep["resample_mode"], "pchip")
+        self.assertEqual(rep["substep_ms"], 10)
+        self.assertGreater(len(cand["events"]), 100)
+        # 严格检验每发与全匣累计位移精确守恒
+        ev_sum = [sum(e[1] for e in cand["events"]), sum(e[2] for e in cand["events"])]
+        target_end = rep["rounded_cumulative_counts"][-1]
+        self.assertAlmostEqual(ev_sum[0], target_end[0], places=3)
+        self.assertAlmostEqual(ev_sum[1], target_end[1], places=3)
+        adopted = tool.adopt(out_pchip, self.store, rep["confirmation_sha256"])
+        if STORE_TEST:
+            proc = subprocess.run([STORE_TEST, "--validate-confirmed-file", str(self.store / adopted["file"])],
+                                  capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        tool.rollback(out_pchip, self.store)
+
+    def test_ilc_update_damped_and_deadzone(self):
+        doc = fixture("weapon_ak47")
+        write(self.input, doc)
+        r0_dir = self.root / "ilc-r0"
+        rep0 = tool.generate(self.input, r0_dir, profiles=self.store, substep_ms=10)
+        # 构造挂压枪后残差：前 5 发都在死区内 (<=4.5px)，第 12 发系统偏移 +20px
+        res_doc = fixture("weapon_ak47")
+        res_doc["runs"][0]["video_sha256"] = "c" * 64
+        for idx, row in enumerate(res_doc["runs"][0]["impacts"]):
+            row[1] = 100.0 + (2.0 if 1 <= idx <= 5 else (20.0 if idx == 11 else 0.0))
+            row[2] = 200.0 + (1.0 if 1 <= idx <= 5 else (-18.0 if idx == 11 else 0.0))
+        res_doc["candidate_sha256"] = rep0["candidate_sha256"]
+        res_path = self.root / "ilc-residual.json"
+        write(res_path, res_doc)
+        r1_dir = self.root / "ilc-r1"
+        rep1 = tool.ilc_update(r0_dir, res_path, r1_dir, gamma=0.6, core_deadzone_px=4.5, tail_deadzone_px=7.5)
+        self.assertEqual(rep1["ilc"]["round"], 1)
+        self.assertEqual(rep1["ilc"]["updated_shot_count"], 1)
+        self.assertEqual(rep1["ilc"]["updated_shots"][0]["shot"], 12)
+        # 死区内的前 5 发未被动过
+        self.assertEqual(rep1["cumulative_counts"][2], rep0["cumulative_counts"][2])
+        self.assertNotEqual(rep1["cumulative_counts"][11], rep0["cumulative_counts"][11])
+        adopted = tool.adopt(r1_dir, self.store, rep1["confirmation_sha256"])
+        self.assertEqual(adopted["weapon_id"], "weapon_ak47")
+        tool.rollback(r1_dir, self.store)
+
+    def test_smg_measured_cycle_mp9_and_mac10(self):
+        for gsi, ms in (("weapon_mp9", 70), ("weapon_mac10", 75)):
+            doc = fixture(gsi, measured_cycle_ms=ms)
+            in_path = self.root / f"{gsi}.json"
+            write(in_path, doc)
+            out_dir = self.root / f"cand-{gsi}"
+            rep = tool.generate(in_path, out_dir, profiles=self.store, substep_ms=10)
+            self.assertEqual(rep["min_cycle_ms"], ms)
+            self.assertEqual(rep["intervals_sha256"], f"measured:{ms}")
+            adopted = tool.adopt(out_dir, self.store, rep["confirmation_sha256"])
+            if STORE_TEST:
+                proc = subprocess.run([STORE_TEST, "--validate-confirmed-file", str(self.store / adopted["file"])],
+                                      capture_output=True, text=True, check=False)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            tool.rollback(out_dir, self.store)
 
 
 if __name__ == "__main__":

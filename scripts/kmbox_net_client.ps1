@@ -321,7 +321,7 @@ try {
             }
             $doc = Get-Content -LiteralPath $eventsPath -Raw -Encoding UTF8 | ConvertFrom-Json
             $events = @($doc.events)
-            if ($events.Count -lt 1 -or $events.Count -gt 128) { throw '无效位移条数' }
+            if ($events.Count -lt 1 -or $events.Count -gt 1024) { throw '无效位移条数' }
             $prev = -1.0
             foreach ($ev in $events) {
                 $at = [double]$ev.at_ms
@@ -336,10 +336,16 @@ try {
         $td = Set-Left $true
         $null = $cmds.Add($td)
         $t0 = $td.submit_ns
+        $remX = 0.0
+        $remY = 0.0
         foreach ($ev in $events) {
             $atMs = [double]$ev.at_ms
-            $dx = [int][Math]::Round([double]$ev.dx)
-            $dy = [int][Math]::Round([double]$ev.dy)
+            $tx = [double]$ev.dx + $remX
+            $ty = [double]$ev.dy + $remY
+            $dx = [int][Math]::Truncate($tx)
+            $dy = [int][Math]::Truncate($ty)
+            $remX = $tx - $dx
+            $remY = $ty - $dy
             Wait-UntilNs ($t0 + [int64]($atMs * 1000000))
             if ($dx -ne 0 -and $dy -ne 0) {
                 # 拆分为纯单轴包，规避 KMBOX NET 固件同包斜向位移时 dy 延迟到下一包的问题

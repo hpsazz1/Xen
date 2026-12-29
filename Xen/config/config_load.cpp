@@ -211,6 +211,7 @@ bool load_app_config(const std::string& path,
         candidate.recoil.enabled = static_cast<decltype(candidate.recoil.enabled)>(ini.GetBoolValue("recoil", "enabled", candidate.recoil.enabled));
         candidate.recoil.mixed_aim = static_cast<decltype(candidate.recoil.mixed_aim)>(ini.GetBoolValue("recoil", "mixed_aim", candidate.recoil.mixed_aim));
         candidate.recoil.archive_enabled = ini.GetBoolValue("recoil", "archive_enabled", candidate.recoil.archive_enabled);
+        candidate.recoil.humanize_enabled = ini.GetBoolValue("recoil", "humanize_enabled", candidate.recoil.humanize_enabled);
         candidate.recoil.archive_directory = ini.GetValue("recoil", "archive_directory", candidate.recoil.archive_directory.c_str());
         candidate.gsi.enabled = static_cast<decltype(candidate.gsi.enabled)>(ini.GetBoolValue("gsi", "enabled", candidate.gsi.enabled));
         candidate.recoil.profile_directory = ini.GetValue("recoil", "profile_directory", candidate.recoil.profile_directory.c_str());
@@ -448,6 +449,18 @@ bool load_app_config(const std::string& path,
         candidate.aim.target_transition_ms = static_cast<float>(ini.GetDoubleValue(
             "aim", "target_transition_ms",
             AimConfig{}.target_transition_ms));
+        candidate.aim.recoil_y_assist_enabled = ini.GetBoolValue(
+            "aim", "recoil_y_assist_enabled",
+            AimConfig{}.recoil_y_assist_enabled);
+        candidate.aim.recoil_y_deadzone_pixels = static_cast<float>(ini.GetDoubleValue(
+            "aim", "recoil_y_deadzone_pixels",
+            AimConfig{}.recoil_y_deadzone_pixels));
+        candidate.aim.recoil_x_transfer_threshold_pixels = static_cast<float>(ini.GetDoubleValue(
+            "aim", "recoil_x_transfer_threshold_pixels",
+            AimConfig{}.recoil_x_transfer_threshold_pixels));
+        candidate.aim.recoil_x_transfer_max_counts_per_frame = static_cast<float>(ini.GetDoubleValue(
+            "aim", "recoil_x_transfer_max_counts_per_frame",
+            AimConfig{}.recoil_x_transfer_max_counts_per_frame));
         candidate.aim.enable_delay_compensation = ini.GetBoolValue(
             "aim", "enable_delay_compensation",
             candidate.aim.enable_delay_compensation);

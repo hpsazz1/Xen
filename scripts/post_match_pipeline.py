@@ -213,7 +213,138 @@ def run_audit(aux_root: pathlib.Path, host_rec: pathlib.Path) -> dict:
                     "dx_p95": round(pct(dx_vals, 0.95), 1), "dx_max": round(max(dx_vals) if dx_vals else 0.0, 1),
                     "recoil_y_frames": recoil_y, "recoil_y_nonzero_aim_dy": recoil_y_nz,
                 })
+        report["recoil_flywheel"] = audit_recoil_flywheel(
+            sorted(rt_candidates, key=lambda p: p.stat().st_mtime, reverse=True)[:10],
+            aux_root / "logs" / "recoil",
+        )
     return report
+
+
+def audit_recoil_flywheel(
+    csv_paths: list[pathlib.Path],
+    archive_dir: pathlib.Path | None = None,
+    *,
+    min_actionable_bursts: int = 30,
+    drift_threshold_counts: float = 0.45,
+) -> dict:
+    """聚合实局压枪期的 Aim 视觉/纠偏残差与压枪批次归档，产出逐发段漂移诊断与 ILC 触发建议。"""
+    buckets: dict[str, dict[str, list[float]]] = {
+        "shots_1_5": {"dx": [], "dy": [], "err_x": [], "err_y": []},
+        "shots_6_10": {"dx": [], "dy": [], "err_x": [], "err_y": []},
+        "shots_11_20": {"dx": [], "dy": [], "err_x": [], "err_y": []},
+        "shots_21_plus": {"dx": [], "dy": [], "err_x": [], "err_y": []},
+    }
+    burst_lengths_ms: list[float] = []
+    burst_count = 0
+
+    for cf in csv_paths:
+        if not cf.is_file():
+            continue
+        with cf.open("r", encoding="utf-8", errors="replace", newline="") as f:
+            header = None
+            for line in f:
+                if not line.startswith("#") and line.strip():
+                    header = next(csv.reader([line]))
+                    break
+            if not header:
+                continue
+            idx = {c: i for i, c in enumerate(header)}
+            col = lambda r, k: r[idx[k]] if k in idx and idx[k] < len(r) else ""
+            in_burst = False
+            burst_frames = 0
+            burst_ms = 0.0
+            for row in csv.reader(f):
+                if not row or row[0].startswith("#"):
+                    continue
+                owned_s = col(row, "aim_recoil_y_owned") or col(row, "recoil_y_owned")
+                owned = owned_s.strip().lower() in ("1", "true", "yes")
+                if owned:
+                    if not in_burst:
+                        in_burst = True
+                        burst_frames = 0
+                        burst_ms = 0.0
+                    burst_frames += 1
+                    dt_s = col(row, "total_ms")
+                    dt = float(dt_s) if dt_s else 4.17
+                    if not (0.5 <= dt <= 100.0):
+                        dt = 4.17
+                    burst_ms += dt
+                    approx_shot = int(burst_ms / 100.0) + 1
+                    bkey = (
+                        "shots_1_5" if approx_shot <= 5 else
+                        "shots_6_10" if approx_shot <= 10 else
+                        "shots_11_20" if approx_shot <= 20 else
+                        "shots_21_plus"
+                    )
+                    for src_col, dst_key in (
+                        ("aim_command_dx_counts", "dx"),
+                        ("aim_command_dy_counts", "dy"),
+                        ("aim_error_x_px", "err_x"),
+                        ("aim_error_y_px", "err_y"),
+                    ):
+                        sv = col(row, src_col)
+                        if sv:
+                            try:
+                                buckets[bkey][dst_key].append(float(sv))
+                            except ValueError:
+                                pass
+                else:
+                    if in_burst and burst_frames >= 8:
+                        burst_count += 1
+                        burst_lengths_ms.append(round(burst_ms, 1))
+                    in_burst = False
+            if in_burst and burst_frames >= 8:
+                burst_count += 1
+                burst_lengths_ms.append(round(burst_ms, 1))
+
+    archive_summary: dict[str, int] = {"files": 0, "late_count": 0, "arbiter_busy": 0}
+    weapon_batches: collections.Counter[str] = collections.Counter()
+    if archive_dir is not None and archive_dir.is_dir():
+        for jf in sorted(archive_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:100]:
+            archive_summary["files"] += 1
+            try:
+                doc = json.loads(jf.read_text(encoding="utf-8", errors="replace"))
+            except Exception:
+                continue
+            wid = str((doc.get("weapon_id") or (doc.get("recoil") or {}).get("weapon_id") or "unknown"))
+            weapon_batches[wid] += 1
+            text = json.dumps(doc)
+            archive_summary["late_count"] += text.count('"LATE"')
+            archive_summary["arbiter_busy"] += text.count('"ARBITER_LOCK_BUSY"')
+
+    bucket_stats: dict[str, dict] = {}
+    actionable: list[str] = []
+    for bkey, vals in buckets.items():
+        n_dx = len(vals["dx"])
+        mean_dx = round(sum(vals["dx"]) / n_dx, 4) if n_dx else 0.0
+        mean_dy = round(sum(vals["dy"]) / len(vals["dy"]), 4) if vals["dy"] else 0.0
+        mean_ex = round(sum(vals["err_x"]) / len(vals["err_x"]), 3) if vals["err_x"] else 0.0
+        mean_ey = round(sum(vals["err_y"]) / len(vals["err_y"]), 3) if vals["err_y"] else 0.0
+        bucket_stats[bkey] = {
+            "samples": n_dx,
+            "mean_aim_dx_counts": mean_dx,
+            "mean_aim_dy_counts": mean_dy,
+            "mean_aim_err_x_px": mean_ex,
+            "mean_aim_err_y_px": mean_ey,
+        }
+        if burst_count >= min_actionable_bursts and n_dx >= 30:
+            if abs(mean_dx) >= drift_threshold_counts:
+                direction = "偏左(Aim持续右拉)" if mean_dx > 0 else "偏右(Aim持续左拉)"
+                actionable.append(f"{bkey}: X存在持续系统漂移 {mean_dx:+.2f} counts/帧 ({direction})")
+            if abs(mean_dy) >= drift_threshold_counts:
+                direction = "压枪偏弱(Aim持续下拉)" if mean_dy > 0 else "压枪偏强(Aim持续上抬)"
+                actionable.append(f"{bkey}: Y存在持续系统漂移 {mean_dy:+.2f} counts/帧 ({direction})")
+
+    return {
+        "effective_bursts": burst_count,
+        "burst_duration_p50_ms": round(pct(burst_lengths_ms, 0.5), 1),
+        "burst_duration_p90_ms": round(pct(burst_lengths_ms, 0.9), 1),
+        "buckets": bucket_stats,
+        "archive_summary": archive_summary,
+        "archive_weapons": dict(weapon_batches),
+        "actionable_drifts": actionable,
+        "ilc_retrain_recommended": bool(actionable),
+    }
 
 
 def classify_harvest_frame(

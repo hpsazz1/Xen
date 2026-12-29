@@ -3,6 +3,7 @@
 #include "runtime/source_focus_internal.h"
 #include "auto_stop/cycle_timing_catalog.h"
 #include "recoil/recoil_store.h"
+#include "recoil/human_recoil_profile_internal.h"
 #include "weapon/weapon_timing.h"
 #include "weapon/weapon_catalog.h"
 #include "log/log.h"
@@ -80,7 +81,14 @@ bool Runtime::Impl::initialize(
         set_error(validation_error);
         return false;
     }
-    aim = std::make_unique<Aim>(config.aim);
+    AimConfig effective_aim = config.aim;
+    if (std::fabs(effective_aim.recoil_human_slew_match_ratio - 1.0f) < 1e-4f) {
+        const auto hp = recoil::detail::load_human_recoil_profile();
+        if (hp.loaded) {
+            effective_aim.recoil_human_slew_match_ratio = static_cast<float>(hp.slew_match_ratio);
+        }
+    }
+    aim = std::make_unique<Aim>(effective_aim);
     CaptureConfig capture_config = config.capture;
     capture_config.enable_performance_probes =
         config.runtime.enable_performance_probes;

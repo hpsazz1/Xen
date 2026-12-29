@@ -368,6 +368,11 @@ ConfigWriteResult save_config_file(const std::string& path,
         XEN_WRITE_AIM_FLOAT(max_counts_per_frame);
         XEN_WRITE_AIM_FLOAT(output_slew_counts_per_second);
         XEN_WRITE_AIM_FLOAT(target_transition_ms);
+        ini.SetBoolValue("aim", "recoil_y_assist_enabled",
+                         config.aim.recoil_y_assist_enabled);
+        XEN_WRITE_AIM_FLOAT(recoil_y_deadzone_pixels);
+        XEN_WRITE_AIM_FLOAT(recoil_x_transfer_threshold_pixels);
+        XEN_WRITE_AIM_FLOAT(recoil_x_transfer_max_counts_per_frame);
         ini.SetBoolValue("aim", "enable_delay_compensation",
                          config.aim.enable_delay_compensation);
         XEN_WRITE_AIM_FLOAT(control_delay_ms);
@@ -408,6 +413,7 @@ ConfigWriteResult save_config_file(const std::string& path,
         ini.SetBoolValue("recoil", "enabled", config.recoil.enabled);
         ini.SetBoolValue("recoil", "mixed_aim", config.recoil.mixed_aim);
         ini.SetBoolValue("recoil", "archive_enabled", config.recoil.archive_enabled);
+        ini.SetBoolValue("recoil", "humanize_enabled", config.recoil.humanize_enabled);
         ini.SetValue("recoil", "archive_directory", config.recoil.archive_directory.c_str());
         ini.SetBoolValue("gsi", "enabled", config.gsi.enabled);
         ini.SetBoolValue("team_filter", "enabled", config.team_filter.enabled);

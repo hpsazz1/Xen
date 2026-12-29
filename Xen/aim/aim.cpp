@@ -199,7 +199,8 @@ Aim::Aim(Aim&&) noexcept = default;
 Aim& Aim::operator=(Aim&&) noexcept = default;
 
 AimResult Aim::process(const AimFrame& frame) noexcept {
-    if (impl_ && (frame.recoil_y_owned != impl_->recoil_y_owned || frame.recoil_y_owned)) {
+    if (impl_ && (frame.recoil_y_owned != impl_->recoil_y_owned ||
+                  (frame.recoil_y_owned && !impl_->config.recoil_y_assist_enabled))) {
         impl_->filtered_y = impl_->shaped_y = impl_->feedforward_y = impl_->residual_y = 0.0f;
         impl_->previous_command_y = 0.0f;
         impl_->recoil_y_owned = frame.recoil_y_owned;

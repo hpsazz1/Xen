@@ -79,7 +79,24 @@ inline bool valid_aim_config(const AimConfig& config) noexcept {
            config.prediction_establishment_ms <= 500.0f &&
            std::isfinite(config.max_prediction_horizon_ms) &&
            config.max_prediction_horizon_ms >= 1.0f &&
-           config.max_prediction_horizon_ms <= 100.0f;
+           config.max_prediction_horizon_ms <= 100.0f &&
+           std::isfinite(config.recoil_y_deadzone_pixels) &&
+           config.recoil_y_deadzone_pixels >= 2.0f &&
+           config.recoil_y_deadzone_pixels <= 120.0f &&
+           std::isfinite(config.recoil_y_gain) &&
+           config.recoil_y_gain >= 0.0f && config.recoil_y_gain <= 1.0f &&
+           std::isfinite(config.recoil_y_max_counts_per_frame) &&
+           config.recoil_y_max_counts_per_frame >= 0.0f &&
+           config.recoil_y_max_counts_per_frame <= 10.0f &&
+           std::isfinite(config.recoil_x_transfer_threshold_pixels) &&
+           config.recoil_x_transfer_threshold_pixels >= 5.0f &&
+           config.recoil_x_transfer_threshold_pixels <= 200.0f &&
+           std::isfinite(config.recoil_x_transfer_max_counts_per_frame) &&
+           config.recoil_x_transfer_max_counts_per_frame >= 1.0f &&
+           config.recoil_x_transfer_max_counts_per_frame <= 50.0f &&
+           std::isfinite(config.recoil_human_slew_match_ratio) &&
+           config.recoil_human_slew_match_ratio >= 0.5f &&
+           config.recoil_human_slew_match_ratio <= 2.0f;
 }
 
 } // namespace aim::detail

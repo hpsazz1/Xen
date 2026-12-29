@@ -21,5 +21,7 @@ struct RecoilConfig {
     // 实局可分析日志：开启后自动将每轮压枪的逐条指令批次落盘到 archive_directory。
     bool archive_enabled = false;
     std::string archive_directory = "logs/recoil";
+    // Schema 2 人手画像零均值位移守恒微拟人整形（仅作用于普通运行的高密度曲线，校准模式自动关闭）。
+    bool humanize_enabled = false;
 };
 #endif

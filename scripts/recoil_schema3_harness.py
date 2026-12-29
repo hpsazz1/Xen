@@ -44,6 +44,7 @@ import auxiliary_worker_ctl as aux_ctl  # noqa: E402
 import cs2_f8_bridge as bridge  # noqa: E402
 import cs2_practice_session as cs2_sess  # noqa: E402
 import recoil_capture_schema3 as schema3  # noqa: E402
+import recoil_scorecard as scorecard  # noqa: E402
 
 RECORDER_EXE = km_harness.RECORDER_EXE
 KMBOX_CLIENT_PS1 = km_harness.KMBOX_CLIENT_PS1
@@ -61,6 +62,8 @@ WEAPON_SPECS: dict[str, dict[str, object]] = {
     "m4a4": {"gsi": "weapon_m4a1", "capacity": 30, "min_cycle_ms": 90, "duration_ms": 30 * 90 + 450},
     "famas": {"gsi": "weapon_famas", "capacity": 25, "min_cycle_ms": 90, "duration_ms": 25 * 90 + 450},
     "galil": {"gsi": "weapon_galilar", "capacity": 35, "min_cycle_ms": 95, "duration_ms": 35 * 95 + 450},
+    "mp9": {"gsi": "weapon_mp9", "capacity": 30, "min_cycle_ms": 70, "duration_ms": 30 * 75 + 450, "auto_measure_cycle": True},
+    "mac10": {"gsi": "weapon_mac10", "capacity": 30, "min_cycle_ms": 75, "duration_ms": 30 * 80 + 450, "auto_measure_cycle": True},
 }
 
 # 8 步纯单轴对称零总和序列：规避 KMBOX NET 固件同包斜向 (dx!=0, dy!=0) 时的 dy 锁存延迟，
@@ -216,28 +219,34 @@ def extract_spray_impacts_from_frames(
             area = int(stats[lbl, cv2.CC_STAT_AREA])
             bw = int(stats[lbl, cv2.CC_STAT_WIDTH])
             bh = int(stats[lbl, cv2.CC_STAT_HEIGHT])
-            if 32 <= area <= 1800 and 4 <= bw <= 60 and 4 <= bh <= 60:
-                valid_blobs.append((area, float(centroids[lbl][0]), float(centroids[lbl][1])))
+            cx_i = float(centroids[lbl][0])
+            cy_i = float(centroids[lbl][1])
+            scr_x, scr_y = cx_i + x0, cy_i + y0
+            # 排除右下角持枪模型/枪口火光反射区域（screen x > 1420 且 y > 760）及非方形拉长噪点
+            if scr_x > 1420.0 and scr_y > 760.0:
+                continue
+            aspect = (bw / bh) if bh > 0 else 99.0
+            if 32 <= area <= 900 and 4 <= bw <= 42 and 4 <= bh <= 42 and 0.45 <= aspect <= 2.2:
+                valid_blobs.append((area, cx_i, cy_i))
         if not valid_blobs:
             continue
-        valid_blobs.sort(reverse=True)
+        # 若同帧多连通域，优先选更贴近准星/已见弹孔中心区域的方形块，防止角落杂点抢占
+        ref_cx = raw_hits[-1][4] if raw_hits else (1280.0 - x0)
+        ref_cy = raw_hits[-1][5] if raw_hits else (720.0 - y0)
+        valid_blobs.sort(key=lambda b: (math.hypot(b[1] - ref_cx, b[2] - ref_cy) > 160.0, -b[0]))
         area, cx, cy = valid_blobs[0]
         raw_hits.append((idx, float(frame_times_ms[idx]), len(valid_blobs), area, cx, cy, red))
 
     if not raw_hits:
         raise RuntimeError("录像中未检出任何新增红色弹孔")
 
-    # 按首见上升沿聚簇：同一发的瞬态红块持续 3~7 帧（约 25~58 ms），相邻帧间隔 >= 45% 最小周期
-    # 或距本簇首帧已 >= 72% 最小周期即切分新发，防止帧间残留噪点将两发桥接合并
-    burst_gap_ms = min_cycle_ms * 0.45
-    burst_span_ms = min_cycle_ms * 0.72
+    # 按首见上升沿聚簇：同一发瞬态红块寿命 <= 40ms，即使中途被枪口烟雾偶发遮挡 1-2 帧，
+    # 距本簇首帧仍远小于 0.68 * min_cycle_ms；而下一发实弹恒 >= 0.80 * min_cycle_ms，
+    # 因此仅以距簇首帧跨度切分可同时彻底消除“同发闪断劈裂”与“高射速 SMG 两发粘连”。
+    burst_span_ms = min_cycle_ms * 0.68
     bursts: list[list[tuple[int, float, int, int, float, float, np.ndarray]]] = []
     for item in raw_hits:
-        if (
-            not bursts
-            or (item[1] - bursts[-1][-1][1]) >= burst_gap_ms
-            or (item[1] - bursts[-1][0][1]) >= burst_span_ms
-        ):
+        if not bursts or (item[1] - bursts[-1][0][1]) >= burst_span_ms:
             bursts.append([item])
         else:
             bursts[-1].append(item)
@@ -330,7 +339,12 @@ def load_mkv_window(mkv_path: Path, jsonl_path: Path, start_unix_ns: int, window
     return sliced, times_ms
 
 
-def prepare_spray_pose(weapon_gsi: str, pose: tuple[float, float, float, float, float, float], ssh_host: str) -> dict:
+def prepare_spray_pose(
+    weapon_gsi: str,
+    pose: tuple[float, float, float, float, float, float],
+    ssh_host: str,
+    impact_time_s: float = 0.04,
+) -> dict:
     x, y, z, pitch, yaw, roll = pose
     slot = cs2_sess.weapon_slot(weapon_gsi)
     cs2_sess.exec_robust(["say .movement off"])
@@ -345,7 +359,7 @@ def prepare_spray_pose(weapon_gsi: str, pose: tuple[float, float, float, float, 
         "sv_infinite_ammo 2",
         "weapon_accuracy_nospread 0",
         "sv_showimpacts 2",
-        "sv_showimpacts_time 0.04",
+        f"sv_showimpacts_time {impact_time_s:.3f}",
         "cl_showpos 0",
         f"give {weapon_gsi}",
     ])
@@ -657,89 +671,176 @@ def capture_single_magazine_run(
     remote_local: str,
     ssh_host: str,
     probe_events_json: Path | None = None,
+    *,
+    max_attempts: int = 5,
+    min_cycle_override_ms: int | None = None,
 ) -> dict:
-    """采集单组独立 120fps 全弹匣录像并校验 GSI 30/20 -> 0 与全部弹孔提取。"""
+    """采集单组独立 120fps 全弹匣录像并校验 GSI 满匣 -> 0 与全部弹孔提取；偶发检出异常时自动重拍（严禁插补）。"""
     spec = WEAPON_SPECS[weapon_key]
     weapon_gsi = str(spec["gsi"])
     capacity = int(spec["capacity"])
-    min_cycle_ms = int(spec["min_cycle_ms"])
+    min_cycle_ms = int(min_cycle_override_ms or spec["min_cycle_ms"])
     duration_ms = int(spec["duration_ms"])
+    impact_time_s = 0.030 if min_cycle_ms <= 80 else min(0.04, max(0.025, round(min_cycle_ms * 0.00045, 3)))
 
-    run_dir.mkdir(parents=True, exist_ok=False)
-    gsi_before = prepare_spray_pose(weapon_gsi, SPRAY_POSE, ssh_host=ssh_host)
-    if int(gsi_before.get("clip", -1)) != capacity:
-        raise RuntimeError(f"开火前弹匣未满: expected={capacity}, actual={gsi_before}")
+    last_err: Exception | None = None
+    for attempt in range(1, max(1, max_attempts) + 1):
+        attempt_dir = run_dir if attempt == 1 else run_dir.with_name(f"{run_dir.name}_retry{attempt}")
+        attempt_dir.mkdir(parents=True, exist_ok=False)
+        try:
+            gsi_before = prepare_spray_pose(weapon_gsi, SPRAY_POSE, ssh_host=ssh_host, impact_time_s=impact_time_s)
+            if int(gsi_before.get("clip", -1)) != capacity:
+                raise RuntimeError(f"开火前弹匣未满: expected={capacity}, actual={gsi_before}")
 
-    remote_events_arg: list[str] = []
-    if probe_events_json is not None:
-        ev_remote_name = f"events_{run_dir.name}.json"
-        shutil.copy2(probe_events_json, remote_smb / ev_remote_name)
-        remote_events_arg = ["-EventsJson", ev_remote_name]
+            remote_events_arg: list[str] = []
+            if probe_events_json is not None:
+                ev_remote_name = f"events_{attempt_dir.name}.json"
+                shutil.copy2(probe_events_json, remote_smb / ev_remote_name)
+                remote_events_arg = ["-EventsJson", ev_remote_name]
 
-    rec_duration_s = max(9, int(math.ceil(duration_ms / 1000.0 + 5.5)))
-    rec = subprocess.Popen(
-        [
-            str(RECORDER_EXE), "--no-audio", "--fps", "120",
-            "--duration", str(rec_duration_s), "--aux-url", "none",
-            "--output", str(run_dir),
-        ],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        creationflags=subprocess.CREATE_NO_WINDOW,
-    )
-    time.sleep(1.3)
-    if rec.poll() is not None:
-        raise RuntimeError("连发采集 XenRecorder 启动失败")
+            rec_duration_s = max(9, int(math.ceil(duration_ms / 1000.0 + 5.5)))
+            rec = subprocess.Popen(
+                [
+                    str(RECORDER_EXE), "--no-audio", "--fps", "120",
+                    "--duration", str(rec_duration_s), "--aux-url", "none",
+                    "--output", str(attempt_dir),
+                ],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            time.sleep(1.3)
+            if rec.poll() is not None:
+                raise RuntimeError("连发采集 XenRecorder 启动失败")
 
-    gsi_proc = start_aux_gsi_trace(ssh_host, listen_seconds=duration_ms / 1000.0 + 3.2)
-    time.sleep(0.25)
-    try:
-        km_harness.assert_training_scene_ready(allow_training_bot=True)
-        run_id = f"spray_{weapon_key}_{run_dir.name}_{time.time_ns()}"
-        start_unix_ns = time.time_ns()
-        probe_report = bridge.watch_probe(
-            remote_smb,
-            remote_local,
-            run_id,
-            [
-                "-Mode", "spray",
-                "-DurationMs", str(duration_ms),
-                *remote_events_arg,
-            ],
-            aux=ssh_host,
-            config=AUX_CONFIG_LOCAL,
-            timeout=16,
-            allow_training_bot=True,
+            gsi_proc = start_aux_gsi_trace(ssh_host, listen_seconds=duration_ms / 1000.0 + 3.2)
+            time.sleep(0.25)
+            try:
+                km_harness.assert_training_scene_ready(allow_training_bot=True)
+                run_id = f"spray_{weapon_key}_{attempt_dir.name}_{time.time_ns()}"
+                start_unix_ns = time.time_ns()
+                probe_report = bridge.watch_probe(
+                    remote_smb,
+                    remote_local,
+                    run_id,
+                    [
+                        "-Mode", "spray",
+                        "-DurationMs", str(duration_ms),
+                        *remote_events_arg,
+                    ],
+                    aux=ssh_host,
+                    config=AUX_CONFIG_LOCAL,
+                    timeout=16,
+                    allow_training_bot=True,
+                )
+                shutil.copy2(remote_smb / f"run_{run_id}.json", attempt_dir / "probe_receipt.json")
+                km_harness.verify_probe_receipt(probe_report, expected_shots=1)
+                gsi_samples = finish_aux_gsi_trace(gsi_proc)
+                weapon_clips = [int(s["clip"]) for s in gsi_samples if s.get("raw") == weapon_gsi]
+                if not weapon_clips or min(weapon_clips) != 0:
+                    raise RuntimeError(f"连发期间 GSI 未观测到弹匣打空归零: before={gsi_before}, trace={gsi_samples}")
+                gsi_after = {"raw": weapon_gsi, "min_clip": min(weapon_clips), "trace_clips": weapon_clips}
+            finally:
+                if gsi_proc.poll() is None:
+                    gsi_proc.kill()
+                rec.wait(timeout=rec_duration_s + 15)
+
+            mkv = next(attempt_dir.glob("*.mkv"))
+            jsonl = next(attempt_dir.glob("*.jsonl"))
+            v_sha = sha256_file(mkv)
+            frames, times_ms = load_mkv_window(mkv, jsonl, start_unix_ns, window_s=duration_ms / 1000.0 + 0.35)
+            impacts = extract_spray_impacts_from_frames(
+                frames, times_ms, expected_count=capacity, min_cycle_ms=min_cycle_ms
+            )
+            meta = {
+                "run_id": run_id,
+                "weapon_id": weapon_gsi,
+                "compensated": probe_events_json is not None,
+                "attempt": attempt,
+                "gsi_before": gsi_before,
+                "gsi_after": gsi_after,
+                "video_file": mkv.name,
+                "video_sha256": v_sha,
+                "impacts_count": len(impacts),
+                "impacts": impacts,
+            }
+            (attempt_dir / "extracted_run.json").write_text(
+                json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            # 立即删除大体积原始 MKV 释放磁盘（已保存哈希与逐发坐标）
+            mkv.unlink(missing_ok=True)
+            return {"video_sha256": v_sha, "impacts": impacts}
+        except Exception as exc:
+            last_err = exc
+            for mkv in attempt_dir.glob("*.mkv"):
+                mkv.unlink(missing_ok=True)
+            if attempt >= max_attempts:
+                raise
+            time.sleep(0.5)
+    raise RuntimeError(f"连发采集失败: {last_err}")
+
+
+def export_incumbent_probe(profiles_dir: Path, weapon_gsi: str, out_probe: Path) -> tuple[Path, dict] | None:
+    """将现役 active.json 中的当前武器曲线导出为 probe.json，供同场同标定 A/B 复测。"""
+    index_path = profiles_dir / "active.json"
+    if not index_path.exists():
+        return None
+    index = json.loads(index_path.read_text(encoding="utf-8-sig"))
+    row = (index.get("active") or {}).get(weapon_gsi)
+    if not row or not row.get("file"):
+        return None
+    prof_path = profiles_dir / row["file"]
+    if not prof_path.exists():
+        return None
+    prof = json.loads(prof_path.read_text(encoding="utf-8-sig"))
+    events = prof.get("events") or []
+    if not events:
+        return None
+    probe = {"events": [{"at_ms": float(t), "dx": float(x), "dy": float(y)} for t, x, y in events]}
+    out_probe.write_text(json.dumps(probe, ensure_ascii=False, indent=2), encoding="utf-8")
+    return prof_path, prof
+
+
+def render_weapon_comparison_plot(
+    out_png: Path,
+    weapon_label: str,
+    baseline_runs: list[dict],
+    cand_runs: list[dict],
+    incumbent_runs: list[dict] | None = None,
+) -> None:
+    """用 OpenCV 绘制无压枪 / 现役 / ILC 新候选的墙面弹孔散点对比图。"""
+    panels = [("No-Recoil Baseline", baseline_runs, (80, 80, 230))]
+    if incumbent_runs:
+        panels.append(("Incumbent Active", incumbent_runs, (40, 175, 240)))
+    panels.append(("ILC+PCHIP Candidate", cand_runs, (60, 210, 80)))
+
+    pw, ph = 420, 420
+    canvas = np.full((ph + 50, pw * len(panels), 3), 24, dtype=np.uint8)
+    for idx, (title, runs, color) in enumerate(panels):
+        x0 = idx * pw
+        cx, cy = x0 + pw // 2, 50 + ph // 2 + 40
+        cv2.rectangle(canvas, (x0 + 4, 46), (x0 + pw - 4, ph + 46), (60, 60, 60), 1)
+        cv2.line(canvas, (cx - 12, cy), (cx + 12, cy), (180, 180, 180), 1)
+        cv2.line(canvas, (cx, cy - 12), (cx, cy + 12), (180, 180, 180), 1)
+        scale = 0.75
+        summary = scorecard.summarize_runs(runs)
+        for run in runs:
+            pts = np.asarray(run["impacts"], dtype=float)[:, 1:]
+            off = pts - pts[0]
+            for s_idx, (ox, oy) in enumerate(off):
+                px = int(round(cx + ox * scale))
+                py = int(round(cy + oy * scale))
+                if x0 + 6 <= px < x0 + pw - 6 and 48 <= py < ph + 44:
+                    c = (0, 255, 255) if s_idx < 10 else color
+                    cv2.circle(canvas, (px, py), 3 if s_idx < 10 else 2, c, -1)
+        cv2.putText(canvas, f"{weapon_label} | {title}", (x0 + 12, 22),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.50, (240, 240, 240), 1, cv2.LINE_AA)
+        cv2.putText(
+            canvas,
+            f"RMS10={summary['rms_1_10_px']:.1f}  Full={summary['rms_full_px']:.1f}  P50={summary['median_radial_px']:.1f}",
+            (x0 + 12, 40),
+            cv2.FONT_HERSHEY_SIMPLEX, 0.42, (200, 230, 200), 1, cv2.LINE_AA,
         )
-        shutil.copy2(remote_smb / f"run_{run_id}.json", run_dir / "probe_receipt.json")
-        km_harness.verify_probe_receipt(probe_report, expected_shots=1)
-        gsi_samples = finish_aux_gsi_trace(gsi_proc)
-        weapon_clips = [int(s["clip"]) for s in gsi_samples if s.get("raw") == weapon_gsi]
-        if not weapon_clips or min(weapon_clips) != 0:
-            raise RuntimeError(f"连发期间 GSI 未观测到弹匣打空归零: before={gsi_before}, trace={gsi_samples}")
-        gsi_after = {"raw": weapon_gsi, "min_clip": min(weapon_clips), "trace_clips": weapon_clips}
-    finally:
-        if gsi_proc.poll() is None:
-            gsi_proc.kill()
-        rec.wait(timeout=rec_duration_s + 15)
-
-    mkv = next(run_dir.glob("*.mkv"))
-    jsonl = next(run_dir.glob("*.jsonl"))
-    v_sha = sha256_file(mkv)
-    frames, times_ms = load_mkv_window(mkv, jsonl, start_unix_ns, window_s=duration_ms / 1000.0 + 0.35)
-    impacts = extract_spray_impacts_from_frames(frames, times_ms, expected_count=capacity, min_cycle_ms=min_cycle_ms)
-    meta = {
-        "run_id": run_id,
-        "weapon_id": weapon_gsi,
-        "compensated": probe_events_json is not None,
-        "gsi_before": gsi_before,
-        "gsi_after": gsi_after,
-        "video_file": mkv.name,
-        "video_sha256": v_sha,
-        "impacts_count": len(impacts),
-        "impacts": impacts,
-    }
-    (run_dir / "extracted_run.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-    return {"video_sha256": v_sha, "impacts": impacts}
+    cv2.imwrite(str(out_png), canvas)
 
 
 def fingerprint_for_pose(pose: tuple[float, float, float, float, float, float], sensitivity: float) -> str:
@@ -751,21 +852,17 @@ def fingerprint_for_pose(pose: tuple[float, float, float, float, float, float], 
 
 
 def verify_isolated_adopt_and_rollback(
-    measurement_doc: dict,
+    cand_dir: Path,
     profiles_dir: Path,
     work_dir: Path,
 ) -> dict:
-    """在活动曲线库的隔离副本上完整执行 generate -> adopt -> C++ Loader 校验 -> rollback 往返。"""
+    """在活动曲线库的隔离副本上完整执行 adopt -> C++ Loader 校验 -> rollback 往返。"""
     iso_store = work_dir / "isolated_profiles_store"
     shutil.copytree(profiles_dir, iso_store)
-    iso_in = work_dir / "isolated_measurement.json"
-    iso_in.write_text(json.dumps(measurement_doc, ensure_ascii=False, indent=2), encoding="utf-8")
-    iso_cand = work_dir / "isolated_candidate_pkg"
-
-    rep = schema3.generate(iso_in, iso_cand, profiles=iso_store)
+    _, rep = schema3.read(cand_dir / "report.json")
     confirm = rep["confirmation_sha256"]
     active_before = (iso_store / "active.json").read_bytes()
-    adopt_res = schema3.adopt(iso_cand, iso_store, confirm)
+    adopt_res = schema3.adopt(cand_dir, iso_store, confirm)
     adopted_file = iso_store / adopt_res["file"]
 
     cpp_validated = False
@@ -778,7 +875,7 @@ def verify_isolated_adopt_and_rollback(
             raise RuntimeError(f"C++ recoil_store_tests 拒绝已确认曲线: {proc.stdout} {proc.stderr}")
         cpp_validated = True
 
-    rb_res = schema3.rollback(iso_cand, iso_store)
+    rb_res = schema3.rollback(cand_dir, iso_store)
     active_after_obj = json.loads((iso_store / "active.json").read_text(encoding="utf-8"))
     before_obj = json.loads(active_before.decode("utf-8"))
     gsi = rep["weapon_id"]
@@ -799,6 +896,7 @@ def run_full_pipeline(args: argparse.Namespace) -> dict:
         if w not in WEAPON_SPECS:
             raise ValueError(f"不支持的武器键: {w}")
 
+    lead_candidates = [int(x.strip()) for x in args.sweep_lead.split(",") if x.strip()] if args.sweep_lead else []
     km_harness.assert_training_scene_ready(allow_training_bot=True)
     tag = args.label or ("schema3-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"))
     batch_dir = (args.output_root / tag).resolve()
@@ -815,7 +913,8 @@ def run_full_pipeline(args: argparse.Namespace) -> dict:
 
         weapons_summary: dict[str, dict] = {}
         for w in weapons:
-            w_gsi = str(WEAPON_SPECS[w]["gsi"])
+            spec = WEAPON_SPECS[w]
+            w_gsi = str(spec["gsi"])
             w_dir = batch_dir / w
             w_dir.mkdir(parents=True, exist_ok=False)
 
@@ -831,19 +930,127 @@ def run_full_pipeline(args: argparse.Namespace) -> dict:
                 )
                 fit_runs.append(r_data)
 
-            meas_doc = {
+            measured_cycle_ms = None
+            if spec.get("auto_measure_cycle"):
+                all_gaps = []
+                for r in fit_runs:
+                    ts = np.asarray(r["impacts"], dtype=float)[:, 0]
+                    all_gaps.extend(np.diff(ts).tolist())
+                measured_cycle_ms = int(round(float(np.median(all_gaps))))
+
+            meas_doc: dict[str, object] = {
                 "weapon_id": w_gsi,
                 "sensitivity": args.sensitivity,
                 "environment_fingerprint": env_fp,
                 "calibration": calibration_samples,
                 "runs": fit_runs,
             }
+            if measured_cycle_ms is not None:
+                meas_doc["measured_cycle_ms"] = measured_cycle_ms
             meas_path = w_dir / "measurement_fit.json"
             meas_path.write_text(json.dumps(meas_doc, ensure_ascii=False, indent=2), encoding="utf-8")
 
-            cand_dir = w_dir / "candidate"
-            gen_report = schema3.generate(meas_path, cand_dir, profiles=args.profiles_directory)
+            # 可选：同场现役曲线基线 A/B 复测
+            incumbent_runs = None
+            incumbent_prof = None
+            if args.benchmark_incumbent:
+                inc_probe = w_dir / "incumbent_probe.json"
+                inc_exported = export_incumbent_probe(args.profiles_directory, w_gsi, inc_probe)
+                if inc_exported is not None:
+                    _, incumbent_prof = inc_exported
+                    incumbent_runs = []
+                    for i_idx in range(args.incumbent_runs):
+                        inc_data = capture_single_magazine_run(
+                            w_dir / f"incumbent_{i_idx:02d}",
+                            w,
+                            remote_smb,
+                            remote_local,
+                            ssh_host=args.ssh_host,
+                            probe_events_json=inc_probe,
+                            min_cycle_override_ms=measured_cycle_ms,
+                        )
+                        incumbent_runs.append(inc_data)
+                    (w_dir / "measurement_incumbent.json").write_text(
+                        json.dumps({
+                            "weapon_id": w_gsi,
+                            "sensitivity": args.sensitivity,
+                            "environment_fingerprint": env_fp,
+                            "runs": incumbent_runs,
+                        }, ensure_ascii=False, indent=2),
+                        encoding="utf-8",
+                    )
 
+            # 可选：第 2 发相位 lead_ms 自动扫频选优（按前 10 发核心 RMS 择优）
+            chosen_lead_ms = int(args.lead_ms)
+            lead_sweep_results = []
+            if lead_candidates:
+                best_lead = lead_candidates[0]
+                best_core = float("inf")
+                for lm in lead_candidates:
+                    sw_cand = w_dir / f"lead_sweep_{lm}"
+                    schema3.generate(
+                        meas_path, sw_cand, profiles=args.profiles_directory,
+                        lead_ms=lm, substep_ms=args.substep_ms,
+                    )
+                    sw_runs = []
+                    for s_idx in range(args.sweep_runs):
+                        sw_runs.append(capture_single_magazine_run(
+                            w_dir / f"lead_{lm}_{s_idx:02d}",
+                            w, remote_smb, remote_local, ssh_host=args.ssh_host,
+                            probe_events_json=sw_cand / "probe.json",
+                            min_cycle_override_ms=measured_cycle_ms,
+                        ))
+                    sw_sum = scorecard.summarize_runs(sw_runs)
+                    lead_sweep_results.append({"lead_ms": lm, **sw_sum})
+                    if sw_sum["rms_1_10_px"] < best_core:
+                        best_core = sw_sum["rms_1_10_px"]
+                        best_lead = lm
+                chosen_lead_ms = best_lead
+
+            cand_dir = w_dir / "candidate_r0"
+            gen_report = schema3.generate(
+                meas_path, cand_dir, profiles=args.profiles_directory,
+                lead_ms=chosen_lead_ms, substep_ms=args.substep_ms,
+            )
+
+            # ILC 阻尼闭环残差迭代（0..ilc_rounds）
+            ilc_trace = []
+            cur_cand_dir = cand_dir
+            cur_report = gen_report
+            for ilc_r in range(1, args.ilc_rounds + 1):
+                res_runs = []
+                for rr_idx in range(args.ilc_runs):
+                    res_runs.append(capture_single_magazine_run(
+                        w_dir / f"ilc{ilc_r}_res_{rr_idx:02d}",
+                        w, remote_smb, remote_local, ssh_host=args.ssh_host,
+                        probe_events_json=cur_cand_dir / "probe.json",
+                        min_cycle_override_ms=measured_cycle_ms,
+                    ))
+                res_doc = {
+                    "weapon_id": w_gsi,
+                    "sensitivity": args.sensitivity,
+                    "environment_fingerprint": env_fp,
+                    "candidate_sha256": cur_report["candidate_sha256"],
+                    "runs": res_runs,
+                }
+                res_path = w_dir / f"measurement_ilc{ilc_r}.json"
+                res_path.write_text(json.dumps(res_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+                next_cand_dir = w_dir / f"candidate_ilc{ilc_r}"
+                cur_report = schema3.ilc_update(
+                    cur_cand_dir, res_path, next_cand_dir,
+                    gamma=args.ilc_gamma,
+                    core_deadzone_px=args.ilc_core_deadzone_px,
+                    tail_deadzone_px=args.ilc_tail_deadzone_px,
+                )
+                ilc_trace.append({
+                    "round": ilc_r,
+                    "residual_metrics": scorecard.summarize_runs(res_runs),
+                    "updated_shot_count": cur_report["ilc"]["updated_shot_count"],
+                    "candidate_sha256": cur_report["candidate_sha256"],
+                })
+                cur_cand_dir = next_cand_dir
+
+            # 独立盲测验收
             trial_runs = []
             for t_idx in range(args.trial_runs):
                 t_data = capture_single_magazine_run(
@@ -852,7 +1059,8 @@ def run_full_pipeline(args: argparse.Namespace) -> dict:
                     remote_smb,
                     remote_local,
                     ssh_host=args.ssh_host,
-                    probe_events_json=cand_dir / "probe.json",
+                    probe_events_json=cur_cand_dir / "probe.json",
+                    min_cycle_override_ms=measured_cycle_ms,
                 )
                 trial_runs.append(t_data)
 
@@ -860,29 +1068,47 @@ def run_full_pipeline(args: argparse.Namespace) -> dict:
                 "weapon_id": w_gsi,
                 "sensitivity": args.sensitivity,
                 "environment_fingerprint": env_fp,
-                "candidate_sha256": gen_report["candidate_sha256"],
+                "candidate_sha256": cur_report["candidate_sha256"],
                 "runs": trial_runs,
             }
             holdout_path = w_dir / "measurement_holdout.json"
             holdout_path.write_text(json.dumps(holdout_doc, ensure_ascii=False, indent=2), encoding="utf-8")
 
-            cmp_summary = schema3.compare(holdout_path, cand_dir)
+            cmp_summary = schema3.compare(holdout_path, cur_cand_dir)
+            cand_profile = json.loads((cur_cand_dir / "candidate.json").read_text(encoding="utf-8-sig"))
+            card = scorecard.evaluate_candidate(
+                cand_profile, cur_report, trial_runs,
+                incumbent_runs=incumbent_runs, incumbent_profile=incumbent_prof,
+            )
+            (cur_cand_dir / "scorecard.json").write_text(
+                json.dumps(card, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            render_weapon_comparison_plot(
+                w_dir / f"{w}_comparison.png", w.upper(), fit_runs, trial_runs, incumbent_runs
+            )
+
             iso_verify = None
             if args.verify_isolated_adopt:
                 iso_verify = verify_isolated_adopt_and_rollback(
-                    meas_doc, args.profiles_directory, w_dir / "adopt_rollback_check"
+                    cur_cand_dir, args.profiles_directory, w_dir / "adopt_rollback_check"
                 )
 
             weapons_summary[w] = {
                 "weapon_id": w_gsi,
-                "min_cycle_ms": gen_report["min_cycle_ms"],
-                "revision": gen_report["baseline"]["revision"] if gen_report.get("baseline") else 1,
-                "candidate_sha256": gen_report["candidate_sha256"],
-                "confirmation_sha256": gen_report["confirmation_sha256"],
-                "calibration_relative_residual": gen_report["relative_residual"],
+                "min_cycle_ms": cur_report["min_cycle_ms"],
+                "lead_ms": chosen_lead_ms,
+                "substep_ms": int(args.substep_ms),
+                "revision": cur_report["baseline"]["revision"] if cur_report.get("baseline") else 1,
+                "candidate_sha256": cur_report["candidate_sha256"],
+                "confirmation_sha256": cur_report["confirmation_sha256"],
+                "calibration_relative_residual": cur_report["relative_residual"],
+                "lead_sweep": lead_sweep_results,
+                "ilc_trace": ilc_trace,
                 "comparison": cmp_summary,
+                "scorecard": card,
                 "isolated_adopt_rollback": iso_verify,
-                "candidate_directory": str(cand_dir),
+                "candidate_directory": str(cur_cand_dir),
+                "comparison_plot": str(w_dir / f"{w}_comparison.png"),
             }
 
         summary = {
@@ -918,17 +1144,28 @@ def run_full_pipeline(args: argparse.Namespace) -> dict:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="阶段三 schema3 全弹匣采集、候选生成与压枪复测正式入口")
+    ap = argparse.ArgumentParser(description="全弹匣 ILC 闭环采集、PCHIP 重采样与压枪黄金评分卡正式入口")
     ap.add_argument("--ssh-host", default="xen-aux")
-    ap.add_argument("--weapons", default="ak47", help="逗号分隔武器列表: ak47,m4a1_s,m4a4,famas,galil")
-    ap.add_argument("--fit-runs", type=int, default=2)
-    ap.add_argument("--trial-runs", type=int, default=1)
+    ap.add_argument("--weapons", default="ak47", help="逗号分隔武器列表: ak47,m4a1_s,m4a4,famas,galil,mp9,mac10")
+    ap.add_argument("--fit-runs", type=int, default=3)
+    ap.add_argument("--trial-runs", type=int, default=2)
     ap.add_argument("--sensitivity", type=float, default=1.4)
+    ap.add_argument("--substep-ms", type=int, default=0, help="PCHIP 连续重采样步长毫秒数(如 10; 0=单发整数)")
+    ap.add_argument("--lead-ms", type=int, default=0, help="固定第2发提前量毫秒数")
+    ap.add_argument("--sweep-lead", default="", help="逗号分隔相位扫频列表，如 0,10,20")
+    ap.add_argument("--sweep-runs", type=int, default=1)
+    ap.add_argument("--ilc-rounds", type=int, default=0, help="ILC 闭环残差迭代轮数(0=仅开环)")
+    ap.add_argument("--ilc-runs", type=int, default=3)
+    ap.add_argument("--ilc-gamma", type=float, default=0.60)
+    ap.add_argument("--ilc-core-deadzone-px", type=float, default=4.5)
+    ap.add_argument("--ilc-tail-deadzone-px", type=float, default=7.5)
+    ap.add_argument("--benchmark-incumbent", action="store_true", help="同场同标定复测现役 active.json 曲线作 A/B 对照")
+    ap.add_argument("--incumbent-runs", type=int, default=2)
     ap.add_argument("--profiles-directory", type=Path, default=DEFAULT_PROFILES_DIR)
     ap.add_argument(
         "--output-root",
         type=Path,
-        default=ROOT / "temp" / "XEN-RECOIL-CAPTURE-SCHEMA3-20261222-001",
+        default=ROOT / "temp" / "XEN-RECOIL-FLYWHEEL-20261229",
     )
     ap.add_argument("--label", default="")
     ap.add_argument("--verify-isolated-adopt", action="store_true")

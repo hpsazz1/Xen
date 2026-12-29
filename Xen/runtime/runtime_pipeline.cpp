@@ -644,7 +644,7 @@ void Runtime::Impl::pipeline_loop() noexcept {
                             completion.aim_sequence,
                             completion.effective_at != std::chrono::steady_clock::time_point{}
                                 ? completion.effective_at : std::chrono::steady_clock::now(),
-                            completion.dx_counts, 0);
+                            completion.dx_counts, completion.dy_counts);
                     }
                 }
             }
@@ -727,18 +727,19 @@ void Runtime::Impl::pipeline_loop() noexcept {
                 auto mouse_backend_completed =
                     std::chrono::steady_clock::now();
                 MouseMoveReceipt mouse_receipt;
-                // 压枪占Y期间把追踪X交给压枪线程，与下一条压枪命令合并为单一X输出；
+                // 压枪占Y期间把追踪(X及可选低通Y纠偏)交给压枪线程，与下一条压枪命令在独占输出门内合并；
                 // 追踪位移由Aim自身记账，外部位移账本只记录压枪配方。
                 const auto recoil_target = recoil_worker.load();
-                const bool fuse_tracking_x = dispatch_allowed && config.recoil.enabled && config.recoil.mixed_aim &&
-                    aim_frame.recoil_y_owned && recoil_target != nullptr && command.dx_counts != 0;
-                if (dispatch_allowed && !fuse_tracking_x && !runtime::detail::aim_output_fresh_before_send(
+                const bool fuse_tracking = dispatch_allowed && config.recoil.enabled && config.recoil.mixed_aim &&
+                    aim_frame.recoil_y_owned && recoil_target != nullptr &&
+                    (command.dx_counts != 0 || command.dy_counts != 0);
+                if (dispatch_allowed && !fuse_tracking && !runtime::detail::aim_output_fresh_before_send(
                         aim_frame, safety_gate, output_slot, mouse_backend_completed)) {
                     dispatch_allowed = false;
                     record_aim_rejection(output_slot, frame->timing.source_time_timing_valid);
                 }
-                if (fuse_tracking_x) {
-                    recoil_target->submit_tracking_x(command.dx_counts, aim_result.command.sequence);
+                if (fuse_tracking) {
+                    recoil_target->submit_tracking(command.dx_counts, command.dy_counts, aim_result.command.sequence);
                     mouse_sent = true;
                 } else if (dispatch_allowed) {
                     const auto mouse_started = mouse_backend_completed;
@@ -811,8 +812,8 @@ void Runtime::Impl::pipeline_loop() noexcept {
                     }
                 }
                 // Aim 先记录预计算命令，Mouse 返回后再用同一序号原位确认（优先采用协议收发中位生效时刻）。
-                // 融合追踪 X 路径则异步由 RecoilWorker 实际发送后通过 consume_completed_tracking 回填真实回执。
-                if (!fuse_tracking_x) {
+                // 融合追踪路径则异步由 RecoilWorker 实际发送后通过 consume_completed_tracking 回填真实回执。
+                if (!fuse_tracking) {
                     const auto aim_effective_at =
                         (mouse_sent && mouse_receipt.estimated_effect_at() != std::chrono::steady_clock::time_point{})
                             ? mouse_receipt.estimated_effect_at()

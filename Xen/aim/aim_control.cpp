@@ -11,6 +11,7 @@ struct TrackingControlStage final {
     // 阶段 1：误差、观测导数、残差角色与原需求
     float error_x = 0.0f;
     float error_y = 0.0f;
+    bool recoil_x_transfer_active = false;
     float x_error_magnitude = 0.0f;
     float x_error_direction = 0.0f;
     float vertical_error_magnitude = 0.0f;
@@ -95,26 +96,51 @@ void Aim::Impl::compute_tracking_demand(
     }
     stage.error_x = (feedback_target_x - frame.control_center_x) *
         frame.source_pixels_per_roi_pixel_x;
-    // 压枪占Y期间，武器后坐力与压枪曲线已共同控制弹道；Aim 仅在目标真正偏离超过防抖死区（4.5px）
-    // 时以柔和低增益参与水平跟枪/扫射转移，不与每发枪口 viewpunch 抖动对抗，也不累积积分。
+    // 压枪占Y期间，武器后坐力与压枪曲线主控高频弹道：
+    // 1. X轴采用双态自适应：窄窗内温和防抖（不与每发viewpunch对抗），目标大偏移或扫射转火时平滑放宽增益与限幅；
+    // 2. Y轴默认归零保原契约；显式开启 recoil_y_assist_enabled 时启用大死区低通慢纠偏应对高低差/下蹲/中后段微漂。
     if (frame.recoil_y_owned) {
         const float recoil_deadzone_x = std::max(config.deadzone_pixels, 4.5f);
-        if (std::fabs(stage.error_x) <= recoil_deadzone_x) {
+        const float raw_abs_x = std::fabs(stage.error_x);
+        const float transfer_thr = std::max(recoil_deadzone_x + 4.0f, config.recoil_x_transfer_threshold_pixels);
+        if (raw_abs_x <= recoil_deadzone_x) {
             stage.error_x = 0.0f;
             filtered_x = 0.0f;
             tracking_filtered_proportional_x = 0.0f;
             residual_x = 0.0f;
             quantization_request_direction_x = 0;
-        } else {
+        } else if (raw_abs_x <= transfer_thr) {
             stage.error_x = std::copysign(
-                (std::fabs(stage.error_x) - recoil_deadzone_x) * 0.40f,
+                (raw_abs_x - recoil_deadzone_x) * 0.40f,
                 stage.error_x);
+        } else {
+            stage.recoil_x_transfer_active = true;
+            const float base_part = (transfer_thr - recoil_deadzone_x) * 0.40f;
+            const float extra_part = (raw_abs_x - transfer_thr) * 0.68f;
+            stage.error_x = std::copysign(base_part + extra_part, stage.error_x);
         }
         tracking_filtered_integral_x = 0.0f;
     }
-    stage.error_y = frame.recoil_y_owned ? 0.0f :
-        (feedback_target_y - frame.control_center_y) *
+    const float raw_error_y = (feedback_target_y - frame.control_center_y) *
         frame.source_pixels_per_roi_pixel_y;
+    if (!frame.recoil_y_owned) {
+        stage.error_y = raw_error_y;
+    } else if (!config.recoil_y_assist_enabled) {
+        stage.error_y = 0.0f;
+    } else {
+        const float box_h_px = std::max(0.0f, track.y2 - track.y1) *
+            frame.source_pixels_per_roi_pixel_y;
+        const float recoil_deadzone_y = std::max(config.recoil_y_deadzone_pixels, box_h_px * 0.35f);
+        if (std::fabs(raw_error_y) <= recoil_deadzone_y) {
+            stage.error_y = 0.0f;
+            filtered_y = 0.0f;
+            residual_y = 0.0f;
+        } else {
+            stage.error_y = std::copysign(
+                (std::fabs(raw_error_y) - recoil_deadzone_y) * config.recoil_y_gain,
+                raw_error_y);
+        }
+    }
     const float tracking_center_x = current_horizontal_aim_x(track);
     const float track_center_error_x = (tracking_center_x - frame.control_center_x) *
         frame.source_pixels_per_roi_pixel_x;
@@ -985,8 +1011,16 @@ void Aim::Impl::quantize_and_clamp_tracking(
     }
     stage.quantized_command_y = command.dy_counts;
     stage.quantized_command_x = command.dx_counts;
+    if (frame.recoil_y_owned && config.recoil_y_assist_enabled) {
+        const int max_ry = std::max(0, static_cast<int>(std::floor(config.recoil_y_max_counts_per_frame + 1e-4f)));
+        command.dy_counts = std::clamp(command.dy_counts, -max_ry, max_ry);
+    }
+    const float transfer_cap = config.recoil_x_transfer_max_counts_per_frame *
+        std::clamp(config.recoil_human_slew_match_ratio, 0.75f, 1.35f);
+    const bool enable_transfer_boost = config.recoil_x_transfer_max_counts_per_frame > 3.001f;
     const float effective_command_limit = frame.recoil_y_owned
-        ? std::min(config.max_counts_per_frame, 3.0f)
+        ? std::min(config.max_counts_per_frame,
+                   (stage.recoil_x_transfer_active && enable_transfer_boost) ? transfer_cap : 3.0f)
         : config.max_counts_per_frame;
     limit_tracking_command_stage(stage.coordinated_path, command.dx_counts, command.dy_counts, effective_command_limit);
     residual_x = quantization_residual_eligible_x
