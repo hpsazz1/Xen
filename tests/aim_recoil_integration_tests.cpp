@@ -263,7 +263,11 @@ void test_humanizer_conservation_and_aim_recoil_assist() {
     check(hum_sum_x == raw_sum_x && hum_sum_y == raw_sum_y, "RecoilHumanizer全弹匣累计位移严格守恒");
     check(humanizer.debt_x() == 0 && humanizer.debt_y() == 0, "末步结束挂账必须归零");
 
-    // 2. 验证压枪占Y期间：X双态扫射转火限幅放开 + 可选大死区低通Y纠偏
+    // 2. 验证压枪占Y期间纯粹正交铁律：
+    //    - 即使残留开启旧 recoil_y_assist_enabled，recoil_y_owned==true 期间 dy_counts 必须恒为 0；
+    //    - 起压 90ms 平滑过渡横向增益至 0.78x，扫射转火大偏移放宽至 0.92x；
+    //    - 顶边截断 (y1 <= 4.0f) 依靠 X 重叠保持同一轨迹不断锁，且 max_lost_frames 放宽至 20；
+    //    - 收枪后 150ms Y 轴软恢复斜坡。
     AimConfig cfg;
     cfg.min_confirmed_hits = 1;
     cfg.control_delay_ms = 0.0f;
@@ -272,7 +276,7 @@ void test_humanizer_conservation_and_aim_recoil_assist() {
     cfg.counts_per_pixel_x = 0.5f;
     cfg.counts_per_pixel_y = 0.5f;
     cfg.smoothing = 0.5f;
-    cfg.recoil_y_assist_enabled = true;
+    cfg.recoil_y_assist_enabled = true; // 残留开启也不得污染 Y 轴
     cfg.recoil_y_deadzone_pixels = 14.0f;
     cfg.recoil_y_gain = 0.25f;
     cfg.recoil_y_max_counts_per_frame = 2.0f;
@@ -282,24 +286,118 @@ void test_humanizer_conservation_and_aim_recoil_assist() {
     Aim aim(cfg);
 
     const auto t0 = RecoilClock::now();
-    // 帧1：小竖直偏移（在死区内）+ 大横向转火偏移（+80px）
+    // 帧1：小竖直偏移 + 大横向转火偏移（+80px）
     AimFrame f1;
     f1.sequence = 1; f1.observation_epoch = 1; f1.captured_at = f1.control_at = t0;
     f1.roi_width = f1.roi_height = 320; f1.control_center_x = f1.control_center_y = 160;
     f1.lock_active = true; f1.recoil_y_owned = true;
-    f1.detections = {{220, 145, 260, 185, 0.95f, 0}}; // center (240, 165) => dx=+80, dy=+5 (死区内)
+    f1.detections = {{220, 145, 260, 185, 0.95f, 0}}; // center (240, 165) => dx=+80, dy=+5
     const auto r1 = aim.process(f1);
     check(r1.status == AimStatus::SUCCESS && r1.has_command, "转火帧Aim输出成功");
     check(r1.command.dx_counts > 3, "大偏移扫射转火横向限幅高于窄窗3 counts");
-    check(r1.command.dy_counts == 0, "大死区内不误触发Y纠偏");
+    check(r1.command.dy_counts == 0, "压枪占Y期间dy_counts必须恒为0");
 
-    // 帧2：大幅竖直高低差（目标下蹲偏低 +55px，超出死区）
+    // 帧2：大幅竖直高低差（目标下蹲偏低 +55px）——即使 recoil_y_assist_enabled=true，Y 也必须恒为 0
     AimFrame f2 = f1;
     f2.sequence = 2; f2.captured_at = f2.control_at = t0 + 8ms;
-    f2.detections = {{145, 195, 185, 235, 0.95f, 0}}; // center (165, 215) => dy=+55 (远超死区)
+    f2.detections = {{145, 195, 185, 235, 0.95f, 0}}; // center (165, 215) => dy=+55
     const auto r2 = aim.process(f2);
-    check(r2.status == AimStatus::SUCCESS && r2.has_command, "高低差帧Aim输出成功");
-    check(r2.command.dy_counts > 0 && r2.command.dy_counts <= 2, "大死区外触发柔和低通Y纠偏且严格受2 counts上限约束");
+    check(r2.status == AimStatus::SUCCESS && r2.has_target, "高低差帧Aim保持跟踪");
+    check(r2.command.dy_counts == 0, "压枪占Y铁律：即使存在大高低差且配置残留开关，dy_counts也必须恒为0");
+
+    // 3. 验证压枪顶边截断保追踪与 20 帧丢框容忍、90ms 起压平滑过渡及收枪 150ms Y 软恢复
+    AimConfig ortho_cfg;
+    ortho_cfg.min_confirmed_hits = 1;
+    ortho_cfg.control_delay_ms = 0.0f;
+    ortho_cfg.enable_prediction = ortho_cfg.enable_delay_compensation = false;
+    ortho_cfg.max_counts_per_frame = 14.0f;
+    ortho_cfg.counts_per_pixel_x = 0.5f;
+    ortho_cfg.counts_per_pixel_y = 0.5f;
+    ortho_cfg.smoothing = 1.0f;
+    ortho_cfg.target_transition_ms = 0.0f;
+    ortho_cfg.deadzone_pixels = 0.0f;
+    ortho_cfg.max_lost_frames = 8;
+    ortho_cfg.body_aim_height_ratio = 0.5f;
+    ortho_cfg.human_trajectory_enabled = true;
+    ortho_cfg.human_arc_strength = 0.0f;
+    ortho_cfg.human_micro_jitter_scale = 0.0f;
+
+    // 起压 0ms vs 95ms 横向增益对比（同横向误差 16px）
+    {
+        Aim early_aim(ortho_cfg);
+        AimFrame fe;
+        fe.sequence = 1; fe.observation_epoch = 1; fe.captured_at = fe.control_at = t0;
+        fe.roi_width = fe.roi_height = 320; fe.control_center_x = fe.control_center_y = 160;
+        fe.lock_active = true; fe.recoil_y_owned = true;
+        fe.detections = {{156, 120, 196, 220, 0.95f, 0}}; // cx=176 => dx=+16px
+        const auto re0 = early_aim.process(fe);
+        check(re0.has_command && re0.command.dy_counts == 0, "起压首帧X有输出且Y=0");
+        for (int k = 1; k <= 12; ++k) {
+            fe.sequence = 1 + k;
+            fe.captured_at = fe.control_at = t0 + std::chrono::milliseconds(k * 8);
+            const auto rek = early_aim.process(fe);
+            check(rek.command.dy_counts == 0, "起压90ms过渡期间Y必须持续为0");
+            if (k == 12) {
+                check(std::fabs(rek.control.proportional_x_counts) < std::fabs(re0.control.proportional_x_counts),
+                      "压枪90ms后横向P增益平滑过渡至0.78x（低于0ms初始增益）");
+            }
+        }
+    }
+
+    // 顶边截断（y1 <= 4.0f）与压枪期 20 帧失锁保持 + 收枪 150ms Y 软恢复
+    {
+        Aim clip_aim(ortho_cfg);
+        AimFrame fc;
+        fc.sequence = 1; fc.observation_epoch = 1; fc.captured_at = fc.control_at = t0;
+        fc.roi_width = fc.roi_height = 320; fc.control_center_x = fc.control_center_y = 160;
+        fc.lock_active = true; fc.recoil_y_owned = true;
+        fc.detections = {{150, 100, 190, 240, 0.95f, 0}}; // 完整框 h=140
+        const auto r_init = clip_aim.process(fc);
+        check(r_init.has_target, "建立初始目标轨迹");
+        const auto base_id = r_init.target.track_id;
+
+        // 压枪下压导致目标滑出顶边：y1=0, y2=45 (高度骤减但X高度重叠)
+        fc.sequence = 2; fc.captured_at = fc.control_at = t0 + 8ms;
+        fc.detections = {{155, 0, 195, 45, 0.95f, 0}};
+        const auto r_clip = clip_aim.process(fc);
+        check(r_clip.has_target && r_clip.target.track_id == base_id && r_clip.command.dy_counts == 0,
+              "压枪顶边截断时必须保持同一track_id、继续X追踪且dy=0");
+
+        // 连续丢框 12 帧（超过默认 max_lost_frames=8，但在压枪放宽 20 帧内）
+        for (int lost = 0; lost < 12; ++lost) {
+            ++fc.sequence;
+            fc.captured_at += 4ms; fc.control_at += 4ms;
+            fc.detections.clear();
+            const auto r_lost = clip_aim.process(fc);
+            check(r_lost.command.dy_counts == 0, "压枪丢框期间dy=0");
+        }
+        ++fc.sequence;
+        fc.captured_at += 4ms; fc.control_at += 4ms;
+        fc.detections = {{158, 0, 198, 50, 0.95f, 0}};
+        const auto r_reacq = clip_aim.process(fc);
+        check(r_reacq.has_target && r_reacq.target.track_id == base_id,
+              "压枪期丢框12帧以内不得清轨（max_lost_frames放宽至20）");
+
+        // 收枪归还 Y：释放后立即保持同轨近区误差，前几帧受 150ms 软恢复斜坡抑制（远小于满额 14 counts），
+        // 按 4ms 帧率推进超过 150ms 后恢复完整输出
+        fc.recoil_y_owned = false;
+        ++fc.sequence;
+        fc.captured_at += 4ms; fc.control_at += 4ms;
+        fc.detections = {{158, 0, 198, 80, 0.95f, 0}}; // 同轨下拉恢复可见，误差 dy=-120px
+        const auto r_rel_early = clip_aim.process(fc);
+        check(std::abs(r_rel_early.command.dy_counts) <= 3,
+              "刚收枪瞬间Y受150ms软恢复斜坡抑制（<=3 counts），不得猛拉满额14 counts");
+
+        AimResult r_rel_full = r_rel_early;
+        for (int step = 0; step < 42; ++step) {
+            ++fc.sequence;
+            fc.captured_at += 4ms; fc.control_at += 4ms;
+            r_rel_full = clip_aim.process(fc);
+        }
+        check(std::abs(r_rel_full.command.dy_counts) > std::abs(r_rel_early.command.dy_counts) &&
+                  std::abs(r_rel_full.command.dy_counts) >= 5,
+              "收枪超过150ms后Y轴恢复更大完整控制输出");
+    }
 }
 }
 int main() {

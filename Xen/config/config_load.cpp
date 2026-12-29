@@ -461,6 +461,15 @@ bool load_app_config(const std::string& path,
         candidate.aim.recoil_x_transfer_max_counts_per_frame = static_cast<float>(ini.GetDoubleValue(
             "aim", "recoil_x_transfer_max_counts_per_frame",
             AimConfig{}.recoil_x_transfer_max_counts_per_frame));
+        candidate.aim.human_trajectory_enabled = ini.GetBoolValue(
+            "aim", "human_trajectory_enabled",
+            candidate.aim.human_trajectory_enabled);
+        XEN_READ_AIM_FLOAT(human_tempo_scale);
+        XEN_READ_AIM_FLOAT(human_arc_strength);
+        XEN_READ_AIM_FLOAT(human_micro_jitter_scale);
+        candidate.aim.pistol_three_stage_reaim_enabled = ini.GetBoolValue(
+            "aim", "pistol_three_stage_reaim_enabled",
+            candidate.aim.pistol_three_stage_reaim_enabled);
         candidate.aim.enable_delay_compensation = ini.GetBoolValue(
             "aim", "enable_delay_compensation",
             candidate.aim.enable_delay_compensation);

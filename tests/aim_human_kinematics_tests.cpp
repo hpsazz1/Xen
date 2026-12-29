@@ -1,0 +1,228 @@
+#include "aim/aim.h"
+#include "aim/human_trajectory_internal.h"
+#include "log/log.h"
+
+#include <chrono>
+#include <cmath>
+#include <iostream>
+#include <nlohmann/json.hpp>
+#include <stdexcept>
+#include <vector>
+
+namespace {
+
+using namespace std::chrono_literals;
+
+void check(bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+void test_aim_config_compatibility_defaults() {
+    const AimConfig defaults;
+    check(!defaults.human_trajectory_enabled,
+          "兼容性红线：AimConfig 默认构造必须保持 human_trajectory_enabled = false");
+    check(!defaults.pistol_three_stage_reaim_enabled,
+          "兼容性红线：AimConfig 默认构造必须保持 pistol_three_stage_reaim_enabled = false");
+    check(!defaults.recoil_y_assist_enabled,
+          "AimConfig 默认必须保持 recoil_y_assist_enabled = false");
+}
+
+void test_schema3_profile_parsing_and_math() {
+    const auto doc = nlohmann::json::parse(R"({
+        "schema": 3,
+        "kinematics": {
+            "fitts": { "a_ms": 47.54, "b_ms": 75.0, "w0_counts": 30.0 },
+            "velocity_envelope_10bins": [0.27, 0.38, 0.44, 0.46, 0.46, 0.45, 0.43, 0.40, 0.36, 0.30],
+            "arc_curvature": { "p25": 0.0326, "p50": 0.0621, "p75": 0.1173, "positive_sign_ratio": 0.537 },
+            "ou_micro_jitter": { "sigma_counts_per_step": 0.2737, "tau_ms": 32.0 }
+        }
+    })");
+    const auto profile = aim::detail::parse_human_trajectory_profile(doc);
+    check(profile.loaded, "Schema 3 画像必须解析成功");
+    check(std::fabs(profile.fitts_a_ms - 47.54f) < 0.01f, "fitts.a_ms 解析正确");
+    check(std::fabs(profile.fitts_b_ms - 75.0f) < 0.01f, "fitts.b_ms 解析正确");
+    check(std::fabs(profile.fitts_w0_counts - 30.0f) < 0.01f, "fitts.w0_counts 解析正确");
+    check(std::fabs(profile.arc_p50 - 0.0621f) < 0.001f, "arc_curvature.p50 解析正确");
+    check(std::fabs(profile.ou_sigma - 0.2737f) < 0.001f, "ou_micro_jitter.sigma 解析正确");
+
+    // 非对称手腕圆弧形状在 u=0 / u=1 精确归零，在 u=1/3 峰值恰好为 1.0
+    check(std::fabs(aim::detail::arc_bump_shape(0.0f)) < 1e-6f, "圆弧形状在 u=0 必须归零");
+    check(std::fabs(aim::detail::arc_bump_shape(1.0f)) < 1e-6f, "圆弧形状在 u=1 必须归零");
+    check(std::fabs(aim::detail::arc_bump_shape(1.0f / 3.0f) - 1.0f) < 1e-5f,
+          "圆弧形状在 u=1/3 处峰值必须精确等于 1.0");
+
+    // Fitts 耗时随距离单调递增并受 tempo_scale 线性调节
+    const float t_near = aim::detail::compute_fitts_duration_ms(20.0f, profile, 1.0f);
+    const float t_far = aim::detail::compute_fitts_duration_ms(120.0f, profile, 1.0f);
+    const float t_slow = aim::detail::compute_fitts_duration_ms(120.0f, profile, 1.35f);
+    check(t_far > t_near && t_near >= 70.0f && t_far <= 360.0f, "Fitts 耗时随距离单调递增");
+    check(t_slow > t_far, "tempo_scale 放大时 Fitts 耗时成比例拉长");
+}
+
+void test_generator_five_triggers_and_invariants() {
+    aim::detail::HumanTrajectoryProfile profile;
+    profile.loaded = true;
+    profile.fitts_a_ms = 55.0f;
+    profile.fitts_b_ms = 65.0f;
+    profile.fitts_w0_counts = 25.0f;
+    profile.arc_p25 = 0.05f;
+    profile.arc_p50 = 0.06f;
+    profile.arc_p75 = 0.09f;
+    profile.ou_sigma = 0.25f;
+
+    aim::detail::HumanTrajectoryGenerator gen(profile, 20261229ULL);
+    const auto t0 = std::chrono::steady_clock::now();
+
+    // 1) 激活边沿触发拉枪 + 中途出现法向圆弧偏移
+    const auto g1 = gen.advance(
+        10, 240.0f, 160.0f, 160.0f, 160.0f,
+        1.0f, 1.0f, 0.5f, 0.5f, 1.5f, 9.0f,
+        1.0f, 1.0f, 1.0f, true, false, false, 0.0f, t0);
+    check(g1.just_triggered && g1.flick_active, "激活边沿大偏移必须触发拉枪");
+    check(std::fabs(g1.arc_offset_roi_x) < 1e-4f && std::fabs(g1.arc_offset_roi_y) < 1e-4f,
+          "u=0 起点圆弧偏移必须归零");
+
+    const auto g_mid = gen.advance(
+        10, 240.0f, 160.0f, 160.0f, 160.0f,
+        1.0f, 1.0f, 0.5f, 0.5f, 1.5f, 9.0f,
+        1.0f, 1.0f, 1.0f, false, false, false, 0.0f, t0 + 60ms);
+    check(g_mid.flick_active && std::fabs(g_mid.arc_offset_roi_y) > 0.5f,
+          "水平拉枪中段必须在垂直法向产生手腕圆弧偏移");
+    check(g_mid.envelope_cap_counts > 0.0f && g_mid.envelope_cap_counts <= 9.0f,
+          "拉枪期间必须输出钟形速度包络上限");
+
+    // 2) 切 track_id 触发新拉枪
+    const auto g_switch = gen.advance(
+        11, 230.0f, 150.0f, 160.0f, 160.0f,
+        1.0f, 1.0f, 0.5f, 0.5f, 1.5f, 9.0f,
+        1.0f, 1.0f, 1.0f, false, false, false, 0.0f, t0 + 64ms);
+    check(g_switch.just_triggered && g_switch.flick_active, "切换 track_id 必须触发新拉枪");
+
+    // 3) >60ms 失锁间隙重连触发
+    const auto g_gap = gen.advance(
+        11, 230.0f, 150.0f, 160.0f, 160.0f,
+        1.0f, 1.0f, 0.5f, 0.5f, 1.5f, 9.0f,
+        1.0f, 1.0f, 1.0f, false, false, false, 0.0f, t0 + 135ms);
+    check(g_gap.just_triggered && g_gap.flick_active, "超过 60ms 控制间隙重连必须触发拉枪");
+
+    // 4) 同轨迹锚点突跳 >22px 触发
+    const auto g_jump = gen.advance(
+        11, 270.0f, 150.0f, 160.0f, 160.0f,
+        1.0f, 1.0f, 0.5f, 0.5f, 1.5f, 9.0f,
+        1.0f, 1.0f, 1.0f, false, false, false, 0.0f, t0 + 139ms);
+    check(g_jump.just_triggered && g_jump.flick_active, "锚点突跳 >22px 必须触发拉枪");
+
+    // 5) 空转无目标后重新入圈触发 + 死区静止 OU 微波动归零
+    gen.on_no_target();
+    const auto g_reenter = gen.advance(
+        12, 220.0f, 160.0f, 160.0f, 160.0f,
+        1.0f, 1.0f, 0.5f, 0.5f, 1.5f, 9.0f,
+        1.0f, 1.0f, 1.0f, false, false, false, 0.0f, t0 + 143ms);
+    check(g_reenter.just_triggered && g_reenter.flick_active, "空帧后目标重入必须触发拉枪");
+
+    // 推进到 u=1 且目标落入死区，检查终点归零与 OU 死区静止归零
+    const auto g_settle = gen.advance(
+        12, 160.5f, 160.2f, 160.0f, 160.0f,
+        1.0f, 1.0f, 0.5f, 0.5f, 1.5f, 9.0f,
+        1.0f, 1.0f, 1.0f, false, false, false, 0.0f, t0 + 400ms);
+    check(!g_settle.flick_active &&
+              std::fabs(g_settle.arc_offset_roi_x) < 1e-5f &&
+              std::fabs(g_settle.arc_offset_roi_y) < 1e-5f &&
+              std::fabs(g_settle.ou_jitter_x_counts) < 1e-5f &&
+              std::fabs(g_settle.ou_jitter_y_counts) < 1e-5f,
+          "终点归位进死区后圆弧偏移与 OU 微波动必须精确归零");
+
+    // 6) recoil_y_owned 期间 Y 圆弧和 Y 抖动强制归零
+    const auto g_recoil = gen.advance(
+        12, 240.0f, 160.0f, 160.0f, 160.0f,
+        1.0f, 1.0f, 0.5f, 0.5f, 1.5f, 9.0f,
+        1.0f, 1.0f, 1.0f, false, true, false, 0.0f, t0 + 404ms);
+    check(std::fabs(g_recoil.arc_offset_roi_y) < 1e-6f &&
+              std::fabs(g_recoil.ou_jitter_y_counts) < 1e-6f,
+          "recoil_y_owned 期间 Y 轴弧度偏移与 OU 抖动必须恒为 0");
+}
+
+void test_aim_end_to_end_human_trajectory_and_pistol_reaim() {
+    // 验证沙鹰三段式重瞄节奏：0-125ms 不应期大幅降低增益；125-340ms/MOVING 软伴随；制动窗恢复全速收拢
+    AimConfig cfg;
+    cfg.min_confirmed_hits = 1;
+    cfg.deadzone_pixels = 0.0f;
+    cfg.smoothing = 1.0f;
+    cfg.target_transition_ms = 0.0f;
+    cfg.counts_per_pixel_x = 0.5f;
+    cfg.counts_per_pixel_y = 0.5f;
+    cfg.max_counts_per_frame = 9.0f;
+    cfg.enable_delay_compensation = false;
+    cfg.enable_prediction = false;
+    cfg.human_trajectory_enabled = true;
+    cfg.human_micro_jitter_scale = 0.0f; // 确定性比较三段幅值
+    cfg.pistol_three_stage_reaim_enabled = true;
+    Aim aim(cfg);
+
+    const auto t0 = std::chrono::steady_clock::now();
+    // 第1帧先建稳态追踪
+    AimFrame f;
+    f.sequence = 1;
+    f.observation_epoch = 1;
+    f.captured_at = f.control_at = t0;
+    f.roi_width = f.roi_height = 320;
+    f.control_center_x = f.control_center_y = 160.0f;
+    f.lock_active = true;
+    f.is_single_tap_pistol = true;
+    f.preferred_part = AimFrame::PreferredPart::HEAD;
+    f.detections = {{190, 140, 210, 160, 0.95f, 1}}; // head cx=200 => +40px
+    const auto r_base = aim.process(f);
+    check(r_base.status == AimStatus::SUCCESS && r_base.has_target, "沙鹰基线帧成功");
+
+    // 第2帧触发 shot_fired_edge：0-125ms 不应期（增益 0.12 + 限幅 <=1.5 counts）
+    f.sequence = 2;
+    f.captured_at = f.control_at = t0 + 4ms;
+    f.shot_fired_edge = true;
+    f.cycle_moving = true;
+    f.time_to_next_shot_ms = 550.0f;
+    const auto r_refractory = aim.process(f);
+    check(std::hypot(r_refractory.command.dx_counts, r_refractory.command.dy_counts) <= 2.0f,
+          "沙鹰开火后 0-125ms 不应期输出必须被严格压低（防硬拽）");
+
+    // 推进至 180ms（横移软伴随阶段）：限幅 <= 2.5 counts
+    f.shot_fired_edge = false;
+    f.sequence = 3;
+    f.captured_at = f.control_at = t0 + 180ms;
+    f.cycle_moving = true;
+    f.time_to_next_shot_ms = 370.0f;
+    const auto r_moving = aim.process(f);
+    check(std::hypot(r_moving.command.dx_counts, r_moving.command.dy_counts) <= 3.0f,
+          "沙鹰横移期软伴随不得满幅焊死头心");
+
+    // 进入急停制动窗（cycle_moving=false, time_to_next_shot_ms=90 <= 115ms）：恢复高增益并触发收拢拉枪
+    f.sequence = 4;
+    f.captured_at = f.control_at = t0 + 460ms;
+    f.cycle_moving = false;
+    f.time_to_next_shot_ms = 90.0f;
+    const auto r_brake = aim.process(f);
+    check(r_brake.has_command &&
+              std::hypot(r_brake.command.dx_counts, r_brake.command.dy_counts) >
+                  std::hypot(r_refractory.command.dx_counts, r_refractory.command.dy_counts),
+          "沙鹰进入制动窗后必须恢复收拢锁头输出");
+}
+
+} // namespace
+
+int main() {
+    LogConfig log_cfg;
+    log_cfg.enable_console = log_cfg.enable_file = log_cfg.enable_ringbuf = false;
+    Log::init(log_cfg);
+    try {
+        test_aim_config_compatibility_defaults();
+        test_schema3_profile_parsing_and_math();
+        test_generator_five_triggers_and_invariants();
+        test_aim_end_to_end_human_trajectory_and_pistol_reaim();
+        Log::shutdown();
+        std::cout << "aim_human_kinematics_tests passed\n";
+        return 0;
+    } catch (const std::exception& e) {
+        Log::shutdown();
+        std::cerr << "[失败] " << e.what() << '\n';
+        return 1;
+    }
+}

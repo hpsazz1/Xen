@@ -110,11 +110,18 @@ struct AimConfig {
     float recoil_y_deadzone_pixels = 14.0f;
     float recoil_y_gain = 0.20f;
     float recoil_y_max_counts_per_frame = 2.0f;
-    // 压枪占Y期间X轴双态跟枪/扫射转火自适应阈值与单帧限幅，联动 Schema 2 人手画像 slew_match_ratio。
+    // 压枪占Y期间X轴双态跟枪/扫射转火自适应阈值与单帧限幅，联动 Schema 3 人手画像 slew_match_ratio。
     // 默认维持 3.0f 以保持历史 aim_tests 契约；生产配置可放宽至 6.5~8.0f 提升扫射转火跟手度。
     float recoil_x_transfer_threshold_pixels = 28.0f;
     float recoil_x_transfer_max_counts_per_frame = 3.0f;
     float recoil_human_slew_match_ratio = 1.0f;
+    // 类人手运动学轨迹生成引擎（Schema 3）：默认关闭以保既有闭式像素单测零回归；App/default.ini 默认开启。
+    bool human_trajectory_enabled = false;
+    float human_tempo_scale = 1.0f;
+    float human_arc_strength = 1.0f;
+    float human_micro_jitter_scale = 1.0f;
+    // 单点手枪三段式人类重瞄节奏（0-125ms 反应不应期 -> 横移松弛伴随 -> 急停制动窗短距微弧收拢）。
+    bool pistol_three_stage_reaim_enabled = false;
 };
 
 // 背景测量只表示一对原始图像的 ROI 像素位移；真零与未测得严格分开。
@@ -183,6 +190,11 @@ struct AimFrame {
     ExternalMotionWindow external_motion;
     // 附加在末尾，保持既有聚合初始化/离线调用兼容。
     PreferredPart preferred_part = PreferredPart::BODY;
+    // 单发手枪三段式人类重瞄实时上下文（由 Runtime 填充；默认 false/-1 保留既有契约）。
+    bool is_single_tap_pistol = false;
+    bool shot_fired_edge = false;
+    bool cycle_moving = false;
+    float time_to_next_shot_ms = -1.0f;
 };
 
 struct AimCommand {

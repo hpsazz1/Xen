@@ -167,8 +167,10 @@ void Aim::Impl::update_matched_track(
         const float shape_change_minimum = std::max(
             kTrackCoherentDeformationMinimumShapeChangePixels,
             target_diagonal * kTrackCoherentDeformationMinimumShapeChangeTargetDiagonal);
+        const bool top_clipped_recoil =
+            frame.recoil_y_owned && !observation.head_only && observation.y1 <= 4.0f;
         const bool width_changed = std::fabs(x2_residual - x1_residual) > shape_change_minimum;
-        const bool height_changed = std::fabs(y2_residual - y1_residual) > shape_change_minimum;
+        const bool height_changed = !top_clipped_recoil && std::fabs(y2_residual - y1_residual) > shape_change_minimum;
         const bool pose_changed = width_changed && height_changed;
         const float horizontal_deformation_residual_x =
             isolate_horizontal_trend_observation && robust_horizontal_trend_center_valid

@@ -161,7 +161,7 @@ add_library(aim STATIC
 target_include_directories(aim PUBLIC
     ${PROJECT_SOURCE_DIR}/Xen
     ${OpenCV_INCLUDE_DIRS})
-target_link_libraries(aim PUBLIC log ${OpenCV_LIBS})
+target_link_libraries(aim PUBLIC log ${OpenCV_LIBS} PRIVATE nlohmann_json::nlohmann_json)
 
 add_library(auto_stop STATIC Xen/auto_stop/auto_stop.cpp Xen/auto_stop/cycle_timing_catalog.cpp)
 target_include_directories(auto_stop PUBLIC ${PROJECT_SOURCE_DIR}/Xen)

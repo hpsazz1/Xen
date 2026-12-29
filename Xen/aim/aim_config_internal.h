@@ -96,7 +96,16 @@ inline bool valid_aim_config(const AimConfig& config) noexcept {
            config.recoil_x_transfer_max_counts_per_frame <= 50.0f &&
            std::isfinite(config.recoil_human_slew_match_ratio) &&
            config.recoil_human_slew_match_ratio >= 0.5f &&
-           config.recoil_human_slew_match_ratio <= 2.0f;
+           config.recoil_human_slew_match_ratio <= 2.0f &&
+           std::isfinite(config.human_tempo_scale) &&
+           config.human_tempo_scale >= 0.5f &&
+           config.human_tempo_scale <= 2.0f &&
+           std::isfinite(config.human_arc_strength) &&
+           config.human_arc_strength >= 0.0f &&
+           config.human_arc_strength <= 2.0f &&
+           std::isfinite(config.human_micro_jitter_scale) &&
+           config.human_micro_jitter_scale >= 0.0f &&
+           config.human_micro_jitter_scale <= 2.0f;
 }
 
 } // namespace aim::detail

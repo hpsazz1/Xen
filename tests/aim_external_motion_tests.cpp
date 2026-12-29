@@ -142,18 +142,26 @@ void test_recoil_y_handoff() {
     c.max_counts_per_frame = 100; c.enable_prediction = false; c.enable_delay_compensation = false;
     Aim baseline(c), owned(c);
     bool restored = false;
+    bool observed_recoil_x = false;
     for (std::uint64_t id=1; id<=50; ++id) {
         auto a = frame(id, t + std::chrono::milliseconds(id*4), false);
         auto b = a; b.recoil_y_owned = id>=10 && id<40;
         const auto x = baseline.process(a), y = owned.process(b);
         expect(x.status==AimStatus::SUCCESS && y.status==AimStatus::SUCCESS, "Y交接通过生产Aim接口");
-        expect(x.command.dx_counts==y.command.dx_counts && x.control.shaped_x_counts==y.control.shaped_x_counts &&
-            x.control.feedforward_x_counts==y.control.feedforward_x_counts, "Y交接不复位X状态或改变未限幅的X请求");
-        if(b.recoil_y_owned)expect(y.command.dy_counts==0, "整个压枪弹序Aim Y必须为零");
+        if (id < 10) {
+            expect(x.command.dx_counts==y.command.dx_counts && x.control.shaped_x_counts==y.control.shaped_x_counts &&
+                x.control.feedforward_x_counts==y.control.feedforward_x_counts, "Y交接前两组请求完全一致");
+        }
+        if (b.recoil_y_owned) {
+            expect(y.command.dy_counts==0, "整个压枪弹序Aim Y必须为零");
+            expect(y.command.dx_counts > 0 && y.command.dx_counts <= 3 && y.control.feedforward_x_counts >= 0.0f,
+                "压枪占Y期间X保持同向柔性跟枪且不复位历史积分状态");
+            observed_recoil_x |= y.command.dx_counts > 0;
+        }
         if(id>=40 && y.command.dy_counts>0)restored=true;
         zero_receipt(baseline,a);zero_receipt(owned,b);
     }
-    expect(restored,"压枪退出后恢复Aim Y");
+    expect(observed_recoil_x && restored,"压枪期持续X跟枪且退出后恢复Aim Y");
 }
 }
 int main() {

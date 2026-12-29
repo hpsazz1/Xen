@@ -151,6 +151,12 @@ TriggerDecision TriggerController::result(TriggerTime now) const noexcept {
     if (state_.phase == TriggerPhase::HELD) deadline(held_until_);
     deadline(cooldown_until_);
     if (state_.stop_request_id) { deadline(stop_expires_); deadline(stop_release_deadline_); }
+    if (last_physical_left_down_at_ != TriggerTime{} &&
+        (state_.context.weapon_class == weapon::WeaponClass::RIFLE ||
+         state_.context.weapon_class == weapon::WeaponClass::SMG ||
+         state_.context.weapon_class == weapon::WeaponClass::HEAVY)) {
+        deadline(last_physical_left_down_at_ + Ms(240));
+    }
     return decision;
 }
 
@@ -474,6 +480,13 @@ std::optional<TriggerDecision> TriggerController::check_permission(const Trigger
     state_.permission_block = TriggerPermissionBlock::NONE;
     if (!config_valid_) return cancel(TriggerReason::INVALID_CONFIG, now);
     if (!config_.enabled || !permit.enabled) return cancel(TriggerReason::DISABLED, now);
+    if (permit.healthy && permit.physical_left_down) {
+        last_physical_left_down_at_ = now;
+        physical_left_was_down_ = true;
+    } else if (permit.healthy && physical_left_was_down_) {
+        last_physical_left_down_at_ = now;
+        physical_left_was_down_ = false;
+    }
     if (!permit.healthy || !permit.focused || !permit.armed || permit.physical_left_down) {
         state_.permission_block = !permit.healthy ? TriggerPermissionBlock::INPUT_UNHEALTHY :
             !permit.focused ? TriggerPermissionBlock::NOT_FOCUSED :
@@ -515,6 +528,16 @@ TriggerDecision TriggerController::tick(const TriggerPermit& permit, TriggerTime
     }
     if (state_.faulted) return result(now);
     if (!release_seen_) return release(TriggerReason::WAIT_RELEASE, now);
+    const bool automatic_weapon_class =
+        permit.context.weapon_class == weapon::WeaponClass::RIFLE ||
+        permit.context.weapon_class == weapon::WeaponClass::SMG ||
+        permit.context.weapon_class == weapon::WeaponClass::HEAVY;
+    if (automatic_weapon_class && last_physical_left_down_at_ != TriggerTime{} &&
+        now < last_physical_left_down_at_ + Ms(240)) {
+        state_.phase = TriggerPhase::COOLDOWN;
+        state_.reason = TriggerReason::COOLDOWN;
+        return result(now);
+    }
     if (!candidate_valid_) return release(observation_failure_ == TriggerReason::NONE ?
         TriggerReason::NO_CANDIDATE : observation_failure_, now);
     if (now >= observation_expires_) return release(TriggerReason::STALE, now);

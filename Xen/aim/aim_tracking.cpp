@@ -129,8 +129,8 @@ std::vector<Observation> Aim::Impl::build_observations(const AimFrame& frame) co
                 const float body_height = body->y2 - body->y1;
                 const float head_bottom_ratio = std::clamp(
                     (head.y2 - body->y1) / std::max(1.0f, body_height), 0.0f, 1.0f);
-                constexpr float kBodyBelowHeadMargin = 0.04f;
-                constexpr float kBodyBelowHeadMaxRatio = 0.42f;
+                constexpr float kBodyBelowHeadMargin = 0.015f;
+                constexpr float kBodyBelowHeadMaxRatio = 0.28f;
                 const float min_body_ratio = std::min(
                     kBodyBelowHeadMaxRatio, head_bottom_ratio + kBodyBelowHeadMargin);
                 if (observation.aim_ratio_y < min_body_ratio) {
@@ -247,7 +247,14 @@ void Aim::Impl::associate_stage(const std::vector<Observation>& observations,
                 : 0.0f;
             const bool mahal_ok = track.imm_x.initialized && track.imm_y.initialized &&
                 mahal_sq <= kImmMahalanobisGateChi2;
-            if (iou < config.min_iou && normalized_distance > config.max_center_distance && !mahal_ok) continue;
+            const bool top_clipped_recoil = frame.recoil_y_owned &&
+                !observation.head_only && !track.head_only && observation.y1 <= 4.0f;
+            const float x_inter = std::max(0.0f, std::min(track.x2, observation.x2) - std::max(track.x1, observation.x1));
+            const float x_union = std::max(1.0f, std::max(track.x2, observation.x2) - std::min(track.x1, observation.x1));
+            const float x_overlap = x_inter / x_union;
+            const float horiz_dist = std::fabs(track_x - observation_x) / std::max(1.0f, roi_width);
+            const bool top_clipped_ok = top_clipped_recoil && x_overlap >= 0.30f && horiz_dist <= config.max_center_distance;
+            if (iou < config.min_iou && normalized_distance > config.max_center_distance && !mahal_ok && !top_clipped_ok) continue;
 
             float shape_cost = 0.0f;
             if (track.head_only == observation.head_only) {
@@ -255,8 +262,10 @@ void Aim::Impl::associate_stage(const std::vector<Observation>& observations,
                 const float observation_height = observation.y2 - observation.y1;
                 const float width_ratio = std::max(track_width, observation_width) /
                     std::max(1.0f, std::min(track_width, observation_width));
-                const float height_ratio = std::max(track_height, observation_height) /
-                    std::max(1.0f, std::min(track_height, observation_height));
+                const float height_ratio = top_clipped_recoil
+                    ? 1.0f
+                    : std::max(track_height, observation_height) /
+                        std::max(1.0f, std::min(track_height, observation_height));
                 shape_cost = std::clamp(
                     (std::log(width_ratio) + std::log(height_ratio)) / (2.0f * std::log(4.0f)),
                     0.0f, 1.0f);
@@ -408,7 +417,8 @@ void Aim::Impl::update_tracks(const std::vector<Observation>& observations, cons
     tracks.erase(std::remove_if(tracks.begin(), tracks.end(),
         [&](const Track& track) {
             if (track.collapsed) return true;
-            const int limit = track.state == TrackState::TENTATIVE ? 1 : config.max_lost_frames;
+            const int max_lost = frame.recoil_y_owned ? std::max(config.max_lost_frames, 20) : config.max_lost_frames;
+            const int limit = track.state == TrackState::TENTATIVE ? 1 : max_lost;
             return track.lost_frames > limit;
         }), tracks.end());
 }

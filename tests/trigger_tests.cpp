@@ -1159,7 +1159,58 @@ void phase4_aim_track_lead_gate_and_sniper_anchor() {
     }
 }
 
+void automatic_weapon_manual_left_240ms_backoff() {
+    auto cfg = config();
+    cfg.fire_delay_ms = 0;
+    cfg.shot_interval_ms = 20;
+    TriggerController c;
+    arm(c, cfg);
+
+    // 1. 全自动武器（RIFLE / SMG / HEAVY）：物理左键按下并松开后 240ms 内必须退避保持 COOLDOWN，满 240ms 恢复 DOWN。
+    for (const auto wc : {weapon::WeaponClass::RIFLE, weapon::WeaponClass::SMG, weapon::WeaponClass::HEAVY}) {
+        TriggerController w;
+        arm(w, cfg);
+        auto p = permit();
+        p.context.weapon_class = wc;
+        p.physical_left_down = true;
+        w.tick(p, at(100)); // 观测到人工左键按下
+        p.physical_left_down = false;
+        w.tick(p, at(110)); // 110ms 松开物理左键
+
+        auto obs = frame(120, 1);
+        const auto d_early = w.observe(obs, p, at(120));
+        expect(d_early.button_action == TriggerButtonAction::NONE &&
+                   d_early.snapshot.phase == TriggerPhase::COOLDOWN &&
+                   d_early.snapshot.reason == TriggerReason::COOLDOWN,
+               "全自动武器物理左键松开后 10ms 必须退避为 COOLDOWN");
+
+        const auto d_boundary = w.tick(p, at(349));
+        expect(d_boundary.button_action == TriggerButtonAction::NONE &&
+                   d_boundary.snapshot.reason == TriggerReason::COOLDOWN,
+               "全自动武器物理左键松开后 239ms（<240ms）仍必须保持退避");
+
+        const auto d_ready = w.observe(frame(350, 2), p, at(350));
+        expect(d_ready.button_action == TriggerButtonAction::DOWN,
+               "全自动武器物理左键松开满 240ms 后必须恢复正常开火");
+    }
+
+    // 2. 对照组：PISTOL 与 UNKNOWN 不受 240ms 退避影响，松开物理左键后立即可触发。
+    for (const auto wc : {weapon::WeaponClass::PISTOL, weapon::WeaponClass::UNKNOWN}) {
+        TriggerController w;
+        arm(w, cfg);
+        auto p = permit();
+        p.context.weapon_class = wc;
+        p.physical_left_down = true;
+        w.tick(p, at(100));
+        p.physical_left_down = false;
+        const auto d_immediate = w.observe(frame(115, 1), p, at(115));
+        expect(d_immediate.button_action == TriggerButtonAction::DOWN,
+               "手枪与未知武器松开物理左键后不得施加全自动 240ms 退避");
+    }
+}
+
 int main() {
+    automatic_weapon_manual_left_240ms_backoff();
     phase4_aim_track_lead_gate_and_sniper_anchor();
     giant_phantom_head_guard();
     context_outage_while_released_rearms_on_fresh_press();

@@ -73,47 +73,55 @@ int main() {
         pref_config.head_class_ids = {1};
         const std::vector<Detection> head_box = {{150, 150, 170, 170, .9f, 1}};
         const std::vector<Detection> neck_level = {{150, 140, 170, 170, .9f, 1}};
+        const std::vector<Detection> below_neck = {{150, 140, 170, 158, .9f, 1}};
         const std::vector<Detection> far_head = {{150, 100, 170, 120, .9f, 1}};
         const std::span<const Detection> head_span(head_box), neck_span(neck_level),
-            far_span(far_head);
+            below_span(below_neck), far_span(far_head);
         expect(aim_preferred_part(weapon::WeaponClass::RIFLE, false, head_span, 160, 155, pref_config, 320, 320) ==
                    AimFrame::PreferredPart::HEAD &&
-                   aim_preferred_part(weapon::WeaponClass::RIFLE, false, head_span, 160, 160, pref_config, 320, 320) ==
-                       AimFrame::PreferredPart::BODY &&
+                   aim_preferred_part(weapon::WeaponClass::RIFLE, false, head_span, 160, 170, pref_config, 320, 320) ==
+                       AimFrame::PreferredPart::HEAD &&
                    aim_preferred_part(weapon::WeaponClass::RIFLE, false, neck_span, 160, 160, pref_config, 320, 320) ==
+                       AimFrame::PreferredPart::HEAD &&
+                   aim_preferred_part(weapon::WeaponClass::RIFLE, false, head_span, 147, 160, pref_config, 320, 320) ==
+                       AimFrame::PreferredPart::HEAD &&
+                   aim_preferred_part(weapon::WeaponClass::RIFLE, false, head_span, 146, 160, pref_config, 320, 320) ==
+                       AimFrame::PreferredPart::BODY &&
+                   aim_preferred_part(weapon::WeaponClass::RIFLE, false, below_span, 160, 160, pref_config, 320, 320) ==
                        AimFrame::PreferredPart::BODY &&
                    aim_preferred_part(weapon::WeaponClass::RIFLE, false, far_span, 160, 160, pref_config, 320, 320) ==
                        AimFrame::PreferredPart::BODY,
-               "步枪只有准星压在头框顶部才瞄头，颈部/下方/远处一律身体");
+               "步枪准星落在完整头框+颈上沿(105%高/左右15%容差)内顺势瞄头，超界回落身体");
         expect(aim_preferred_part(weapon::WeaponClass::SMG, false, head_span, 160, 155, pref_config, 320, 320) ==
                    AimFrame::PreferredPart::HEAD &&
-                   aim_preferred_part(weapon::WeaponClass::SMG, false, head_span, 160, 160, pref_config, 320, 320) ==
+                   aim_preferred_part(weapon::WeaponClass::SMG, false, below_span, 160, 160, pref_config, 320, 320) ==
                        AimFrame::PreferredPart::BODY,
-               "冲锋枪与步枪共用准星压头的动态部位策略");
+               "冲锋枪与步枪共用顺势瞄头的动态部位策略");
         expect(aim_preferred_part(weapon::WeaponClass::SHOTGUN, false, head_span, 160, 155, pref_config, 320, 320) ==
                    AimFrame::PreferredPart::HEAD &&
-                   aim_preferred_part(weapon::WeaponClass::SHOTGUN, false, head_span, 160, 160, pref_config, 320, 320) ==
+                   aim_preferred_part(weapon::WeaponClass::SHOTGUN, false, below_span, 160, 160, pref_config, 320, 320) ==
                        AimFrame::PreferredPart::BODY,
-               "霰弹枪只在准星压头时爆头，瞄低压身体");
+               "霰弹枪只在准星覆盖完整头框区时爆头，瞄低压身体");
         expect(aim_preferred_part(weapon::WeaponClass::RIFLE, true, head_span, 160, 155, pref_config, 320, 320) ==
                    AimFrame::PreferredPart::BODY,
-               "持续按住左键压枪时即使准星压头也瞄身体");
+               "静态判据下持续按住左键压枪时即使准星压头也瞄身体");
         expect(aim_preferred_part(weapon::WeaponClass::PISTOL, false, neck_span, 160, 160, pref_config, 320, 320) ==
                    AimFrame::PreferredPart::HEAD,
                "手枪爆头策略保持不变");
-        // 生产门的滞回：进入 35%，保持 85%，避免头/身逐帧翻转。
+        // 生产门的滞回：进入 105%（y<=171），保持 125%（y<=175），避免头/身逐帧翻转。
         runtime::detail::AimPartGate gate;
         const auto part_at = [&](float y) {
             return gate.update(weapon::WeaponClass::RIFLE, false, head_span, 160, y, pref_config, 320, 320);
         };
-        expect(part_at(160) == AimFrame::PreferredPart::BODY &&
-                   part_at(155) == AimFrame::PreferredPart::HEAD &&
-                   part_at(160) == AimFrame::PreferredPart::HEAD &&
-                   part_at(168) == AimFrame::PreferredPart::BODY &&
-                   part_at(160) == AimFrame::PreferredPart::BODY,
-               "部位门必须先压到头部顶部才进入，进入后保持到 85% 才退出");
+        expect(part_at(172) == AimFrame::PreferredPart::BODY &&
+                   part_at(170) == AimFrame::PreferredPart::HEAD &&
+                   part_at(174) == AimFrame::PreferredPart::HEAD &&
+                   part_at(176) == AimFrame::PreferredPart::BODY &&
+                   part_at(172) == AimFrame::PreferredPart::BODY,
+               "部位门必须先压入完整头框+颈上沿(105%)才进入，进入后保持到 125% 才退出");
 
-        // 3.1：单帧头框短暂丢失保持约 16ms；超窗、原头仍在场但准星移出 85%、压枪或切目标必须立即退回 BODY。
+        // 3.1：单帧头框短暂丢失保持约 16ms；超窗、原头仍在场但准星移出 125%、切目标立即退回 BODY；
+        // 持续压枪（physical_left_down=true）前 140ms 保持当前部位，超过 140ms 平滑回落锁骨区 BODY。
         runtime::detail::AimPartGate loss_gate;
         const auto t0 = std::chrono::steady_clock::now();
         const std::span<const Detection> empty_dets;
@@ -130,29 +138,35 @@ int main() {
                                 t0 + std::chrono::milliseconds(17), 10) == AimFrame::PreferredPart::BODY,
                "超过 16ms 保持窗口必须退回 BODY");
 
-        // 压枪（physical_left_down=true）立即退回 BODY，不得等待 16ms。
+        // 压枪（physical_left_down=true）：前 140ms 保留当前部位避免点射刚按就硬拽，达 140ms 后回落 BODY。
         expect(loss_gate.update(weapon::WeaponClass::RIFLE, false, head_span, 160, 155, pref_config, 320, 320,
                                 t0 + std::chrono::milliseconds(30), 10) == AimFrame::PreferredPart::HEAD,
                "重新命中头框后恢复 HEAD");
-        expect(loss_gate.update(weapon::WeaponClass::RIFLE, true, empty_dets, 160, 155, pref_config, 320, 320,
-                                t0 + std::chrono::milliseconds(34), 10) == AimFrame::PreferredPart::BODY,
-               "压枪左键按下必须立即退回 BODY");
+        expect(loss_gate.update(weapon::WeaponClass::RIFLE, true, head_span, 160, 155, pref_config, 320, 320,
+                                t0 + std::chrono::milliseconds(34), 10) == AimFrame::PreferredPart::HEAD,
+               "压枪开始 4ms 内保留 HEAD 避免刚点射就硬拽");
+        expect(loss_gate.update(weapon::WeaponClass::RIFLE, true, head_span, 160, 155, pref_config, 320, 320,
+                                t0 + std::chrono::milliseconds(170), 10) == AimFrame::PreferredPart::HEAD,
+               "压枪 136ms（<140ms）仍保留 HEAD");
+        expect(loss_gate.update(weapon::WeaponClass::RIFLE, true, head_span, 160, 155, pref_config, 320, 320,
+                                t0 + std::chrono::milliseconds(174), 10) == AimFrame::PreferredPart::BODY,
+               "持续压枪达到 140ms 后必须回落锁骨区 BODY");
 
         // 切目标（track_id 变化）立即退回 BODY，不得沿用旧目标 16ms 保持窗口。
         expect(loss_gate.update(weapon::WeaponClass::RIFLE, false, head_span, 160, 155, pref_config, 320, 320,
-                                t0 + std::chrono::milliseconds(40), 10) == AimFrame::PreferredPart::HEAD,
+                                t0 + std::chrono::milliseconds(190), 10) == AimFrame::PreferredPart::HEAD,
                "切目标前处于 HEAD");
         expect(loss_gate.update(weapon::WeaponClass::RIFLE, false, empty_dets, 160, 155, pref_config, 320, 320,
-                                t0 + std::chrono::milliseconds(44), 11) == AimFrame::PreferredPart::BODY,
+                                t0 + std::chrono::milliseconds(194), 11) == AimFrame::PreferredPart::BODY,
                "切换目标轨 ID 时即使在 16ms 内也必须立即退回 BODY");
 
-        // 原头框仍在场但准星移出 85%：不属于漏检，必须立即退回 BODY。
+        // 原头框仍在场但准星移出 125%：不属于漏检，必须立即退回 BODY。
         expect(loss_gate.update(weapon::WeaponClass::RIFLE, false, head_span, 160, 155, pref_config, 320, 320,
-                                t0 + std::chrono::milliseconds(50), 11) == AimFrame::PreferredPart::HEAD,
+                                t0 + std::chrono::milliseconds(200), 11) == AimFrame::PreferredPart::HEAD,
                "移出前处于 HEAD");
-        expect(loss_gate.update(weapon::WeaponClass::RIFLE, false, head_span, 160, 168, pref_config, 320, 320,
-                                t0 + std::chrono::milliseconds(54), 11) == AimFrame::PreferredPart::BODY,
-               "原头框仍可见且准星移出 85% 必须立即退回 BODY");
+        expect(loss_gate.update(weapon::WeaponClass::RIFLE, false, head_span, 160, 176, pref_config, 320, 320,
+                                t0 + std::chrono::milliseconds(204), 11) == AimFrame::PreferredPart::BODY,
+               "原头框仍可见且准星移出 125% 必须立即退回 BODY");
     }
     cv::Mat texture(320, 320, CV_8UC3);
     cv::RNG random(74521);

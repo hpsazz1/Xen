@@ -95,7 +95,7 @@ void Overlay::Impl::render_aim_config(
     if (begin_form("aim_target_filter_form", 170.0f)) {
         form_row("搜索范围", "ROI 内的目标获取范围圆比例（%）。");
         slider_float_control("aim_acquisition_range_percent", &app_config.aim.acquisition_range_percent, 5.0f, 150.0f, "%.0f%%");
-        form_row("身体瞄准高度", "身体框内从顶部向下的基础比例（0=头顶，0.30=胸口偏上）。");
+        form_row("身体瞄准高度", "身体框内从顶部向下的基础比例（0=头顶，0.20=锁骨/上胸正中）。");
         slider_float_control("body_aim_height_ratio", &app_config.aim.body_aim_height_ratio, 0.0f, 1.0f, "%.2f");
         form_row("目标置信度", "Aim 接受新目标的最低置信度。");
         if (slider_float_control("aim_high_confidence", &app_config.aim.high_confidence, 0.05f, 1.0f, "%.2f")) {
@@ -130,6 +130,18 @@ void Overlay::Impl::render_basic_aim_form(AppConfig& app_config) {
         slider_float_control("target_transition_ms", &app_config.aim.target_transition_ms, 0.0f, 200.0f, "%.0f ms");
         form_row("中心死区 / px", "接近控制中心时衰减微小抖动的范围（主机 FOV 像素）。");
         slider_float_control("deadzone_pixels", &app_config.aim.deadzone_pixels, 0.0f, 50.0f, "%.2f");
+        form_row("类人轨迹引擎", "基于真人 Fitts 耗时、10-bin 钟形加减速、手腕支点微弧与 OU 呼吸波动生成拟人拉枪，终点精确命中且死区静止归零。");
+        toggle_switch("##human_trajectory_enabled", &app_config.aim.human_trajectory_enabled);
+        if (app_config.aim.human_trajectory_enabled) {
+            form_row("人手节奏倍率", "调整类人拉枪耗时与步长倍率（0.75x 更快，1.35x 更从容柔和，1.00x 为真手实测基准）。");
+            slider_float_control("human_tempo_scale", &app_config.aim.human_tempo_scale, 0.75f, 1.35f, "%.2fx");
+            form_row("手腕圆弧强度", "手腕支点法向微弧拱高强度（1.00 对应实测中位约 6% 拱高，0 为直线，终点精确归零）。");
+            slider_float_control("human_arc_strength", &app_config.aim.human_arc_strength, 0.0f, 2.0f, "%.2f");
+            form_row("生理微波动强度", "运动中的 OU 连续有色生理微波动幅值倍率（进入死区静止后自动归零）。");
+            slider_float_control("human_micro_jitter_scale", &app_config.aim.human_micro_jitter_scale, 0.0f, 2.0f, "%.2f");
+        }
+        form_row("沙鹰三段式重瞄", "单点手枪开火后 0-125ms 反应不应期允许自然回落，横移期松弛伴随，急停制动窗前短距微弧收拢锁头。");
+        toggle_switch("##pistol_three_stage_reaim_enabled", &app_config.aim.pistol_three_stage_reaim_enabled);
         ImGui::EndTable();
     }
     end_config_panel();

@@ -48,6 +48,7 @@ struct AimWeaponSessionDecision {
     bool team_valid = false;
     weapon::GamePhase game_phase = weapon::GamePhase::UNKNOWN;
     weapon::WeaponClass weapon_class = weapon::WeaponClass::UNKNOWN;
+    bool is_single_tap_pistol = false;
 };
 
 // 持续按住左键压枪时所有武器瞄点切身体，保证有效射击；其余情况：
@@ -99,9 +100,11 @@ inline AimFrame::PreferredPart aim_preferred_part(
         const bool head = std::find(config.head_class_ids.begin(), config.head_class_ids.end(), detection.class_id) !=
             config.head_class_ids.end();
         if (!head || !(detection.x2 > detection.x1) || !(detection.y2 > detection.y1)) continue;
+        const float head_width = detection.x2 - detection.x1;
         const float head_height = detection.y2 - detection.y1;
-        const float upper_bound = detection.y1 + 0.35f * head_height;
-        if (center_x >= detection.x1 && center_x <= detection.x2 &&
+        const float x_margin = 0.15f * head_width;
+        const float upper_bound = detection.y1 + 1.05f * head_height;
+        if (center_x >= detection.x1 - x_margin && center_x <= detection.x2 + x_margin &&
             center_y >= detection.y1 && center_y <= upper_bound) {
             return AimFrame::PreferredPart::HEAD;
         }
@@ -109,9 +112,10 @@ inline AimFrame::PreferredPart aim_preferred_part(
     return AimFrame::PreferredPart::BODY;
 }
 
-// 生产用部位门：在 35%/85% 空间滞回之上增加约 16ms 的头框短暂丢失保持窗口，
-// 消除单帧头框漏检引发的头/身翻转；压枪或切换目标仍立即退回 BODY。
+// 生产用部位门：步枪顺势瞄头区放宽至完整头框 + 颈上沿（105% 进入 / 125% 滞回 + 左右 15% 头宽容差），
+// 并在单帧头框短暂丢失时保留约 16ms；持续压枪超 140ms 后平滑回落锁骨区 BODY（前 140ms 保留当前部位避免刚点射就硬拽）。
 inline constexpr auto kAimPartHeadLossHold = std::chrono::milliseconds(16);
+inline constexpr auto kAimPartRecoilFallbackDelay = std::chrono::milliseconds(140);
 
 class AimPartGate final {
 public:
@@ -120,6 +124,7 @@ public:
         has_last_head_box_ = false;
         last_head_inside_at_ = {};
         last_target_track_id_ = 0;
+        left_down_started_at_ = {};
     }
 
     AimFrame::PreferredPart update(weapon::WeaponClass weapon_class, bool physical_left_down,
@@ -135,27 +140,50 @@ public:
             reset();
             return aim_preferred_part(weapon_class, physical_left_down);
         }
-        if (physical_left_down || roi_width <= 0 || roi_height <= 0) {
+        if (roi_width <= 0 || roi_height <= 0) {
             reset();
             return part_;
         }
+        if (physical_left_down) {
+            if (now == std::chrono::steady_clock::time_point{}) {
+                reset();
+                return part_;
+            }
+            if (left_down_started_at_ == std::chrono::steady_clock::time_point{}) {
+                left_down_started_at_ = now;
+            }
+            if (part_ == AimFrame::PreferredPart::BODY ||
+                (now >= left_down_started_at_ &&
+                 now - left_down_started_at_ >= kAimPartRecoilFallbackDelay)) {
+                const auto saved_down_at = left_down_started_at_;
+                reset();
+                left_down_started_at_ = saved_down_at;
+                return AimFrame::PreferredPart::BODY;
+            }
+        } else {
+            left_down_started_at_ = {};
+        }
         if (last_target_track_id_ != 0 && active_target_track_id != 0 &&
             active_target_track_id != last_target_track_id_) {
+            const auto saved_down_at = left_down_started_at_;
             reset();
+            left_down_started_at_ = saved_down_at;
         }
         if (active_target_track_id != 0) {
             last_target_track_id_ = active_target_track_id;
         }
-        // 进入头部的阈值更严；已瞄头时允许保持到 85% 头高，滞回消除边缘抖动。
-        const float upper_ratio = part_ == AimFrame::PreferredPart::HEAD ? 0.85f : 0.35f;
+        // 进入：完整头框 + 颈上沿（105% 头高，左右 15% 容差）；已瞄头时滞回保持到 125% 头高。
+        const float upper_ratio = part_ == AimFrame::PreferredPart::HEAD ? 1.25f : 1.05f;
         const Detection* matched_head = nullptr;
         bool previous_head_still_present = false;
         for (const auto& detection : detections) {
             const bool head = std::find(config.head_class_ids.begin(), config.head_class_ids.end(), detection.class_id) !=
                 config.head_class_ids.end();
             if (!head || !(detection.x2 > detection.x1) || !(detection.y2 > detection.y1)) continue;
+            const float head_width = detection.x2 - detection.x1;
             const float head_height = detection.y2 - detection.y1;
-            if (center_x >= detection.x1 && center_x <= detection.x2 &&
+            const float x_margin = 0.15f * head_width;
+            if (center_x >= detection.x1 - x_margin && center_x <= detection.x2 + x_margin &&
                 center_y >= detection.y1 && center_y <= detection.y1 + upper_ratio * head_height) {
                 matched_head = &detection;
                 break;
@@ -173,7 +201,7 @@ public:
             }
             return part_;
         }
-        // 仅当原头框本帧短暂漏检（而非原头框仍在场且准星移出 85% 范围）时，
+        // 仅当原头框本帧短暂漏检（而非原头框仍在场且准星移出 125% 范围）时，
         // 在 16ms 保持窗口内维持 HEAD。
         const bool brief_head_loss = part_ == AimFrame::PreferredPart::HEAD &&
             !previous_head_still_present &&
@@ -210,6 +238,7 @@ private:
     bool has_last_head_box_ = false;
     std::chrono::steady_clock::time_point last_head_inside_at_{};
     std::uint64_t last_target_track_id_ = 0;
+    std::chrono::steady_clock::time_point left_down_started_at_{};
 };
 
 // 仅由 pipeline 线程推进。普通武器变化撤销旧目标/命令；信任断点才撤销持键恢复资格。
@@ -250,9 +279,13 @@ public:
         focus_epoch_ = focus_epoch;
         weapon_id_ = weapon_id;
         team_allowed_ = team_allowed; team_epoch_ = team_epoch; team_ = team; game_phase_ = phase;
+        const bool single_tap_pistol = weapon_required &&
+            (weapon.canonical_id == "deagle" || weapon.canonical_id == "revolver" ||
+             (weapon.weapon_class == weapon::WeaponClass::PISTOL && weapon.canonical_id.empty()));
         return {ready && trusted && focused && team_allowed && !release_required_ && !exhausted_,
             changed, generation_, team, team_epoch, team_allowed, phase,
-            weapon_required ? weapon.weapon_class : weapon::WeaponClass::UNKNOWN};
+            weapon_required ? weapon.weapon_class : weapon::WeaponClass::UNKNOWN,
+            single_tap_pistol};
     }
 private:
     bool initialized_ = false, ready_ = false, trusted_ = false, focused_ = false;

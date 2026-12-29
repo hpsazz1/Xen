@@ -373,6 +373,13 @@ ConfigWriteResult save_config_file(const std::string& path,
         XEN_WRITE_AIM_FLOAT(recoil_y_deadzone_pixels);
         XEN_WRITE_AIM_FLOAT(recoil_x_transfer_threshold_pixels);
         XEN_WRITE_AIM_FLOAT(recoil_x_transfer_max_counts_per_frame);
+        ini.SetBoolValue("aim", "human_trajectory_enabled",
+                         config.aim.human_trajectory_enabled);
+        XEN_WRITE_AIM_FLOAT(human_tempo_scale);
+        XEN_WRITE_AIM_FLOAT(human_arc_strength);
+        XEN_WRITE_AIM_FLOAT(human_micro_jitter_scale);
+        ini.SetBoolValue("aim", "pistol_three_stage_reaim_enabled",
+                         config.aim.pistol_three_stage_reaim_enabled);
         ini.SetBoolValue("aim", "enable_delay_compensation",
                          config.aim.enable_delay_compensation);
         XEN_WRITE_AIM_FLOAT(control_delay_ms);

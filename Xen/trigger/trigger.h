@@ -49,8 +49,8 @@ struct TriggerConfig {
     bool calibrated_speed_allow = false;
     // 纠正后的循环时序要求每发UP后归还横移并重新急停，不复用同一站定保持。
     bool cycle_resume_each_shot = false;
-    // 狙击枪身体锚点纵向比例；联动 AimConfig::body_aim_height_ratio（默认 0.16f）。
-    float sniper_body_aim_height_ratio = 0.16f;
+    // 狙击枪身体锚点纵向比例；联动 AimConfig::body_aim_height_ratio（默认 0.20f）。
+    float sniper_body_aim_height_ratio = 0.20f;
     // 受控 1 步穿心预判（Lead Gate）提前量上限（ms，0 表示关闭，上限 20ms；默认关闭，严格要求准星入框才开火，避免提前空枪）。
     float lead_gate_ms = 0.0f;
     TriggerFireMode fire_mode = TriggerFireMode::SINGLE;
@@ -204,6 +204,9 @@ private:
     bool released_before_context_ = false;
     float center_x_ = 0.0f, center_y_ = 0.0f;
     int roi_width_ = 0, roi_height_ = 0;
+    // 上一次观测到人工左键按下/释放的时刻（全自动武器 240ms 退避用）。
+    TriggerTime last_physical_left_down_at_{};
+    bool physical_left_was_down_ = false;
     // 当前 DOWN 的不可变快照，直到其 UP 清理结束仍用于保守冷却。
     int active_hold_ms_ = 0, active_interval_ms_ = 0;
     std::mt19937 timing_random_;

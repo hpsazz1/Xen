@@ -97,49 +97,69 @@ void Aim::Impl::compute_tracking_demand(
     }
     stage.error_x = (feedback_target_x - frame.control_center_x) *
         frame.source_pixels_per_roi_pixel_x;
-    // 压枪占Y期间，武器后坐力与压枪曲线主控高频弹道：
-    // 1. X轴采用双态自适应：窄窗内温和防抖（不与每发viewpunch对抗），目标大偏移或扫射转火时平滑放宽增益与限幅；
-    // 2. Y轴默认归零保原契约；显式开启 recoil_y_assist_enabled 时启用大死区低通慢纠偏应对高低差/下蹲/中后段微漂。
+    // 压枪占Y期间，武器后坐力与压枪曲线主控高频弹道（严格正交铁律）：
+    // 1. X轴：起压 90ms 内平滑过渡横向增益至 0.78x（不暴力清零积分与速度前馈），扫射转火大偏移时放宽至 0.92x；
+    // 2. Y轴：100% 归训练好的弹道曲线，Aim 绝不做任何 Y 轴临时调整（error_y 恒为 0）。
     if (frame.recoil_y_owned) {
-        const float recoil_deadzone_x = std::max(config.deadzone_pixels, 4.5f);
+        const float recoil_deadzone_x = std::max(config.deadzone_pixels, 2.5f);
         const float raw_abs_x = std::fabs(stage.error_x);
         const float transfer_thr = std::max(recoil_deadzone_x + 4.0f, config.recoil_x_transfer_threshold_pixels);
+        const float elapsed_recoil_ms =
+            recoil_owned_started_at != std::chrono::steady_clock::time_point{} &&
+            current_controller_at >= recoil_owned_started_at
+            ? static_cast<float>(std::chrono::duration<double, std::milli>(
+                  current_controller_at - recoil_owned_started_at).count())
+            : 90.0f;
+        const float ramp_weight = std::clamp(elapsed_recoil_ms / 90.0f, 0.0f, 1.0f);
+        const float steady_x_gain = 1.0f - 0.22f * ramp_weight;
         if (raw_abs_x <= recoil_deadzone_x) {
             stage.error_x = 0.0f;
             filtered_x = 0.0f;
             tracking_filtered_proportional_x = 0.0f;
             residual_x = 0.0f;
             quantization_request_direction_x = 0;
+            tracking_filtered_integral_x = 0.0f;
         } else if (raw_abs_x <= transfer_thr) {
             stage.error_x = std::copysign(
-                (raw_abs_x - recoil_deadzone_x) * 0.40f,
+                (raw_abs_x - recoil_deadzone_x) * steady_x_gain,
                 stage.error_x);
         } else {
             stage.recoil_x_transfer_active = true;
-            const float base_part = (transfer_thr - recoil_deadzone_x) * 0.40f;
-            const float extra_part = (raw_abs_x - transfer_thr) * 0.68f;
+            const float base_part = (transfer_thr - recoil_deadzone_x) * steady_x_gain;
+            const float extra_part = (raw_abs_x - transfer_thr) * 0.92f;
             stage.error_x = std::copysign(base_part + extra_part, stage.error_x);
         }
-        tracking_filtered_integral_x = 0.0f;
     }
     const float raw_error_y = (feedback_target_y - frame.control_center_y) *
         frame.source_pixels_per_roi_pixel_y;
-    if (!frame.recoil_y_owned) {
-        stage.error_y = raw_error_y;
-    } else if (!config.recoil_y_assist_enabled) {
+    if (frame.recoil_y_owned) {
         stage.error_y = 0.0f;
+        filtered_y = 0.0f;
+        feedforward_y = 0.0f;
+        residual_y = 0.0f;
     } else {
-        const float box_h_px = std::max(0.0f, track.y2 - track.y1) *
-            frame.source_pixels_per_roi_pixel_y;
-        const float recoil_deadzone_y = std::max(config.recoil_y_deadzone_pixels, box_h_px * 0.35f);
-        if (std::fabs(raw_error_y) <= recoil_deadzone_y) {
-            stage.error_y = 0.0f;
-            filtered_y = 0.0f;
-            residual_y = 0.0f;
-        } else {
-            stage.error_y = std::copysign(
-                (std::fabs(raw_error_y) - recoil_deadzone_y) * config.recoil_y_gain,
-                raw_error_y);
+        float y_error = raw_error_y;
+        if (recoil_release_ramp_active &&
+            recoil_released_at != std::chrono::steady_clock::time_point{}) {
+            const float release_ms = std::max(0.0f, static_cast<float>(
+                std::chrono::duration<double, std::milli>(
+                    current_controller_at - recoil_released_at).count()));
+            if (release_ms < 150.0f) {
+                y_error *= std::clamp(release_ms / 150.0f, 0.0f, 1.0f);
+            } else {
+                recoil_release_ramp_active = false;
+            }
+        }
+        stage.error_y = y_error;
+    }
+    if (active_pistol_gain_scale < 0.999f) {
+        stage.error_x *= active_pistol_gain_scale;
+        stage.error_y *= active_pistol_gain_scale;
+        if (active_pistol_freeze_integral) {
+            feedforward_x = 0.0f;
+            feedforward_y = 0.0f;
+            tracking_filtered_integral_x = 0.0f;
+            model_residual_x.counts = 0.0f;
         }
     }
     const float tracking_center_x = current_horizontal_aim_x(track);
@@ -958,6 +978,31 @@ void Aim::Impl::filter_and_shape_tracking(
     }
     shaped_x = ramped_x;
     shaped_y = ramped_y;
+    if (frame.lock_active &&
+        (config.human_trajectory_enabled ||
+         (config.pistol_three_stage_reaim_enabled && frame.is_single_tap_pistol))) {
+        float kinematic_cap = config.max_counts_per_frame;
+        if (config.human_trajectory_enabled && active_human_guidance.flick_active &&
+            active_human_guidance.envelope_cap_counts > 0.0f) {
+            kinematic_cap = std::min(kinematic_cap, active_human_guidance.envelope_cap_counts);
+        }
+        if (config.pistol_three_stage_reaim_enabled && frame.is_single_tap_pistol &&
+            active_pistol_cap > 0.0f) {
+            kinematic_cap = std::min(kinematic_cap, active_pistol_cap);
+        }
+        if (kinematic_cap < config.max_counts_per_frame) {
+            limit_tracking_vector_stage(stage.coordinated_path, shaped_x, shaped_y, kinematic_cap);
+        }
+        if (config.human_trajectory_enabled && !active_pistol_freeze_integral &&
+            (active_human_guidance.ou_jitter_x_counts != 0.0f ||
+             active_human_guidance.ou_jitter_y_counts != 0.0f)) {
+            shaped_x += active_human_guidance.ou_jitter_x_counts;
+            if (!frame.recoil_y_owned) {
+                shaped_y += active_human_guidance.ou_jitter_y_counts;
+            }
+            limit_tracking_vector_stage(stage.coordinated_path, shaped_x, shaped_y, kinematic_cap);
+        }
+    }
     diagnostics.desired_x_counts = shaped_x;
     diagnostics.filtered_x_counts = reported_filtered_x;
     diagnostics.shaped_x_counts = shaped_x;
@@ -1027,9 +1072,9 @@ void Aim::Impl::quantize_and_clamp_tracking(
     }
     stage.quantized_command_y = command.dy_counts;
     stage.quantized_command_x = command.dx_counts;
-    if (frame.recoil_y_owned && config.recoil_y_assist_enabled) {
-        const int max_ry = std::max(0, static_cast<int>(std::floor(config.recoil_y_max_counts_per_frame + 1e-4f)));
-        command.dy_counts = std::clamp(command.dy_counts, -max_ry, max_ry);
+    if (frame.recoil_y_owned) {
+        command.dy_counts = 0;
+        residual_y = 0.0f;
     }
     const float transfer_cap = config.recoil_x_transfer_max_counts_per_frame *
         std::clamp(config.recoil_human_slew_match_ratio, 0.75f, 1.35f);
@@ -1142,8 +1187,11 @@ bool Aim::Impl::control(const AimFrame& frame, const Track& track,
                         std::chrono::steady_clock::time_point current_controller_at,
                         AimControlDiagnostics& diagnostics,
                         AimCommand& command) noexcept {
+    const bool switched_track = held_control_track_id != 0 && held_control_track_id != track.id;
+    const bool taking_control_or_switch = frame.lock_active && !track.predicted &&
+        (!controller_has_history || !controller_lock_active || switched_track);
     if (frame.lock_active && !track.predicted) {
-        if (held_control_track_id != 0 && held_control_track_id != track.id) {
+        if (switched_track) {
             target_transition_seconds = 0.0f;
             begin_vertical_takeover(current_controller_at);
             target_transition_at = current_controller_at;
@@ -1157,6 +1205,65 @@ bool Aim::Impl::control(const AimFrame& frame, const Track& track,
         controller_has_history = previous_control_available;
         controller_track_id = track.id;
     }
+    active_pistol_gain_scale = 1.0f;
+    active_pistol_cap = config.max_counts_per_frame;
+    active_pistol_freeze_integral = false;
+    active_human_guidance = {};
+    bool force_reaim = false;
+    float max_reaim_ms = 0.0f;
+    if (config.pistol_three_stage_reaim_enabled && frame.is_single_tap_pistol &&
+        frame.lock_active && !frame.recoil_y_owned && !track.predicted) {
+        if (frame.shot_fired_edge) {
+            last_pistol_shot_at = current_controller_at;
+            pistol_shot_seen = true;
+            pistol_reaim_brake_triggered = false;
+        }
+        if (pistol_shot_seen) {
+            const float since_shot_ms = std::max(0.0f, static_cast<float>(
+                std::chrono::duration<double, std::milli>(
+                    current_controller_at - last_pistol_shot_at).count()));
+            if (since_shot_ms < 125.0f) {
+                active_pistol_gain_scale = 0.12f;
+                active_pistol_freeze_integral = true;
+                active_pistol_cap = std::min(config.max_counts_per_frame, 1.5f);
+            } else {
+                const bool in_moving_relax =
+                    (frame.cycle_moving && (frame.time_to_next_shot_ms < 0.0f || frame.time_to_next_shot_ms > 115.0f)) ||
+                    (since_shot_ms < 340.0f && (frame.time_to_next_shot_ms < 0.0f || frame.time_to_next_shot_ms > 115.0f));
+                if (in_moving_relax) {
+                    active_pistol_gain_scale = 0.45f;
+                    active_pistol_cap = std::min(config.max_counts_per_frame, 2.5f);
+                } else {
+                    active_pistol_gain_scale = 1.0f;
+                    if (!pistol_reaim_brake_triggered) {
+                        pistol_reaim_brake_triggered = true;
+                        force_reaim = true;
+                        max_reaim_ms = 115.0f;
+                    }
+                }
+            }
+        }
+        previous_pistol_cycle_moving = frame.cycle_moving;
+    }
+    float guided_aim_x = aim_x;
+    float guided_aim_y = aim_y;
+    if (config.human_trajectory_enabled && frame.lock_active && !track.predicted) {
+        active_human_guidance = human_trajectory.advance(
+            track.id, aim_x, aim_y,
+            frame.control_center_x, frame.control_center_y,
+            frame.source_pixels_per_roi_pixel_x, frame.source_pixels_per_roi_pixel_y,
+            config.counts_per_pixel_x, config.counts_per_pixel_y,
+            config.deadzone_pixels, config.max_counts_per_frame,
+            config.human_tempo_scale, config.human_arc_strength, config.human_micro_jitter_scale,
+            taking_control_or_switch, frame.recoil_y_owned, force_reaim, max_reaim_ms,
+            current_controller_at);
+        if (!active_pistol_freeze_integral) {
+            guided_aim_x += active_human_guidance.arc_offset_roi_x;
+            if (!frame.recoil_y_owned) {
+                guided_aim_y += active_human_guidance.arc_offset_roi_y;
+            }
+        }
+    }
     diagnostics = {};
     diagnostics.evaluated = true;
     diagnostics.reverse_translation_raw_left_x_roi_pixels = track.horizontal_raw_left_motion_x;
@@ -1165,5 +1272,5 @@ bool Aim::Impl::control(const AimFrame& frame, const Track& track,
         track.horizontal_raw_left_motion_x, track.horizontal_raw_right_motion_x);
     diagnostics.reverse_translation_control_evidence_x = track.horizontal_control_translation_evidence_x;
     diagnostics.modelled_response_x_counts = modelled_response_x_counts;
-    return control_tracking(frame, track, aim_x, aim_y, current_controller_at, diagnostics, command);
+    return control_tracking(frame, track, guided_aim_x, guided_aim_y, current_controller_at, diagnostics, command);
 }

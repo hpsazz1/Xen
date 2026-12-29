@@ -4,6 +4,7 @@
 #include "aim/aim.h"
 #include "aim/aim_config_internal.h"
 #include "aim/aim_prediction_internal.h"
+#include "aim/human_trajectory_internal.h"
 #include "log/log.h"
 
 #include <algorithm>
@@ -581,6 +582,18 @@ struct Aim::Impl {
     float shaped_x = 0.0f;
     float shaped_y = 0.0f;
     bool recoil_y_owned = false;
+    std::chrono::steady_clock::time_point recoil_owned_started_at{};
+    std::chrono::steady_clock::time_point recoil_released_at{};
+    bool recoil_release_ramp_active = false;
+    aim::detail::HumanTrajectoryGenerator human_trajectory{};
+    std::chrono::steady_clock::time_point last_pistol_shot_at{};
+    bool pistol_shot_seen = false;
+    bool pistol_reaim_brake_triggered = false;
+    bool previous_pistol_cycle_moving = false;
+    float active_pistol_gain_scale = 1.0f;
+    float active_pistol_cap = 0.0f;
+    bool active_pistol_freeze_integral = false;
+    aim::detail::HumanStepGuidance active_human_guidance{};
     struct ModelResidualX {
         bool active = false;
         bool background_active = false;

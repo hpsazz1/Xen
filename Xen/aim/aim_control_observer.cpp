@@ -223,11 +223,8 @@ float Aim::Impl::vertical_takeover_limit(const AimFrame& frame, float roi_error,
         return config.max_counts_per_frame;
     }
     if (frame.recoil_y_owned) {
-        if (!config.recoil_y_assist_enabled) {
-            vertical_takeover.gap = true;
-            return 0.0f;
-        }
-        return std::min(config.max_counts_per_frame, config.recoil_y_max_counts_per_frame);
+        vertical_takeover.gap = true;
+        return 0.0f;
     }
     if (vertical_takeover.pending) {
         const float radius = std::min(frame.roi_width, frame.roi_height) *

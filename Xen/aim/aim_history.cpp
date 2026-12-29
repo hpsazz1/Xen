@@ -531,6 +531,10 @@ void Aim::Impl::reset_controller() noexcept {
     controller_lock_active = false;
     controller_has_history = false;
     shaper_initialized = false;
+    active_pistol_gain_scale = 1.0f;
+    active_pistol_cap = 0.0f;
+    active_pistol_freeze_integral = false;
+    active_human_guidance = {};
 }
 
 void Aim::Impl::clear_prediction_policy_state() noexcept {

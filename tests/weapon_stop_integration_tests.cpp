@@ -256,13 +256,18 @@ void gsi_trust_breaks_require_release() {
         }
         now += 1ms;
         if (failure == "manual") {
-            // 现行 43f47fa 契约：仅人工左键阻断时，松开左键并恢复持枪后自动重武装，不要求额外松开激活键。
+            // 现行 43f47fa 契约：仅人工左键阻断时，松开左键并恢复持枪后自动重武装，不要求额外松开激活键；
+            // 全自动步枪 (weapon_ak47) 在人工左键松开后施加 240ms 退避防抢权，满 240ms 后自动恢复开火。
             require(controller.tick(permit(), now).snapshot.reason != TriggerReason::WAIT_RELEASE,
                 "仅人工左键中断并在松开左键恢复后应自动重武装，不再卡在WAIT_RELEASE");
             now += 1ms;
             auto observation = fresh_observation(1); observation->observed_at = now;
+            require(controller.observe(*observation, permit(), now).snapshot.reason == TriggerReason::COOLDOWN,
+                "全自动武器人工左键松开后 240ms 退避期内必须保持 COOLDOWN");
+            now += 240ms;
+            observation = fresh_observation(2); observation->observed_at = now;
             require(controller.observe(*observation, permit(), now).button_action == TriggerButtonAction::DOWN,
-                "人工左键松开恢复后保持激活键即可继续建立开火决策");
+                "人工左键松开满 240ms 后保持激活键即可继续建立开火决策");
         } else {
             require(controller.tick(permit(), now).snapshot.reason == TriggerReason::WAIT_RELEASE,
                 "信任/安全中断即使被普通换弹遮盖或消费者跳过，也必须要求松键重新武装");

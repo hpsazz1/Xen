@@ -335,6 +335,11 @@
     xen_deploy_runtime_dlls(aim_transition_smoothing_tests OPENCV)
     add_test(NAME aim_transition_smoothing_tests COMMAND aim_transition_smoothing_tests)
 
+    add_executable(aim_human_kinematics_tests tests/aim_human_kinematics_tests.cpp)
+    target_link_libraries(aim_human_kinematics_tests PRIVATE aim log nlohmann_json::nlohmann_json)
+    xen_deploy_runtime_dlls(aim_human_kinematics_tests OPENCV)
+    add_test(NAME aim_human_kinematics_tests COMMAND aim_human_kinematics_tests)
+
     # Aim 真实视频真值解析和追踪指标保持为离线纯算法测试，不加载 ORT Session。
     add_executable(aim_evaluation_tests
         tests/aim_evaluation_tests.cpp)

@@ -164,23 +164,30 @@ void test_current_code_defaults() {
            "代码 Capture 默认值应使用本机桌面且不绑定源机器");
     expect(config.aim.person_class_ids == std::vector<int>({0, 2}) &&
                config.aim.head_class_ids == std::vector<int>({1, 3}) &&
-               config.aim.smoothing == 0.475f &&
+               config.aim.smoothing == 0.438f &&
                config.aim.counts_per_pixel_x == 0.425f &&
                config.aim.counts_per_pixel_y == 0.40f &&
-               config.aim.body_aim_height_ratio == 0.16f &&
+               config.aim.body_aim_height_ratio == 0.20f &&
                config.aim.soft_zone_radius_percent == 30.0f &&
                config.recoil.sensitivity == 1.4 &&
                config.recoil.mixed_aim && config.trigger.random_timing_enabled &&
                config.trigger.require_stop && config.trigger.allow_estimated_stop &&
-               config.aim.max_counts_per_frame == 14.0f &&
-               config.aim.output_slew_counts_per_second == 0.0f &&
+               config.aim.max_counts_per_frame == 9.0f &&
+               config.aim.output_slew_counts_per_second == 136.5f &&
+               config.aim.target_transition_ms == 79.0f &&
+               !config.aim.recoil_y_assist_enabled &&
+               config.aim.human_trajectory_enabled &&
+               config.aim.human_tempo_scale == 1.0f &&
+               config.aim.human_arc_strength == 1.0f &&
+               config.aim.human_micro_jitter_scale == 1.0f &&
+               config.aim.pistol_three_stage_reaim_enabled &&
                config.aim.enable_delay_compensation &&
                config.aim.control_delay_ms == 15.0f &&
                config.aim.max_delay_compensation_ms == 44.0f &&
                !config.aim.enable_prediction &&
                config.aim.max_prediction_lead_percent == 35.0f &&
                config.aim.predicted_gain == 0.50f,
-           "代码 Aim 默认值应匹配已接受的分轴 tracking 配置");
+           "代码 Aim 默认值应匹配 Schema 3 类人运动学及锁骨瞄点默认配置");
     expect(config.mouse.backend == MouseBackend::WIN32_SEND_INPUT &&
                !config.mouse.allow_send_input &&
                config.mouse.kmbox_ip.empty() &&
@@ -232,15 +239,23 @@ void test_load_or_create_default_config() {
                loaded.capture.backend == CaptureBackend::DESKTOP_DUPLICATION &&
                !loaded.aim.enable_prediction &&
                loaded.aim.enable_delay_compensation &&
-               loaded.aim.smoothing == 0.475f &&
+               loaded.aim.smoothing == 0.438f &&
                loaded.aim.counts_per_pixel_x == 0.425f &&
                loaded.aim.counts_per_pixel_y == 0.40f &&
-               loaded.aim.body_aim_height_ratio == 0.16f &&
+               loaded.aim.body_aim_height_ratio == 0.20f &&
                loaded.aim.soft_zone_radius_percent == 30.0f &&
                loaded.recoil.sensitivity == 1.4 &&
                loaded.recoil.mixed_aim && loaded.trigger.random_timing_enabled &&
                loaded.trigger.require_stop && loaded.trigger.allow_estimated_stop &&
-               loaded.aim.max_counts_per_frame == 14.0f &&
+               loaded.aim.max_counts_per_frame == 9.0f &&
+               loaded.aim.output_slew_counts_per_second == 136.5f &&
+               loaded.aim.target_transition_ms == 79.0f &&
+               !loaded.aim.recoil_y_assist_enabled &&
+               loaded.aim.human_trajectory_enabled &&
+               loaded.aim.human_tempo_scale == 1.0f &&
+               loaded.aim.human_arc_strength == 1.0f &&
+               loaded.aim.human_micro_jitter_scale == 1.0f &&
+               loaded.aim.pistol_three_stage_reaim_enabled &&
                loaded.aim.control_delay_ms == 15.0f &&
                loaded.mouse.backend == MouseBackend::WIN32_SEND_INPUT &&
                !loaded.mouse.allow_send_input &&
@@ -319,6 +334,12 @@ void test_round_trip() {
     source.aim.max_prediction_lead_percent = 18.0f;
     source.aim.predicted_gain = 0.73f;
     source.aim.output_slew_counts_per_second = 240.0f;
+    source.aim.target_transition_ms = 92.0f;
+    source.aim.human_trajectory_enabled = false;
+    source.aim.human_tempo_scale = 1.15f;
+    source.aim.human_arc_strength = 0.85f;
+    source.aim.human_micro_jitter_scale = 0.50f;
+    source.aim.pistol_three_stage_reaim_enabled = false;
     source.mouse.backend = MouseBackend::KMBOX_NET;
     source.mouse.allow_send_input = true;
     source.mouse.kmbox_ip = "127.0.0.1";
@@ -401,6 +422,12 @@ void test_round_trip() {
            loaded.aim.max_prediction_lead_percent == 18.0f &&
            loaded.aim.predicted_gain == 0.73f &&
            loaded.aim.output_slew_counts_per_second == 240.0f &&
+           loaded.aim.target_transition_ms == 92.0f &&
+           !loaded.aim.human_trajectory_enabled &&
+           loaded.aim.human_tempo_scale == 1.15f &&
+           loaded.aim.human_arc_strength == 0.85f &&
+           loaded.aim.human_micro_jitter_scale == 0.50f &&
+           !loaded.aim.pistol_three_stage_reaim_enabled &&
            loaded.mouse.backend == MouseBackend::KMBOX_NET &&
            loaded.mouse.allow_send_input &&
            loaded.mouse.kmbox_ip == "127.0.0.1" &&
@@ -1312,6 +1339,21 @@ void test_complete_aim_config_validation() {
     config = AimConfig{};
     config.predicted_gain = 1.01f;
     expect_invalid(config, "Aim 预测增益越界时必须拒绝");
+    config = AimConfig{};
+    config.human_tempo_scale = 0.49f;
+    expect_invalid(config, "Aim 类人节奏倍率低于 0.5 时必须拒绝");
+    config = AimConfig{};
+    config.human_tempo_scale = 2.01f;
+    expect_invalid(config, "Aim 类人节奏倍率高于 2.0 时必须拒绝");
+    config = AimConfig{};
+    config.human_arc_strength = -0.01f;
+    expect_invalid(config, "Aim 类人圆弧强度为负时必须拒绝");
+    config = AimConfig{};
+    config.human_micro_jitter_scale = 2.01f;
+    expect_invalid(config, "Aim 类人微波动倍率越界时必须拒绝");
+    config = AimConfig{};
+    config.target_transition_ms = 500.01f;
+    expect_invalid(config, "Aim 接管过渡时长越界时必须拒绝");
 }
 
 void test_xudp_backend_round_trip() {

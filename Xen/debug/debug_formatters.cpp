@@ -290,6 +290,11 @@ std::string aim_config_json(const AimConfig& config) {
     field("counts_per_pixel_y", config.counts_per_pixel_y);
     field("max_counts_per_frame", config.max_counts_per_frame);
     field("output_slew_counts_per_second", config.output_slew_counts_per_second);
+    field("human_trajectory_enabled", config.human_trajectory_enabled);
+    field("human_tempo_scale", config.human_tempo_scale);
+    field("human_arc_strength", config.human_arc_strength);
+    field("human_micro_jitter_scale", config.human_micro_jitter_scale);
+    field("pistol_three_stage_reaim_enabled", config.pistol_three_stage_reaim_enabled);
     field("enable_delay_compensation", config.enable_delay_compensation);
     field("control_delay_ms", config.control_delay_ms);
     field("max_delay_compensation_ms", config.max_delay_compensation_ms);

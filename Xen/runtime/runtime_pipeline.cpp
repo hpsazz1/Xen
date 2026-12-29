@@ -387,6 +387,9 @@ void Runtime::Impl::pipeline_loop() noexcept {
     std::chrono::steady_clock::time_point last_phantom_head_log_at{};
     std::chrono::steady_clock::time_point last_whiteout_log_at{};
     std::uint64_t last_aim_target_track_id = 0;
+    std::uint64_t last_trigger_shot_command_id = 0;
+    bool prev_physical_left_down = false;
+    std::chrono::steady_clock::time_point last_pistol_shot_at{};
     cv::Mat gpu_readback_bgr;
     std::uint64_t gpu_readback_sequence = 0;
     bool gpu_readback_valid = false;
@@ -649,6 +652,30 @@ void Runtime::Impl::pipeline_loop() noexcept {
                 }
             }
             aim_frame.recoil_y_owned = output_arbiter && output_arbiter->recoil_y_owned();
+            aim_frame.is_single_tap_pistol = frame_weapon_session.is_single_tap_pistol;
+            bool shot_edge = physical_left_down && !prev_physical_left_down;
+            prev_physical_left_down = physical_left_down;
+            if (const auto trig = trigger_worker.load()) {
+                const auto fs = trig->firing_signal();
+                if (fs.confirmed_down && fs.id != 0 && fs.id != last_trigger_shot_command_id) {
+                    last_trigger_shot_command_id = fs.id;
+                    shot_edge = true;
+                }
+            }
+            if (shot_edge) {
+                last_pistol_shot_at = pipeline_started;
+            }
+            aim_frame.shot_fired_edge = shot_edge;
+            if (const auto stop = auto_stop_worker.load()) {
+                aim_frame.cycle_moving = (stop->snapshot().cycle_phase == AutoStopCyclePhase::MOVING);
+            }
+            if (aim_frame.is_single_tap_pistol && last_pistol_shot_at != std::chrono::steady_clock::time_point{}) {
+                const float elapsed_ms = static_cast<float>(
+                    std::chrono::duration<double, std::milli>(pipeline_started - last_pistol_shot_at).count());
+                if (elapsed_ms >= 0.0f && elapsed_ms <= 650.0f) {
+                    aim_frame.time_to_next_shot_ms = std::max(0.0f, 600.0f - elapsed_ms);
+                }
+            }
             aim_result = aim->process(aim_frame);
             last_aim_target_track_id = aim_result.has_target ? aim_result.target.track_id : 0;
             profile.aim = aim_result.profile;

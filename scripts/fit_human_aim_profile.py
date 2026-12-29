@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
-"""持续人手鼠标轨迹运动学拟合、全模块手感画像统一与实局遥测自校准工具。
+"""持续人手鼠标轨迹运动学拟合、Schema 3 手感画像统一与实局遥测自校准工具。
 
 从 <辅机或本地>/cache/human-motion/strokes-*.jsonl 读取纯人手自由瞄准轨迹，
-统一产出 Schema 2 个人动力学画像（兼容 Schema 1）：
+统一产出 Schema 3 个人动力学画像（完全向后兼容 Schema 1/2 消费者）：
   1. [aim] 运动学参数（max_counts_per_frame / smoothing / target_transition_ms / output_slew_counts_per_second）
-  2. [grenade_alignment] 10-bin 归一化人手速度包络（C++ grenade_alignment 启动自动加载，告别硬编码）
-  3. [recoil_profile] 真人微操直度/抖动与压枪跟手度建议
-  4. 可选 --telemetry-csv 结合实局 cache/runtime/*.csv 统计削顶率与帧耗，生成带安全夹紧的遥测自校准 diff 建议
-  5. 可选 --apply-aux 备份并原子更新辅机 config.ini。
+     —— 修正 output_slew_counts_per_second 为真实 (counts/帧)/s 量纲（收敛至真手 95–165），消除 8.4x 放大。
+  2. [kinematics] Schema 3 轨迹生成引擎参数：
+     - fitts: T(D) = a_ms + b_ms * log2(1 + D / w0_counts) 分桶抗离群拟合
+     - velocity_envelope_10bins: 10-bin 归一化钟形速度包络
+     - arc_curvature: 手腕支点法向圆弧曲率分布 (p25/p50/p75/positive_sign_ratio)
+     - ou_micro_jitter: Ornstein-Uhlenbeck 连续有色生理微波动参数 (sigma_counts_per_step, tau_ms)
+     - distance_bands: 30_60 / 60_120 / 120_200 距离分档实测耗时与峰值步长
+  3. [grenade_alignment] 10-bin 归一化人手速度包络（C++ grenade_alignment 启动自动加载）
+  4. [recoil_profile] 真人微操直度/抖动与压枪跟手度建议
+  5. 可选 --telemetry-csv 结合实局 cache/runtime/*.csv 统计削顶率与帧耗，生成带安全夹紧的遥测自校准 diff 建议
+  6. 可选 --apply-aux 备份并原子更新辅机 config.ini。
 """
 from __future__ import annotations
 
@@ -56,20 +63,43 @@ def analyze_stroke(obj: dict) -> dict | None:
     if straightness < 0.60 or net > 900.0:
         return None
 
-    # 展开时间轴（ms）、瞬时步长与垂直偏摆（衡量真人微操自然抖动）
+    # 展开时间轴（ms）、二维路径 (x, y) 与瞬时步长（衡量圆弧曲率与生理微波动）
     t_ms = 0.0
+    x = 0.0
+    y = 0.0
     pts: list[tuple[float, float]] = []
+    xy_pts: list[tuple[float, float]] = []
     step_dys: list[float] = []
     for item in samples:
         if not isinstance(item, list) or len(item) != 3:
             continue
         dt_us, dx, dy = item
         t_ms += max(0.0, float(dt_us)) / 1000.0
-        dist = math.hypot(float(dx), float(dy))
+        fx = float(dx)
+        fy = float(dy)
+        x += fx
+        y += fy
+        dist = math.hypot(fx, fy)
         pts.append((t_ms, dist))
-        step_dys.append(abs(float(dy)))
+        xy_pts.append((x, y))
+        step_dys.append(abs(fy))
     if len(pts) < 8 or pts[-1][0] < 35.0:
         return None
+
+    chord_len = math.hypot(x, y)
+    if chord_len < 20.0:
+        return None
+    ex, ey = x / chord_len, y / chord_len
+    nx, ny = -ey, ex
+    perps = [px * nx + py * ny for px, py in xy_pts]
+    signed_max_perp = max(perps, key=lambda v: abs(v))
+    arc_curvature = abs(signed_max_perp) / chord_len
+    arc_sign = 1 if signed_max_perp >= 0.0 else -1
+    if len(perps) >= 3:
+        pdiffs = [perps[i + 1] - 2.0 * perps[i] + perps[i - 1] for i in range(1, len(perps) - 1)]
+        ou_step_rms = math.sqrt(sum(v * v for v in pdiffs) / len(pdiffs)) / math.sqrt(6.0)
+    else:
+        ou_step_rms = 0.15
 
     # 4.17ms (240Hz) 滑动窗口速度曲线 (counts / 4.17ms)
     win_ms = 1000.0 / 240.0
@@ -120,14 +150,75 @@ def analyze_stroke(obj: dict) -> dict | None:
     return {
         "dur_ms": total_t,
         "net": net,
+        "chord_len": chord_len,
         "straightness": straightness,
         "v_peak_4ms": v_peak_4ms,
         "t_peak_ms": t_peak_ms,
         "slew_cps": slew_cps,
         "decel_ratio": decel_ratio,
         "tail_vel_std": tail_std,
+        "arc_curvature": arc_curvature,
+        "arc_sign": arc_sign,
+        "ou_step_rms": ou_step_rms,
         "envelope": envelope,
     }
+
+
+def _fit_fitts_law(strokes: list[dict]) -> dict[str, float]:
+    """对距离分桶中位数拟合个人 Fitts 耗时定律 T(D) = a_ms + b_ms * log2(1 + D / w0_counts)。"""
+    buckets = [(30.0, 50.0), (50.0, 75.0), (75.0, 105.0), (105.0, 145.0), (145.0, 200.0), (200.0, 300.0)]
+    pairs: list[tuple[float, float]] = []
+    for lo, hi in buckets:
+        sub = [s for s in strokes if lo <= s["net"] < hi]
+        if len(sub) >= 5:
+            pairs.append((percentile([s["net"] for s in sub], 0.50), percentile([s["dur_ms"] for s in sub], 0.50)))
+    if len(pairs) < 3:
+        pairs = [(s["net"], s["dur_ms"]) for s in strokes if s["net"] <= 300.0]
+    if len(pairs) < 3:
+        return {"a_ms": 85.0, "b_ms": 42.0, "w0_counts": 18.0}
+
+    best: tuple[float, float, float, float] | None = None
+    for w0 in (8.0, 12.0, 16.0, 20.0, 24.0, 30.0):
+        xs = [math.log2(1.0 + d / w0) for d, _ in pairs]
+        ys = [t for _, t in pairs]
+        mx = sum(xs) / len(xs)
+        my = sum(ys) / len(ys)
+        var_x = sum((x - mx) ** 2 for x in xs)
+        if var_x <= 1e-9:
+            continue
+        b = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / var_x
+        a = my - b * mx
+        if b < 5.0:
+            continue
+        sse = sum((y - (a + b * x)) ** 2 for x, y in zip(xs, ys))
+        if best is None or sse < best[0]:
+            best = (sse, a, b, w0)
+    if best is None:
+        return {"a_ms": 85.0, "b_ms": 42.0, "w0_counts": 18.0}
+    _, a_raw, b_raw, w0_best = best
+    return {
+        "a_ms": round(clamp(a_raw, 40.0, 130.0), 2),
+        "b_ms": round(clamp(b_raw, 15.0, 75.0), 2),
+        "w0_counts": round(w0_best, 1),
+    }
+
+
+def _summarize_distance_bands(strokes: list[dict]) -> dict[str, dict[str, Any]]:
+    bands = [("30_60", 30.0, 60.0), ("60_120", 60.0, 120.0), ("120_200", 120.0, 200.0)]
+    out: dict[str, dict[str, Any]] = {}
+    for label, lo, hi in bands:
+        sub = [s for s in strokes if lo <= s["net"] < hi]
+        if not sub:
+            out[label] = {"count": 0, "dur_ms_p50": 0.0, "v_peak_4ms_p50": 0.0, "v_peak_4ms_p85": 0.0, "slew_cps_p50": 0.0}
+        else:
+            out[label] = {
+                "count": len(sub),
+                "dur_ms_p50": round(percentile([s["dur_ms"] for s in sub], 0.50), 1),
+                "v_peak_4ms_p50": round(percentile([s["v_peak_4ms"] for s in sub], 0.50), 2),
+                "v_peak_4ms_p85": round(percentile([s["v_peak_4ms"] for s in sub], 0.85), 2),
+                "slew_cps_p50": round(percentile([s["slew_cps"] for s in sub], 0.50), 1),
+            }
+    return out
 
 
 def _iter_telemetry_csv_lines(fh):
@@ -287,7 +378,7 @@ def fit_profile(
 
     if not parsed:
         return {
-            "schema": 2,
+            "schema": 3,
             "updated_at_utc": datetime.now(timezone.utc).isoformat(),
             "source_dir": str(motion_dir),
             "files_scanned": len(files),
@@ -308,11 +399,15 @@ def fit_profile(
     decels = [x["decel_ratio"] for x in fit_set]
     straightnesses = [x["straightness"] for x in fit_set]
     tail_stds = [x["tail_vel_std"] for x in fit_set]
+    arc_curvatures = [x["arc_curvature"] for x in fit_set]
+    arc_pos_ratio = sum(1 for x in fit_set if x["arc_sign"] > 0) / max(1, len(fit_set))
+    ou_steps = [x["ou_step_rms"] for x in fit_set]
 
-    # 按安全边界映射为 Xen [aim] 运动学参数：
+    # 按真实量纲映射为 Xen [aim] 运动学参数：
+    # 修复原 slew_cps * 2.8 + [480, 960] 导致的 8.4x 量纲放大 Bug，直接收敛至真手 95–165 (counts/帧)/s
     max_counts = round(clamp(percentile(v_peaks, 0.70), 7.5, 10.0), 2)
     transition_ms = round(clamp(percentile(t_peaks, 0.50), 25.0, 85.0), 1)
-    slew = round(clamp(percentile(slews, 0.85) * 2.8, 480.0, 960.0), 1)
+    slew = round(clamp(percentile(slews, 0.65), 95.0, 165.0), 1)
     decel_p50 = percentile(decels, 0.50)
     smoothing = round(clamp(0.68 - decel_p50 * 0.45, 0.28, 0.58), 3)
 
@@ -323,8 +418,15 @@ def fit_profile(
 
     straight_p50 = round(percentile(straightnesses, 0.50), 3)
     tail_std_p50 = round(percentile(tail_stds, 0.50), 3)
+    arc_p25 = round(clamp(percentile(arc_curvatures, 0.25), 0.01, 0.12), 4)
+    arc_p50 = round(clamp(percentile(arc_curvatures, 0.50), 0.02, 0.15), 4)
+    arc_p75 = round(clamp(percentile(arc_curvatures, 0.75), max(arc_p50, 0.03), 0.20), 4)
+    ou_sigma = round(clamp(percentile(ou_steps, 0.50), 0.08, 0.45), 4)
+    fitts_params = _fit_fitts_law(parsed)
+    distance_bands = _summarize_distance_bands(roi_parsed if roi_parsed else parsed)
+
     # 压枪横向跟手度与个人轨迹平滑度的统一建议
-    recoil_slew_match = round(clamp(slew / 700.0, 0.75, 1.35), 3)
+    recoil_slew_match = round(clamp(slew / 130.0, 0.75, 1.35), 3)
     recoil_hint = (
         "手部微操稳健直度高，混合压枪保持标准横向跟手增益即可"
         if straight_p50 >= 0.88
@@ -339,7 +441,7 @@ def fit_profile(
     }
 
     profile: dict[str, Any] = {
-        "schema": 2,
+        "schema": 3,
         "updated_at_utc": datetime.now(timezone.utc).isoformat(),
         "source_dir": str(motion_dir),
         "files_scanned": len(files),
@@ -354,7 +456,23 @@ def fit_profile(
             "decel_ratio_p50": round(decel_p50, 3),
             "straightness_p50": straight_p50,
             "tail_vel_std_p50": tail_std_p50,
+            "arc_curvature_p50": arc_p50,
             "normalized_velocity_envelope_10bins": mean_env,
+        },
+        "kinematics": {
+            "fitts": fitts_params,
+            "velocity_envelope_10bins": mean_env,
+            "arc_curvature": {
+                "p25": arc_p25,
+                "p50": arc_p50,
+                "p75": arc_p75,
+                "positive_sign_ratio": round(arc_pos_ratio, 3),
+            },
+            "ou_micro_jitter": {
+                "sigma_counts_per_step": ou_sigma,
+                "tau_ms": 32.0,
+            },
+            "distance_bands": distance_bands,
         },
         "recommended_aim_config": recommended_aim,
         "grenade_alignment": {
@@ -430,27 +548,34 @@ def run_self_test() -> int:
         f = d / "strokes-20261226.jsonl"
         lines = []
         for k in range(40):
-            n = 38
-            total_disp = 115.0 + (k % 5) * 8.0
+            n = 36 + (k % 4) * 4
+            total_disp = 45.0 + (k % 5) * 32.0
+            arc_amp = 0.06 * total_disp * (1.0 if k % 2 == 0 else -1.0)
             samples = []
             prev_s = 0.0
+            prev_p = 0.0
             total_c = 0.0
             net_x = 0
+            net_y = 0
             for i in range(n):
                 tau = (i + 1) / n
                 s = total_disp * (10 * tau**3 - 15 * tau**4 + 6 * tau**5)
+                p = arc_amp * (6.75 * tau * (1.0 - tau) ** 2)
                 dx = int(round(s - prev_s))
+                dy = int(round(p - prev_p))
                 prev_s += dx
+                prev_p += dy
                 net_x += dx
-                total_c += abs(dx)
-                samples.append([0 if i == 0 else 4167, dx, 0])
+                net_y += dy
+                total_c += math.hypot(dx, dy)
+                samples.append([0 if i == 0 else 4167, dx, dy])
             lines.append(
                 json.dumps(
                     {
                         "ts": 1798284000 + k,
                         "dur_ms": (n - 1) * 4.167,
                         "total": total_c,
-                        "net": abs(net_x),
+                        "net": math.hypot(net_x, net_y),
                         "n": len(samples),
                         "s": samples,
                     }
@@ -475,14 +600,19 @@ def run_self_test() -> int:
         csv_path.write_text("\n".join(csv_lines) + "\n", encoding="utf-8")
 
         prof = fit_profile(d, telemetry_path=d)
-        assert prof["schema"] == 2
+        assert prof["schema"] == 3
         assert prof["valid_strokes"] == 40, f"expected 40, got {prof['valid_strokes']}"
         assert prof["ready_to_apply"] is True
         rec = prof["recommended_aim_config"]
         assert 7.5 <= rec["max_counts_per_frame"] <= 10.0
         assert 0.28 <= rec["smoothing"] <= 0.58
         assert 25.0 <= rec["target_transition_ms"] <= 85.0
-        assert 480.0 <= rec["output_slew_counts_per_second"] <= 960.0
+        assert 95.0 <= rec["output_slew_counts_per_second"] <= 165.0
+        kin = prof["kinematics"]
+        assert 40.0 <= kin["fitts"]["a_ms"] <= 130.0
+        assert 15.0 <= kin["fitts"]["b_ms"] <= 75.0
+        assert 0.02 <= kin["arc_curvature"]["p50"] <= 0.15
+        assert kin["ou_micro_jitter"]["tau_ms"] == 32.0
         assert len(prof["grenade_alignment"]["velocity_envelope_10bins"]) == 10
         assert "recommended_slew_match_ratio" in prof["recoil_profile"]
         tc = prof["telemetry_calibration"]

@@ -58,6 +58,18 @@ void Aim::Impl::reset_all() noexcept {
     target_transition_seconds = target_transition_duration_seconds();
     target_transition_gap = false;
     vertical_takeover = {};
+    recoil_owned_started_at = {};
+    recoil_released_at = {};
+    recoil_release_ramp_active = false;
+    human_trajectory.reset();
+    last_pistol_shot_at = {};
+    pistol_shot_seen = false;
+    pistol_reaim_brake_triggered = false;
+    previous_pistol_cycle_moving = false;
+    active_pistol_gain_scale = 1.0f;
+    active_pistol_cap = 0.0f;
+    active_pistol_freeze_integral = false;
+    active_human_guidance = {};
     controller_has_history = false;
     frame_prediction_enabled = false;
     prediction_source_gap_preserved = false;
@@ -185,12 +197,16 @@ const char* AimReverseTranslationResetReasonName(
 }
 
 Aim::Aim(const AimConfig& config) : impl_(std::make_unique<Impl>(config)) {
+    if (config.human_trajectory_enabled) {
+        impl_->human_trajectory.set_profile(aim::detail::load_human_trajectory_profile());
+    }
     Log::register_module("aim", LogLevel::INFO);
     LOG_INFO(
         "aim",
-        "Aim 已初始化: config_valid={}, prediction={}, delay_compensation={}, person_classes={}, head_classes={}",
+        "Aim 已初始化: config_valid={}, prediction={}, delay_compensation={}, human_traj={}, pistol_reaim={}, person_classes={}, head_classes={}",
         impl_->valid_config(), config.enable_prediction,
-        config.enable_delay_compensation, config.person_class_ids.size(),
+        config.enable_delay_compensation, config.human_trajectory_enabled,
+        config.pistol_three_stage_reaim_enabled, config.person_class_ids.size(),
         config.head_class_ids.size());
 }
 
@@ -199,12 +215,6 @@ Aim::Aim(Aim&&) noexcept = default;
 Aim& Aim::operator=(Aim&&) noexcept = default;
 
 AimResult Aim::process(const AimFrame& frame) noexcept {
-    if (impl_ && (frame.recoil_y_owned != impl_->recoil_y_owned ||
-                  (frame.recoil_y_owned && !impl_->config.recoil_y_assist_enabled))) {
-        impl_->filtered_y = impl_->shaped_y = impl_->feedforward_y = impl_->residual_y = 0.0f;
-        impl_->previous_command_y = 0.0f;
-        impl_->recoil_y_owned = frame.recoil_y_owned;
-    }
     AimResult result;
     using clock = std::chrono::steady_clock;
     using milliseconds = std::chrono::duration<double, std::milli>;
@@ -252,6 +262,19 @@ AimResult Aim::process(const AimFrame& frame) noexcept {
 
     const auto started = clock::now();
     try {
+        if (frame.recoil_y_owned && !impl_->recoil_y_owned) {
+            impl_->recoil_owned_started_at = control_at;
+            impl_->recoil_release_ramp_active = false;
+        } else if (!frame.recoil_y_owned && impl_->recoil_y_owned) {
+            impl_->recoil_released_at = control_at;
+            impl_->recoil_release_ramp_active = impl_->config.human_trajectory_enabled;
+        }
+        if (frame.recoil_y_owned || frame.recoil_y_owned != impl_->recoil_y_owned) {
+            impl_->filtered_y = impl_->shaped_y = impl_->feedforward_y = impl_->residual_y = 0.0f;
+            impl_->previous_command_y = 0.0f;
+        }
+        impl_->recoil_y_owned = frame.recoil_y_owned;
+
         const bool same_activation_epoch = impl_->held_control_epoch == frame.observation_epoch;
         const bool activation_edge = frame.lock_active &&
             ((same_activation_epoch && impl_->activation_frame_seen && !impl_->previous_frame_locked) ||
@@ -372,6 +395,11 @@ AimResult Aim::process(const AimFrame& frame) noexcept {
             result.target.delay_compensation_active = projection.delay_active;
             result.target.predicted = target->predicted;
             if (impl_->range_allows_control) {
+                if (!frame.lock_active) {
+                    impl_->human_trajectory.on_no_target();
+                    impl_->pistol_shot_seen = false;
+                    impl_->pistol_reaim_brake_triggered = false;
+                }
                 result.has_command = impl_->control(
                     frame, *target,
                     projection.base_x, projection.base_y,
@@ -380,11 +408,17 @@ AimResult Aim::process(const AimFrame& frame) noexcept {
                     projection.modelled_response_x_counts,
                     control_at, result.control, result.command);
             } else {
+                impl_->human_trajectory.on_no_target();
+                impl_->pistol_shot_seen = false;
+                impl_->pistol_reaim_brake_triggered = false;
                 impl_->target_transition_gap = true;
                 impl_->vertical_takeover.gap = true;
                 impl_->reset_controller();
             }
         } else {
+            impl_->human_trajectory.on_no_target();
+            impl_->pistol_shot_seen = false;
+            impl_->pistol_reaim_brake_triggered = false;
             impl_->target_transition_gap = true;
             impl_->vertical_takeover.gap = true;
             impl_->reset_controller();
