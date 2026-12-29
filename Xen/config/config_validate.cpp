@@ -873,15 +873,15 @@ bool validate_app_config(const AppConfig& config,
         }
         const int stable = config.auto_stop.ak47_stable_speed;
         if (stable != 0 && (stable <= 5 || stable > weapon::accurate_speed("ak47") ||
-            !config.auto_stop.enabled || !config.auto_stop.experimental_hud_model ||
-            !config.auto_stop.use_counterpulse_timing || !config.auto_stop.calibrated_speed_shadow ||
-            (config.trigger.enabled && !config.trigger.require_stop))) {
+            (config.auto_stop.enabled && (!config.auto_stop.experimental_hud_model ||
+             !config.auto_stop.use_counterpulse_timing || !config.auto_stop.calibrated_speed_shadow ||
+             (config.trigger.enabled && !config.trigger.require_stop))))) {
             error = "AK-47 横移标定须在 6 至武器精度参考上限之间，依赖 HUD 急停和速度影子；启用扳机时还须等待急停，标定提前释放的请求会在开火前复核速度。设为 0 恢复旧制动。";
             return false;
         }
         if (config.auto_stop.corrected_cycle_timing) {
-            if (!config.auto_stop.enabled || !config.auto_stop.cycle_enabled ||
-                !config.auto_stop.use_counterpulse_timing) {
+            if (config.auto_stop.enabled &&
+                (!config.auto_stop.cycle_enabled || !config.auto_stop.use_counterpulse_timing)) {
                 error = "纠正时序循环须启用自动急停和移动点射循环";
                 return false;
             }

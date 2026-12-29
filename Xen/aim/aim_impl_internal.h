@@ -198,6 +198,7 @@ struct Track {
     bool head_aim = false;
     float prediction_dt = 1.0f / 240.0f;
     std::chrono::steady_clock::time_point state_at{};
+    int head_aim_loss_hold_frames = 0;
     int shape_deformation_x_frames = 0;
     int shape_deformation_y_frames = 0;
     int horizontal_center_trend_frames = 0;

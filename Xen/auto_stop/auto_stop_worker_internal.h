@@ -104,6 +104,7 @@ public:
         Clock::time_point cycle_deadline{}, cycle_next_shot{};
         std::uint64_t cycle_generation = 0, cycle_tracking_revision = 0;
         bool cycle_first_transition = false;
+        bool cycle_from_resume = false;
         // 只有纠正循环自身创建的制动请求可以延续循环段。新激活、切枪或撤销后生成的新编号均从首段开始。
         std::uint64_t cycle_brake_id = 0;
 

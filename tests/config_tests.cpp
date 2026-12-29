@@ -956,6 +956,13 @@ void test_calibrated_speed_allow_config() {
     expect(validate_app_config(config, error), "未启用扳机时横移标定不依赖扳机等待");
     config.trigger.enabled = true;
     config.trigger.require_stop = true;
+    config.auto_stop.ak47_stable_speed = 70;
+    config.auto_stop.enabled = false;
+    config.trigger.require_stop = false;
+    expect(validate_app_config(config, error),
+           "自动急停总开关关闭时保留合法横移标定值不得使整份配置失效：" + error);
+    config.auto_stop.enabled = true;
+    config.trigger.require_stop = true;
     config.auto_stop.calibrated_speed_shadow = false;
     expect(!validate_app_config(config, error), "无模型时不能启用横移标定");
     config.auto_stop.ak47_stable_speed = 0;
@@ -1929,10 +1936,47 @@ void test_corrected_cycle_timing_config() {
     auto invalid = config;
     invalid.auto_stop.cycle_enabled = false;
     expect(!validate_app_config(invalid, error), "纠正循环不能脱离移动点射循环启用");
+    invalid = config;
+    invalid.auto_stop.enabled = false;
+    invalid.auto_stop.cycle_enabled = false;
+    invalid.trigger.enabled = false;
+    invalid.trigger.require_stop = false;
+    expect(validate_app_config(invalid, error),
+        "自动急停总开关关闭时保留合法纠正循环默认参数不得使整份配置失效：" + error);
+    {
+        std::filesystem::path repo_root = std::filesystem::current_path();
+        while (!repo_root.empty() && !std::filesystem::exists(repo_root / "assets" / "config" / "default.ini")) {
+            const auto parent = repo_root.parent_path();
+            if (parent == repo_root) { repo_root.clear(); break; }
+            repo_root = parent;
+        }
+        expect(!repo_root.empty(), "定位仓库 assets/config/default.ini");
+        if (!repo_root.empty()) {
+            AppConfig default_cfg;
+            expect(load_app_config((repo_root / "assets" / "config" / "default.ini").string(), default_cfg, error) &&
+                validate_app_config(default_cfg, error),
+                "仓库 default.ini 必须可直接加载并通过校验：" + error);
+            expect(!default_cfg.auto_stop.enabled && !default_cfg.auto_stop.cycle_enabled &&
+                default_cfg.auto_stop.experimental_hud_model &&
+                default_cfg.auto_stop.calibrated_speed_shadow &&
+                default_cfg.auto_stop.ak47_stable_speed == kDefaultAk47StableSpeed &&
+                default_cfg.auto_stop.corrected_cycle_timing &&
+                valid_auto_stop_cycle_timing(default_cfg.auto_stop.cycle_timing) &&
+                default_cfg.auto_stop_cycle_file == std::string(kDefaultAutoStopCycleProfilesFile) &&
+                default_cfg.weapon_fire_intervals_file == "assets/weapon_fire_intervals.json",
+                "仓库 default.ini 阶段二急停阈值与六段纠正默认值已收敛");
+            auto_stop_cycle::Catalog default_catalog;
+            expect(auto_stop_cycle::load(repo_root / default_cfg.auto_stop_cycle_file, default_catalog, error) &&
+                default_catalog.revision >= 6 && !default_catalog.profiles.empty(),
+                "仓库默认 p3-cycle-profiles.json 必须可加载：" + error);
+        }
+    }
     invalid = config; invalid.auto_stop.cycle_timing = {};
     expect(!validate_app_config(invalid, error), "启用纠正循环时全零时序必须拒绝");
-    invalid = config; invalid.auto_stop.cycle_timing.cycle_move_ms = 201;
-    expect(!validate_app_config(invalid, error), "循环横移超上限必须拒绝");
+    invalid = config; invalid.auto_stop.cycle_timing.cycle_move_ms = 500;
+    expect(validate_app_config(invalid, error), "500ms 循环横移上界应合法（覆盖 Deagle 600ms 周期）：" + error);
+    invalid = config; invalid.auto_stop.cycle_timing.cycle_move_ms = 501;
+    expect(!validate_app_config(invalid, error), "循环横移超 500ms 上限必须拒绝");
     invalid = config; invalid.auto_stop.cycle_use_direction_a = true; invalid.auto_stop.cycle_timing_a.first_move_ms = 801;
     expect(!validate_app_config(invalid, error), "A向覆盖首移超上限必须拒绝");
     invalid = config; invalid.weapon_fire_intervals_file.clear();
@@ -1981,14 +2025,22 @@ void test_corrected_cycle_timing_config() {
     invalid.auto_stop.cycle_timing.recovery_wait_ms = 701;
     expect(!validate_app_config(invalid, error), "拒绝超过700ms的恢复等待");
     for (const auto recovery : {700, 701}) {
-        std::ofstream(valid_json) << R"({"schema_version":1,"revision":3,"profiles":[{"weapon_id":"deagle","shot_hold_ms":35,"fire_interval_ms":1060,"d":{"first_move_ms":180,"first_counter_ms":55,"first_delay_ms":20,"cycle_move_ms":192,"cycle_counter_ms":55,"cycle_delay_ms":20,"recovery_wait_ms":)"
+        std::ofstream(valid_json) << R"({"schema_version":1,"revision":3,"profiles":[{"weapon_id":"deagle","shot_hold_ms":35,"fire_interval_ms":600,"d":{"first_move_ms":380,"first_counter_ms":47,"first_delay_ms":20,"cycle_move_ms":380,"cycle_counter_ms":47,"cycle_delay_ms":20,"recovery_wait_ms":)"
             << recovery << "}}]}";
         auto_stop_cycle::Catalog candidate;
         const bool accepted = auto_stop_cycle::load(valid_json, candidate, error);
         const auto* entry = auto_stop_cycle::find(candidate, "deagle");
         expect(recovery == 700 ? (accepted && entry && entry->has_d &&
-            entry->d.recovery_wait_ms == 700 && entry->fire_interval_ms == 1060 && entry->shot_hold_ms == 35)
+            entry->d.cycle_move_ms == 380 &&
+            entry->d.recovery_wait_ms == 700 && entry->fire_interval_ms == 600 && entry->shot_hold_ms == 35)
             : !accepted, "武器目录恢复上下界与公共校验一致");
+    }
+    for (const auto cycle_move : {500, 501}) {
+        std::ofstream(valid_json) << R"({"schema_version":1,"revision":3,"profiles":[{"weapon_id":"deagle","shot_hold_ms":35,"fire_interval_ms":600,"d":{"first_move_ms":380,"first_counter_ms":47,"first_delay_ms":20,"cycle_move_ms":)"
+            << cycle_move << R"(,"cycle_counter_ms":47,"cycle_delay_ms":20,"recovery_wait_ms":0}}]})";
+        auto_stop_cycle::Catalog candidate;
+        const bool accepted = auto_stop_cycle::load(valid_json, candidate, error);
+        expect(cycle_move == 500 ? accepted : !accepted, "武器目录循环横移 500ms 上界与公共常量一致");
     }
     {
         std::ofstream out(valid_json);

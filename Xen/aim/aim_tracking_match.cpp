@@ -625,15 +625,25 @@ void Aim::Impl::update_matched_track(
             track.aim_ratio_y += (observation.aim_ratio_y - track.aim_ratio_y) * ratio_alpha;
             track.head_aim = true;
             track.aim_from_head = true;
+            track.head_aim_loss_hold_frames = 0;
         } else if (track.head_aim) {
-            const float ratio_alpha = std::min(alpha, 0.25f);
-            track.aim_ratio_x += (observation.aim_ratio_x - track.aim_ratio_x) * ratio_alpha;
-            track.aim_ratio_y += (observation.aim_ratio_y - track.aim_ratio_y) * ratio_alpha;
-            if (std::abs(track.aim_ratio_x - observation.aim_ratio_x) < 0.01f &&
-                std::abs(track.aim_ratio_y - observation.aim_ratio_y) < 0.01f) {
-                track.head_aim = false;
+            // 部位门仍处于 HEAD（手枪常驻瞄头或短时丢头保护窗）而单帧漏检头框时，短保持（<=6 帧）既有头锚比例，
+            // 消除 1~3 帧头框闪烁引发的头↔胸垂直抽动；部位门切回 BODY 或连续丢头超窗则立即平滑退回身体。
+            if (frame.preferred_part == AimFrame::PreferredPart::HEAD &&
+                !observation.aim_from_head &&
+                track.head_aim_loss_hold_frames < 6) {
+                ++track.head_aim_loss_hold_frames;
+            } else {
+                track.head_aim_loss_hold_frames = 0;
+                const float ratio_alpha = std::min(alpha, 0.25f);
+                track.aim_ratio_x += (observation.aim_ratio_x - track.aim_ratio_x) * ratio_alpha;
+                track.aim_ratio_y += (observation.aim_ratio_y - track.aim_ratio_y) * ratio_alpha;
+                if (std::abs(track.aim_ratio_x - observation.aim_ratio_x) < 0.01f &&
+                    std::abs(track.aim_ratio_y - observation.aim_ratio_y) < 0.01f) {
+                    track.head_aim = false;
+                }
+                track.aim_from_head = false;
             }
-            track.aim_from_head = false;
         } else if (observation.aim_from_head) {
             const float ratio_alpha = track.aim_from_head ? alpha : std::min(alpha, 0.25f);
             track.aim_ratio_x += (observation.aim_ratio_x - track.aim_ratio_x) * ratio_alpha;

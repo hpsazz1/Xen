@@ -1666,6 +1666,61 @@ void corrected_cycle_timing_contracts() {
             !worker.snapshot().cleanup_unknown, "循环反向期间松方向键必须取消归零等待并清理，不产生新编号");
         worker.stop();
     }
+    // 大后坐力武器（如 Deagle）开火瞬间 1–2 帧瞬时脱框：
+    // ① 归还瞬间处于 tracking_loss_hold 保护期内仍须正常进入 MOVING（cycle_count 递增、canceled 不虚增），
+    //    横移中途目标框恢复不得被普通急停提前打断；
+    // ② 若横移期满目标已恢复则在期满时准时发起 COUNTER 反向急停；若横移期满目标真已消失则零脉冲静默退出（零误急停）。
+    for (const bool recover_before_deadline : {true, false}) {
+        auto fake = std::make_shared<Fake>();
+        std::atomic<std::uint64_t> id{0};
+        AutoStopWorker worker(fake, std::make_shared<AutoStopOutputArbiter>(), [] { return true; },
+            [&] { return ++id; }, [] { return true; });
+        AutoStopConfig config{true, 5};
+        config.cycle_enabled = config.use_counterpulse_timing = config.corrected_cycle_timing = true;
+        config.experimental_hud_model = false;
+        config.counter_hold_ms = 8;
+        config.shot_after_release_ms = 2;
+        config.cycle_timing = {120, 20, 10, 120, 20, 10, 0};
+        require(worker.start(config), "大后坐力瞬时脱框循环归还用例启动失败");
+        ready(worker, fake);
+        fake->physical(8);
+        wait_for([&] { return fake->drained(); });
+        publish_present_target(worker, Clock::now() + 2s);
+        wait_for([&] { return worker.estimated_completion_id() != 0; });
+        const auto first_stop = worker.estimated_completion_id();
+        const auto reports_after_first = fake->reports().size();
+        // 模拟开火瞬间枪口上抬导致 1–2 帧脱框（开启 80ms tracking_loss_hold），随即收到 UP 归还请求
+        worker.publish_tracking_target({});
+        worker.publish_target({});
+        require(worker.resume_cycle_movement(first_stop, Clock::now() + 600ms),
+            "瞬时脱框保护期内应接纳纠正循环归还");
+        wait_for([&] { return worker.snapshot().cycle_phase == AutoStopCyclePhase::MOVING &&
+            worker.snapshot().cycle_moving; });
+        require(worker.snapshot().cycle_count == 1 && worker.snapshot().canceled == 0 && fake->released(),
+            "瞬时脱框下归还进入 MOVING 须完全释放键盘、累计循环轮次且不误记为取消");
+        if (recover_before_deadline) {
+            std::this_thread::sleep_for(30ms);
+            publish_present_target(worker, Clock::now() + 2s);
+            // 横移仅过 30ms（< 120ms），目标框恢复时不得提前被普通急停刹停
+            std::this_thread::sleep_for(25ms);
+            require(worker.snapshot().cycle_phase == AutoStopCyclePhase::MOVING &&
+                fake->reports().size() == reports_after_first,
+                "MOVING 横移中途目标框恢复不得提前触发普通急停");
+            wait_for([&] { return worker.estimated_completion_id() > first_stop; });
+            require(fake->reports().size() == reports_after_first + 2 &&
+                fake->reports()[reports_after_first] == 2 &&
+                fake->reports()[reports_after_first + 1] == 0,
+                "MOVING 期满且目标已回框须按纠正时序完成反向→归零");
+        } else {
+            wait_for([&] { return worker.snapshot().cycle_phase == AutoStopCyclePhase::NONE; });
+            std::this_thread::sleep_for(40ms);
+            require(fake->reports().size() == reports_after_first &&
+                worker.estimated_completion_id() == 0 && fake->released() &&
+                !worker.snapshot().cleanup_unknown,
+                "MOVING 期满目标仍不存在时必须零脉冲静默退出，保持零误急停");
+        }
+        worker.stop();
+    }
 }
 
 void acquisition_direction_change_retries() {

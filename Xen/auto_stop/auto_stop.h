@@ -17,18 +17,29 @@ struct AutoStopCycleTiming {
     int cycle_delay_ms = 0;
     int recovery_wait_ms = 0;
 };
+inline constexpr int kMaxCycleFirstMoveMs = 800;
+inline constexpr int kMaxCycleFirstCounterMs = 250;
+inline constexpr int kMaxCycleFirstDelayMs = 400;
+inline constexpr int kMaxCycleMoveMs = 500;
+inline constexpr int kMaxCycleCounterMs = 250;
+inline constexpr int kMaxCycleDelayMs = 400;
 inline constexpr int kMaxCycleRecoveryWaitMs = 700;
+inline constexpr int kDefaultAk47StableSpeed = 70;
+inline constexpr std::string_view kDefaultAutoStopCycleProfilesFile = "assets/p3-cycle-profiles.json";
+inline constexpr AutoStopCycleTiming default_auto_stop_cycle_timing() noexcept {
+    return AutoStopCycleTiming{150, 48, 20, 170, 48, 20, 0};
+}
 inline bool valid_auto_stop_cycle_timing(const AutoStopCycleTiming& timing) noexcept {
     const auto bounded = [](int value, int low, int high) noexcept {
         return value >= low && value <= high;
     };
-    return bounded(timing.first_move_ms, 0, 800) &&
-        bounded(timing.first_counter_ms, 0, 250) &&
-        bounded(timing.first_delay_ms, 0, 400) &&
-        bounded(timing.cycle_move_ms, 0, 200) &&
-        bounded(timing.cycle_counter_ms, 0, 250) &&
+    return bounded(timing.first_move_ms, 0, kMaxCycleFirstMoveMs) &&
+        bounded(timing.first_counter_ms, 0, kMaxCycleFirstCounterMs) &&
+        bounded(timing.first_delay_ms, 0, kMaxCycleFirstDelayMs) &&
+        bounded(timing.cycle_move_ms, 0, kMaxCycleMoveMs) &&
+        bounded(timing.cycle_counter_ms, 0, kMaxCycleCounterMs) &&
         bounded(timing.recovery_wait_ms, 0, kMaxCycleRecoveryWaitMs) &&
-        bounded(timing.cycle_delay_ms, 0, 400) &&
+        bounded(timing.cycle_delay_ms, 0, kMaxCycleDelayMs) &&
         timing.first_move_ms + timing.first_counter_ms + timing.first_delay_ms > 0 &&
         timing.cycle_move_ms + timing.cycle_counter_ms + timing.cycle_delay_ms > 0;
 }

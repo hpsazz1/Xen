@@ -15,6 +15,47 @@ std::vector<Observation> Aim::Impl::build_observations(const AimFrame& frame) co
         }
     }
 
+    if (bodies.size() > 1) {
+        // 滤除同一目标在 NMS(0.45) 下残留的嵌套上半身子框（面积 < 全身框 75%、IoSmaller >= 80%、同宽且顶边对齐），
+        // 防止低面积残影半身框在 head_costs 归一化距离中抢走唯一头框，导致主追踪全身框在头/胸之间上下跳变。
+        std::sort(bodies.begin(), bodies.end(), [](const Detection* a, const Detection* b) {
+            const float area_a = (a->x2 - a->x1) * (a->y2 - a->y1);
+            const float area_b = (b->x2 - b->x1) * (b->y2 - b->y1);
+            return a->confidence * std::sqrt(std::max(1.0f, area_a)) >
+                b->confidence * std::sqrt(std::max(1.0f, area_b));
+        });
+        std::vector<const Detection*> filtered_bodies;
+        filtered_bodies.reserve(bodies.size());
+        for (const Detection* cand : bodies) {
+            const float cw = cand->x2 - cand->x1;
+            const float ch = cand->y2 - cand->y1;
+            const float carea = cw * ch;
+            bool nested_duplicate = false;
+            for (const Detection* kept : filtered_bodies) {
+                const float kw = kept->x2 - kept->x1;
+                const float kh = kept->y2 - kept->y1;
+                const float karea = kw * kh;
+                if (carea >= karea * 0.75f) continue;
+                const float ix1 = std::max(cand->x1, kept->x1);
+                const float iy1 = std::max(cand->y1, kept->y1);
+                const float ix2 = std::min(cand->x2, kept->x2);
+                const float iy2 = std::min(cand->y2, kept->y2);
+                if (ix2 <= ix1 || iy2 <= iy1) continue;
+                const float inter = (ix2 - ix1) * (iy2 - iy1);
+                const float io_smaller = inter / std::max(1.0f, carea);
+                const float width_ratio = std::min(cw, kw) / std::max(1.0f, std::max(cw, kw));
+                const bool top_aligned = std::fabs(cand->y1 - kept->y1) <= 0.20f * kh;
+                if (io_smaller >= 0.80f && width_ratio >= 0.72f && top_aligned &&
+                    kept->confidence >= cand->confidence * 0.75f) {
+                    nested_duplicate = true;
+                    break;
+                }
+            }
+            if (!nested_duplicate) filtered_bodies.push_back(cand);
+        }
+        bodies.swap(filtered_bodies);
+    }
+
     const auto detection_order = [](const Detection* left, const Detection* right) {
         const float left_x = (left->x1 + left->x2) * 0.5f;
         const float right_x = (right->x1 + right->x2) * 0.5f;

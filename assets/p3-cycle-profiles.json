@@ -1,0 +1,213 @@
+{
+  "schema_version": 1,
+  "revision": 6,
+  "profiles": [
+    {
+      "weapon_id": "ak47",
+      "shot_hold_ms": 25,
+      "fire_interval_ms": 300,
+      "a": {
+        "first_move_ms": 150,
+        "first_counter_ms": 48,
+        "first_delay_ms": 20,
+        "cycle_move_ms": 170,
+        "cycle_counter_ms": 48,
+        "cycle_delay_ms": 20,
+        "recovery_wait_ms": 0
+      },
+      "d": {
+        "first_move_ms": 150,
+        "first_counter_ms": 48,
+        "first_delay_ms": 20,
+        "cycle_move_ms": 170,
+        "cycle_counter_ms": 48,
+        "cycle_delay_ms": 20,
+        "recovery_wait_ms": 0
+      }
+    },
+    {
+      "weapon_id": "m4a1_s",
+      "shot_hold_ms": 25,
+      "fire_interval_ms": 260,
+      "a": {
+        "first_move_ms": 150,
+        "first_counter_ms": 34,
+        "first_delay_ms": 18,
+        "cycle_move_ms": 136,
+        "cycle_counter_ms": 46,
+        "cycle_delay_ms": 18,
+        "recovery_wait_ms": 0
+      },
+      "d": {
+        "first_move_ms": 150,
+        "first_counter_ms": 34,
+        "first_delay_ms": 18,
+        "cycle_move_ms": 136,
+        "cycle_counter_ms": 46,
+        "cycle_delay_ms": 18,
+        "recovery_wait_ms": 0
+      }
+    },
+    {
+      "weapon_id": "deagle",
+      "shot_hold_ms": 35,
+      "fire_interval_ms": 600,
+      "a": {
+        "first_move_ms": 380,
+        "first_counter_ms": 47,
+        "first_delay_ms": 20,
+        "cycle_move_ms": 380,
+        "cycle_counter_ms": 47,
+        "cycle_delay_ms": 20,
+        "recovery_wait_ms": 0
+      },
+      "d": {
+        "first_move_ms": 380,
+        "first_counter_ms": 47,
+        "first_delay_ms": 20,
+        "cycle_move_ms": 380,
+        "cycle_counter_ms": 47,
+        "cycle_delay_ms": 20,
+        "recovery_wait_ms": 0
+      }
+    },
+    {
+      "weapon_id": "usp_s",
+      "shot_hold_ms": 35,
+      "fire_interval_ms": 220,
+      "a": {
+        "first_move_ms": 110,
+        "first_counter_ms": 38,
+        "first_delay_ms": 16,
+        "cycle_move_ms": 110,
+        "cycle_counter_ms": 38,
+        "cycle_delay_ms": 16,
+        "recovery_wait_ms": 0
+      },
+      "d": {
+        "first_move_ms": 110,
+        "first_counter_ms": 38,
+        "first_delay_ms": 16,
+        "cycle_move_ms": 110,
+        "cycle_counter_ms": 38,
+        "cycle_delay_ms": 16,
+        "recovery_wait_ms": 0
+      }
+    },
+    {
+      "weapon_id": "glock",
+      "shot_hold_ms": 35,
+      "fire_interval_ms": 180,
+      "a": {
+        "first_move_ms": 70,
+        "first_counter_ms": 36,
+        "first_delay_ms": 14,
+        "cycle_move_ms": 70,
+        "cycle_counter_ms": 36,
+        "cycle_delay_ms": 14,
+        "recovery_wait_ms": 0
+      },
+      "d": {
+        "first_move_ms": 70,
+        "first_counter_ms": 36,
+        "first_delay_ms": 14,
+        "cycle_move_ms": 70,
+        "cycle_counter_ms": 36,
+        "cycle_delay_ms": 14,
+        "recovery_wait_ms": 0
+      }
+    },
+    {
+      "weapon_id": "tec9",
+      "shot_hold_ms": 35,
+      "fire_interval_ms": 180,
+      "a": {
+        "first_move_ms": 70,
+        "first_counter_ms": 36,
+        "first_delay_ms": 14,
+        "cycle_move_ms": 70,
+        "cycle_counter_ms": 36,
+        "cycle_delay_ms": 14,
+        "recovery_wait_ms": 0
+      },
+      "d": {
+        "first_move_ms": 70,
+        "first_counter_ms": 36,
+        "first_delay_ms": 14,
+        "cycle_move_ms": 70,
+        "cycle_counter_ms": 36,
+        "cycle_delay_ms": 14,
+        "recovery_wait_ms": 0
+      }
+    },
+    {
+      "weapon_id": "p2000",
+      "shot_hold_ms": 35,
+      "fire_interval_ms": 220,
+      "a": {
+        "first_move_ms": 105,
+        "first_counter_ms": 38,
+        "first_delay_ms": 16,
+        "cycle_move_ms": 105,
+        "cycle_counter_ms": 38,
+        "cycle_delay_ms": 16,
+        "recovery_wait_ms": 0
+      },
+      "d": {
+        "first_move_ms": 105,
+        "first_counter_ms": 38,
+        "first_delay_ms": 16,
+        "cycle_move_ms": 105,
+        "cycle_counter_ms": 38,
+        "cycle_delay_ms": 16,
+        "recovery_wait_ms": 0
+      }
+    },
+    {
+      "weapon_id": "p250",
+      "shot_hold_ms": 35,
+      "fire_interval_ms": 210,
+      "a": {
+        "first_move_ms": 95,
+        "first_counter_ms": 38,
+        "first_delay_ms": 16,
+        "cycle_move_ms": 95,
+        "cycle_counter_ms": 38,
+        "cycle_delay_ms": 16,
+        "recovery_wait_ms": 0
+      },
+      "d": {
+        "first_move_ms": 95,
+        "first_counter_ms": 38,
+        "first_delay_ms": 16,
+        "cycle_move_ms": 95,
+        "cycle_counter_ms": 38,
+        "cycle_delay_ms": 16,
+        "recovery_wait_ms": 0
+      }
+    },
+    {
+      "weapon_id": "fiveseven",
+      "shot_hold_ms": 35,
+      "fire_interval_ms": 210,
+      "a": {
+        "first_move_ms": 95,
+        "first_counter_ms": 38,
+        "first_delay_ms": 16,
+        "cycle_move_ms": 95,
+        "cycle_counter_ms": 38,
+        "cycle_delay_ms": 16,
+        "recovery_wait_ms": 0
+      },
+      "d": {
+        "first_move_ms": 95,
+        "first_counter_ms": 38,
+        "first_delay_ms": 16,
+        "cycle_move_ms": 95,
+        "cycle_counter_ms": 38,
+        "cycle_delay_ms": 16,
+        "recovery_wait_ms": 0
+      }
+    }
+  ]
+}

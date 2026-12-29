@@ -237,6 +237,7 @@ void AutoStopWorker::Impl::RunContext::clear_cycle_state() {
     cycle_next_shot = {};
     cycle_profile = {};
     cycle_dir_mask = 0;
+    cycle_from_resume = false;
     std::lock_guard<std::mutex> lock(self.mutex);
     self.state.cycle_phase = AutoStopCyclePhase::NONE;
     self.state.cycle_move_ms = self.state.cycle_counter_ms = self.state.cycle_wait_ms = self.state.recovery_wait_ms = 0;
@@ -321,8 +322,12 @@ bool AutoStopWorker::Impl::RunContext::cancel_active(
         }
         // 武器可能在清理ACK期间变化；先刷新，再统一判定普通过渡，不能在分流后才读取。
         const bool cleanup_permission = (cycle_resume || direction_transition) && self.permission(after_cleanup);
-        const bool session_valid = (can_resume || ordinary_transition) && self.session_permission(false);
-        const bool known_transition = track_cleanup && (normal_cancellation() || tracking_loss_hold());
+        const bool preserve_corrected_cycle = cycle_resume && self.config.corrected_cycle_timing &&
+            !normal_cancellation() && tracking_loss_hold();
+        const bool session_valid = (can_resume || ordinary_transition) &&
+            (self.session_permission(false) || preserve_corrected_cycle);
+        const bool known_transition = track_cleanup && !preserve_corrected_cycle &&
+            (normal_cancellation() || tracking_loss_hold());
         if (known_transition) {
             ordinary_transition = true;
             cycle_resume = false;

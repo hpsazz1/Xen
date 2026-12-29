@@ -301,32 +301,41 @@ bool AutoStopWorker::Impl::RunContext::handle_cycle_resume(const RunStepState& s
         self.estimated_id = 0;
         cycle_tracking_revision = self.tracking_revision;
     }
+    const auto direction = intent.held_mask;
+    AutoStopCycleTiming resolved_timing{};
+    const bool corrected_timing_valid = requested_resume_corrected && self.config.corrected_cycle_timing &&
+        !intent.conflicting && held_wasd(input) == direction && resolve_cycle_timing(direction, resolved_timing);
+    // 立即归还物理键盘（recovery_wait_ms == 0，软件零输出）的纠正循环：
+    // 大后坐力武器（如 Deagle）开火瞬间可能产生 1–2 帧枪口上抬瞬时脱框（处于 80ms tracking_loss_hold 保持期内），
+    // 允许正常归还键盘进入 MOVING，避免 50ms 后目标框恢复时被普通急停立即刹死在原地；
+    // 仍扣留键盘屏蔽的 RECOVERY_WAIT 期以及 MOVING 期满真正发起反向脉冲前，严格保持 session_permission(false)。
+    const bool immediate_corrected_resume = corrected_timing_valid && !recovering &&
+        resolved_timing.recovery_wait_ms == 0;
+    const bool session_ok = self.session_permission(false) ||
+        (immediate_corrected_resume && self.source_permission() && !step.recovery_pending && tracking_loss_hold());
     const bool may_resume = self.manual_fire_id.load() == 0 && self.config.cycle_enabled && independent && estimated && software_mask == 0 &&
         requested_resume_generation == active_generation && active_generation == self.cancel_generation.load() &&
         step.input_ok && step.events_ok && intent.input_continuous &&
         intent.epoch == active_input_epoch &&
-        self.permission(input) && self.session_permission(false);
+        self.permission(input) && session_ok;
     // 恢复期间保留零输出所有权，每次唤醒重新验证输入和会话。
     if (requested_resume_corrected && self.config.corrected_cycle_timing) {
-        const auto direction = intent.held_mask;
-        AutoStopCycleTiming timing;
-        const bool valid = may_resume && !intent.conflicting && held_wasd(input) == direction &&
-            resolve_cycle_timing(direction, timing);
+        const bool valid = may_resume && corrected_timing_valid;
         if (recovering && (!valid || direction != cycle_dir_mask)) {
             cancel_active(false, "recovery_revoked");
             return true;
         }
-        if (!recovering && valid && timing.recovery_wait_ms > 0) {
+        if (!recovering && valid && resolved_timing.recovery_wait_ms > 0) {
             cycle_phase = CyclePhase::RECOVERY_WAIT;
             cycle_phase_request_id = requested_resume;
             cycle_generation = requested_resume_generation;
             cycle_dir_mask = direction;
             cycle_next_shot = requested_not_before;
-            cycle_deadline = Clock::now() + std::chrono::milliseconds(timing.recovery_wait_ms);
+            cycle_deadline = Clock::now() + std::chrono::milliseconds(resolved_timing.recovery_wait_ms);
             {
                 std::lock_guard<std::mutex> lock(self.mutex);
                 self.state.cycle_phase = cycle_phase;
-                self.state.recovery_wait_ms = timing.recovery_wait_ms;
+                self.state.recovery_wait_ms = resolved_timing.recovery_wait_ms;
                 self.state.status = AutoStopStatus::MASKED;
                 self.state.cycle_moving = false;
             }
@@ -366,6 +375,7 @@ bool AutoStopWorker::Impl::RunContext::handle_cycle_resume(const RunStepState& s
                 self.movement_not_before = {};
                 cycle_generation = requested_resume_generation;
                 cycle_first_transition = first;
+                cycle_from_resume = true;
                 const int counter_ms = first ? timing.first_counter_ms : timing.cycle_counter_ms;
                 const int wait_ms = first ? timing.first_delay_ms : timing.cycle_delay_ms;
                 {
@@ -406,10 +416,15 @@ bool AutoStopWorker::Impl::RunContext::handle_cycle_moving(RunStepState& step) {
         intent.input_continuous && !intent.conflicting && intent.held_mask == cycle_dir_mask &&
         held_wasd(input) == cycle_dir_mask && intent.epoch == cursor.epoch &&
         intent.sequence == cursor.sequence && !input.virtual_keys[0x23] && !self.release_key_held(input);
-    if (safe) safe = self.permission(input) && self.session_permission(false);
+    // 开火后归还的循环横移（cycle_from_resume）已完全归还键盘（软件零输出）：
+    // 中途仅校输入连续性、许可键、源焦点与取消代际，不因大后坐力武器（如 Deagle）开火瞬间的
+    // 1–2 帧枪口上抬脱框提前掐断横移；目标在场性留待横移期满准备发起反向急停时严格复核。
+    // 站定首移（cycle_from_resume == false）保持原有全程跟踪断点校验契约。
+    if (safe) safe = self.permission(input) && (cycle_from_resume ? self.source_permission() : self.session_permission(false));
     if (safe) {
         std::lock_guard lock(self.mutex);
-        safe = cycle_tracking_revision == self.tracking_revision && cycle_generation == self.cancel_generation.load();
+        safe = cycle_generation == self.cancel_generation.load() &&
+            (cycle_from_resume || cycle_tracking_revision == self.tracking_revision);
     }
     if (!safe) {
         clear_cycle_state();
@@ -427,9 +442,18 @@ bool AutoStopWorker::Impl::RunContext::handle_cycle_moving(RunStepState& step) {
         self.wake.wait_for(lock, std::chrono::milliseconds(1));
         return true;
     }
+    if (!self.session_permission(false)) {
+        clear_cycle_state();
+        return false;
+    }
+    std::uint64_t alloc_tracking_revision = cycle_tracking_revision;
+    if (cycle_from_resume) {
+        std::lock_guard lock(self.mutex);
+        alloc_tracking_revision = self.tracking_revision;
+    }
     const auto id = self.allocate_request();
     std::unique_lock transition(self.mutex);
-    if (!id || id <= self.last_request_id || cycle_tracking_revision != self.tracking_revision ||
+    if (!id || id <= self.last_request_id || alloc_tracking_revision != self.tracking_revision ||
         cycle_generation != self.cancel_generation.load() || Clock::now() >= self.tracking_target_until ||
         !self.state.target_available) {
         transition.unlock();
@@ -950,7 +974,10 @@ void AutoStopWorker::Impl::RunContext::run_loop() noexcept {
                     !independent_acquired && held_wasd(input) != original_mask ? "direction_changed" :
                     (cycle_phase == CyclePhase::COUNTER || cycle_phase == CyclePhase::ZERO_WAIT) &&
                         (intent.held_mask != original_mask || held_wasd(input) != original_mask) ? "cycle_direction_released" :
-                    active_generation != self.cancel_generation.load() ? "caller_canceled" : "lease_expired";
+                    active_generation != self.cancel_generation.load()
+                        ? (normal_cancellation(true) ? "tracking_target_lost"
+                           : (normal_cancellation(false) ? "normal_weapon_transition" : "caller_canceled"))
+                        : "lease_expired";
                 cancel_active(false, reason, normal_release);
             }
             // 冲突解除后先归还旧屏蔽责任，再以当前可信方向创建完整制动请求。
@@ -1005,7 +1032,7 @@ void AutoStopWorker::Impl::RunContext::run_loop() noexcept {
                     if (edge >= up + std::chrono::milliseconds(timing.recovery_wait_ms) &&
                         edge <= Clock::now() && edge < next && generation == self.cancel_generation.load()) {
                         cycle_generation = generation; cycle_profile = timing; cycle_dir_mask = step.edge_mask;
-                        cycle_first_transition = true; cycle_next_shot = next;
+                        cycle_first_transition = true; cycle_from_resume = false; cycle_next_shot = next;
                         cycle_deadline = edge + std::chrono::milliseconds(timing.first_move_ms);
                         cycle_phase = CyclePhase::MOVING;
                         std::lock_guard lock(self.mutex);

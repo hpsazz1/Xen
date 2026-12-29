@@ -94,7 +94,18 @@ void Aim::Impl::update_tracking_world_observation_x(
                         std::min(raw_left_motion_x, raw_right_motion_x),
                         std::max(raw_left_motion_x, raw_right_motion_x));
             }
-            return (observer_common_motion_x - camera_motion_x * camera_motion_evidence_weight) /
+            const float unexplained_motion_x =
+                observer_common_motion_x - camera_motion_x * camera_motion_evidence_weight;
+            // 已建立有效背景光流追踪后，若某帧因大后坐力开火枪口猛踢（如 Deagle viewpunch 25~43px）+ 枪口火光
+            // 导致光流短暂失效（use != CONSUMED），单帧未解释跳变远超真实人物物理步长（> 9.5 source px）：
+            // 按零证据衰减世界速度，禁止将未建模镜头跳变误当作目标以数千 counts/s 瞬移灌入后续帧 world_preview。
+            constexpr float kMaxUnconfirmedWorldStepSourcePixels = 9.5f;
+            if (use != AimBackgroundMotionUse::CONSUMED &&
+                tracking_world_motion_observed_x &&
+                std::fabs(unexplained_motion_x) > kMaxUnconfirmedWorldStepSourcePixels) {
+                return 0.0f;
+            }
+            return unexplained_motion_x /
                 tracking_plant_pixels_per_count_x / dt;
         };
         float target_velocity_measurement_counts_per_second_x =

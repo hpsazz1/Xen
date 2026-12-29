@@ -45,20 +45,17 @@ void Overlay::Impl::render_auxiliary_config(
         app_config.auto_stop.enabled = true;
         app_config.auto_stop.experimental_hud_model = true;
         app_config.auto_stop.calibrated_speed_shadow = true;
+        if (app_config.auto_stop.ak47_stable_speed == 0) {
+            app_config.auto_stop.ak47_stable_speed = kDefaultAk47StableSpeed;
+        }
         app_config.auto_stop.cycle_enabled = enable_cycle;
         app_config.auto_stop.corrected_cycle_timing = enable_cycle;
         if (app_config.auto_stop_cycle_file.empty()) {
-            app_config.auto_stop_cycle_file = "assets/p3-cycle-profiles.json";
+            app_config.auto_stop_cycle_file = std::string(kDefaultAutoStopCycleProfilesFile);
         }
         auto& t = app_config.auto_stop.cycle_timing;
         if (t.first_move_ms == 0 && t.first_counter_ms == 0 && t.cycle_move_ms == 0 && t.cycle_counter_ms == 0) {
-            t.first_move_ms = 150;
-            t.first_counter_ms = 48;
-            t.first_delay_ms = 20;
-            t.cycle_move_ms = 170;
-            t.cycle_counter_ms = 48;
-            t.cycle_delay_ms = 20;
-            t.recovery_wait_ms = 0;
+            t = default_auto_stop_cycle_timing();
         }
         app_config.gsi.enabled = true;
         if (enable_cycle) {
@@ -66,6 +63,9 @@ void Overlay::Impl::render_auxiliary_config(
             app_config.trigger.require_stop = app_config.trigger.allow_estimated_stop = true;
             app_config.trigger.calibrated_speed_allow = false;
             app_config.trigger.fire_mode = TriggerFireMode::SINGLE;
+            if (app_config.auto_stop.activation_virtual_key == 0 && app_config.trigger.hold_virtual_key > 0) {
+                app_config.auto_stop.activation_virtual_key = app_config.trigger.hold_virtual_key;
+            }
             app_config.trigger.hold_virtual_key = app_config.auto_stop.activation_virtual_key;
         }
     };
@@ -79,7 +79,6 @@ void Overlay::Impl::render_auxiliary_config(
             } else {
                 app_config.auto_stop.cycle_enabled = false;
                 app_config.auto_stop.corrected_cycle_timing = false;
-                app_config.auto_stop.ak47_stable_speed = 0;
                 app_config.trigger.require_stop = false;
                 app_config.trigger.calibrated_speed_allow = false;
             }

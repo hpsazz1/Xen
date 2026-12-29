@@ -11,6 +11,7 @@ struct TrackingControlStage final {
     // 阶段 1：误差、观测导数、残差角色与原需求
     float error_x = 0.0f;
     float error_y = 0.0f;
+    float execution_error_x = 0.0f;
     bool recoil_x_transfer_active = false;
     float x_error_magnitude = 0.0f;
     float x_error_direction = 0.0f;
@@ -299,6 +300,8 @@ void Aim::Impl::compute_tracking_demand(
         const double execution_error = static_cast<double>(stage.error_x) +
             (diagnostic_world_preview - effective_unseen_counts) *
                 stage.tracking_plant_pixels_per_count_x;
+        stage.execution_error_x = std::isfinite(execution_error)
+            ? static_cast<float>(execution_error) : stage.error_x;
         const double magnitude = std::fabs(execution_error);
         const double scale = magnitude > 0.0
             ? std::max(0.0, 1.0 - static_cast<double>(config.deadzone_pixels) / magnitude) : 0.0;
@@ -720,8 +723,21 @@ void Aim::Impl::filter_and_shape_tracking(
         const float extra_pi = separated_pi - projected_pi;
         const bool supported_direction =
             extra_pi * stage.nominal_request > 0.0f || extra_pi * stage.error_x > 0.0f;
-        const float support = supported_direction
+        float support = supported_direction && std::fabs(extra_pi) > 1e-6f
             ? std::min(1.0f, std::fabs(stage.nominal_request) / std::fabs(extra_pi)) : 0.0f;
+        // 消除横移视差跟枪时 |execution_error_x| 刚落入 (0, deadzone] 瞬间将同侧积分从 100% 阶跃斩零引发的 ~30Hz 锯齿抖动：
+        // 仅当源误差仍显著位于死区外 (> 2.5*deadzone)、在途指令尚未覆盖源误差 (execution_error_x 与 error_x 同向)
+        // 且积分与源误差同向时，按 |execution_error_x| / deadzone 线性连续承接同侧积分，严保静态归零与零过冲契约。
+        if (config.deadzone_pixels > 0.0f &&
+            residual_position_direction == 0.0f &&
+            std::fabs(stage.error_x) > 2.5f * config.deadzone_pixels &&
+            stage.execution_error_x * stage.error_x > 0.0f &&
+            tracking_filtered_integral_x * stage.error_x > 0.0f &&
+            extra_pi * stage.error_x > 0.0f) {
+            const float parallax_hold = std::clamp(
+                std::fabs(stage.execution_error_x) / config.deadzone_pixels, 0.0f, 1.0f);
+            support = std::max(support, parallax_hold);
+        }
         residual_eligible_pi += support * extra_pi;
         residual_eligible_p += support * (projected_p - residual_eligible_p);
     }

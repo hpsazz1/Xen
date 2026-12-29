@@ -17,12 +17,12 @@ bool read_timing(const Json& row, AutoStopCycleTiming& output) {
         return true;
     };
     AutoStopCycleTiming timing;
-    if (!get("first_move_ms", timing.first_move_ms, 800) ||
-        !get("first_counter_ms", timing.first_counter_ms, 250) ||
-        !get("first_delay_ms", timing.first_delay_ms, 400) ||
-        !get("cycle_move_ms", timing.cycle_move_ms, 200) ||
-        !get("cycle_counter_ms", timing.cycle_counter_ms, 250) ||
-        !get("cycle_delay_ms", timing.cycle_delay_ms, 400) ||
+    if (!get("first_move_ms", timing.first_move_ms, kMaxCycleFirstMoveMs) ||
+        !get("first_counter_ms", timing.first_counter_ms, kMaxCycleFirstCounterMs) ||
+        !get("first_delay_ms", timing.first_delay_ms, kMaxCycleFirstDelayMs) ||
+        !get("cycle_move_ms", timing.cycle_move_ms, kMaxCycleMoveMs) ||
+        !get("cycle_counter_ms", timing.cycle_counter_ms, kMaxCycleCounterMs) ||
+        !get("cycle_delay_ms", timing.cycle_delay_ms, kMaxCycleDelayMs) ||
         (row.contains("recovery_wait_ms") && !get("recovery_wait_ms", timing.recovery_wait_ms, kMaxCycleRecoveryWaitMs)) ||
         !valid_auto_stop_cycle_timing(timing)) return false;
     output = timing;

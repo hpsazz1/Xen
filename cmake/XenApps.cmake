@@ -21,6 +21,7 @@ add_custom_target(model_workspace_tools
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${PROJECT_SOURCE_DIR}/assets/weapon_catalog.inc"
         "${PROJECT_SOURCE_DIR}/assets/weapon_fire_intervals.json"
+        "${PROJECT_SOURCE_DIR}/assets/p3-cycle-profiles.json"
         "${XEN_MODEL_TOOLS_OUTPUT}/assets"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${PROJECT_SOURCE_DIR}/scripts/start_source_context_session.ps1"

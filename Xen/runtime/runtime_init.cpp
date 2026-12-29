@@ -219,12 +219,15 @@ bool Runtime::Impl::initialize(
         fire_interval_catalog = std::make_shared<const weapon::FireIntervalCatalog>(std::move(intervals));
     }
     std::shared_ptr<const auto_stop_cycle::Catalog> auto_stop_cycle_catalog;
-    if (!config.auto_stop_cycle_file.empty()) {
+    if (config.auto_stop.enabled && config.auto_stop.cycle_enabled &&
+        config.auto_stop.corrected_cycle_timing && !config.auto_stop_cycle_file.empty()) {
         auto_stop_cycle::Catalog catalog;
         std::string error;
         if (!auto_stop_cycle::load(std::filesystem::u8path(config.auto_stop_cycle_file), catalog, error)) {
             set_error("急停循环时序资料读取失败：" + error); return false;
         }
+        LOG_INFO("runtime", "急停循环时序资料已加载：来源={}，版本=r{}，武器数={}",
+            config.auto_stop_cycle_file, catalog.revision, catalog.profiles.size());
         auto_stop_cycle_catalog = std::make_shared<const auto_stop_cycle::Catalog>(std::move(catalog));
     }
     output_arbiter = std::make_shared<AutoStopOutputArbiter>();

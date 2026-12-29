@@ -36,7 +36,6 @@ void Overlay::Impl::render_aim_config(
             app_config.auto_stop.enabled = false;
             app_config.auto_stop.cycle_enabled = false;
             app_config.auto_stop.corrected_cycle_timing = false;
-            app_config.auto_stop.ak47_stable_speed = 0;
             app_config.recoil.enabled = false;
         } else if (aim_only_backup.valid) {
             app_config.trigger.enabled = aim_only_backup.trigger_enabled;
@@ -53,10 +52,17 @@ void Overlay::Impl::render_aim_config(
             app_config.auto_stop.enabled = true;
             app_config.auto_stop.experimental_hud_model = true;
             app_config.auto_stop.calibrated_speed_shadow = true;
+            if (app_config.auto_stop.ak47_stable_speed == 0) {
+                app_config.auto_stop.ak47_stable_speed = kDefaultAk47StableSpeed;
+            }
             app_config.auto_stop.cycle_enabled = true;
             app_config.auto_stop.corrected_cycle_timing = true;
             if (app_config.auto_stop_cycle_file.empty()) {
-                app_config.auto_stop_cycle_file = "assets/p3-cycle-profiles.json";
+                app_config.auto_stop_cycle_file = std::string(kDefaultAutoStopCycleProfilesFile);
+            }
+            auto& t = app_config.auto_stop.cycle_timing;
+            if (t.first_move_ms == 0 && t.first_counter_ms == 0 && t.cycle_move_ms == 0 && t.cycle_counter_ms == 0) {
+                t = default_auto_stop_cycle_timing();
             }
             app_config.trigger.enabled = true;
             app_config.trigger.fire_enabled = true;
@@ -64,6 +70,9 @@ void Overlay::Impl::render_aim_config(
             app_config.trigger.allow_estimated_stop = true;
             app_config.trigger.calibrated_speed_allow = false;
             app_config.trigger.fire_mode = TriggerFireMode::SINGLE;
+            if (app_config.auto_stop.activation_virtual_key == 0 && app_config.trigger.hold_virtual_key > 0) {
+                app_config.auto_stop.activation_virtual_key = app_config.trigger.hold_virtual_key;
+            }
             app_config.trigger.hold_virtual_key = app_config.auto_stop.activation_virtual_key;
             app_config.recoil.enabled = true;
         }

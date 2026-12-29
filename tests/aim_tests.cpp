@@ -18216,7 +18216,86 @@ void test_recoil_mixed_aim_damps_jitter_and_caps_spray_transfer() {
            "压枪扫射转移时 Aim 应柔和同向输出且单帧不超过 3 counts 防晃动");
 }
 
+void test_strafe_parallax_viewpunch_and_nested_head_steal_micro_jitter() {
+    // 1. 嵌套半身残影框防抢头 + HEAD 模式下 1~3 帧头框闪烁防垂直抽动
+    {
+        AimConfig cfg;
+        cfg.min_confirmed_hits = 1;
+        cfg.person_class_ids = {2};
+        cfg.head_class_ids = {3};
+        cfg.body_aim_height_ratio = 0.28f;
+        cfg.deadzone_pixels = 1.5f;
+        Aim aim(cfg);
+        const auto t0 = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        for (int i = 0; i < 6; ++i) {
+            AimFrame f = make_frame(static_cast<std::uint64_t>(i + 1), t0 + std::chrono::milliseconds(i * 4));
+            f.control_at = f.captured_at + std::chrono::milliseconds(1);
+            f.lock_active = true;
+            f.preferred_part = AimFrame::PreferredPart::HEAD;
+            f.detections.push_back(Detection{121.0f, 142.0f, 224.0f, 320.0f, 0.90f, 2});
+            if (i == 2) {
+                // 嵌套上半身残影框（IoU=0.34 < 0.45 未被标准 NMS 压制，但 IoSmaller=0.97）不得抢走头框
+                f.detections.push_back(Detection{124.0f, 140.0f, 221.0f, 207.0f, 0.55f, 2});
+            }
+            if (i != 4) {
+                // 第 5 帧模拟单帧头框漏检，HEAD 模式下瞄点不得向胸口(191.8)大幅下跳
+                f.detections.push_back(Detection{166.0f, 139.0f, 192.0f, 177.0f, 0.75f, 3});
+            }
+            const AimResult r = aim.process(f);
+            expect(r.has_target && std::fabs(r.target.base_aim_y - 158.0f) < 3.5f,
+                   "嵌套半身残影框与单帧丢头不得把 HEAD 瞄点拽向胸口引发垂直微抖，i=" +
+                       std::to_string(i) + " base_y=" + std::to_string(r.target.base_aim_y));
+        }
+    }
+
+    // 2. 大后坐力单点（如 Deagle viewpunch 28px）触发单帧光流 INCONSISTENT 时，不得把世界速度灌毒至数千 counts/s
+    {
+        AimConfig cfg;
+        cfg.min_confirmed_hits = 1;
+        cfg.person_class_ids = {2};
+        cfg.head_class_ids = {3};
+        cfg.deadzone_pixels = 1.5f;
+        cfg.smoothing = 0.439f;
+        cfg.counts_per_pixel_x = 0.425f;
+        cfg.counts_per_pixel_y = 0.400f;
+        cfg.max_counts_per_frame = 9.0f;
+        cfg.output_slew_counts_per_second = 704.3f;
+        cfg.enable_delay_compensation = true;
+        cfg.control_delay_ms = 22.0f;
+        cfg.max_delay_compensation_ms = 50.0f;
+        Aim aim(cfg);
+        const auto t0 = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        for (int i = 0; i < 12; ++i) {
+            AimFrame f = make_frame(static_cast<std::uint64_t>(i + 1),
+                                    t0 + std::chrono::nanoseconds(static_cast<long long>(i) * 4166667LL));
+            f.observation_epoch = 1;
+            f.control_at = f.captured_at + std::chrono::milliseconds(2);
+            f.lock_active = true;
+            const float kick = (i >= 8) ? 28.0f : 0.0f;
+            f.detections = {Detection{132.0f + kick, 130.0f + kick * 0.5f, 172.0f + kick, 230.0f + kick * 0.5f, 0.92f, 2}};
+            if (i > 0) {
+                const bool kick_frame = (i == 8);
+                f.background_motion_x = {
+                    kick_frame ? AimBackgroundMotionStatus::INCONSISTENT : AimBackgroundMotionStatus::VALID,
+                    static_cast<std::uint64_t>(i), f.sequence,
+                    t0 + std::chrono::nanoseconds(static_cast<long long>(i - 1) * 4166667LL),
+                    f.captured_at, 1, 0.0f, kick_frame ? 0.0f : 0.92f, 0.0f, kick_frame ? 0 : 6};
+            }
+            const AimResult r = aim.process(f);
+            if (r.has_command) {
+                aim.record_backend_completed_command(f.sequence, f.control_at, r.command.dx_counts, r.command.dy_counts);
+            }
+            if (i >= 8) {
+                expect(std::fabs(r.control.observer_target_velocity_x_counts_per_second) < 200.0f &&
+                           std::fabs(r.control.execution_world_preview_x_counts) < 5.0,
+                       "Deagle开火viewpunch导致单帧光流失效时不得产生数千counts/s虚假世界速度尖峰");
+            }
+        }
+    }
+}
+
 int main() {
+    test_strafe_parallax_viewpunch_and_nested_head_steal_micro_jitter();
     test_weapon_class_head_preference();
     test_delayed_tracking_original_half_gain_conservation();
     test_status_transition_logs_are_limited();
