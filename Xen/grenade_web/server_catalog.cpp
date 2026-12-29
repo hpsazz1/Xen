@@ -346,11 +346,12 @@ std::string Server::Impl::set_auto_hud(const Json& body) {
 }
 
 std::filesystem::path Server::Impl::catalog_path(const std::string& id, Clock::time_point deadline) {
-    if (id.empty() || !refresh_catalog(deadline)) throw std::runtime_error("道具清单暂不可用");
-    update_context();
-    const auto entries = Json::parse(catalog);
-    if (!current.valid || std::none_of(entries.begin(),entries.end(),[&](const auto& item) {
-        return item["id"] == id && item["map"] == current.map_name && item["team"] == weapon::team_name(current.local_team);
+    std::string catalog_snapshot;
+    if (id.empty() || !refresh_catalog(deadline, &catalog_snapshot)) throw std::runtime_error("道具清单暂不可用");
+    const auto cur = update_context();
+    const auto entries = Json::parse(catalog_snapshot);
+    if (!cur.valid || std::none_of(entries.begin(),entries.end(),[&](const auto& item) {
+        return item["id"] == id && item["map"] == cur.map_name && item["team"] == weapon::team_name(cur.local_team);
     })) throw std::runtime_error("当前地图与阵营中没有此方案");
     const auto root = std::filesystem::canonical(std::filesystem::u8path(config.plans_root));
     const auto path = std::filesystem::canonical(root / std::filesystem::u8path(id));
@@ -482,14 +483,15 @@ std::pair<int,std::string> Server::Impl::select_plan(const std::string& body, Cl
     const auto plan_id = document["plan_id"].get<std::string>();
     if (plan_id.empty() || plan_id.size() > 160 || plan_id.find_first_of("/\\:\0",0,4) != std::string::npos)
         return reject("方案标识无效");
-    if (!refresh_catalog(deadline)) return reject("道具清单暂不可用");
-    update_context();
-    if (!current.valid || current.local_team == weapon::Team::UNKNOWN)
+    std::string catalog_snapshot;
+    if (!refresh_catalog(deadline, &catalog_snapshot)) return reject("道具清单暂不可用");
+    const auto cur = update_context();
+    if (!cur.valid || cur.local_team == weapon::Team::UNKNOWN)
         return reject("地图或阵营已改变，请重新选择");
-    const auto entries = Json::parse(catalog);
+    const auto entries = Json::parse(catalog_snapshot);
     const auto found = std::find_if(entries.begin(),entries.end(),[&](const auto& item) {
-        return item["id"] == plan_id && item["map"] == current.map_name &&
-            item["team"] == weapon::team_name(current.local_team);
+        return item["id"] == plan_id && item["map"] == cur.map_name &&
+            item["team"] == weapon::team_name(cur.local_team);
     });
     if (found == entries.end()) return reject("当前地图与阵营中没有此方案");
     const auto path = catalog_path(plan_id,deadline).u8string();
@@ -498,8 +500,8 @@ std::pair<int,std::string> Server::Impl::select_plan(const std::string& body, Cl
     if (document["generation"]!=selection_context)
         return reject("地图、阵营或雷达颜色已改变，请重新选择");
     if (selection_sequence == std::numeric_limits<std::uint64_t>::max()) return reject("方案选择序号已耗尽");
-    selection_request = SelectionRequest{++selection_sequence,current.context_epoch,plan_id,
-        std::string(path.begin(),path.end()),current.map_name,weapon::team_name(current.local_team),selection_context};
+    selection_request = SelectionRequest{++selection_sequence,cur.context_epoch,plan_id,
+        std::string(path.begin(),path.end()),cur.map_name,weapon::team_name(cur.local_team),selection_context};
     selection_state = "pending"; selection_reason.clear(); selection_delivered = false;
     selection_deadline = Clock::now() + std::chrono::seconds(8);
     return {202,Json{{"state","pending"},{"request_id",std::to_string(selection_request->id)},
@@ -529,8 +531,12 @@ std::filesystem::path Server::Impl::plan_reference_path(const std::filesystem::p
     return plan_path.parent_path().parent_path() / "references" / plan_path.stem() / "reference.json";
 }
 
-bool Server::Impl::refresh_catalog(Clock::time_point request_deadline) {
-    if (Clock::now() < next_catalog) return !catalog.empty();
+bool Server::Impl::refresh_catalog(Clock::time_point request_deadline, std::string* catalog_out) {
+    std::lock_guard cat_lock(catalog_mutex);
+    if (Clock::now() < next_catalog) {
+        if (!catalog.empty() && catalog_out) *catalog_out = catalog;
+        return !catalog.empty();
+    }
     next_catalog = Clock::now() + std::chrono::seconds(2);
     try {
         const auto deadline = std::min(request_deadline,Clock::now() + kCatalogTimeout);
@@ -603,6 +609,7 @@ bool Server::Impl::refresh_catalog(Clock::time_point request_deadline) {
         encoded += ']';
         check();
         catalog = std::move(encoded);
+        if (catalog_out) *catalog_out = catalog;
         // 全量 by-map 采集期间大库基本静态；避免每次选择都重新解析约 3800 个文件，
         // 小库仍保留原有的 2 秒编辑可见性。
         next_catalog = Clock::now() +
@@ -611,6 +618,7 @@ bool Server::Impl::refresh_catalog(Clock::time_point request_deadline) {
         return true;
     } catch (const std::exception& error) {
         catalog.clear();
+        if (catalog_out) catalog_out->clear();
         std::lock_guard lock(mutex); state.error = "道具清单读取失败：" + std::string(error.what());
         if (!stopping) LOG_WARN("grenade_web", "{}", state.error);
         return false;

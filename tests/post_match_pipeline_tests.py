@@ -140,13 +140,31 @@ class PostMatchPipelineTests(unittest.TestCase):
         )
         self.assertEqual(verdict, "drop_ambiguous")
 
-        # CS2 教师发现未标注的高置信漏检目标 -> drop_ambiguous
+        # CS2 教师发现未经 COCO 确认的孤立第 2 目标 -> drop_ambiguous
         verdict = pmp.classify_dual_teacher_sample(
             student_boxes=[(0, 100, 80, 150, 200, 0.82)],
             cs2_teacher_boxes=[(0, 100, 80, 150, 200, 0.80), (2, 10, 20, 60, 120, 0.75)],
             coco_person_boxes=[(100, 80, 150, 200, 0.88)],
         )
         self.assertEqual(verdict, "drop_ambiguous")
+
+        # 低置信学生边界难例（<0.58 半间隔采集）经双强教师一致确认 -> 必须保留并以强教师框落盘
+        verdict_low, boxes_low = pmp.arbitrate_dual_teacher_sample(
+            student_boxes=[(0, 100, 80, 150, 200, 0.44), (1, 115, 82, 135, 102, 0.39)],
+            cs2_teacher_boxes=[(0, 101, 79, 149, 201, 0.84), (1, 114, 81, 136, 103, 0.79)],
+            coco_person_boxes=[(99, 78, 151, 202, 0.90)],
+        )
+        self.assertEqual(verdict_low, "clean_positive")
+        self.assertEqual(len(boxes_low), 2)
+
+        # 学生仅检出身体但漏检头框（或 0 框探索漏检帧），双强教师完整确认身体+头 -> 补盲收入 clean_positive
+        verdict_miss_head, boxes_full = pmp.arbitrate_dual_teacher_sample(
+            student_boxes=[(0, 100, 80, 150, 200, 0.78)],
+            cs2_teacher_boxes=[(0, 101, 79, 149, 201, 0.86), (1, 114, 81, 136, 103, 0.74)],
+            coco_person_boxes=[(99, 78, 151, 202, 0.91)],
+        )
+        self.assertEqual(verdict_miss_head, "clean_positive")
+        self.assertEqual([b[0] for b in boxes_full], [0, 1])
 
 
 if __name__ == "__main__":

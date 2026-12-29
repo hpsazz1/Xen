@@ -2,6 +2,7 @@
 #include "common/angle.h"
 #include "common/timing.h"
 #include "radar/radar.h"
+#include "weapon/weapon_catalog.h"
 
 #include <algorithm>
 #include <cmath>
@@ -120,8 +121,7 @@ const char* state_name(State s) noexcept {
 
 bool is_knife_weapon_name(const std::string& raw_name) noexcept {
     if (raw_name.empty()) return false;
-    return raw_name == "weapon_knife" || raw_name == "weapon_knife_t" ||
-        raw_name == "weapon_bayonet" || raw_name.starts_with("weapon_knife_");
+    return weapon::is_known_knife_gsi_name(raw_name) || raw_name.starts_with("weapon_knife_");
 }
 
 

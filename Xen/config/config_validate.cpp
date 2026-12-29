@@ -502,7 +502,11 @@ bool validate_typed_config_values(const CSimpleIniA& ini,
         {"trigger", "general_width_percent"},
         {"trigger", "range_percent"},
         {"trigger", "general_height_percent"},
-        {"trigger", "min_confidence"}, {"recoil", "sensitivity"},
+        {"trigger", "min_confidence"},
+        {"trigger", "sniper_body_aim_height_ratio"},
+        {"trigger", "lead_gate_ms"},
+        {"grenade_alignment", "auto_walk_radius_units"},
+        {"recoil", "sensitivity"},
     };
     for (const auto& key : kNumberKeys) {
         if (has_strict_number(ini, key)) continue;
@@ -542,6 +546,10 @@ bool validate_typed_config_values(const CSimpleIniA& ini,
         {"trigger", "calibrated_speed_allow"},
         {"gsi", "enabled"},
         {"team_filter", "enabled"},
+        {"grenade_alignment", "hf_consensus"},
+        {"grenade_alignment", "auto_walk_enabled"},
+        {"grenade_alignment", "relax_spawn_station_check"},
+        {"radar", "enabled"},
         {"recoil", "enabled"}, {"recoil", "mixed_aim"}, {"recoil", "archive_enabled"},
         {"mouse", "allow_send_input"},
         {"ui", "enable_vsync"},
@@ -897,6 +905,12 @@ bool validate_app_config(const AppConfig& config,
                 error = "自动急停仅支持 KMBOX NET 后端";
                 return false;
             }
+        }
+        if (!std::isfinite(config.grenade_alignment.auto_walk_radius_units) ||
+            config.grenade_alignment.auto_walk_radius_units < 0.0 ||
+            config.grenade_alignment.auto_walk_radius_units > 2000.0) {
+            error = "道具自动走位半径参数非法（允许范围 0 至 2000 单位）";
+            return false;
         }
         if (config.radar.enabled) {
             if (config.radar.cache_root.empty() || config.radar.cache_root.size() > 1024 ||

@@ -82,12 +82,20 @@ KeyboardListener::KeyboardListener(
         std::shared_ptr<IMouseController> device)
     : impl_(std::make_unique<Impl>(config, std::move(device))) {}
 
-KeyboardListener::~KeyboardListener() = default;
+KeyboardListener::~KeyboardListener() {
+    close();
+}
 
 KeyboardListener::KeyboardListener(KeyboardListener&& other) noexcept
     = default;
 
-KeyboardListener& KeyboardListener::operator=(KeyboardListener&& other) noexcept = default;
+KeyboardListener& KeyboardListener::operator=(KeyboardListener&& other) noexcept {
+    if (this != &other) {
+        close();
+        impl_ = std::move(other.impl_);
+    }
+    return *this;
+}
 
 bool KeyboardListener::open() noexcept {
     if (!impl_ || !valid_keyboard_config(impl_->config)) {

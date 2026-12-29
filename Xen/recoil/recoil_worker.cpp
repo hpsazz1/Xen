@@ -29,7 +29,14 @@ public:
             tracking_x += dx;
             if (aim_sequence != 0) {
                 if (pending_tracking_items.size() >= 64) {
+                    const auto evicted = pending_tracking_items.front();
                     pending_tracking_items.erase(pending_tracking_items.begin());
+                    tracking_x -= evicted.dx_counts;
+                    if (completed_tracking_items.size() >= 128) {
+                        completed_tracking_items.erase(completed_tracking_items.begin());
+                    }
+                    completed_tracking_items.push_back(
+                        {evicted.aim_sequence, 0, false, RecoilClock::now()});
                 }
                 pending_tracking_items.push_back({aim_sequence, dx});
             }
@@ -317,7 +324,10 @@ public:
                     }
                     std::unique_lock state_lock(mutex);
                     state = controller.snapshot();
-                    wake.wait_for(state_lock, std::chrono::milliseconds(1), [&] { return stopping.load() || canceled.load(); });
+                    wake.wait_for(state_lock, std::chrono::milliseconds(1), [&] {
+                        return stopping.load() || canceled.load() ||
+                            (config.mixed_aim && arbiter->recoil_y_owned() && has_pending_tracking_x());
+                    });
                     continue;
                 }
                 const auto before_source = last_source;
@@ -482,7 +492,10 @@ public:
                     std::unique_lock lock(mutex);
                     state = settled;
                     if(calibration_budget)calibration_state=calibration_budget->snapshot();
-                    wake.wait_for(lock, std::chrono::milliseconds(1), [&] { return stopping.load() || canceled.load(); });
+                    wake.wait_for(lock, std::chrono::milliseconds(1), [&] {
+                        return stopping.load() || canceled.load() ||
+                            (config.mixed_aim && arbiter->recoil_y_owned() && has_pending_tracking_x());
+                    });
                 }
             }
             if (arbiter) arbiter->set_recoil_y_owned(false);

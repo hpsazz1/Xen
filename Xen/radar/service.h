@@ -209,6 +209,7 @@ private:
         int votes = 0;
     };
     std::string bg_map_;
+    std::string last_nonempty_map_;
     std::deque<cv::Mat> bg_samples_;
     cv::Mat bg_gray_;
     bool bg_saved_to_disk_ = false;
@@ -218,6 +219,7 @@ private:
     std::atomic<std::uint64_t> color_revision_{0};
     bool self_color_locked_ = false;
     bool warmup_color_dirty_ = false;
+    bool lobby_returned_dirty_ = false;
     double self_color_b_ = 0, self_color_g_ = 0, self_color_r_ = 0;
     std::vector<ColorVoteCluster> color_votes_;
     int total_color_votes_ = 0;

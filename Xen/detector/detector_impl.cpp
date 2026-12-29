@@ -124,24 +124,6 @@ const char* output_format_name(OutputFormat format) noexcept {
     return "UNKNOWN";
 }
 
-OutputFormat requested_output_format(
-        const DetectorConfig& config,
-        const std::optional<bool>& metadata_end_to_end,
-        const std::vector<int64_t>& output_shape) noexcept {
-    if (config.output_format != OutputFormat::AUTO) {
-        return config.output_format;
-    }
-    if (!metadata_end_to_end.has_value()) return OutputFormat::AUTO;
-    if (*metadata_end_to_end) return OutputFormat::END_TO_END;
-
-    // 单类别 raw head 与端到端输出均为六列。metadata 明确为 false 时
-    // 必须尊重模型声明，不能再根据候选数量猜测。
-    if (output_shape.size() == 3 && output_shape[2] == 6) {
-        return OutputFormat::ANCHOR_FIRST_OBJECTNESS;
-    }
-    return OutputFormat::AUTO;
-}
-
 bool valid_declared_prediction_shape(
         const std::vector<int64_t>& shape) noexcept {
     if (shape.size() != 3 || (shape[0] != 1 && shape[0] != -1)) {
@@ -325,6 +307,11 @@ bool Detector::Impl::load(const DetectorConfig& config) {
     }
     metadata_end_to_end = parse_bool_metadata(
         session.metadata_value("end2end"));
+    metadata_graph_nms = detector::detail::metadata_declares_graph_nms(
+        session.metadata_value("nms"),
+        session.metadata_value("args"));
+    metadata_class_count = detector::detail::count_declared_metadata_classes(
+        session.metadata_value("names"));
     static_output_shapes = false;
     cached_output_shapes.clear();
 
@@ -349,8 +336,11 @@ bool Detector::Impl::load(const DetectorConfig& config) {
             return false;
         }
         if (static_shape(declared_output_shape)) {
-            const OutputFormat requested = requested_output_format(
-                config, metadata_end_to_end, declared_output_shape);
+            const OutputFormat requested =
+                detector::detail::resolve_metadata_requested_format(
+                    config.output_format, metadata_end_to_end,
+                    metadata_graph_nms, metadata_class_count,
+                    declared_output_shape);
             OutputFormat resolved = OutputFormat::AUTO;
             if (!detector::detail::resolve_output_format(
                     declared_output_shape, requested, resolved)) {
@@ -373,7 +363,7 @@ bool Detector::Impl::load(const DetectorConfig& config) {
                 session.num_outputs());
             return false;
         }
-        if (metadata_end_to_end.value_or(false) ||
+        if (metadata_end_to_end.value_or(false) || metadata_graph_nms ||
             (config.output_format != OutputFormat::AUTO &&
              config.output_format != OutputFormat::CHANNEL_FIRST)) {
             LOG_ERROR(
@@ -626,8 +616,10 @@ detector::detail::TaskRunResult Detector::Impl::finish_run(
         } else {
             dynamic_shape = output_info.GetShape();
             shape_ptr = &dynamic_shape;
-            const OutputFormat requested = requested_output_format(
-                config, metadata_end_to_end, *shape_ptr);
+            const OutputFormat requested =
+                detector::detail::resolve_metadata_requested_format(
+                    config.output_format, metadata_end_to_end,
+                    metadata_graph_nms, metadata_class_count, *shape_ptr);
             if (!detector::detail::resolve_output_format(
                     *shape_ptr, requested, resolved) ||
                 (resolved_output_format.has_value() &&

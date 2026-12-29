@@ -23,7 +23,6 @@ import sys
 import time
 from typing import Any
 
-import cv2
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -119,19 +118,139 @@ def nms_classwise(
     ]
 
 
+def _parse_bool_meta(val: str | None) -> bool | None:
+    if val is None:
+        return None
+    norm = val.strip().lower()
+    if norm in {"true", "1"}:
+        return True
+    if norm in {"false", "0"}:
+        return False
+    return None
+
+
+def _args_meta_has_true_nms(args_val: str | None) -> bool:
+    if not args_val:
+        return False
+    import re
+    return bool(re.search(r"""['"]nms['"]\s*:\s*(True|true|1)\b""", args_val))
+
+
+def _count_names_meta(names_val: str | None) -> int:
+    if not names_val:
+        return 0
+    import ast
+    try:
+        parsed = ast.literal_eval(names_val)
+        if isinstance(parsed, (dict, list, tuple)):
+            return len(parsed)
+    except Exception:
+        pass
+    return 0
+
+
+def inspect_onnx_contract_metadata(
+    meta_map: dict[str, str] | None,
+    output_shape: list[int] | tuple[int, ...],
+) -> dict[str, Any]:
+    """对齐 C++ Detector::Impl::load 的 ONNX metadata 输出契约校验。"""
+    meta = meta_map or {}
+    e2e = _parse_bool_meta(meta.get("end2end"))
+    nms_direct = _parse_bool_meta(meta.get("nms"))
+    graph_nms = bool(nms_direct is True or _args_meta_has_true_nms(meta.get("args")))
+    class_count = _count_names_meta(meta.get("names"))
+    shape = [int(x) for x in output_shape]
+
+    if len(shape) != 3 or shape[0] != 1:
+        return {
+            "end2end": e2e,
+            "graph_nms": graph_nms,
+            "declared_classes": class_count,
+            "resolved_format": "INVALID",
+            "contract_variant": "INVALID",
+            "cpp_detector_compatible": False,
+        }
+
+    rows, cols = shape[1], shape[2]
+    if e2e is True:
+        compat = cols == 6
+        return {
+            "end2end": e2e,
+            "graph_nms": graph_nms,
+            "declared_classes": class_count,
+            "resolved_format": "END_TO_END" if compat else "INVALID",
+            "contract_variant": "END_TO_END_NATIVE" if compat else "INVALID",
+            "cpp_detector_compatible": compat,
+        }
+    if graph_nms and cols == 6:
+        return {
+            "end2end": e2e,
+            "graph_nms": True,
+            "declared_classes": class_count,
+            "resolved_format": "END_TO_END",
+            "contract_variant": "END_TO_END_GRAPH_NMS",
+            "cpp_detector_compatible": True,
+        }
+    if cols == 6:
+        # C++ Detector 在无 end2end/nms 元数据时对 6 列失败关闭；若 end2end=False 且声明多类别，同样禁止误作单类 objectness
+        single_cls_obj = (e2e is False) and (class_count <= 1)
+        return {
+            "end2end": e2e,
+            "graph_nms": graph_nms,
+            "declared_classes": class_count,
+            "resolved_format": "ANCHOR_FIRST_OBJECTNESS" if single_cls_obj else "AMBIGUOUS_6COL",
+            "contract_variant": "ANCHOR_FIRST_OBJECTNESS" if single_cls_obj else "AMBIGUOUS_6COL",
+            "cpp_detector_compatible": single_cls_obj,
+        }
+    if rows < cols and rows >= 5:
+        return {
+            "end2end": e2e,
+            "graph_nms": graph_nms,
+            "declared_classes": class_count,
+            "resolved_format": "CHANNEL_FIRST",
+            "contract_variant": "CHANNEL_FIRST",
+            "cpp_detector_compatible": True,
+        }
+    if rows > cols and cols >= 6:
+        return {
+            "end2end": e2e,
+            "graph_nms": graph_nms,
+            "declared_classes": class_count,
+            "resolved_format": "ANCHOR_FIRST_OBJECTNESS",
+            "contract_variant": "ANCHOR_FIRST_OBJECTNESS",
+            "cpp_detector_compatible": True,
+        }
+    return {
+        "end2end": e2e,
+        "graph_nms": graph_nms,
+        "declared_classes": class_count,
+        "resolved_format": "INVALID",
+        "contract_variant": "INVALID",
+        "cpp_detector_compatible": False,
+    }
+
+
 def decode_onnx_output(
     raw_output: np.ndarray,
     conf_threshold: float = 0.001,
     nms_threshold: float = 0.45,
     top_k: int = 300,
+    forced_format: str | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Decode either END_TO_END [1, N, 6] or CHANNEL_FIRST [1, 4+C, A] output."""
     arr = np.asarray(raw_output, dtype=np.float32)
     if arr.ndim != 3 or arr.shape[0] != 1:
         raise ValueError(f"不支持的 ONNX 输出维度: {arr.shape}")
 
+    is_e2e = (
+        forced_format == "END_TO_END"
+        if forced_format is not None
+        else (arr.shape[2] == 6 and arr.shape[1] <= 1000)
+    )
     # END_TO_END: [1, N, 6] -> (x1, y1, x2, y2, score, class_id)
-    if arr.shape[2] == 6 and arr.shape[1] <= 1000:
+    if is_e2e:
+        if arr.shape[2] != 6:
+            raise ValueError(f"END_TO_END 输出列数必须为 6，实际: {arr.shape}")
         rows = arr[0]
         scores = rows[:, 4]
         valid = np.isfinite(scores) & (scores >= conf_threshold)
@@ -182,6 +301,8 @@ def letterbox_preprocess(
     bgr: np.ndarray, input_w: int, input_h: int
 ) -> tuple[np.ndarray, float, float, float]:
     """Standard YOLO letterbox matching Xen Detector::preprocess."""
+    import cv2
+
     h, w = bgr.shape[:2]
     scale = min(input_w / w, input_h / h)
     new_w = int(round(w * scale))
@@ -255,7 +376,10 @@ def load_yolo_labels(label_path: Path, img_w: int, img_h: int) -> list[dict[str,
 
 
 def compute_ap(recalls: np.ndarray, precisions: np.ndarray) -> float:
-    mrec = np.concatenate(([0.0], recalls, [1.0 + 1e-6]))
+    if len(recalls) == 0 or len(precisions) == 0:
+        return 0.0
+    end_rec = float(recalls[-1]) + 1e-6
+    mrec = np.concatenate(([0.0], recalls, [end_rec]))
     mpre = np.concatenate(([1.0], precisions, [0.0]))
     mpre = np.flip(np.maximum.accumulate(np.flip(mpre)))
     x = np.linspace(0.0, 1.0, 101)
@@ -378,6 +502,7 @@ def evaluate_onnx_on_golden_set(
     split: str = "test",
     max_images: int = 0,
 ) -> dict[str, Any]:
+    import cv2
     import onnxruntime as ort
 
     images_dir = dataset_dir / "images" / split
@@ -401,11 +526,21 @@ def evaluate_onnx_on_golden_set(
     in_h = int(inp.shape[2]) if isinstance(inp.shape[2], int) else 320
     in_w = int(inp.shape[3]) if isinstance(inp.shape[3], int) else 320
     out_name = session.get_outputs()[0].name
+    custom_meta = dict(session.get_modelmeta().custom_metadata_map or {})
 
     # Warmup
     dummy = np.zeros((1, 3, in_h, in_w), dtype=np.float32)
+    raw_warmup = None
     for _ in range(5):
-        session.run([out_name], {in_name: dummy})
+        raw_warmup = session.run([out_name], {in_name: dummy})[0]
+    meta_contract = inspect_onnx_contract_metadata(
+        custom_meta, [int(x) for x in raw_warmup.shape] if raw_warmup is not None else []
+    )
+    forced_fmt = (
+        meta_contract["resolved_format"]
+        if meta_contract["resolved_format"] in {"END_TO_END", "CHANNEL_FIRST"}
+        else None
+    )
 
     all_preds: list[tuple[str, list[dict[str, Any]]]] = []
     all_gts: dict[str, list[dict[str, Any]]] = {}
@@ -436,7 +571,9 @@ def evaluate_onnx_on_golden_set(
         t1 = time.perf_counter()
         if not output_shape:
             output_shape = [int(x) for x in raw.shape]
-        contract, dets = decode_onnx_output(raw, conf_threshold=0.001, nms_threshold=0.45, top_k=300)
+        contract, dets = decode_onnx_output(
+            raw, conf_threshold=0.001, nms_threshold=0.45, top_k=300, forced_format=forced_fmt
+        )
         dets = restore_boxes(dets, scale, pad_x, pad_y, img_w, img_h)
         t2 = time.perf_counter()
 
@@ -476,6 +613,8 @@ def evaluate_onnx_on_golden_set(
         "input_shape": [1, 3, in_h, in_w],
         "output_shape": output_shape,
         "output_contract": output_contract,
+        "contract_variant": meta_contract["contract_variant"],
+        "cpp_detector_compatible": meta_contract["cpp_detector_compatible"],
         "dataset_dir": str(dataset_dir),
         "split": split,
         "total_images": len(all_preds),
@@ -614,6 +753,17 @@ def compare_against_baseline(
             "threshold": "== 0",
             "passed": ok_ph,
         })
+
+        if "cpp_detector_compatible" in cur_d:
+            ok_compat = bool(cur_d["cpp_detector_compatible"])
+            checks.append({
+                "metric": "cpp_detector_compatible",
+                "baseline": True,
+                "current": ok_compat,
+                "delta": 0 if ok_compat else -1,
+                "threshold": "== True",
+                "passed": ok_compat,
+            })
 
     mod = current.get("module_regression")
     if mod is not None:

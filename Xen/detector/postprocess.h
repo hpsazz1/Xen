@@ -2,6 +2,8 @@
 #define DETECTOR_POSTPROCESS_H
 
 #include <cstdint>
+#include <optional>
+#include <string_view>
 #include <vector>
 
 #include "detector/detector.h"
@@ -42,6 +44,20 @@ struct ObbContract {
 struct ObbCandidate {
     OrientedDetection detection; ///< NMS 前保持模型输入坐标
 };
+
+/// 解析 ONNX 元数据（nms / Ultralytics args / names）并推导请求输出契约：
+/// - end2end=true 或 nms=true（含 args 中 'nms': True）识别为 END_TO_END；
+/// - end2end=false 且 nms!=true 时，仅在声明类别数 <= 1 时才允许 6 列落入单类 ANCHOR_FIRST_OBJECTNESS，
+///   多类别 6 列返回 AUTO 交由 resolve_output_format 失败关闭，杜绝把多类 post-NMS 当单类 raw head 错解码。
+bool metadata_declares_graph_nms(std::string_view nms_meta,
+                                 std::string_view args_meta) noexcept;
+int count_declared_metadata_classes(std::string_view names_meta) noexcept;
+OutputFormat resolve_metadata_requested_format(
+    OutputFormat configured_format,
+    const std::optional<bool>& metadata_end_to_end,
+    bool metadata_graph_nms,
+    int metadata_class_count,
+    const std::vector<int64_t>& output_shape) noexcept;
 
 /// 根据运行时输出形状解析检测输出契约。
 /// AUTO 只接受可明确区分的三维单 batch 张量；无法确定时返回 false。

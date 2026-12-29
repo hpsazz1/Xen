@@ -50,6 +50,8 @@ struct Detector::Impl {
     size_t prediction_output_index = 0;
     size_t prototype_output_index = 0;
     std::optional<bool> metadata_end_to_end;
+    bool metadata_graph_nms = false;
+    int metadata_class_count = 0;
     std::optional<OutputFormat> resolved_output_format;
     std::optional<detector::detail::SegmentationContract>
         resolved_segmentation_contract;

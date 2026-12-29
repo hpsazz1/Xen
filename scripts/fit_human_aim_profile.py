@@ -130,16 +130,31 @@ def analyze_stroke(obj: dict) -> dict | None:
     }
 
 
+def _iter_telemetry_csv_lines(fh):
+    """跳过 DebugReport CSV 前导 '#' 元数据与汇总统计行，定位真实逐帧表头。"""
+    for line in fh:
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        yield line
+
+
+def _collect_telemetry_csv_files(telemetry_path: Path) -> list[Path]:
+    if telemetry_path.is_file():
+        return [telemetry_path]
+    if not telemetry_path.is_dir():
+        return []
+    found = set(telemetry_path.glob("*.csv"))
+    found.update(telemetry_path.glob("*-archive/segment-*.csv"))
+    return sorted(found)
+
+
 def analyze_runtime_telemetry(
     telemetry_path: Path,
     recommended_aim: dict[str, float],
 ) -> dict[str, Any]:
-    """解析 cache/runtime/*.csv 实局遥测并计算削顶率、协作率与自校准建议。"""
-    csv_files = (
-        [telemetry_path]
-        if telemetry_path.is_file()
-        else sorted(telemetry_path.glob("*.csv"))
-    )
+    """解析 cache/runtime/*.csv（含 *-archive/segment-*.csv）实局遥测并计算削顶率、协作率与自校准建议。"""
+    csv_files = _collect_telemetry_csv_files(telemetry_path)
     if not csv_files:
         return {
             "files_scanned": 0,
@@ -161,7 +176,7 @@ def analyze_runtime_telemetry(
     for f in csv_files:
         try:
             with f.open("r", encoding="utf-8", errors="replace", newline="") as fh:
-                reader = csv.DictReader(fh)
+                reader = csv.DictReader(_iter_telemetry_csv_lines(fh))
                 for row in reader:
                     rows_scanned += 1
                     try:
@@ -171,9 +186,18 @@ def analyze_runtime_telemetry(
                     except ValueError:
                         pass
 
+                    raw_has_cmd = row.get("aim_has_command")
+                    has_cmd = (
+                        True
+                        if raw_has_cmd is None or str(raw_has_cmd).strip() == ""
+                        else str(raw_has_cmd).strip().lower() in {"1", "true", "yes"}
+                    )
                     raw_dx = row.get("aim_command_dx_counts")
                     raw_dy = row.get("aim_command_dy_counts")
-                    recoil_owned = str(row.get("recoil_y_owned", "")).strip().lower() in {"1", "true", "yes"}
+                    raw_recoil_owned = row.get("aim_recoil_y_owned")
+                    if raw_recoil_owned is None:
+                        raw_recoil_owned = row.get("recoil_y_owned", "")
+                    recoil_owned = str(raw_recoil_owned).strip().lower() in {"1", "true", "yes"}
                     dx_val = 0.0
                     dy_val = 0.0
                     try:
@@ -186,10 +210,10 @@ def analyze_runtime_telemetry(
 
                     if recoil_owned:
                         recoil_y_owned_frames += 1
-                        if abs(dy_val) > 1e-6:
+                        if has_cmd and abs(dy_val) > 1e-6:
                             recoil_y_conflict_frames += 1
 
-                    if abs(dx_val) > 1e-6 or abs(dy_val) > 1e-6:
+                    if has_cmd and (abs(dx_val) > 1e-6 or abs(dy_val) > 1e-6):
                         active_aim_frames += 1
                         abs_dx_samples.append(abs(dx_val))
                         if abs(dx_val) >= clip_thresh:
@@ -434,15 +458,23 @@ def run_self_test() -> int:
             )
         f.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-        # 合成高削顶率遥测 CSV（60 帧，25% 削顶）验证自校准建议
-        csv_path = d / "runtime_sample.csv"
-        csv_lines = ["total_ms,aim_command_dx_counts,aim_command_dy_counts,recoil_y_owned"]
+        # 合成真实 DebugReport v20 带 '#' 前导注释头与 aim_recoil_y_owned 列的遥测 CSV
+        archive_dir = d / "sample-archive"
+        archive_dir.mkdir(parents=True, exist_ok=True)
+        csv_path = archive_dir / "segment-1.csv"
+        csv_lines = [
+            "# Xen Runtime Debug Report v20",
+            "# session_id,self_test",
+            "# timing_total,60,3.10,3.10,3.20,3.25,3.30",
+            "sequence,total_ms,aim_has_command,aim_command_dx_counts,aim_command_dy_counts,aim_recoil_y_owned",
+        ]
         for i in range(60):
             dx = 9.5 if (i % 4 == 0) else 2.5
-            csv_lines.append(f"3.1,{dx},0.0,0")
+            owned = "true" if (i % 5 == 0) else "false"
+            csv_lines.append(f"{i + 1},3.1,true,{dx},0.0,{owned}")
         csv_path.write_text("\n".join(csv_lines) + "\n", encoding="utf-8")
 
-        prof = fit_profile(d, telemetry_path=csv_path)
+        prof = fit_profile(d, telemetry_path=d)
         assert prof["schema"] == 2
         assert prof["valid_strokes"] == 40, f"expected 40, got {prof['valid_strokes']}"
         assert prof["ready_to_apply"] is True
@@ -455,6 +487,8 @@ def run_self_test() -> int:
         assert "recommended_slew_match_ratio" in prof["recoil_profile"]
         tc = prof["telemetry_calibration"]
         assert tc["available"] is True and tc["dx_clip_rate_pct"] >= 20.0
+        assert tc["recoil_y_owned_frames"] == 12 and tc["recoil_y_conflict_frames"] == 0
+        assert tc["total_ms_p50"] > 3.0
         assert "max_counts_per_frame" in tc["recommended_adjustments"]
         print("SELF-TEST PASS:", json.dumps(rec, ensure_ascii=False))
     return 0
@@ -491,6 +525,7 @@ def main() -> int:
         action="store_true",
         help="将拟合参数备份并写入辅机 config.ini，同时优雅重启辅机生效",
     )
+    parser.add_argument("--dry-run", action="store_true", help="仅计算并输出 JSON，不写入 profile.json 或 config.ini")
     parser.add_argument("--self-test", action="store_true", help="运行合成 Minimum-Jerk + 遥测自检")
     args = parser.parse_args()
 
@@ -498,14 +533,14 @@ def main() -> int:
         return run_self_test()
 
     profile = fit_profile(args.input_dir, telemetry_path=args.telemetry_csv)
-    if args.input_dir.exists():
+    if not args.dry_run and args.input_dir.exists():
         (args.input_dir / "profile.json").write_text(
             json.dumps(profile, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
     print(json.dumps(profile, ensure_ascii=False, indent=2))
 
-    if args.apply_aux:
+    if args.apply_aux and not args.dry_run:
         if profile.get("valid_strokes", 0) < args.min_strokes:
             print(
                 f"有效样本不足 ({profile.get('valid_strokes', 0)} < {args.min_strokes})，未修改 config.ini。",

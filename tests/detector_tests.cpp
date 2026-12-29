@@ -57,6 +57,45 @@ void test_output_format_resolution() {
     expect(!detector::detail::resolve_output_format(
                {1, 4, 4}, OutputFormat::AUTO, resolved),
            "未知布局必须失败关闭");
+
+    // ONNX metadata（end2end / nms / args / names）输出契约解析回归：
+    expect(detector::detail::metadata_declares_graph_nms("True", ""),
+           "直接 nms=True 元数据必须识别为图内 NMS");
+    expect(detector::detail::metadata_declares_graph_nms(
+               "", "{'agnostic_nms': False, 'nms': True, 'opset': 17}"),
+           "Ultralytics args 中 'nms': True 必须识别为图内 NMS");
+    expect(!detector::detail::metadata_declares_graph_nms(
+               "False", "{'agnostic_nms': True, 'nms': False}"),
+           "agnostic_nms=True 但 nms=False 时绝不能误识别为图内 NMS");
+    expect(detector::detail::count_declared_metadata_classes(
+               "{0: 'CT-boby', 1: 'CT-head', 2: 'T-boby', 3: 'T-head'}") == 4,
+           "names 字典元数据必须准确解析为 4 个类别");
+
+    // 1) end2end=False 但 nms=True（如 export(nms=True) 输出 [1, 1000, 6]）-> END_TO_END
+    const OutputFormat req_graph_nms =
+        detector::detail::resolve_metadata_requested_format(
+            OutputFormat::AUTO, std::optional<bool>(false), true, 4, {1, 1000, 6});
+    expect(req_graph_nms == OutputFormat::END_TO_END &&
+           detector::detail::resolve_output_format({1, 1000, 6}, req_graph_nms, resolved) &&
+           resolved == OutputFormat::END_TO_END,
+           "end2end=False 但带图内 nms=True 的 [1,1000,6] 必须按 END_TO_END 解码");
+
+    // 2) end2end=False、无图内 NMS、但声明 4 类别却输出 6 列 -> 必须返回 AUTO 失败关闭，禁止误作单类 objectness
+    const OutputFormat req_conflict =
+        detector::detail::resolve_metadata_requested_format(
+            OutputFormat::AUTO, std::optional<bool>(false), false, 4, {1, 1000, 6});
+    expect(req_conflict == OutputFormat::AUTO &&
+           !detector::detail::resolve_output_format({1, 1000, 6}, req_conflict, resolved),
+           "多类别模型声明 end2end=False 且无 nms=True 时，6 列输出必须失败关闭");
+
+    // 3) 单类别 YOLOv5 raw head（end2end=False, nms=False, class_count=1, [1, 25200, 6]）-> 保持兼容
+    const OutputFormat req_single_obj =
+        detector::detail::resolve_metadata_requested_format(
+            OutputFormat::AUTO, std::optional<bool>(false), false, 1, {1, 25200, 6});
+    expect(req_single_obj == OutputFormat::ANCHOR_FIRST_OBJECTNESS &&
+           detector::detail::resolve_output_format({1, 25200, 6}, req_single_obj, resolved) &&
+           resolved == OutputFormat::ANCHOR_FIRST_OBJECTNESS,
+           "单类别 end2end=False 的 6 列输出仍应识别为 ANCHOR_FIRST_OBJECTNESS");
 }
 
 void test_channel_first_decode() {

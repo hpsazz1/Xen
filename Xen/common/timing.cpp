@@ -7,6 +7,8 @@
 #include <Windows.h>
 #include "common/timing.h"
 
+#include <algorithm>
+#include <limits>
 #include <thread>
 
 namespace xen::common::timing {
@@ -31,7 +33,10 @@ public:
             return;
         }
         LARGE_INTEGER due{};
-        due.QuadPart = -static_cast<LONGLONG>(duration.count() * 10);
+        constexpr auto kMaxRelativeWaitUs = (std::numeric_limits<LONGLONG>::max)() / 10;
+        const auto clamped_us = std::min<LONGLONG>(
+            static_cast<LONGLONG>(duration.count()), kMaxRelativeWaitUs);
+        due.QuadPart = -clamped_us * 10;
         if (!SetWaitableTimer(timer_, &due, 0, nullptr, nullptr, FALSE)) {
             std::this_thread::sleep_for(duration);
             return;

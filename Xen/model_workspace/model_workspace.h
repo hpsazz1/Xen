@@ -46,8 +46,8 @@ struct Settings {
     std::string prelabels_path;
     std::string review_preview_path;
     std::string device = "0";
-    int interval_ms = 1000;
-    int exploration_interval_ms = 10000;
+    int interval_ms = data_collection::Config{}.interval_ms;
+    int exploration_interval_ms = data_collection::Config{}.exploration_interval_ms;
     int epochs = 30;
     int image_size = 320;
     int batch_size = 8;

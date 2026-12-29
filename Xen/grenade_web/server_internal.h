@@ -110,6 +110,7 @@ struct Server::Impl {
     using Clock = detail::Clock;
 
     mutable std::mutex mutex;
+    std::mutex catalog_mutex;
     std::mutex marks_mutex;
     std::mutex auto_hud_mutex;
     std::uint64_t hud_spawn_generation = 0;
@@ -194,7 +195,7 @@ struct Server::Impl {
     std::filesystem::path radar_color_path() const;
     void restore_radar_color();
     void set_radar_color(const Json& body);
-    void update_context();
+    weapon::MapSnapshot update_context(std::uint64_t* generation_out = nullptr);
     bool reference_updated_since(const std::filesystem::path& path,
                                  std::optional<std::filesystem::file_time_type> before_time,
                                  std::uintmax_t before_size, Clock::time_point deadline);
@@ -227,7 +228,7 @@ struct Server::Impl {
     std::pair<int,std::string> select_plan(const std::string& body, Clock::time_point deadline);
     static bool plan_teleport_command(const std::filesystem::path& path, std::string& command);
     std::filesystem::path plan_reference_path(const std::filesystem::path& plan_path) const;
-    bool refresh_catalog(Clock::time_point request_deadline);
+    bool refresh_catalog(Clock::time_point request_deadline, std::string* catalog_out = nullptr);
 
     // HTTP 请求分发与事件循环 (server.cpp)
     bool wait_socket(SOCKET socket, bool writing, Clock::time_point deadline);

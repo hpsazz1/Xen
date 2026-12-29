@@ -130,13 +130,19 @@ void Service::update_game(const std::string& map, const std::string& team, Round
     local_alive_ = local_alive;
     carries_c4_ = carries_c4 && local_alive && normalized_team == "T";
     if (phase != RoundPhase::FREEZETIME || phase_ != phase) spawn_request_issued_ = false;
-    const bool map_switched = !normalized_map.empty() && !map_.empty() && normalized_map != map_;
+    if (!map_.empty() && normalized_map.empty()) {
+        lobby_returned_dirty_ = true;
+    }
+    const bool map_switched = !normalized_map.empty() && !last_nonempty_map_.empty() &&
+        normalized_map != last_nonempty_map_;
     const bool entering_formal_phase = phase == RoundPhase::FREEZETIME || phase == RoundPhase::LIVE;
+    const bool lobby_new_match_reset = lobby_returned_dirty_ && entering_formal_phase &&
+        (!round_number || *round_number <= 0);
     const bool warmup_dirty_reset = warmup_color_dirty_ && entering_formal_phase;
     const bool warmup_transition = (phase == RoundPhase::WARMUP && phase_ != RoundPhase::WARMUP &&
         phase_ != RoundPhase::UNKNOWN) ||
         (phase_ == RoundPhase::WARMUP && entering_formal_phase) ||
-        warmup_dirty_reset;
+        warmup_dirty_reset || lobby_new_match_reset;
     if (map_switched) {
         reset_self_color_locked();
         bg_map_.clear();
@@ -150,11 +156,15 @@ void Service::update_game(const std::string& map, const std::string& team, Round
         roi_track_map_.clear();
         load_cached_background_locked(normalized_map);
     } else if (warmup_transition) {
-        if (warmup_dirty_reset) {
-            LOG_INFO("radar", "进入正式阶段 phase={}，清除热身期残留自动锁色与投票并重新学习",
+        if (warmup_dirty_reset || lobby_new_match_reset) {
+            LOG_INFO("radar", "进入正式阶段 phase={}，清除热身期/上局残留自动锁色与投票并重新学习",
                      round_phase_name(phase));
         }
         reset_self_color_locked();
+    }
+    if (!normalized_map.empty()) {
+        last_nonempty_map_ = normalized_map;
+        if (entering_formal_phase) lobby_returned_dirty_ = false;
     }
     if (phase_ != phase || map_ != normalized_map || team_ != normalized_team) {
         LOG_INFO("radar", "雷达游戏上下文变化 map={}->{} team={}->{} phase={}->{} alive={} carries_c4={}",
@@ -199,13 +209,17 @@ void Service::reset_self_color_locked() {
     freeze_spawn_ = {};
     self_color_locked_ = false;
     warmup_color_dirty_ = false;
+    lobby_returned_dirty_ = false;
     self_color_b_ = self_color_g_ = self_color_r_ = 0;
+    latest_.self_color_locked = false;
     if (const auto* selected=player_color(self_color_mode_)) {
         self_color_locked_=true;
+        latest_.self_color_locked = true;
         self_color_b_=selected->bgr[0];
         self_color_g_=selected->bgr[1];
         self_color_r_=selected->bgr[2];
     }
+    publish_latest_snapshot_locked();
     color_votes_.clear();
     total_color_votes_ = 0;
     alt_color_streak_ = 0;

@@ -78,6 +78,48 @@ class GoldenRegressionScorecardTests(unittest.TestCase):
         fail_gate = grs.compare_against_baseline(regressed, base)
         self.assertEqual(fail_gate["verdict"], "REGRESSION")
 
+    def test_compute_ap_zero_and_partial_recall_no_phantom_area(self) -> None:
+        # 0 检出类别 AP 必须严格为 0.0（修复旧实现 1.0+1e-6 哨兵算出 0.50 的问题）
+        self.assertEqual(grs.compute_ap(np.array([], dtype=np.float32), np.array([], dtype=np.float32)), 0.0)
+        # 2 个 GT 仅检出 1 个（R_max = 0.50，P = 1.0）：AP50 应在 ~0.50，绝不能虚增到 ~0.75
+        ap_half = grs.compute_ap(np.array([0.50], dtype=np.float32), np.array([1.0], dtype=np.float32))
+        self.assertGreaterEqual(ap_half, 0.49)
+        self.assertLessEqual(ap_half, 0.52)
+
+    def test_onnx_metadata_contract_alignment_with_cpp_detector(self) -> None:
+        # 1) 原生 end2end=True
+        native = grs.inspect_onnx_contract_metadata(
+            {"end2end": "True", "names": "{0: 'CT-body', 1: 'CT-head', 2: 'T-body', 3: 'T-head'}"},
+            [1, 300, 6],
+        )
+        self.assertEqual(native["resolved_format"], "END_TO_END")
+        self.assertEqual(native["contract_variant"], "END_TO_END_NATIVE")
+        self.assertTrue(native["cpp_detector_compatible"])
+
+        # 2) end2end=False 但 args 中开启 nms=True（图内附加 NMS）
+        graph_nms = grs.inspect_onnx_contract_metadata(
+            {
+                "end2end": "False",
+                "args": "{'agnostic_nms': False, 'nms': True, 'opset': 17}",
+                "names": "{0: 'CT-boby', 1: 'CT-head', 2: 'T-boby', 3: 'T-head'}",
+            },
+            [1, 1000, 6],
+        )
+        self.assertEqual(graph_nms["resolved_format"], "END_TO_END")
+        self.assertEqual(graph_nms["contract_variant"], "END_TO_END_GRAPH_NMS")
+        self.assertTrue(graph_nms["cpp_detector_compatible"])
+
+        # 3) end2end=False、无 nms=True、但声明 4 类却输出 6 列 -> 歧义不兼容，禁止误判为单类 objectness
+        bad_6col = grs.inspect_onnx_contract_metadata(
+            {
+                "end2end": "False",
+                "args": "{'agnostic_nms': True, 'nms': False}",
+                "names": "{0: 'CT-boby', 1: 'CT-head', 2: 'T-boby', 3: 'T-head'}",
+            },
+            [1, 1000, 6],
+        )
+        self.assertFalse(bad_6col["cpp_detector_compatible"])
+
 
 if __name__ == "__main__":
     unittest.main()

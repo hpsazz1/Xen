@@ -81,7 +81,7 @@ inline std::vector<Detection> enemy_detections(std::span<const Detection> origin
 
     constexpr float kSamePartConflictIou = 0.45f;
     // 规则 D（同框双阵营强重叠歧义守卫）：当敌方身体与友军身体高度重合（IoU >= 0.60）、
-    // 友军置信度明确（>= 0.26）、敌方身体置信度未达高可信（< 0.80）且无高可信敌方头框（>= 0.75）
+    // 友军置信度明确（>= 0.26）、敌方身体置信度未达高可信（< 0.80）且无高可信敌方头框（>= 0.72）
     // 时，视为背光/暗角/特殊探员队友阵营误判，宁保守抑制以免误锁队友。
     constexpr float kAmbiguousSameBoxIou = 0.60f;
     constexpr float kAmbiguousFriendlyMinConfidence = 0.26f;

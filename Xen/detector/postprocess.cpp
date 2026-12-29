@@ -297,6 +297,126 @@ float bilinear_sample_binary_roi(
 }
 
 
+bool metadata_declares_graph_nms(std::string_view nms_meta,
+                                 std::string_view args_meta) noexcept {
+    const auto trim_ascii = [](std::string_view s) noexcept {
+        while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n'))
+            s.remove_prefix(1);
+        while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n'))
+            s.remove_suffix(1);
+        return s;
+    };
+    const auto eq_icase = [](std::string_view a, std::string_view b) noexcept {
+        if (a.size() != b.size()) return false;
+        for (size_t i = 0; i < a.size(); ++i) {
+            char ca = a[i];
+            if (ca >= 'A' && ca <= 'Z') ca = static_cast<char>(ca - 'A' + 'a');
+            if (ca != b[i]) return false;
+        }
+        return true;
+    };
+    const std::string_view trimmed_nms = trim_ascii(nms_meta);
+    if (eq_icase(trimmed_nms, "true") || trimmed_nms == "1") return true;
+
+    // 匹配 Ultralytics args 字典中的 "'nms': True" 或 "\"nms\": true"，带引号可严格排除 'agnostic_nms'
+    for (std::string_view key : {std::string_view("'nms'"), std::string_view("\"nms\"")}) {
+        size_t pos = 0;
+        while ((pos = args_meta.find(key, pos)) != std::string_view::npos) {
+            size_t cur = pos + key.size();
+            while (cur < args_meta.size() && (args_meta[cur] == ' ' || args_meta[cur] == '\t')) ++cur;
+            if (cur < args_meta.size() && args_meta[cur] == ':') {
+                ++cur;
+                while (cur < args_meta.size() && (args_meta[cur] == ' ' || args_meta[cur] == '\t')) ++cur;
+                if (args_meta.substr(cur).starts_with("True") ||
+                    args_meta.substr(cur).starts_with("true")) {
+                    const size_t after = cur + 4;
+                    if (after == args_meta.size() || args_meta[after] == ',' ||
+                        args_meta[after] == '}' || args_meta[after] == ' ' || args_meta[after] == '\n') {
+                        return true;
+                    }
+                }
+            }
+            pos += key.size();
+        }
+    }
+    return false;
+}
+
+int count_declared_metadata_classes(std::string_view names_meta) noexcept {
+    while (!names_meta.empty() && (names_meta.front() == ' ' || names_meta.front() == '\t'))
+        names_meta.remove_prefix(1);
+    while (!names_meta.empty() && (names_meta.back() == ' ' || names_meta.back() == '\t'))
+        names_meta.remove_suffix(1);
+    if (names_meta.size() < 2) return 0;
+    const char open = names_meta.front();
+    const char close = names_meta.back();
+    if (!((open == '{' && close == '}') || (open == '[' && close == ']'))) return 0;
+    const std::string_view body = names_meta.substr(1, names_meta.size() - 2);
+    bool has_non_space = false;
+    int commas = 0;
+    char quote = '\0';
+    bool escaped = false;
+    for (char ch : body) {
+        if (quote != '\0') {
+            if (escaped) {
+                escaped = false;
+            } else if (ch == '\\') {
+                escaped = true;
+            } else if (ch == quote) {
+                quote = '\0';
+            }
+            has_non_space = true;
+            continue;
+        }
+        if (ch == '\'' || ch == '"') {
+            quote = ch;
+            has_non_space = true;
+        } else if (ch == ',') {
+            ++commas;
+        } else if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n') {
+            has_non_space = true;
+        }
+    }
+    if (!has_non_space) return 0;
+    // 尾随逗号保护：检查最后一个逗号后是否仍有非空白内容
+    size_t last_comma = body.rfind(',');
+    if (last_comma != std::string_view::npos) {
+        bool trailing_empty = true;
+        for (size_t i = last_comma + 1; i < body.size(); ++i) {
+            if (body[i] != ' ' && body[i] != '\t' && body[i] != '\r' && body[i] != '\n') {
+                trailing_empty = false;
+                break;
+            }
+        }
+        if (trailing_empty) return commas;
+    }
+    return commas + 1;
+}
+
+OutputFormat resolve_metadata_requested_format(
+        OutputFormat configured_format,
+        const std::optional<bool>& metadata_end_to_end,
+        bool metadata_graph_nms,
+        int metadata_class_count,
+        const std::vector<int64_t>& output_shape) noexcept {
+    if (configured_format != OutputFormat::AUTO) {
+        return configured_format;
+    }
+    if (metadata_end_to_end.value_or(false) || metadata_graph_nms) {
+        return OutputFormat::END_TO_END;
+    }
+    if (!metadata_end_to_end.has_value()) return OutputFormat::AUTO;
+
+    // 单类别 raw head [B, A, 5+1] 与端到端输出均为六列：仅当模型明确声明 end2end=false、
+    // 未附加图内 NMS 且类别数不大于 1 时才按 ANCHOR_FIRST_OBJECTNESS 解析；
+    // 多类别模型（class_count > 1）的 raw objectness 至少 7 列，出现 6 列必须返回 AUTO 失败关闭。
+    if (output_shape.size() == 3 && output_shape[2] == kEndToEndFeatures &&
+        metadata_class_count <= 1) {
+        return OutputFormat::ANCHOR_FIRST_OBJECTNESS;
+    }
+    return OutputFormat::AUTO;
+}
+
 bool resolve_output_format(const std::vector<int64_t>& shape,
                            OutputFormat requested,
                            OutputFormat& resolved) noexcept {

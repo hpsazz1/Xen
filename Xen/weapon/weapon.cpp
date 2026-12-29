@@ -19,7 +19,7 @@ using Json = nlohmann::json;
 // 精确识别普通非枪装备；未知名称仍失信，不用前缀或 type 泛化放行。
 bool known_non_firearm(const Json& item, std::string_view name) {
     std::string_view type;
-    if (name == "weapon_knife" || name == "weapon_knife_t" || name == "weapon_bayonet") type = "Knife";
+    if (is_known_knife_gsi_name(name)) type = "Knife";
     else if (name == "weapon_hegrenade" || name == "weapon_flashbang" || name == "weapon_smokegrenade" ||
              name == "weapon_molotov" || name == "weapon_incgrenade" || name == "weapon_decoy") type = "Grenade";
     else if (name == "weapon_c4") type = "C4";
@@ -476,7 +476,16 @@ MapSnapshot GsiState::map_snapshot(Clock::time_point now) const {
 
 WeaponSnapshot GsiState::snapshot(Clock::time_point now) const {
     auto result = current_;
-    if (result.valid && (now < result.received_at || now >= result.valid_until)) { result.valid = false; result.status = Status::EXPIRED; }
+    const bool has_received = result.received_at != Clock::time_point{};
+    if (has_received && (now < result.received_at || now >= result.valid_until)) {
+        result.valid = false;
+        result.status = Status::EXPIRED;
+        result.player_playing = false;
+        result.player_health.reset();
+    } else if (result.valid && (now < result.received_at || now >= result.valid_until)) {
+        result.valid = false;
+        result.status = Status::EXPIRED;
+    }
     if (now < result.received_at || now >= result.valid_until) {
         result.team = Team::UNKNOWN;
         result.game_phase = GamePhase::UNKNOWN;

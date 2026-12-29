@@ -752,7 +752,8 @@ bool Server::Impl::handle(SOCKET client) {
         else if (target == "/capture-context.json") respond(client,200,"application/json; charset=utf-8",capture_context_json(deadline),deadline);
         else if (target == "/capture-context.json?role=standing") respond(client,200,"application/json; charset=utf-8",capture_context_json(deadline,true),deadline);
         else if (target == "/catalog.json") {
-            if (refresh_catalog(deadline)) respond(client,200,"application/json; charset=utf-8",catalog,deadline);
+            std::string catalog_snapshot;
+            if (refresh_catalog(deadline, &catalog_snapshot)) respond(client,200,"application/json; charset=utf-8",catalog_snapshot,deadline);
             else respond(client,503,"text/plain; charset=utf-8","道具清单读取失败",deadline);
         } else respond(client,404,"text/plain; charset=utf-8","页面不存在",deadline);
         return false;

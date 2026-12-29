@@ -152,6 +152,16 @@ YawAssistResult assist_yaw(double target_game_yaw, const YawAssistConfig& config
     }
     result.final_delta_deg = delta;
     result.gain_scale = gain_scale;
+    if (std::abs(delta) <= config.tolerance_deg) {
+        if (!callbacks.permitted()) {
+            result.canceled = true;
+            result.reason = "雷达粗转已取消或许可已撤回";
+            return result;
+        }
+        result.aligned = true;
+        result.reason.clear();
+        return result;
+    }
     result.reason = "雷达粗转达到步数上限，仍交由ECC继续收敛";
     return result;
 }

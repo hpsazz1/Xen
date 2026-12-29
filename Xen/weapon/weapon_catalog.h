@@ -87,5 +87,37 @@ inline constexpr std::string_view display_name(std::string_view id) noexcept {
     for (const auto& row : kWeaponNames) if (row.canonical_id == canonical) return row.display_name;
     return id.empty() ? std::string_view("未知") : id;
 }
+// CS2 全部官方匕首 GSI 协议原名（含默认刀与全部皮肤刀型），禁止使用宽松前缀匹配未知协议字段。
+inline constexpr std::string_view kKnownKnifeGsiNames[] = {
+    "weapon_knife",
+    "weapon_knife_t",
+    "weapon_bayonet",
+    "weapon_knife_m9_bayonet",
+    "weapon_knife_karambit",
+    "weapon_knife_butterfly",
+    "weapon_knife_flip",
+    "weapon_knife_gut",
+    "weapon_knife_tactical",
+    "weapon_knife_falchion",
+    "weapon_knife_survival_bowie",
+    "weapon_knife_push",
+    "weapon_knife_ursus",
+    "weapon_knife_gypsy_jackknife",
+    "weapon_knife_stiletto",
+    "weapon_knife_widowmaker",
+    "weapon_knife_css",
+    "weapon_knife_cord",
+    "weapon_knife_canis",
+    "weapon_knife_outdoor",
+    "weapon_knife_skeleton",
+    "weapon_knife_kukri",
+    "weapon_knife_twinblade",
+};
+inline constexpr bool is_known_knife_gsi_name(std::string_view raw_name) noexcept {
+    for (const auto item : kKnownKnifeGsiNames) {
+        if (item == raw_name) return true;
+    }
+    return false;
+}
 } // namespace weapon
 #endif

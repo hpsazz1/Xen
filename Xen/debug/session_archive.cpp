@@ -31,12 +31,13 @@ bool same_failure_snapshot(const RuntimeSnapshot& left, const RuntimeSnapshot& r
         left.output_armed == right.output_armed && left.emergency_stopped == right.emergency_stopped;
 }
 void publish(const std::filesystem::path& path, const Json& data) {
-    const auto temp = std::filesystem::path(path.string() + ".tmp");
+    auto temp = path;
+    temp += L".tmp";
     std::ofstream output(temp, std::ios::binary | std::ios::trunc);
     output << data.dump(2); output.flush();
-    if (!output) throw std::runtime_error("归档文件写入失败: " + path.string());
+    if (!output) throw std::runtime_error("归档文件写入失败");
     output.close();
-    if (!output) throw std::runtime_error("归档文件关闭失败: " + path.string());
+    if (!output) throw std::runtime_error("归档文件关闭失败");
     // 唯一段文件从不替换；状态文件用 Windows 原子替换。
     if (std::filesystem::exists(path)) {
         if (!MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
@@ -141,9 +142,13 @@ struct SessionArchive::Impl {
             if (!report.start(report_config, message)) throw std::runtime_error(message);
             report.ingest(pending);
             if (!report.finalize(latest, message)) throw std::runtime_error(message);
-            publish(base.string() + ".meta.json", {
-                {"schema",1}, {"segment",number}, {"csv",base.filename().string()+".csv"},
-                {"json",base.filename().string()+".json"}, {"sample_count",pending.size()},
+            auto meta_path = base;
+            meta_path += L".meta.json";
+            const auto encoded_name = base.filename().u8string();
+            const std::string base_name(encoded_name.begin(), encoded_name.end());
+            publish(meta_path, {
+                {"schema",1}, {"segment",number}, {"csv",base_name+".csv"},
+                {"json",base_name+".json"}, {"sample_count",pending.size()},
                 {"first_sequence", pending.empty()?0:pending.front().sequence},
                 {"last_sequence", pending.empty()?0:pending.back().sequence},
                 {"first_control_steady_ns",std::to_string(pending.empty()?0:pending.front().frame_timing.control_steady_ns)},
@@ -178,13 +183,15 @@ struct SessionArchive::Impl {
             {"pre_truncated",batch.steady-window < started}, {"post_truncated",nullptr},
             {"segment_reference","segment-*.meta.json; select overlapping control/trigger steady timestamps"},
             {"coverage_manifest","manifest.json"}, {"closed",false}};
+        ended = std::max(ended, batch.steady);
+        ended_system = std::max(ended_system, batch.system);
         if (!batch.video_sync.empty()) value["video_sync"] = Json::parse(batch.video_sync);
         publish(std::filesystem::path(config.directory) / ("marker-" + std::to_string(number) + ".json"), value);
         // 仅已发布的标记进入清单计数；失败不能被计作落盘成功。
         { std::lock_guard lock(mutex); state.marker_count = number; }
     }
     void close_markers() {
-        for (const auto& entry : std::filesystem::directory_iterator(config.directory)) {
+        for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::path(config.directory))) {
             const auto name = entry.path().filename().string();
             if (!name.starts_with("marker-") || entry.path().extension() != ".json") continue;
             std::ifstream input(entry.path()); Json value; input >> value; input.close();
@@ -251,6 +258,10 @@ struct SessionArchive::Impl {
                 if (events.size() >= 2048 || stop_events.size() >= kAutoStopExecutionCapacity || Clock::now()-segment_started >= config.segment_interval) flush();
             }
             flush();
+            if (ended < started) {
+                ended = std::max(started, steady_ns());
+                ended_system = std::max(started_system, system_ns());
+            }
             // 末尾丢失后可能再无下一事件，仍以生产水位识别尾部缺口。
             if (auto_stop_watermark > auto_stop_sequence) {
                 std::lock_guard lock(mutex); state.auto_stop_events_dropped += auto_stop_watermark-auto_stop_sequence;
@@ -291,8 +302,9 @@ bool SessionArchive::start(const SessionArchiveConfig& config, std::string& erro
         impl_ = std::make_unique<Impl>(); impl_->config = config;
         impl_->trigger_sequence = config.trigger_sequence_baseline;
         impl_->auto_stop_sequence = impl_->auto_stop_watermark = config.auto_stop_sequence_baseline;
-        impl_->state.directory = config.directory; impl_->state.active = true; impl_->started = steady_ns();
-        impl_->started_system = system_ns();
+        impl_->state.directory = config.directory; impl_->state.active = true;
+        impl_->started = impl_->ended = steady_ns();
+        impl_->started_system = impl_->ended_system = system_ns();
         impl_->worker = std::thread([p=impl_.get()]{ p->run(); }); error.clear(); return true;
     } catch (const std::exception& ex) {
         try { error = ex.what(); impl_->error(error); } catch (...) {}

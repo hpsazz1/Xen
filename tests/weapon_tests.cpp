@@ -630,6 +630,34 @@ int main() {
         expect(m2.valid && m2.map_name == "de_ancient" && m2.context_epoch == m1.context_epoch,
                "de_ancient_night与de_ancient归一化一致，不触发虚假切图代际");
     }
+    {
+        // CS2 皮肤匕首（蝴蝶刀/爪子刀/骷髅刀等）必须识别为 NON_FIREARM，保持阵营与控制代际不断裂，且超时转 EXPIRED
+        GsiState skin_knives;
+        auto knife_payload = full;
+        knife_payload["player"]["team"] = "CT";
+        skin_knives.ingest(knife_payload.dump(), config, start, utc);
+        const auto base_snap = skin_knives.snapshot(start);
+        int ts_offset = 1;
+        for (const char* kname : {"weapon_knife_butterfly", "weapon_knife_karambit", "weapon_knife_skeleton", "weapon_knife_kukri"}) {
+            knife_payload["provider"]["timestamp"] = 1700000000 + ts_offset;
+            knife_payload["player"]["weapons"] = {
+                {"weapon_0", {{"name", kname}, {"type", "Knife"}, {"state", "active"}}}
+            };
+            const auto st = skin_knives.ingest(
+                knife_payload.dump(), config, start + std::chrono::seconds(ts_offset), utc + ts_offset * 1000);
+            const auto snap = skin_knives.snapshot(start + std::chrono::seconds(ts_offset));
+            expect(st == Status::NON_FIREARM && snap.status == Status::NON_FIREARM &&
+                   snap.team == Team::CT &&
+                   snap.team_epoch == base_snap.team_epoch &&
+                   snap.control_safety_epoch == base_snap.control_safety_epoch,
+                   "CS2 官方皮肤匕首必须识别为 NON_FIREARM 且不清空阵营或推进安全代际");
+            ++ts_offset;
+        }
+        const auto expired_knife = skin_knives.snapshot(start + std::chrono::seconds(ts_offset) + 3s);
+        expect(expired_knife.status == Status::EXPIRED && !expired_knife.player_playing &&
+               !expired_knife.player_health.has_value() && expired_knife.team == Team::UNKNOWN,
+               "持非枪械状态下超过 TTL 断流必须转为 EXPIRED 并清除存活标记");
+    }
     // 只测试纯解码/时间状态，不start接收器、不监听、不访问游戏或设备。
     return failures == 0 ? 0 : 1;
 }

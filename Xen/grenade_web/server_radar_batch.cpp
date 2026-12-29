@@ -266,11 +266,11 @@ void Server::Impl::set_radar_color(const Json& body) {
     clear_auto_hud_locked();
 }
 
-void Server::Impl::update_context() {
-    current = gsi->map_snapshot();
+weapon::MapSnapshot Server::Impl::update_context(std::uint64_t* generation_out) {
+    auto snap = gsi->map_snapshot();
     const auto now = Clock::now();
-    if (!current.valid || current.map_name.empty() || now < current.received_at || now >= current.valid_until) {
-        current.valid = false; current.map_name.clear(); current.local_team = weapon::Team::UNKNOWN;
+    if (!snap.valid || snap.map_name.empty() || now < snap.received_at || now >= snap.valid_until) {
+        snap.valid = false; snap.map_name.clear(); snap.local_team = weapon::Team::UNKNOWN;
     }
     if (radar) {
         const auto weapon_snapshot = gsi->snapshot();
@@ -282,19 +282,20 @@ void Server::Impl::update_context() {
         case weapon::RoundPhase::OVER: phase = radar::RoundPhase::OVER; break;
         default: break;
         }
-        const auto team = current.local_team == weapon::Team::T ? "T" :
-            current.local_team == weapon::Team::CT ? "CT" : "";
+        const auto team = snap.local_team == weapon::Team::T ? "T" :
+            snap.local_team == weapon::Team::CT ? "CT" : "";
         const bool local_alive = weapon_snapshot.identity_match && weapon_snapshot.player_playing &&
             weapon_snapshot.player_health && *weapon_snapshot.player_health > 0;
-        radar->update_game(current.valid ? current.map_name : "", team, phase, now, local_alive,
+        radar->update_game(snap.valid ? snap.map_name : "", team, phase, now, local_alive,
             weapon_snapshot.carries_c4 && weapon_snapshot.team == weapon::Team::T,
             weapon_snapshot.round_number);
     }
-    const auto next = std::make_tuple(current.valid, current.map_name, current.local_team, current.context_epoch);
+    const auto next = std::make_tuple(snap.valid, snap.map_name, snap.local_team, snap.context_epoch);
+    std::scoped_lock lock(mutex, auto_hud_mutex);
+    current = snap;
     if (!identity || next != *identity) {
         if (generation == std::numeric_limits<std::uint64_t>::max()) throw std::runtime_error("网页状态代际已耗尽");
         ++generation; identity = next;
-        std::scoped_lock lock(mutex,auto_hud_mutex);
         selection_context = selection_key();
         clear_auto_hud_locked();
         if (selection_request) {
@@ -302,10 +303,11 @@ void Server::Impl::update_context() {
             selection_reason = "地图或阵营已改变，请重新选择";
         }
     }
-    std::lock_guard lock(mutex);
     if (selection_state == "pending" && now >= selection_deadline) {
         selection_state = "failed"; selection_reason = "方案载入超时，请重新选择";
     }
+    if (generation_out) *generation_out = generation;
+    return snap;
 }
 
 bool Server::Impl::reference_updated_since(
@@ -348,9 +350,13 @@ void Server::Impl::batch_fail(const std::string& reason) {
 
 void Server::Impl::batch_loop() noexcept {
     try {
-        for (std::size_t index = 0; index < batch_queue.size(); ++index) {
+        const auto local_queue = [&] {
+            std::lock_guard lock(mutex);
+            return batch_queue;
+        }();
+        for (std::size_t index = 0; index < local_queue.size(); ++index) {
             if (stopping || batch_stopping) break;
-            const auto plan_id = batch_queue[index];
+            const auto& plan_id = local_queue[index];
             {
                 std::lock_guard lock(mutex);
                 batch.current_plan = plan_id;
@@ -406,21 +412,22 @@ void Server::Impl::batch_loop() noexcept {
 }
 
 std::pair<int,std::string> Server::Impl::start_batch(Clock::time_point deadline) {
-    update_context();
-    if (!current.valid || current.local_team == weapon::Team::UNKNOWN)
+    const auto cur = update_context();
+    if (!cur.valid || cur.local_team == weapon::Team::UNKNOWN)
         return {409,Json{{"ok",false},{"reason","GSI地图/阵营未就绪"}}.dump()};
     {
         std::lock_guard lock(mutex);
         if (batch.running) return {409,Json{{"ok",false},{"reason","已有批量采集在进行"}}.dump()};
     }
-    if (!refresh_catalog(deadline))
+    std::string catalog_snapshot;
+    if (!refresh_catalog(deadline, &catalog_snapshot))
         return {409,Json{{"ok",false},{"reason","道具清单不可用"}}.dump()};
-    const auto entries = Json::parse(catalog);
+    const auto entries = Json::parse(catalog_snapshot);
     std::vector<std::string> queue;
     const auto root = std::filesystem::canonical(std::filesystem::u8path(config.plans_root));
     for (const auto& item : entries) {
-        if (!item.is_object() || item.value("map",std::string{}) != current.map_name ||
-            item.value("team",std::string{}) != weapon::team_name(current.local_team)) continue;
+        if (!item.is_object() || item.value("map",std::string{}) != cur.map_name ||
+            item.value("team",std::string{}) != weapon::team_name(cur.local_team)) continue;
         const auto id = item.value("id",std::string{});
         if (id.empty()) continue;
         const auto plan_path = std::filesystem::canonical(root / std::filesystem::u8path(id));
@@ -461,12 +468,12 @@ std::string Server::Impl::batch_status_json() {
 }
 
 std::string Server::Impl::context_json() {
-    update_context();
-    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(current.valid_until - Clock::now()).count();
-    const bool valid = current.valid && remaining > 0;
-    auto result = Json{{"valid",valid},{"map",valid ? current.map_name : std::string{}},
-        {"team",valid && current.local_team != weapon::Team::UNKNOWN ? weapon::team_name(current.local_team) : ""},
-        {"epoch",std::to_string(current.context_epoch)},
+    const auto cur = update_context();
+    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(cur.valid_until - Clock::now()).count();
+    const bool valid = cur.valid && remaining > 0;
+    auto result = Json{{"valid",valid},{"map",valid ? cur.map_name : std::string{}},
+        {"team",valid && cur.local_team != weapon::Team::UNKNOWN ? weapon::team_name(cur.local_team) : ""},
+        {"epoch",std::to_string(cur.context_epoch)},
         {"remaining_ms",valid ? std::min<std::int64_t>(remaining,10000) : 0},
         {"auto_switch_generation",auto_switch_generation.load(std::memory_order_relaxed)},
         {"cycle_station_generation",cycle_station_generation.load(std::memory_order_relaxed)}};
@@ -525,7 +532,8 @@ std::string Server::Impl::context_json() {
 }
 
 std::string Server::Impl::capture_context_json(Clock::time_point request_deadline, bool standing) {
-    update_context();
+    std::uint64_t initial_generation = 0;
+    weapon::MapSnapshot cur = update_context(&initial_generation);
     std::shared_ptr<const debug_session::Snapshot> selected;
     Clock::time_point received;
     std::uint64_t revision;
@@ -542,15 +550,15 @@ std::string Server::Impl::capture_context_json(Clock::time_point request_deadlin
     }
     Json result{{"ready",false},{"reason",""},{"map",""},{"team",""},{"generation",""},
         {"remaining_ms",0},{"plan_id",""},{"plan",Json::object()},{"plan_sha256",""}};
+    std::uint64_t latest_generation = initial_generation;
     try {
-        const auto initial_generation = generation;
         const auto check = [&] {
-            update_context();
+            cur = update_context(&latest_generation);
             const auto now = Clock::now();
             if (stopping || now >= request_deadline) throw std::runtime_error("采集方案读取已停止或超时");
             if (!selected || received == Clock::time_point{} || now < received || now >= received + kCaptureHeartbeat)
                 throw std::runtime_error("辅机界面状态未就绪或已过期");
-            if (!current.valid || current.local_team == weapon::Team::UNKNOWN || generation != initial_generation)
+            if (!cur.valid || cur.local_team == weapon::Team::UNKNOWN || latest_generation != initial_generation)
                 throw std::runtime_error("游戏地图或本地阵营未就绪");
             std::lock_guard lock(mutex);
             if (revision != capture_revision) throw std::runtime_error("采集期间当前方案或状态已改变");
@@ -601,7 +609,7 @@ std::string Server::Impl::capture_context_json(Clock::time_point request_deadlin
             !movement::timeline::parse_plan(selected->grenade_current,expected,error) ||
             movement::timeline::plan_json(parsed) != movement::timeline::plan_json(expected))
             throw std::runtime_error("磁盘道具方案与已启用方案不一致，请重新载入");
-        if (parsed.map != current.map_name || movement::timeline::plan_team(parsed) != weapon::team_name(current.local_team))
+        if (parsed.map != cur.map_name || movement::timeline::plan_team(parsed) != weapon::team_name(cur.local_team))
             throw std::runtime_error("当前方案与游戏地图或本地阵营不匹配");
         const auto name = path.filename().u8string();
         const std::string plan_id(name.begin(),name.end());
@@ -609,10 +617,10 @@ std::string Server::Impl::capture_context_json(Clock::time_point request_deadlin
             throw std::runtime_error("当前方案文件名不能用于采集");
         const auto hash = sha256(bytes);
         check();
-        const auto until = std::min(current.valid_until,received + kCaptureHeartbeat);
+        const auto until = std::min(cur.valid_until,received + kCaptureHeartbeat);
         const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(until - Clock::now()).count();
         if (remaining <= 0) throw std::runtime_error("采集上下文已经过期");
-        result.update({{"ready",true},{"map",current.map_name},{"team",weapon::team_name(current.local_team)},
+        result.update({{"ready",true},{"map",cur.map_name},{"team",weapon::team_name(cur.local_team)},
             {"remaining_ms",remaining},{"plan_id",plan_id},{"plan",plan},{"plan_sha256",hash}});
     } catch (const std::exception&) {
         // 错误正文不回传系统路径、原始JSON或配置；诊断只使用受控中文状态。
@@ -621,13 +629,18 @@ std::string Server::Impl::capture_context_json(Clock::time_point request_deadlin
         catch (const Json::exception&) { result["reason"] = "当前方案文件格式无效"; }
         catch (const std::exception& error) { result["reason"] = error.what(); }
     }
-    const auto next = std::make_tuple(revision,generation,result["ready"].get<bool>(),
-        result["ready"].get<bool>() ? result["plan_sha256"].get<std::string>() : result["reason"].get<std::string>());
-    if (!capture_identity || next != *capture_identity) {
-        if (capture_generation == std::numeric_limits<std::uint64_t>::max()) throw std::runtime_error("采集代际已耗尽");
-        ++capture_generation; capture_identity = next;
+    std::string cap_gen_str;
+    {
+        std::lock_guard lock(mutex);
+        const auto next = std::make_tuple(revision,latest_generation,result["ready"].get<bool>(),
+            result["ready"].get<bool>() ? result["plan_sha256"].get<std::string>() : result["reason"].get<std::string>());
+        if (!capture_identity || next != *capture_identity) {
+            if (capture_generation == std::numeric_limits<std::uint64_t>::max()) throw std::runtime_error("采集代际已耗尽");
+            ++capture_generation; capture_identity = next;
+        }
+        cap_gen_str = prefix + "-capture-" + std::to_string(capture_generation);
     }
-    result["generation"] = prefix + "-capture-" + std::to_string(capture_generation);
+    result["generation"] = std::move(cap_gen_str);
     auto encoded = result.dump();
     if (encoded.size() > kMaximumResponse) return Json{{"ready",false},{"reason","采集方案响应超过大小限制"},
         {"map",""},{"team",""},{"generation",result["generation"]},{"remaining_ms",0},

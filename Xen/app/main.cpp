@@ -70,10 +70,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         app_message = "未找到 config.ini，已按代码默认值生成；物理输出保持禁用。";
     }
     config_store.initialize(config);
-    LOG_INFO("app","配置路径={} created={} error={} detector_backend={} capture_backend={} mouse_backend={} model={}",
-        config_path,config_created,config_error,
-        static_cast<int>(config.detector.backend),static_cast<int>(config.capture.backend),
-        static_cast<int>(config.mouse.backend),config.detector.model_path);
     try {
         std::ofstream diagnostic(std::filesystem::u8path(config_path).parent_path() / "config-loaded.txt",
             std::ios::binary | std::ios::trunc);
@@ -171,6 +167,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         return startup_boundary.finish(0);
     }
     Log::register_module("app", LogLevel::INFO);
+    LOG_INFO("app","配置路径={} created={} error={} detector_backend={} capture_backend={} mouse_backend={} model={}",
+        config_path,config_created,config_error,
+        static_cast<int>(config.detector.backend),static_cast<int>(config.capture.backend),
+        static_cast<int>(config.mouse.backend),config.detector.model_path);
     if (model_directory_ready) {
         LOG_INFO(
             "app", "模型目录已准备: {}, 可用模型={}",
@@ -795,8 +795,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         const bool device_change_requires_stop = (!same_mouse_config(active_input_config, config.mouse) ||
             !same_gsi_config(active_gsi_config,config.gsi)) &&
             (runtime.snapshot().state != RuntimeState::STOPPED || report_lifecycle.finishing());
-        if (actions.save_config_requested && (report_lifecycle.stopping() || debug_workspace.busy() || overlay.background_busy() || device_change_requires_stop)) {
-            app_message = "请先结束后台调试与弹道任务，再保存或切换设备配置。";
+        if (actions.save_config_requested && (report_lifecycle.stopping() || debug_workspace.busy() || movement_radar_assist.active() || overlay.background_busy() || device_change_requires_stop)) {
+            app_message = "请先结束后台调试、身法与弹道任务，再保存或切换设备配置。";
         } else if (actions.save_config_requested && !overlay.close_requested()) {
             // 保存草稿不要求模型文件已经到位；实际启动/应用模型时再解析存在性。
             if (save_current_config(config_error)) {

@@ -569,18 +569,32 @@ void Runtime::Impl::pipeline_loop() noexcept {
                     last_phantom_head_log_at = log_now;
                 }
             }
-            if (!aim_frame.detections.empty() && !frame->bgr.empty()) {
-                detector::detail::SceneStateMetrics scene_metrics;
-                if (runtime::detail::suppress_flashbang_whiteout(
-                        frame->bgr, aim_frame.detections, &scene_metrics)) {
-                    const auto log_now = std::chrono::steady_clock::now();
-                    if (last_whiteout_log_at == std::chrono::steady_clock::time_point{} ||
-                        log_now - last_whiteout_log_at >= std::chrono::seconds(1)) {
-                        LOG_INFO("runtime",
-                                 "闪光白屏态已抑制检测输出: mean_luma={:.1f}, std={:.1f}, bright_ratio={:.2f}",
-                                 scene_metrics.mean_luma, scene_metrics.luma_stddev,
-                                 scene_metrics.bright_pixel_ratio);
-                        last_whiteout_log_at = log_now;
+            if (!aim_frame.detections.empty() || !detections.empty()) {
+                CapturedFrame whiteout_cpu_frame;
+                const cv::Mat* scene_bgr = nullptr;
+                if (!frame->bgr.empty()) {
+                    scene_bgr = &frame->bgr;
+                } else if (gpu_readback_sequence == frame->timing.sequence && gpu_readback_valid) {
+                    scene_bgr = &gpu_readback_bgr;
+                } else if (!aim_frame.detections.empty() && ensure_cpu_frame(whiteout_cpu_frame)) {
+                    scene_bgr = &whiteout_cpu_frame.bgr;
+                }
+                if (scene_bgr && !scene_bgr->empty()) {
+                    detector::detail::SceneStateMetrics scene_metrics;
+                    auto& guard_target = !aim_frame.detections.empty() ? aim_frame.detections : detections;
+                    if (runtime::detail::suppress_flashbang_whiteout(
+                            *scene_bgr, guard_target, &scene_metrics)) {
+                        aim_frame.detections.clear();
+                        detections.clear();
+                        const auto log_now = std::chrono::steady_clock::now();
+                        if (last_whiteout_log_at == std::chrono::steady_clock::time_point{} ||
+                            log_now - last_whiteout_log_at >= std::chrono::seconds(1)) {
+                            LOG_INFO("runtime",
+                                     "闪光白屏态已抑制检测输出: mean_luma={:.1f}, std={:.1f}, bright_ratio={:.2f}",
+                                     scene_metrics.mean_luma, scene_metrics.luma_stddev,
+                                     scene_metrics.bright_pixel_ratio);
+                            last_whiteout_log_at = log_now;
+                        }
                     }
                 }
             }

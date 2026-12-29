@@ -50,6 +50,9 @@ inline bool valid_aim_config(const AimConfig& config) noexcept {
            std::isfinite(config.output_slew_counts_per_second) &&
            config.output_slew_counts_per_second >= 0.0f &&
            config.output_slew_counts_per_second <= 5000.0f &&
+           std::isfinite(config.target_transition_ms) &&
+           config.target_transition_ms >= 0.0f &&
+           config.target_transition_ms <= 500.0f &&
            std::isfinite(config.control_delay_ms) &&
            config.control_delay_ms >= 0.0f &&
            config.control_delay_ms <= 100.0f &&

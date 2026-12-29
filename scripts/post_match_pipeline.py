@@ -25,7 +25,9 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 HOST_REC_DEFAULT = pathlib.Path(r"C:\Users\Administrator\Videos\XenRecorder")
 AUX_ROOT_DEFAULT = pathlib.Path(r"\\192.168.3.20\XenLab$\releases\Xen-current")
 HARVEST_BASE_DEFAULT = ROOT / "cache" / "datasets"
-DEFAULT_PT_MODEL = ROOT / "cache" / "model-training-20261227" / "runs" / "v7-maxperf-rtx5070ti" / "weights" / "best.pt"
+_CANDIDATE_V8_PT = ROOT / "cache" / "model-training-20261229" / "90K-v11n-0.3.pt"
+_LEGACY_V7_PT = ROOT / "cache" / "model-training-20261227" / "runs" / "v7-maxperf-rtx5070ti" / "weights" / "best.pt"
+DEFAULT_PT_MODEL = _CANDIDATE_V8_PT if _CANDIDATE_V8_PT.is_file() else _LEGACY_V7_PT
 DEFAULT_CS2_TEACHER = ROOT / "cache" / "model-training-20261229" / "90K-v26n-1.0.pt"
 DEFAULT_COCO_TEACHER = ROOT / "cache" / "model-training-20261229" / "yolo26l.pt"
 
@@ -167,10 +169,11 @@ def run_audit(aux_root: pathlib.Path, host_rec: pathlib.Path) -> dict:
                     "giant_phantom_heads": giant_heads,
                 })
 
-    # 3. Aux latest runtime CSVs (up to 5)
+    # 3. Aux latest runtime CSVs (up to 5, including *-archive/segment-*.csv)
     rt_dir = aux_root / "cache" / "runtime"
     if rt_dir.is_dir():
-        for cf in sorted(rt_dir.glob("*.csv"), key=lambda p: p.stat().st_mtime, reverse=True)[:5]:
+        rt_candidates = list(rt_dir.glob("*.csv")) + list(rt_dir.glob("*-archive/segment-*.csv"))
+        for cf in sorted(rt_candidates, key=lambda p: p.stat().st_mtime, reverse=True)[:5]:
             with cf.open("r", encoding="utf-8", errors="replace", newline="") as f:
                 header = None
                 for line in f:
@@ -196,7 +199,8 @@ def run_audit(aux_root: pathlib.Path, host_rec: pathlib.Path) -> dict:
                     dx_s = col(row, "aim_command_dx_counts")
                     if dx_s and abs(float(dx_s)) > 0:
                         dx_vals.append(abs(float(dx_s)))
-                    if col(row, "recoil_y_owned") in ("1", "true"):
+                    owned_s = col(row, "aim_recoil_y_owned") or col(row, "recoil_y_owned")
+                    if owned_s.strip().lower() in ("1", "true", "yes"):
                         recoil_y += 1
                         dy_s = col(row, "aim_command_dy_counts")
                         if dy_s and abs(float(dy_s)) > 0:
@@ -274,57 +278,116 @@ def _box_iou(a: tuple[float, float, float, float], b: tuple[float, float, float,
     return inter / max(1e-9, aa + ab - inter)
 
 
+def arbitrate_dual_teacher_sample(
+    student_boxes: list[tuple[int, float, float, float, float, float]],
+    cs2_teacher_boxes: list[tuple[int, float, float, float, float, float]],
+    coco_person_boxes: list[tuple[float, float, float, float, float]],
+    min_student_conf: float = 0.25,
+    min_cs2_conf: float = 0.45,
+    min_coco_conf: float = 0.35,
+    disagree_max_conf: float = 0.25,
+) -> tuple[str, list[tuple[int, float, float, float, float, float]]]:
+    """双强教师交叉仲裁辅机采集帧（含低置信/头皮位边界难例与漏检补盲）：
+    返回 (verdict, verified_boxes)：
+    - "teacher_disagree_hn": 学生有框但双强教师均判无人 -> 硬负样本（空标签）
+    - "clean_positive"     : 双强教师一致背书且全图无悬空弱框/未覆盖人物，输出高精度教师框作为真值标签
+    - "drop_ambiguous"     : 单边认可、存在悬空弱框或未覆盖漏标冲突 -> 丢弃
+    """
+    max_cs2 = max((b[5] for b in cs2_teacher_boxes), default=0.0)
+    max_coco = max((b[4] for b in coco_person_boxes), default=0.0)
+    if student_boxes and max_cs2 < disagree_max_conf and max_coco < disagree_max_conf:
+        return "teacher_disagree_hn", []
+
+    # 存在介于 [disagree_max_conf, min_cs2_conf) 的半信半疑 CS2 教师弱框时保守丢弃，避免漏标污染
+    if any(disagree_max_conf <= b[5] < min_cs2_conf for b in cs2_teacher_boxes):
+        return "drop_ambiguous", []
+
+    cs2_strong = [b for b in cs2_teacher_boxes if b[5] >= min_cs2_conf]
+    if not cs2_strong:
+        return "drop_ambiguous", []
+
+    # 1) 验证每个 CS2 强教师框均得到跨模型交叉确认
+    cs2_bodies = [b for b in cs2_strong if b[0] in (0, 2)]
+    for tcid, tx1, ty1, tx2, ty2, tcf in cs2_strong:
+        if tcid in (0, 2):
+            coco_ok = any(
+                cf >= min_coco_conf and _box_iou((tx1, ty1, tx2, ty2), (cx1, cy1, cx2, cy2)) >= 0.30
+                for cx1, cy1, cx2, cy2, cf in coco_person_boxes
+            )
+            if not coco_ok:
+                return "drop_ambiguous", []
+        elif tcid in (1, 3):
+            want_body_cid = 0 if tcid == 1 else 2
+            hx, hy = (tx1 + tx2) * 0.5, (ty1 + ty2) * 0.5
+            assoc_body = any(
+                bcid == want_body_cid
+                and bx1 <= hx <= bx2
+                and (by1 - 0.10 * (by2 - by1)) <= hy <= (by1 + 0.50 * (by2 - by1))
+                for bcid, bx1, by1, bx2, by2, _ in cs2_bodies
+            )
+            coco_head_ok = any(
+                cf >= min_coco_conf
+                and (
+                    _box_iou((tx1, ty1, tx2, ty2), (cx1, cy1, cx2, cy2)) >= 0.15
+                    or (cx1 <= hx <= cx2 and cy1 <= hy <= cy2)
+                )
+                for cx1, cy1, cx2, cy2, cf in coco_person_boxes
+            )
+            student_head_ok = tcf >= 0.52 and any(
+                scid == tcid and scf >= min_student_conf and _box_iou((sx1, sy1, sx2, sy2), (tx1, ty1, tx2, ty2)) >= 0.40
+                for scid, sx1, sy1, sx2, sy2, scf in student_boxes
+            )
+            if not (assoc_body or coco_head_ok or student_head_ok):
+                return "drop_ambiguous", []
+        else:
+            return "drop_ambiguous", []
+
+    # 2) 防止画面中存在 COCO 高置信人物但 CS2 强教师完全漏检（避免把漏标图带入训练集）
+    for cx1, cy1, cx2, cy2, cf in coco_person_boxes:
+        if cf < 0.55:
+            continue
+        covered = any(
+            _box_iou((tx1, ty1, tx2, ty2), (cx1, cy1, cx2, cy2)) >= 0.25
+            or (cx1 <= (tx1 + tx2) * 0.5 <= cx2 and cy1 <= (ty1 + ty2) * 0.5 <= cy2)
+            for _, tx1, ty1, tx2, ty2, _ in cs2_strong
+        )
+        if not covered:
+            return "drop_ambiguous", []
+
+    # 3) 学生预测框核对：允许学生低置信（如 <0.58 半间隔难例）、漏检头框或 0 框探索漏检，
+    #    但若学生报出了与 CS2 强教师冲突的异类框或未匹配背景误报框，则作为歧义帧丢弃。
+    for scid, sx1, sy1, sx2, sy2, scf in student_boxes:
+        if scf < min_student_conf:
+            continue
+        matched = any(
+            tcid == scid and _box_iou((sx1, sy1, sx2, sy2), (tx1, ty1, tx2, ty2)) >= 0.40
+            for tcid, tx1, ty1, tx2, ty2, _ in cs2_strong
+        )
+        if not matched:
+            return "drop_ambiguous", []
+
+    return "clean_positive", cs2_strong
+
+
 def classify_dual_teacher_sample(
     student_boxes: list[tuple[int, float, float, float, float, float]],
     cs2_teacher_boxes: list[tuple[int, float, float, float, float, float]],
     coco_person_boxes: list[tuple[float, float, float, float, float]],
-    min_student_conf: float = 0.60,
+    min_student_conf: float = 0.25,
     min_cs2_conf: float = 0.45,
     min_coco_conf: float = 0.35,
     disagree_max_conf: float = 0.25,
 ) -> str:
-    """双强教师交叉仲裁辅机采集帧：
-    - student_boxes     : [(class_id, x1, y1, x2, y2, conf), ...]
-    - cs2_teacher_boxes : 跨架构 CS2 4 类教师预测 [(class_id, x1, y1, x2, y2, conf), ...]
-    - coco_person_boxes : 通用视觉大教师（COCO person）预测 [(x1, y1, x2, y2, conf), ...]
-
-    返回：
-    - "teacher_disagree_hn": 学生触发但双教师均判无人 -> 高价值硬负样本
-    - "clean_positive"     : 双教师一致认可且无遗漏高置信目标 -> 可直接入训的黄金正例
-    - "drop_ambiguous"     : 仅单边认可或存在低置信/漏标冲突 -> 丢弃
-    """
-    if not student_boxes:
-        return "drop_ambiguous"
-    max_cs2 = max((b[5] for b in cs2_teacher_boxes), default=0.0)
-    max_coco = max((b[4] for b in coco_person_boxes), default=0.0)
-    if max_cs2 < disagree_max_conf and max_coco < disagree_max_conf:
-        return "teacher_disagree_hn"
-
-    if any(b[5] < min_student_conf for b in student_boxes):
-        return "drop_ambiguous"
-
-    matched_cs2: set[int] = set()
-    for cid, x1, y1, x2, y2, _ in student_boxes:
-        best_k, best_i = -1, 0.0
-        for k, (tcid, tx1, ty1, tx2, ty2, tcf) in enumerate(cs2_teacher_boxes):
-            if tcid == cid and tcf >= min_cs2_conf:
-                iv = _box_iou((x1, y1, x2, y2), (tx1, ty1, tx2, ty2))
-                if iv > best_i:
-                    best_i, best_k = iv, k
-        if best_k < 0 or best_i < 0.45:
-            return "drop_ambiguous"
-        matched_cs2.add(best_k)
-        if cid in (0, 2):
-            coco_ok = any(
-                cf >= min_coco_conf and _box_iou((x1, y1, x2, y2), (cx1, cy1, cx2, cy2)) >= 0.30
-                for cx1, cy1, cx2, cy2, cf in coco_person_boxes
-            )
-            if not coco_ok:
-                return "drop_ambiguous"
-
-    if any(k not in matched_cs2 and b[5] >= 0.55 for k, b in enumerate(cs2_teacher_boxes)):
-        return "drop_ambiguous"
-    return "clean_positive"
+    verdict, _ = arbitrate_dual_teacher_sample(
+        student_boxes,
+        cs2_teacher_boxes,
+        coco_person_boxes,
+        min_student_conf=min_student_conf,
+        min_cs2_conf=min_cs2_conf,
+        min_coco_conf=min_coco_conf,
+        disagree_max_conf=disagree_max_conf,
+    )
+    return verdict
 
 
 def run_harvest(aux_root: pathlib.Path, host_rec: pathlib.Path, out_root: pathlib.Path,
@@ -486,7 +549,7 @@ def run_harvest(aux_root: pathlib.Path, host_rec: pathlib.Path, out_root: pathli
                 except Exception:
                     continue
                 dets = obj.get("detections", [])
-                if not dets:
+                if not isinstance(dets, list):
                     continue
                 img_path = None
                 for ext in (".png", ".jpg", ".jpeg"):
@@ -501,10 +564,10 @@ def run_harvest(aux_root: pathlib.Path, host_rec: pathlib.Path, out_root: pathli
                 s_boxes = [
                     (int(d["class_id"]), float(d["x1"]), float(d["y1"]), float(d["x2"]), float(d["y2"]), float(d.get("confidence", 0)))
                     for d in dets
-                    if 0 <= int(d.get("class_id", -1)) <= 3 and float(d["x2"]) > float(d["x1"]) and float(d["y2"]) > float(d["y1"])
+                    if isinstance(d, dict) and 0 <= int(d.get("class_id", -1)) <= 3 and float(d["x2"]) > float(d["x1"]) and float(d["y2"]) > float(d["y1"])
                 ]
-                if s_boxes:
-                    aux_cands.append({"path": img_path, "stem": f"{sname}_{jf.stem}", "w": w_img, "h": h_img, "s_boxes": s_boxes})
+                # 同时纳入有框样本与 0 框探索/新颖帧，由双强教师统一捞回学生完全漏检真敌
+                aux_cands.append({"path": img_path, "stem": f"{sname}_{jf.stem}", "w": w_img, "h": h_img, "s_boxes": s_boxes})
         for bi in range(0, len(aux_cands), 64):
             batch = aux_cands[bi:bi + 64]
             paths = [str(c["path"]) for c in batch]
@@ -526,15 +589,15 @@ def run_harvest(aux_root: pathlib.Path, host_rec: pathlib.Path, out_root: pathli
                         r_coco.boxes.conf.cpu().numpy(),
                     )
                 ] if (r_coco.boxes is not None and len(r_coco.boxes) > 0) else []
-                verdict = classify_dual_teacher_sample(cand["s_boxes"], cs2_b, coco_b)
-                if verdict == "clean_positive":
+                verdict, verified_boxes = arbitrate_dual_teacher_sample(cand["s_boxes"], cs2_b, coco_b)
+                if verdict == "clean_positive" and verified_boxes:
                     dst_img = clean_pos_dir / f"{cand['stem']}{cand['path'].suffix}"
                     shutil.copy2(cand["path"], dst_img)
                     w_img, h_img = cand["w"], cand["h"]
                     lbl = [
                         f"{cid} {max(0.0, min(1.0, (x1+x2)*0.5/w_img)):.6f} {max(0.0, min(1.0, (y1+y2)*0.5/h_img)):.6f} "
                         f"{max(1e-4, min(1.0, (x2-x1)/w_img)):.6f} {max(1e-4, min(1.0, (y2-y1)/h_img)):.6f}"
-                        for cid, x1, y1, x2, y2, _ in cand["s_boxes"]
+                        for cid, x1, y1, x2, y2, _ in verified_boxes
                     ]
                     (clean_pos_dir / f"{cand['stem']}.txt").write_text("\n".join(lbl) + "\n", encoding="utf-8")
                     dual_stats["clean_positives"] += 1
@@ -684,8 +747,22 @@ def main() -> int:
             coco_teacher_model=None if args.no_dual_teacher else args.coco_teacher,
         )
     if args.human_motion:
-        res = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "scripts" / "fit_human_aim_profile.py")],
-                             capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+        hm_cmd = [
+            sys.executable,
+            "-I",
+            "-B",
+            str(ROOT / "scripts" / "fit_human_aim_profile.py"),
+            "--input-dir",
+            str(args.aux_root / "cache" / "human-motion"),
+            "--config",
+            str(args.aux_root / "config.ini"),
+        ]
+        rt_dir = args.aux_root / "cache" / "runtime"
+        if rt_dir.exists():
+            hm_cmd.extend(["--telemetry-csv", str(rt_dir)])
+        if args.dry_run:
+            hm_cmd.append("--dry-run")
+        res = subprocess.run(hm_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
         out["human_motion"] = json.loads(res.stdout) if res.returncode == 0 and res.stdout.strip().startswith("{") else {"exit": res.returncode, "stderr": res.stderr.strip()}
     if args.cleanup:
         out["cleanup"] = run_cleanup(

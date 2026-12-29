@@ -1702,6 +1702,7 @@ void color_drift_and_cone_edge_regression() {
         cv::Mat bg(479, 479, CV_8U, cv::Scalar(55));
         std::filesystem::create_directories(std::filesystem::u8path(cfg.cache_root) / "backgrounds");
         cv::imwrite((std::filesystem::u8path(cfg.cache_root) / "backgrounds" / "de_mirage.png").string(), bg);
+        cv::imwrite((std::filesystem::u8path(cfg.cache_root) / "backgrounds" / "de_inferno.png").string(), bg);
         service.update_game("de_dust2", "T", radar::RoundPhase::LIVE, t, true, false, 9);
         service.update_game("de_mirage", "T", radar::RoundPhase::LIVE, t + std::chrono::milliseconds(10), true, false, 9);
         auto draw_self = [](cv::Mat& img, cv::Point c, cv::Scalar color) {
@@ -1729,8 +1730,55 @@ void color_drift_and_cone_edge_regression() {
         expect(after && after->self_color_locked && std::abs(after->self_color_g - init_g) <= 2,
                "锁定橙色后混色干扰不得将锁定色绿通道拖偏，实际 init_g=" + std::to_string(init_g) +
                " after_g=" + std::to_string(after ? after->self_color_g : -1));
+
+        const auto gen_before = Json::parse(service.context_json(t + std::chrono::milliseconds(410)))
+            .value("self_color_generation", std::string{});
+        // 跨大厅空 map="" 切入新地图且无热身直进 FREEZETIME 时，必须清除上局锁色
+        service.update_game("", "", radar::RoundPhase::UNKNOWN, t + std::chrono::milliseconds(500), false, false, std::nullopt);
+        service.update_game("de_inferno", "CT", radar::RoundPhase::FREEZETIME, t + std::chrono::milliseconds(600), true, false, 0);
+        const auto pos_after_switch = service.latest(t + std::chrono::milliseconds(610));
+        const auto ctx_after_switch = Json::parse(service.context_json(t + std::chrono::milliseconds(610)));
+        expect(pos_after_switch && !pos_after_switch->self_color_locked &&
+               service.position_json(t + std::chrono::milliseconds(610)).find("\"self_color_locked\":false") != std::string::npos &&
+               ctx_after_switch.value("self_color_generation", std::string{}) != gen_before,
+               "经历大厅空 map 后切换至新地图直入 FREEZETIME 必须清除上局残留锁色");
+
+        // 同图经大厅空 map="" 后重开第 0 回合也必须清除上局锁色
+        for (int i = 0; i < 4; ++i) {
+            cv::Mat img(479, 479, CV_8UC3, cv::Scalar(55, 55, 55));
+            draw_self(img, {240, 240}, cv::Scalar(45, 119, 210));
+            service.submit_frame(encoded(img), {0, "de_inferno", "CT", 0}, t + std::chrono::milliseconds(620 + i * 20));
+        }
+        const auto relocked = service.latest(t + std::chrono::milliseconds(720));
+        expect(relocked && relocked->self_color_locked, "新图冻结期应能重新学习自身锁色");
+        service.update_game("", "", radar::RoundPhase::UNKNOWN, t + std::chrono::milliseconds(800), false, false, std::nullopt);
+        service.update_game("de_inferno", "CT", radar::RoundPhase::FREEZETIME, t + std::chrono::milliseconds(900), true, false, 0);
+        const auto pos_same_map = service.latest(t + std::chrono::milliseconds(910));
+        expect(pos_same_map && !pos_same_map->self_color_locked,
+               "同图经历大厅空 map 后重开第 0 回合直入 FREEZETIME 必须清除上局残留锁色");
+
         std::error_code ec;
         std::filesystem::remove_all(std::filesystem::u8path(cfg.cache_root), ec);
+    }
+    // YawAssist 恰好在最后一步（step == maximum_steps - 1）收敛进容差时必须标记 aligned=true
+    {
+        radar::YawAssistConfig ycfg;
+        ycfg.counts_per_degree = 10.0;
+        ycfg.maximum_counts_per_step = 150.0;
+        ycfg.maximum_steps = 2;
+        ycfg.tolerance_deg = 1.0;
+        ycfg.handoff_deadband_deg = 0.0;
+        ycfg.output_gain = 1.0;
+        double screen_yaw = 20.0; // target_game_yaw=90 -> target_screen_yaw=0
+        radar::YawAssistCallbacks ycb;
+        ycb.measure = [&]() -> std::optional<radar::YawReading> {
+            radar::YawReading r; r.yaw_screen_deg = screen_yaw; return r;
+        };
+        ycb.permitted = [] { return true; };
+        ycb.move = [&](int counts) { screen_yaw += counts / 10.0; return true; };
+        const auto yres = radar::assist_yaw(90.0, ycfg, ycb);
+        expect(yres.aligned && yres.steps == 2 && yres.reason.empty(),
+               "粗转在最后一步进入容差时必须置 aligned=true 而非报步数上限");
     }
 }
 }
