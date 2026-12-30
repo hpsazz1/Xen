@@ -292,7 +292,8 @@ bool Runtime::Impl::initialize(
         trigger_config.t_class_ids = config.team_filter.t_class_ids;
         trigger_config.cycle_resume_each_shot =
             config.auto_stop.cycle_enabled && config.auto_stop.corrected_cycle_timing;
-        trigger_config.sniper_body_aim_height_ratio = config.aim.body_aim_height_ratio;
+        trigger_config.sniper_body_aim_height_ratio =
+            std::max(config.aim.body_aim_height_ratio, 0.42f);
         std::function<void(std::uint64_t, TriggerTime)> resume_movement;
         if (config.auto_stop.cycle_enabled) {
             resume_movement = [this, corrected_cycle = config.auto_stop.corrected_cycle_timing](
@@ -552,7 +553,8 @@ bool Runtime::Impl::resume_grenade_outputs() {
         trigger_config.t_class_ids = config.team_filter.t_class_ids;
         trigger_config.cycle_resume_each_shot =
             config.auto_stop.cycle_enabled && config.auto_stop.corrected_cycle_timing;
-        trigger_config.sniper_body_aim_height_ratio = config.aim.body_aim_height_ratio;
+        trigger_config.sniper_body_aim_height_ratio =
+            std::max(config.aim.body_aim_height_ratio, 0.42f);
         ready = worker->start(trigger_config) && ready;
     }
     if (auto worker = recoil_worker.load()) ready = worker->start(config.recoil) && ready;

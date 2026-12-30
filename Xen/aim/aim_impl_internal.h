@@ -250,10 +250,13 @@ struct Track {
     float filtered_width = 0.0f;
     float filtered_height = 0.0f;
     float reference_body_height = 0.0f;
+    float reference_body_y2 = 0.0f;
+    float reference_body_aspect = 0.0f;
     float collapse_last_height = 0.0f;
     float last_observation_y1 = 0.0f;
     float cumulative_world_y1_drop = 0.0f;
     int collapse_steps = 0;
+    int flat_collapse_frames = 0;
     bool collapsed = false;
 };
 
@@ -611,6 +614,8 @@ struct Aim::Impl {
     aim::detail::ZeroAnchorHistoryCoverage zero_anchor_history{};
     float previous_command_x = 0.0f;
     float previous_command_y = 0.0f;
+    float ramped_command_x = 0.0f;
+    float ramped_command_y = 0.0f;
     std::chrono::steady_clock::time_point controller_at{};
     bool controller_initialized = false;
     bool controller_lock_active = false;

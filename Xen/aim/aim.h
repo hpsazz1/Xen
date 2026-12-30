@@ -195,6 +195,8 @@ struct AimFrame {
     bool shot_fired_edge = false;
     bool cycle_moving = false;
     float time_to_next_shot_ms = -1.0f;
+    // 狙击枪实时上下文（扩大 ROI 全对角获取半径、上胸高容错瞄点、无侧弧高带宽跟枪；默认 false 零回归）。
+    bool is_sniper = false;
 };
 
 struct AimCommand {

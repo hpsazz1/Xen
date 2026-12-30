@@ -94,6 +94,9 @@ std::vector<Observation> Aim::Impl::build_observations(const AimFrame& frame) co
     }
     const std::vector<int> head_assignment = minimum_cost_assignment(head_costs);
 
+    const float effective_body_aim_ratio = frame.is_sniper
+        ? std::max(config.body_aim_height_ratio, 0.38f)
+        : config.body_aim_height_ratio;
     std::vector<Observation> observations;
     observations.reserve(bodies.size() + heads.size());
     std::vector<bool> head_used(heads.size(), false);
@@ -106,13 +109,13 @@ std::vector<Observation> Aim::Impl::build_observations(const AimFrame& frame) co
         observation.y2 = body->y2;
         observation.confidence = body->confidence;
         observation.aim_ratio_x = 0.5f;
-        observation.aim_ratio_y = config.body_aim_height_ratio;
+        observation.aim_ratio_y = effective_body_aim_ratio;
         if (body_index < head_assignment.size() && head_assignment[body_index] >= 0) {
             const std::size_t head_index = static_cast<std::size_t>(head_assignment[body_index]);
             const Detection& head = *heads[head_index];
             head_used[head_index] = true;
             observation.aim_ratio_x = 0.5f;
-            observation.aim_ratio_y = config.body_aim_height_ratio;
+            observation.aim_ratio_y = effective_body_aim_ratio;
             observation.confidence = std::max(observation.confidence, head.confidence);
             observation.aim_from_head = true;
             if (frame.preferred_part == AimFrame::PreferredPart::HEAD) {
@@ -130,9 +133,9 @@ std::vector<Observation> Aim::Impl::build_observations(const AimFrame& frame) co
                 const float head_bottom_ratio = std::clamp(
                     (head.y2 - body->y1) / std::max(1.0f, body_height), 0.0f, 1.0f);
                 constexpr float kBodyBelowHeadMargin = 0.015f;
-                constexpr float kBodyBelowHeadMaxRatio = 0.28f;
+                const float max_below_head_ratio = frame.is_sniper ? 0.45f : 0.28f;
                 const float min_body_ratio = std::min(
-                    kBodyBelowHeadMaxRatio, head_bottom_ratio + kBodyBelowHeadMargin);
+                    max_below_head_ratio, head_bottom_ratio + kBodyBelowHeadMargin);
                 if (observation.aim_ratio_y < min_body_ratio) {
                     observation.aim_ratio_y = min_body_ratio;
                 }
@@ -367,8 +370,11 @@ void Aim::Impl::update_tracks(const std::vector<Observation>& observations, cons
         created_track.last_observation_y1 = observation.y1;
         if (!observation.head_only) {
             created_track.reference_body_height = created_track.filtered_height;
+            created_track.reference_body_y2 = observation.y2;
+            created_track.reference_body_aspect =
+                created_track.filtered_width / std::max(1.0f, created_track.filtered_height);
         }
-        // 刚倒地位置 350ms 内冒出的扁平/低置信度尸体残影不立即重新锁定（正常高置信度站立活人不受影响）。
+        // 刚倒地位置 900ms 内冒出的扁平/低置信度尸体残影或坠地死人头不重新锁定（正常高置信度站立活人零延迟放行）。
         if (!collapsed_zones.empty()) {
             const float cx = (observation.x1 + observation.x2) * 0.5f;
             const float cy = (observation.y1 + observation.y2) * 0.5f;
@@ -376,8 +382,8 @@ void Aim::Impl::update_tracks(const std::vector<Observation>& observations, cons
             const float obs_h = std::max(1.0f, observation.y2 - observation.y1);
             const float aspect_ratio = obs_w / obs_h;
             const bool flat_or_weak =
-                (!observation.head_only && aspect_ratio >= 0.65f) ||
-                observation.confidence < 0.65f;
+                (!observation.head_only && (aspect_ratio >= 0.62f || observation.confidence < 0.65f)) ||
+                (observation.head_only && observation.confidence < 0.85f);
             if (flat_or_weak) {
                 for (const auto& zone : collapsed_zones) {
                     if (cx >= zone.x1 && cx <= zone.x2 && cy >= zone.y1 && cy <= zone.y2) {
@@ -417,7 +423,12 @@ void Aim::Impl::update_tracks(const std::vector<Observation>& observations, cons
     tracks.erase(std::remove_if(tracks.begin(), tracks.end(),
         [&](const Track& track) {
             if (track.collapsed) return true;
-            const int max_lost = frame.recoil_y_owned ? std::max(config.max_lost_frames, 20) : config.max_lost_frames;
+            const bool dying_shrink = track.collapse_steps >= 3 &&
+                track.reference_body_height >= 18.0f &&
+                (track.y2 - track.y1) <= track.reference_body_height * 0.82f;
+            const int max_lost = dying_shrink
+                ? std::min(config.max_lost_frames, 2)
+                : (frame.recoil_y_owned ? std::max(config.max_lost_frames, 20) : config.max_lost_frames);
             const int limit = track.state == TrackState::TENTATIVE ? 1 : max_lost;
             return track.lost_frames > limit;
         }), tracks.end());
@@ -433,8 +444,11 @@ Track* Aim::Impl::select_target(const AimFrame& frame) noexcept {
     if (switch_cooldown > 0) --switch_cooldown;
     const float center_x = frame.control_center_x;
     const float center_y = frame.control_center_y;
+    const float effective_acquisition_percent = frame.is_sniper
+        ? std::max(config.acquisition_range_percent, 145.0f)
+        : config.acquisition_range_percent;
     acquisition_range_radius = std::max(
-        1.0f, std::min(frame.roi_width, frame.roi_height) * 0.5f * config.acquisition_range_percent / 100.0f);
+        1.0f, std::min(frame.roi_width, frame.roi_height) * 0.5f * effective_acquisition_percent / 100.0f);
     active_range_radius = acquisition_range_radius;
     range_locked = false;
     range_allows_control = false;
@@ -475,14 +489,18 @@ Track* Aim::Impl::select_target(const AimFrame& frame) noexcept {
         }
     }
     if (current && frame.lock_active) {
-        constexpr float kMinimumLockedRangeRatio = 0.35f;
-        constexpr float kBoxMarginRatio = 0.50f;
-        const float current_distance = range_distance(*current);
-        const float box_radius = std::hypot(current->x2 - current->x1, current->y2 - current->y1) * 0.5f;
-        const float minimum_radius = acquisition_range_radius * kMinimumLockedRangeRatio;
-        active_range_radius = std::clamp(
-            std::max(minimum_radius, current_distance + box_radius * kBoxMarginRatio),
-            minimum_radius, acquisition_range_radius);
+        if (frame.is_sniper) {
+            active_range_radius = acquisition_range_radius;
+        } else {
+            constexpr float kMinimumLockedRangeRatio = 0.35f;
+            constexpr float kBoxMarginRatio = 0.50f;
+            const float current_distance = range_distance(*current);
+            const float box_radius = std::hypot(current->x2 - current->x1, current->y2 - current->y1) * 0.5f;
+            const float minimum_radius = acquisition_range_radius * kMinimumLockedRangeRatio;
+            active_range_radius = std::clamp(
+                std::max(minimum_radius, current_distance + box_radius * kBoxMarginRatio),
+                minimum_radius, acquisition_range_radius);
+        }
         range_locked = true;
     }
 

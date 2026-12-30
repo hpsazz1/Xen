@@ -206,6 +206,154 @@ void test_aim_end_to_end_human_trajectory_and_pistol_reaim() {
           "沙鹰进入制动窗后必须恢复收拢锁头输出");
 }
 
+void test_ou_jitter_zero_deadlock_and_no_reverse_kick() {
+    // 1) 多随机种子下右侧固定目标跟踪：即使 OU 存在负值波动，绝不能把斜坡前驱污染成异号导致 0 死锁或反向踢枪
+    for (std::uint64_t seed_idx = 0; seed_idx < 8; ++seed_idx) {
+        AimConfig cfg;
+        cfg.min_confirmed_hits = 1;
+        cfg.deadzone_pixels = 1.5f;
+        cfg.smoothing = 0.438f;
+        cfg.counts_per_pixel_x = 0.425f;
+        cfg.counts_per_pixel_y = 0.400f;
+        cfg.max_counts_per_frame = 9.0f;
+        cfg.output_slew_counts_per_second = 480.0f;
+        cfg.target_transition_ms = 38.0f;
+        cfg.soft_zone_radius_percent = 0.0f;
+        cfg.enable_delay_compensation = true;
+        cfg.control_delay_ms = 22.0f;
+        cfg.max_delay_compensation_ms = 50.0f;
+        cfg.max_delay_compensation_percent = 30.0f;
+        cfg.enable_prediction = false;
+        cfg.human_trajectory_enabled = true;
+        cfg.human_micro_jitter_scale = 1.0f;
+        Aim aim(cfg);
+
+        const auto t0 = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        float target_x = 200.0f + static_cast<float>(seed_idx);
+        int zero_streak = 0;
+        for (int i = 0; i < 30; ++i) {
+            AimFrame f;
+            f.sequence = static_cast<std::uint64_t>(i + 1);
+            f.observation_epoch = 1;
+            f.captured_at = t0 + std::chrono::microseconds(static_cast<long long>(i) * 4167LL);
+            f.control_at = f.captured_at + std::chrono::milliseconds(1);
+            f.roi_width = f.roi_height = 320;
+            f.control_center_x = f.control_center_y = 160.0f;
+            f.lock_active = true;
+            f.detections = {{target_x - 20.0f, 110.0f, target_x + 20.0f, 210.0f, 0.92f, 0}};
+            const auto r = aim.process(f);
+            check(r.command.dx_counts >= 0, "右侧目标追踪期间 OU 抖动不得造成反向负输出");
+            if (r.command.dx_counts == 0) ++zero_streak;
+            else zero_streak = 0;
+            check(zero_streak <= 2, "OU 抖动不得造成斜坡异号死锁连续零输出");
+        }
+    }
+
+    // 2) 目标明显偏右时遇到虚假反向光流速度或 INCONSISTENT，不得向远离目标的左侧反向推飞
+    {
+        AimConfig cfg;
+        cfg.min_confirmed_hits = 1;
+        cfg.deadzone_pixels = 1.5f;
+        cfg.smoothing = 0.438f;
+        cfg.counts_per_pixel_x = 0.425f;
+        cfg.counts_per_pixel_y = 0.400f;
+        cfg.max_counts_per_frame = 9.0f;
+        cfg.output_slew_counts_per_second = 480.0f;
+        cfg.target_transition_ms = 38.0f;
+        cfg.enable_delay_compensation = true;
+        cfg.control_delay_ms = 22.0f;
+        cfg.max_delay_compensation_ms = 50.0f;
+        cfg.enable_prediction = false;
+        cfg.human_trajectory_enabled = true;
+        Aim aim(cfg);
+
+        const auto t0 = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        for (int i = 0; i < 16; ++i) {
+            AimFrame f;
+            f.sequence = static_cast<std::uint64_t>(i + 1);
+            f.observation_epoch = 1;
+            f.captured_at = t0 + std::chrono::microseconds(static_cast<long long>(i) * 4167LL);
+            f.control_at = f.captured_at + std::chrono::milliseconds(1);
+            f.roi_width = f.roi_height = 320;
+            f.control_center_x = f.control_center_y = 160.0f;
+            f.lock_active = true;
+            // 目标先快速左移建立左向残差/速度，随后突然保持在右侧 +18px（远离中心）
+            const float cx = (i < 6) ? (220.0f - static_cast<float>(i) * 7.0f) : 178.0f;
+            f.detections = {{cx - 20.0f, 110.0f, cx + 20.0f, 210.0f, 0.92f, 0}};
+            if (i > 0) {
+                f.background_motion_x = {
+                    (i == 6) ? AimBackgroundMotionStatus::INCONSISTENT : AimBackgroundMotionStatus::VALID,
+                    static_cast<std::uint64_t>(i), f.sequence,
+                    f.captured_at - std::chrono::microseconds(4167),
+                    f.captured_at, 1, 0.0f, (i == 6) ? 0.0f : 0.92f, 0.0f, (i == 6) ? 0 : 6};
+            }
+            const auto r = aim.process(f);
+            if (i >= 6) {
+                check(r.command.dx_counts >= 0,
+                      "目标偏右 >18px 时 residual_role 护栏必须阻止向远离目标的左侧反向推飞");
+            }
+        }
+    }
+}
+
+void test_sniper_straight_full_diagonal_capture() {
+    AimConfig cfg;
+    cfg.min_confirmed_hits = 1;
+    cfg.deadzone_pixels = 1.5f;
+    cfg.acquisition_range_percent = 90.0f;
+    cfg.body_aim_height_ratio = 0.20f;
+    cfg.smoothing = 0.438f;
+    cfg.counts_per_pixel_x = 0.425f;
+    cfg.counts_per_pixel_y = 0.400f;
+    cfg.max_counts_per_frame = 9.0f;
+    cfg.output_slew_counts_per_second = 480.0f;
+    cfg.target_transition_ms = 38.0f;
+    cfg.enable_delay_compensation = false;
+    cfg.enable_prediction = false;
+    cfg.human_trajectory_enabled = true;
+    cfg.human_arc_strength = 1.0f;
+    cfg.human_micro_jitter_scale = 1.0f;
+
+    const auto t0 = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    // 1) 位于 ROI 对角角落（最近边缘距离约 148.5px > 90% * 160 = 144px），非狙击不捕获，狙击全对角立即捕获
+    {
+        Aim non_sniper(cfg);
+        AimFrame f;
+        f.sequence = 1;
+        f.observation_epoch = 1;
+        f.captured_at = f.control_at = t0;
+        f.roi_width = f.roi_height = 320;
+        f.control_center_x = f.control_center_y = 160.0f;
+        f.lock_active = true;
+        f.is_sniper = false;
+        f.detections = {{265.0f, 15.0f, 305.0f, 55.0f, 0.92f, 0}};
+        check(!non_sniper.process(f).has_target, "非狙击 90% 获取半径不得捕获超距角落目标");
+    }
+
+    Aim sniper(cfg);
+    int max_step_sq = 0;
+    for (int i = 0; i < 8; ++i) {
+        AimFrame f;
+        f.sequence = static_cast<std::uint64_t>(i + 1);
+        f.observation_epoch = 1;
+        f.captured_at = t0 + std::chrono::microseconds(static_cast<long long>(i) * 4167LL);
+        f.control_at = f.captured_at + std::chrono::milliseconds(1);
+        f.roi_width = f.roi_height = 320;
+        f.control_center_x = f.control_center_y = 160.0f;
+        f.lock_active = true;
+        f.is_sniper = true;
+        f.detections = {{265.0f, 15.0f, 305.0f, 115.0f, 0.92f, 0}};
+        const auto r = sniper.process(f);
+        check(r.has_target, "狙击全对角获取半径必须捕获角落目标");
+        check(std::fabs(r.target.base_aim_y - (15.0f + 100.0f * 0.38f)) < 1.0f,
+              "狙击身体瞄点必须自动下移至上胸高容错位置 (0.38)");
+        const int sq = r.command.dx_counts * r.command.dx_counts +
+            r.command.dy_counts * r.command.dy_counts;
+        max_step_sq = std::max(max_step_sq, sq);
+    }
+    check(max_step_sq >= 100, "狙击模式必须突破常规 9 counts 限幅并实现高带宽直线快锁");
+}
+
 } // namespace
 
 int main() {
@@ -217,6 +365,8 @@ int main() {
         test_schema3_profile_parsing_and_math();
         test_generator_five_triggers_and_invariants();
         test_aim_end_to_end_human_trajectory_and_pistol_reaim();
+        test_ou_jitter_zero_deadlock_and_no_reverse_kick();
+        test_sniper_straight_full_diagonal_capture();
         Log::shutdown();
         std::cout << "aim_human_kinematics_tests passed\n";
         return 0;

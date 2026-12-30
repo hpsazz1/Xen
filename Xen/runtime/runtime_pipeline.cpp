@@ -653,6 +653,7 @@ void Runtime::Impl::pipeline_loop() noexcept {
             }
             aim_frame.recoil_y_owned = output_arbiter && output_arbiter->recoil_y_owned();
             aim_frame.is_single_tap_pistol = frame_weapon_session.is_single_tap_pistol;
+            aim_frame.is_sniper = (frame_weapon_session.weapon_class == weapon::WeaponClass::SNIPER);
             bool shot_edge = physical_left_down && !prev_physical_left_down;
             prev_physical_left_down = physical_left_down;
             if (const auto trig = trigger_worker.load()) {

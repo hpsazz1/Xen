@@ -105,8 +105,27 @@ void Aim::Impl::update_tracking_world_observation_x(
                 std::fabs(unexplained_motion_x) > kMaxUnconfirmedWorldStepSourcePixels) {
                 return 0.0f;
             }
-            return unexplained_motion_x /
-                tracking_plant_pixels_per_count_x / dt;
+            const float raw_velocity =
+                unexplained_motion_x / tracking_plant_pixels_per_count_x / dt;
+            if (!std::isfinite(raw_velocity)) {
+                return raw_velocity;
+            }
+            // 仅在启用人类轨迹或狙击上下文时拦截靶场刷新瞬移 / 开镜局部光流超物理跳变，
+            // 保留离线数值/观测器闭式单元测试对无限大溢出与超高速合成轨迹的零回归语义。
+            if (config.human_trajectory_enabled || frame.is_sniper) {
+                constexpr float kMaxPlausibleWorldStepSourcePixels = 16.0f;
+                if (use == AimBackgroundMotionUse::CONSUMED &&
+                    std::fabs(unexplained_motion_x) > kMaxPlausibleWorldStepSourcePixels &&
+                    std::fabs(camera_motion_x) < 0.35f * std::fabs(observer_common_motion_x)) {
+                    return 0.0f;
+                }
+                constexpr float kMaxPlausibleWorldVelocityCountsPerSecond = 550.0f;
+                return std::clamp(
+                    raw_velocity,
+                    -kMaxPlausibleWorldVelocityCountsPerSecond,
+                    kMaxPlausibleWorldVelocityCountsPerSecond);
+            }
+            return raw_velocity;
         };
         float target_velocity_measurement_counts_per_second_x =
             measure_camera(modelled_camera_motion_x, observer_dt);
@@ -218,9 +237,12 @@ void Aim::Impl::begin_vertical_takeover(std::chrono::steady_clock::time_point at
 
 float Aim::Impl::vertical_takeover_limit(const AimFrame& frame, float roi_error,
                                          std::chrono::steady_clock::time_point at) noexcept {
-    if (!frame.lock_active) return config.max_counts_per_frame;
+    const float effective_max_counts = frame.is_sniper
+        ? std::max(config.max_counts_per_frame, 14.0f)
+        : config.max_counts_per_frame;
+    if (!frame.lock_active) return effective_max_counts;
     if (config.soft_zone_radius_percent <= 0.0f || config.soft_zone_min_strength >= 1.0f) {
-        return config.max_counts_per_frame;
+        return effective_max_counts;
     }
     if (frame.recoil_y_owned) {
         vertical_takeover.gap = true;
@@ -247,9 +269,9 @@ float Aim::Impl::vertical_takeover_limit(const AimFrame& frame, float roi_error,
         vertical_takeover.gap = false;
     }
     if (vertical_takeover.duration <= target_transition_duration_seconds()) {
-        return config.max_counts_per_frame;
+        return effective_max_counts;
     }
-    return config.max_counts_per_frame *
+    return effective_max_counts *
         std::min(1.0f, vertical_takeover.elapsed / vertical_takeover.duration);
 }
 

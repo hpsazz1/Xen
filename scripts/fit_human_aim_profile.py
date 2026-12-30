@@ -4,7 +4,7 @@
 从 <辅机或本地>/cache/human-motion/strokes-*.jsonl 读取纯人手自由瞄准轨迹，
 统一产出 Schema 3 个人动力学画像（完全向后兼容 Schema 1/2 消费者）：
   1. [aim] 运动学参数（max_counts_per_frame / smoothing / target_transition_ms / output_slew_counts_per_second）
-     —— 修正 output_slew_counts_per_second 为真实 (counts/帧)/s 量纲（收敛至真手 95–165），消除 8.4x 放大。
+     —— 按真手峰值加速度量纲拟合 output_slew_counts_per_second（360–620 counts/s）与起手过渡 target_transition_ms（20–50 ms），消除 240Hz 爬坡滞后。
   2. [kinematics] Schema 3 轨迹生成引擎参数：
      - fitts: T(D) = a_ms + b_ms * log2(1 + D / w0_counts) 分桶抗离群拟合
      - velocity_envelope_10bins: 10-bin 归一化钟形速度包络
@@ -403,11 +403,12 @@ def fit_profile(
     arc_pos_ratio = sum(1 for x in fit_set if x["arc_sign"] > 0) / max(1, len(fit_set))
     ou_steps = [x["ou_step_rms"] for x in fit_set]
 
-    # 按真实量纲映射为 Xen [aim] 运动学参数：
-    # 修复原 slew_cps * 2.8 + [480, 960] 导致的 8.4x 量纲放大 Bug，直接收敛至真手 95–165 (counts/帧)/s
+    # 按真实峰值加速度量纲映射为 Xen [aim] 运动学参数：
+    # output_slew_counts_per_second 对应 240Hz 下真手峰值加速能力（约 3.5x 平均斜率，收敛至 360–620），
+    # target_transition_ms 对应起手前段线性过渡时长（约 0.48 * t_peak_ms，收敛至 20–50 ms），避免 240Hz 死板慢爬坡。
     max_counts = round(clamp(percentile(v_peaks, 0.70), 7.5, 10.0), 2)
-    transition_ms = round(clamp(percentile(t_peaks, 0.50), 25.0, 85.0), 1)
-    slew = round(clamp(percentile(slews, 0.65), 95.0, 165.0), 1)
+    transition_ms = round(clamp(percentile(t_peaks, 0.50) * 0.48, 20.0, 50.0), 1)
+    slew = round(clamp(percentile(slews, 0.65) * 3.5, 360.0, 620.0), 1)
     decel_p50 = percentile(decels, 0.50)
     smoothing = round(clamp(0.68 - decel_p50 * 0.45, 0.28, 0.58), 3)
 
@@ -426,7 +427,7 @@ def fit_profile(
     distance_bands = _summarize_distance_bands(roi_parsed if roi_parsed else parsed)
 
     # 压枪横向跟手度与个人轨迹平滑度的统一建议
-    recoil_slew_match = round(clamp(slew / 130.0, 0.75, 1.35), 3)
+    recoil_slew_match = round(clamp(slew / 480.0, 0.75, 1.35), 3)
     recoil_hint = (
         "手部微操稳健直度高，混合压枪保持标准横向跟手增益即可"
         if straight_p50 >= 0.88
@@ -606,8 +607,8 @@ def run_self_test() -> int:
         rec = prof["recommended_aim_config"]
         assert 7.5 <= rec["max_counts_per_frame"] <= 10.0
         assert 0.28 <= rec["smoothing"] <= 0.58
-        assert 25.0 <= rec["target_transition_ms"] <= 85.0
-        assert 95.0 <= rec["output_slew_counts_per_second"] <= 165.0
+        assert 20.0 <= rec["target_transition_ms"] <= 50.0
+        assert 360.0 <= rec["output_slew_counts_per_second"] <= 620.0
         kin = prof["kinematics"]
         assert 40.0 <= kin["fitts"]["a_ms"] <= 130.0
         assert 15.0 <= kin["fitts"]["b_ms"] <= 75.0

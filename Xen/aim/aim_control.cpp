@@ -466,12 +466,15 @@ void Aim::Impl::compute_tracking_demand(
     stage.tracking_integral_input_x = feedforward_x;
     stage.tracking_proportional_input_x = stage.residual_role ? stage.residual_position_request : stage.proportional_x;
     stage.residual_pi_request = stage.residual_position_request + model_residual_x.counts;
+    const float effective_max_counts = frame.is_sniper
+        ? std::max(config.max_counts_per_frame, 14.0f)
+        : config.max_counts_per_frame;
     const float unconstrained_x = stage.residual_role ? stage.residual_pi_request :
         stage.proportional_x + feedforward_x + source_phase_request_x;
     const float unconstrained_y = execution_proportional_y + feedforward_y;
     stage.desired_x = unconstrained_x;
     stage.desired_y = unconstrained_y;
-    limit_tracking_vector_stage(stage.coordinated_path, stage.desired_x, stage.desired_y, config.max_counts_per_frame);
+    limit_tracking_vector_stage(stage.coordinated_path, stage.desired_x, stage.desired_y, effective_max_counts);
     if (unconstrained_x != 0.0f) {
         stage.tracking_integral_input_x *= stage.desired_x / unconstrained_x;
         stage.tracking_proportional_input_x *= stage.desired_x / unconstrained_x;
@@ -543,9 +546,16 @@ void Aim::Impl::filter_and_shape_tracking(
     AimControlDiagnostics& diagnostics) noexcept {
     using FilterUpdate = TrackingControlStage::FilterUpdate;
 
+    const float effective_max_counts = frame.is_sniper
+        ? std::max(config.max_counts_per_frame, 14.0f)
+        : config.max_counts_per_frame;
+    const float effective_smoothing = frame.is_sniper
+        ? std::max(config.smoothing, 0.58f)
+        : config.smoothing;
     const float vertical_allowance = vertical_takeover_limit(frame,
         feedback_target_y - frame.control_center_y, current_controller_at);
-    const float transition_duration = target_transition_duration_seconds();
+    const float transition_duration = target_transition_duration_seconds() *
+        (frame.is_sniper ? 0.45f : 1.0f);
     const bool target_transition_active = frame.lock_active &&
         transition_duration > 0.0f &&
         target_transition_seconds < transition_duration;
@@ -563,7 +573,7 @@ void Aim::Impl::filter_and_shape_tracking(
         const float original_y = stage.desired_y;
         stage.desired_x *= target_transition_weight;
         stage.desired_y *= target_transition_weight;
-        limit_tracking_vector_stage(stage.coordinated_path, stage.desired_x, stage.desired_y, config.max_counts_per_frame);
+        limit_tracking_vector_stage(stage.coordinated_path, stage.desired_x, stage.desired_y, effective_max_counts);
         if (original_x != 0.0f) {
             stage.tracking_integral_input_x *= stage.desired_x / original_x;
             stage.tracking_proportional_input_x *= stage.desired_x / original_x;
@@ -578,13 +588,15 @@ void Aim::Impl::filter_and_shape_tracking(
     if (taking_control && config.output_slew_counts_per_second > 0.0f) {
         previous_command_x = 0.0f;
         previous_command_y = 0.0f;
+        ramped_command_x = 0.0f;
+        ramped_command_y = 0.0f;
     }
     const bool initialize_filter = !controller_initialized || taking_control;
     const float initial_filter_weight = taking_control && !target_transition_active
-        ? config.smoothing : 1.0f;
+        ? effective_smoothing : 1.0f;
     if (taking_control) {
         const float requested_x = stage.desired_x;
-        limit_tracking_vector_stage(stage.coordinated_path, stage.desired_x, stage.desired_y, config.max_counts_per_frame);
+        limit_tracking_vector_stage(stage.coordinated_path, stage.desired_x, stage.desired_y, effective_max_counts);
         if (requested_x != 0.0f) {
             stage.tracking_integral_input_x *= stage.desired_x / requested_x;
             stage.tracking_proportional_input_x *= stage.desired_x / requested_x;
@@ -603,7 +615,7 @@ void Aim::Impl::filter_and_shape_tracking(
             filtered = desired * initial_filter_weight;
             return FilterUpdate::Initialize;
         }
-        const float candidate = filtered + (desired - filtered) * config.smoothing;
+        const float candidate = filtered + (desired - filtered) * effective_smoothing;
         if (candidate * desired < 0.0f) {
             filtered = 0.0f;
             return FilterUpdate::Reset;
@@ -613,7 +625,7 @@ void Aim::Impl::filter_and_shape_tracking(
     };
     if (stage.residual_role || stage.x_error_magnitude <= config.deadzone_pixels) {
         filtered_x = !initialize_filter
-            ? filtered_x + (stage.desired_x - filtered_x) * config.smoothing
+            ? filtered_x + (stage.desired_x - filtered_x) * effective_smoothing
             : stage.desired_x * initial_filter_weight;
         stage.x_filter_update = !initialize_filter ? FilterUpdate::Smooth : FilterUpdate::Initialize;
     } else {
@@ -630,9 +642,9 @@ void Aim::Impl::filter_and_shape_tracking(
         break;
     case FilterUpdate::Smooth:
         tracking_filtered_integral_x +=
-            (stage.tracking_integral_input_x - tracking_filtered_integral_x) * config.smoothing;
+            (stage.tracking_integral_input_x - tracking_filtered_integral_x) * effective_smoothing;
         tracking_filtered_proportional_x +=
-            (stage.tracking_proportional_input_x - tracking_filtered_proportional_x) * config.smoothing;
+            (stage.tracking_proportional_input_x - tracking_filtered_proportional_x) * effective_smoothing;
         break;
     }
     stage.y_filter_update = filter_axis(stage.desired_y, stage.error_y, filtered_y);
@@ -640,7 +652,7 @@ void Aim::Impl::filter_and_shape_tracking(
     controller_lock_active = frame.lock_active;
     controller_has_history = true;
     const float tracking_before_filter_cap_x = filtered_x;
-    const float filter_y_limit = config.max_counts_per_frame * target_transition_weight;
+    const float filter_y_limit = effective_max_counts * target_transition_weight;
     const float filter_y_before = std::clamp(filtered_y, -filter_y_limit, filter_y_limit);
     limit_tracking_vector_stage(stage.coordinated_path, filtered_x, filtered_y, filter_y_limit);
     feedforward_y = std::clamp(feedforward_y + (filtered_y - filter_y_before) * stage.anti_windup_alpha,
@@ -716,11 +728,15 @@ void Aim::Impl::filter_and_shape_tracking(
                     stage.applied_maintenance_request_x = maintenance_direction * std::max(
                         0.0f, std::fabs(supported_maintenance) - integral_credit);
                     motion_compensated_x = eligible_filtered_x + stage.applied_maintenance_request_x;
-                    // 目标已明显偏离（>4px）时，禁止与误差反向的维护项把控制命令推向远离目标的方向（防止开镜光流失真反向漂移）。
-                    if (world_common * stage.error_x < 0.0f &&
+                    // 目标已明显偏离（>4px）时，禁止与误差反向的维护项把控制命令推向远离目标的方向（防止开镜光流失真反向漂移），
+                    // 同时保留同向 PI 追赶分量，避免清零造成大误差死锁滞后。
+                    if ((config.human_trajectory_enabled || frame.is_sniper) &&
+                        world_common * stage.error_x < 0.0f &&
                         std::fabs(stage.error_x) > std::max(config.deadzone_pixels * 2.0f, 4.0f) &&
                         motion_compensated_x * stage.error_x < 0.0f) {
-                        motion_compensated_x = 0.0f;
+                        motion_compensated_x = (eligible_filtered_x * stage.error_x > 0.0f)
+                            ? eligible_filtered_x : 0.0f;
+                        stage.applied_maintenance_request_x = 0.0f;
                     }
                     diagnostics.target_motion_maintenance_x_counts = supported_maintenance;
                 }
@@ -764,6 +780,14 @@ void Aim::Impl::filter_and_shape_tracking(
     if (stage.residual_role) {
         stage.applied_maintenance_request_x = stage.nominal_request;
         motion_compensated_x = residual_eligible_pi + stage.nominal_request;
+        if ((config.human_trajectory_enabled || frame.is_sniper) &&
+            !lead_active &&
+            std::fabs(stage.error_x) > std::max(config.deadzone_pixels * 2.0f, 3.5f) &&
+            motion_compensated_x * stage.error_x < 0.0f) {
+            motion_compensated_x = (residual_eligible_pi * stage.error_x > 0.0f)
+                ? residual_eligible_pi : 0.0f;
+            stage.applied_maintenance_request_x = 0.0f;
+        }
     }
     const float allocation_total_before_cap = motion_compensated_x;
     const float allocation_m_before_cap = stage.residual_role ? stage.nominal_request : 0.0f;
@@ -800,8 +824,8 @@ void Aim::Impl::filter_and_shape_tracking(
         motion_compensated_y = constrained_y;
     }
     const float allocation_y_before = std::clamp(motion_compensated_y,
-        -config.max_counts_per_frame, config.max_counts_per_frame);
-    limit_tracking_vector_stage(stage.coordinated_path, motion_compensated_x, motion_compensated_y, config.max_counts_per_frame);
+        -effective_max_counts, effective_max_counts);
+    limit_tracking_vector_stage(stage.coordinated_path, motion_compensated_x, motion_compensated_y, effective_max_counts);
     feedforward_y = std::clamp(feedforward_y + (motion_compensated_y - allocation_y_before) * stage.anti_windup_alpha,
         -kTrackingVerticalIntegralMaximumCounts, kTrackingVerticalIntegralMaximumCounts);
     const float accepted_maintenance_after_cap_x = stage.residual_role
@@ -826,7 +850,7 @@ void Aim::Impl::filter_and_shape_tracking(
     const float before_transition_x = shaped_x;
     const float before_transition_y = shaped_y;
     if (target_transition_active) {
-        limit_tracking_vector_stage(stage.coordinated_path, shaped_x, shaped_y, config.max_counts_per_frame * target_transition_weight);
+        limit_tracking_vector_stage(stage.coordinated_path, shaped_x, shaped_y, effective_max_counts * target_transition_weight);
     }
     const float transition_accept_x = before_transition_x != 0.0f ? shaped_x / before_transition_x : 1.0f;
     const float zone_radius = std::min(frame.roi_width, frame.roi_height) *
@@ -873,7 +897,7 @@ void Aim::Impl::filter_and_shape_tracking(
         shaped_x += restored_maintenance;
         accepted_soft_maintenance += restored_maintenance;
         const float requested_soft_x = shaped_x;
-        const float allocation_limit = config.max_counts_per_frame * target_transition_weight;
+        const float allocation_limit = effective_max_counts * target_transition_weight;
         limit_tracking_vector_stage(stage.coordinated_path, shaped_x, shaped_y, allocation_limit);
         soft_allocation_accept_x = requested_soft_x != 0.0f
             ? shaped_x / requested_soft_x : (allocation_limit > 0.0f ? 1.0f : 0.0f);
@@ -902,10 +926,18 @@ void Aim::Impl::filter_and_shape_tracking(
         shaped_y += weight * (reference_y * progress - shaped_y);
         position_accept_x = synchronized_x / position_x;
         shaped_x = synchronized_x + protected_maintenance;
-        accepted_soft_maintenance = protected_maintenance +
-            (accepted_soft_maintenance - protected_maintenance) * position_accept_x;
+        if ((config.human_trajectory_enabled || frame.is_sniper) &&
+            !lead_active &&
+            std::fabs(stage.error_x) > std::max(config.deadzone_pixels * 2.0f, 3.5f) &&
+            shaped_x * stage.error_x < 0.0f) {
+            shaped_x = (synchronized_x * stage.error_x > 0.0f) ? synchronized_x : 0.0f;
+            accepted_soft_maintenance = shaped_x - synchronized_x;
+        } else {
+            accepted_soft_maintenance = protected_maintenance +
+                (accepted_soft_maintenance - protected_maintenance) * position_accept_x;
+        }
         const float requested_x = shaped_x;
-        limit_tracking_vector_stage(stage.coordinated_path, shaped_x, shaped_y, config.max_counts_per_frame * target_transition_weight);
+        limit_tracking_vector_stage(stage.coordinated_path, shaped_x, shaped_y, effective_max_counts * target_transition_weight);
         const float accept = requested_x != 0.0f ? shaped_x / requested_x : 1.0f;
         accepted_soft_maintenance *= accept;
         soft_allocation_accept_x *= accept;
@@ -918,7 +950,7 @@ void Aim::Impl::filter_and_shape_tracking(
     soft_allocation_accept_x *= takeover_accept;
     if (!stage.residual_role && shaped_x != before_transition_x) {
         feedforward_x = std::clamp(feedforward_x + (shaped_x - before_transition_x) * stage.anti_windup_alpha,
-            -config.max_counts_per_frame, config.max_counts_per_frame);
+            -effective_max_counts, effective_max_counts);
     }
     if (shaped_y != before_transition_y) {
         feedforward_y = std::clamp(feedforward_y + (shaped_y - before_transition_y) * stage.anti_windup_alpha,
@@ -945,8 +977,8 @@ void Aim::Impl::filter_and_shape_tracking(
         }
         model_residual_x.counts = static_cast<float>(std::clamp(
             next_residual,
-            -static_cast<double>(config.max_counts_per_frame),
-            static_cast<double>(config.max_counts_per_frame)));
+            -static_cast<double>(effective_max_counts),
+            static_cast<double>(effective_max_counts)));
         model_residual_x.float_total_rate = shaped_x / stage.controller_dt;
         model_residual_x.float_nominal_rate = accepted_m / stage.controller_dt;
     }
@@ -956,12 +988,17 @@ void Aim::Impl::filter_and_shape_tracking(
     shaper_initialized = true;
     if (stage.y_filter_update == FilterUpdate::Reset) residual_y = 0.0f;
     const bool output_slew_enabled = config.output_slew_counts_per_second > 0.0f;
+    const float effective_slew_cps = frame.is_sniper && output_slew_enabled
+        ? std::max(config.output_slew_counts_per_second, 900.0f)
+        : config.output_slew_counts_per_second;
     const float output_slew_step = output_slew_enabled
-        ? config.output_slew_counts_per_second * stage.controller_dt : 0.0f;
+        ? effective_slew_cps * stage.controller_dt : 0.0f;
     const auto ramp_output_axis = [&](float requested, float previous) {
         if (!output_slew_enabled || requested == previous) return requested;
         if (requested == 0.0f) return 0.0f;
-        if (previous != 0.0f && (requested > 0.0f) != (previous > 0.0f)) return 0.0f;
+        if (previous != 0.0f && (requested > 0.0f) != (previous > 0.0f)) {
+            return 0.0f;
+        }
         if (std::fabs(requested) <= std::fabs(previous)) return requested;
         const float step = std::clamp(requested - previous, -output_slew_step, output_slew_step);
         return previous + step;
@@ -970,7 +1007,7 @@ void Aim::Impl::filter_and_shape_tracking(
     const float ramped_y = ramp_output_axis(shaped_y, previous_command_y);
     if (!stage.residual_role && ramped_x != shaped_x) {
         feedforward_x = std::clamp(feedforward_x + (ramped_x - shaped_x) * stage.anti_windup_alpha,
-            -config.max_counts_per_frame, config.max_counts_per_frame);
+            -effective_max_counts, effective_max_counts);
     }
     if (ramped_y != shaped_y) {
         feedforward_y = std::clamp(feedforward_y + (ramped_y - shaped_y) * stage.anti_windup_alpha,
@@ -981,8 +1018,9 @@ void Aim::Impl::filter_and_shape_tracking(
     if (frame.lock_active &&
         (config.human_trajectory_enabled ||
          (config.pistol_three_stage_reaim_enabled && frame.is_single_tap_pistol))) {
-        float kinematic_cap = config.max_counts_per_frame;
-        if (config.human_trajectory_enabled && active_human_guidance.flick_active &&
+        float kinematic_cap = effective_max_counts;
+        if (config.human_trajectory_enabled && !frame.is_sniper &&
+            active_human_guidance.flick_active &&
             active_human_guidance.envelope_cap_counts > 0.0f) {
             kinematic_cap = std::min(kinematic_cap, active_human_guidance.envelope_cap_counts);
         }
@@ -990,18 +1028,28 @@ void Aim::Impl::filter_and_shape_tracking(
             active_pistol_cap > 0.0f) {
             kinematic_cap = std::min(kinematic_cap, active_pistol_cap);
         }
-        if (kinematic_cap < config.max_counts_per_frame) {
-            limit_tracking_vector_stage(stage.coordinated_path, shaped_x, shaped_y, kinematic_cap);
+        if (kinematic_cap < effective_max_counts) {
+            clamp_tracking_vector(shaped_x, shaped_y, kinematic_cap);
         }
-        if (config.human_trajectory_enabled && !active_pistol_freeze_integral &&
+        ramped_command_x = shaped_x;
+        ramped_command_y = shaped_y;
+        if (config.human_trajectory_enabled && !frame.is_sniper && !active_pistol_freeze_integral &&
             (active_human_guidance.ou_jitter_x_counts != 0.0f ||
              active_human_guidance.ou_jitter_y_counts != 0.0f)) {
-            shaped_x += active_human_guidance.ou_jitter_x_counts;
+            const auto add_safe_jitter = [](float base, float jitter) noexcept {
+                if (base == 0.0f) return 0.0f;
+                const float sum = base + jitter;
+                return (sum * base > 0.0f) ? sum : base * 0.25f;
+            };
+            shaped_x = add_safe_jitter(shaped_x, active_human_guidance.ou_jitter_x_counts);
             if (!frame.recoil_y_owned) {
-                shaped_y += active_human_guidance.ou_jitter_y_counts;
+                shaped_y = add_safe_jitter(shaped_y, active_human_guidance.ou_jitter_y_counts);
             }
-            limit_tracking_vector_stage(stage.coordinated_path, shaped_x, shaped_y, kinematic_cap);
+            clamp_tracking_vector(shaped_x, shaped_y, kinematic_cap);
         }
+    } else {
+        ramped_command_x = shaped_x;
+        ramped_command_y = shaped_y;
     }
     diagnostics.desired_x_counts = shaped_x;
     diagnostics.filtered_x_counts = reported_filtered_x;
@@ -1076,13 +1124,16 @@ void Aim::Impl::quantize_and_clamp_tracking(
         command.dy_counts = 0;
         residual_y = 0.0f;
     }
+    const float effective_max_counts = frame.is_sniper
+        ? std::max(config.max_counts_per_frame, 14.0f)
+        : config.max_counts_per_frame;
     const float transfer_cap = config.recoil_x_transfer_max_counts_per_frame *
         std::clamp(config.recoil_human_slew_match_ratio, 0.75f, 1.35f);
     const bool enable_transfer_boost = config.recoil_x_transfer_max_counts_per_frame > 3.001f;
     const float effective_command_limit = frame.recoil_y_owned
-        ? std::min(config.max_counts_per_frame,
+        ? std::min(effective_max_counts,
                    (stage.recoil_x_transfer_active && enable_transfer_boost) ? transfer_cap : 3.0f)
-        : config.max_counts_per_frame;
+        : effective_max_counts;
     limit_tracking_command_stage(stage.coordinated_path, command.dx_counts, command.dy_counts, effective_command_limit);
     residual_x = quantization_residual_eligible_x
         ? (command.dx_counts == stage.quantized_command_x
@@ -1113,9 +1164,9 @@ bool Aim::Impl::commit_tracking_diagnostics(
         tracking_filtered_proportional_x = stage.tracking_proportional_input_x * config.smoothing;
     }
     previous_command_x = command.dx_counts == stage.quantized_command_x
-        ? shaped_x : static_cast<float>(command.dx_counts);
+        ? ramped_command_x : static_cast<float>(command.dx_counts);
     previous_command_y = command.dy_counts == stage.quantized_command_y
-        ? shaped_y : static_cast<float>(command.dy_counts);
+        ? ramped_command_y : static_cast<float>(command.dy_counts);
     record_issued_command(frame, current_controller_at,
         static_cast<float>(command.dx_counts), static_cast<float>(command.dy_counts));
     return command.dx_counts != 0 || command.dy_counts != 0;
@@ -1156,6 +1207,8 @@ bool Aim::Impl::control_tracking(const AimFrame& frame, const Track& track,
         residual_y = 0.0f;
         previous_command_x = 0.0f;
         previous_command_y = 0.0f;
+        ramped_command_x = 0.0f;
+        ramped_command_y = 0.0f;
         tracking_previous_error_x = 0.0f;
         tracking_previous_control_center_x = 0.0f;
         tracking_error_derivative_x = 0.0f;
@@ -1205,8 +1258,11 @@ bool Aim::Impl::control(const AimFrame& frame, const Track& track,
         controller_has_history = previous_control_available;
         controller_track_id = track.id;
     }
+    const float effective_max_counts = frame.is_sniper
+        ? std::max(config.max_counts_per_frame, 14.0f)
+        : config.max_counts_per_frame;
     active_pistol_gain_scale = 1.0f;
-    active_pistol_cap = config.max_counts_per_frame;
+    active_pistol_cap = effective_max_counts;
     active_pistol_freeze_integral = false;
     active_human_guidance = {};
     bool force_reaim = false;
@@ -1222,24 +1278,29 @@ bool Aim::Impl::control(const AimFrame& frame, const Track& track,
             const float since_shot_ms = std::max(0.0f, static_cast<float>(
                 std::chrono::duration<double, std::milli>(
                     current_controller_at - last_pistol_shot_at).count()));
-            if (since_shot_ms < 125.0f) {
-                active_pistol_gain_scale = 0.12f;
-                active_pistol_freeze_integral = true;
-                active_pistol_cap = std::min(config.max_counts_per_frame, 1.5f);
+            if (since_shot_ms < 85.0f) {
+                const float t = std::clamp(since_shot_ms / 85.0f, 0.0f, 1.0f);
+                active_pistol_gain_scale = 0.16f + 0.24f * t;
+                active_pistol_freeze_integral = since_shot_ms < 55.0f;
+                active_pistol_cap = std::min(effective_max_counts, 1.5f + 1.0f * t);
+            } else if (frame.cycle_moving &&
+                       (frame.time_to_next_shot_ms < 0.0f || frame.time_to_next_shot_ms > 115.0f)) {
+                active_pistol_gain_scale = 0.55f;
+                active_pistol_cap = std::min(effective_max_counts, 2.8f);
+            } else if (since_shot_ms < 260.0f &&
+                       (frame.time_to_next_shot_ms < 0.0f || frame.time_to_next_shot_ms > 115.0f)) {
+                const float t = std::clamp((since_shot_ms - 85.0f) / 175.0f, 0.0f, 1.0f);
+                const float s = t * t * (3.0f - 2.0f * t);
+                active_pistol_gain_scale = 0.45f + 0.55f * s;
+                active_pistol_cap = std::min(
+                    effective_max_counts,
+                    2.8f + (effective_max_counts - 2.8f) * s);
             } else {
-                const bool in_moving_relax =
-                    (frame.cycle_moving && (frame.time_to_next_shot_ms < 0.0f || frame.time_to_next_shot_ms > 115.0f)) ||
-                    (since_shot_ms < 340.0f && (frame.time_to_next_shot_ms < 0.0f || frame.time_to_next_shot_ms > 115.0f));
-                if (in_moving_relax) {
-                    active_pistol_gain_scale = 0.45f;
-                    active_pistol_cap = std::min(config.max_counts_per_frame, 2.5f);
-                } else {
-                    active_pistol_gain_scale = 1.0f;
-                    if (!pistol_reaim_brake_triggered) {
-                        pistol_reaim_brake_triggered = true;
-                        force_reaim = true;
-                        max_reaim_ms = 115.0f;
-                    }
+                active_pistol_gain_scale = 1.0f;
+                if (!pistol_reaim_brake_triggered) {
+                    pistol_reaim_brake_triggered = true;
+                    force_reaim = frame.cycle_moving || previous_pistol_cycle_moving;
+                    max_reaim_ms = 115.0f;
                 }
             }
         }
@@ -1248,16 +1309,20 @@ bool Aim::Impl::control(const AimFrame& frame, const Track& track,
     float guided_aim_x = aim_x;
     float guided_aim_y = aim_y;
     if (config.human_trajectory_enabled && frame.lock_active && !track.predicted) {
+        const float effective_tempo = frame.is_sniper
+            ? std::min(config.human_tempo_scale, 0.78f) : config.human_tempo_scale;
+        const float effective_arc = frame.is_sniper ? 0.0f : config.human_arc_strength;
+        const float effective_jitter = frame.is_sniper ? 0.0f : config.human_micro_jitter_scale;
         active_human_guidance = human_trajectory.advance(
             track.id, aim_x, aim_y,
             frame.control_center_x, frame.control_center_y,
             frame.source_pixels_per_roi_pixel_x, frame.source_pixels_per_roi_pixel_y,
             config.counts_per_pixel_x, config.counts_per_pixel_y,
-            config.deadzone_pixels, config.max_counts_per_frame,
-            config.human_tempo_scale, config.human_arc_strength, config.human_micro_jitter_scale,
+            config.deadzone_pixels, effective_max_counts,
+            effective_tempo, effective_arc, effective_jitter,
             taking_control_or_switch, frame.recoil_y_owned, force_reaim, max_reaim_ms,
             current_controller_at);
-        if (!active_pistol_freeze_integral) {
+        if (!active_pistol_freeze_integral && !frame.is_sniper) {
             guided_aim_x += active_human_guidance.arc_offset_roi_x;
             if (!frame.recoil_y_owned) {
                 guided_aim_y += active_human_guidance.arc_offset_roi_y;

@@ -307,6 +307,29 @@ void test_prepare_finalize_matches_observe_exactly() {
                "prepare+finalize 两阶段结果必须与同步 observe 逐比特一致");
     }
 }
+void test_scope_crosshair_suppression_recovers_background_translation() {
+    const auto original = texture(241099);
+    const auto add_scope_crosshair = [](cv::Mat image) {
+        cv::line(image, cv::Point(0, 160), cv::Point(319, 160), cv::Scalar(0, 0, 0), 2);
+        cv::line(image, cv::Point(160, 0), cv::Point(160, 319), cv::Scalar(0, 0, 0), 2);
+        return image;
+    };
+    const cv::Mat frame1_img = add_scope_crosshair(original.clone());
+    const cv::Mat frame2_img = add_scope_crosshair(translated(original, 4.0, -2.0));
+    const cv::Mat frame2_before = frame2_img.clone();
+
+    Estimator estimator;
+    auto first = capture(frame1_img, 1);
+    expect(estimator.observe(first, input(first)).motion.status == Status::WARMING,
+           "开镜十字准星首帧须暖机");
+    auto second = capture(frame2_img, 2);
+    const auto result = estimator.observe(second, input(second));
+    expect(cv::norm(frame2_img, frame2_before, cv::NORM_INF) == 0.0,
+           "开镜十字线修补不得原地改写 Capture 图像");
+    expect(result.motion.status == Status::VALID &&
+               std::fabs(result.motion.dx_roi_pixels - 4.0f) < 0.35f,
+           "开镜全跨度黑十字准星不得将背景光流钉死在 0，应准确恢复 4px 背景位移");
+}
 } // namespace
 
 int main() {
@@ -317,6 +340,7 @@ int main() {
     test_stride_and_repeated_phase_inputs();
     test_high_speed_parallax_tolerates_mild_depth_spread();
     test_prepare_finalize_matches_observe_exactly();
+    test_scope_crosshair_suppression_recovers_background_translation();
     if (failures == 0) std::cout << "runtime camera motion tests passed\n";
     return failures == 0 ? 0 : 1;
 }

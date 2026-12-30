@@ -23,7 +23,7 @@ constexpr TimingCatalog kDefaults{1, {{
     {"mp5sd",60,300,true}, {"bizon",60,300,true}, {"m4a4",60,300,true},
     {"m4a1_s",60,300,true}, {"aug",60,300,true}, {"famas",60,300,true},
     {"ak47",60,300,true}, {"sg553",60,300,true}, {"galil",60,300,true},
-    {"awp",60,1000,true}, {"ssg08",60,800,true}, {"scar20",60,350,true}
+    {"awp",60,1500,true}, {"ssg08",60,1280,true}, {"scar20",60,350,true}
 }}};
 constexpr FireIntervalCatalog kFireIntervalDefaults{1, {{
     {"p250",0,0,0.0,0.0,0,false},

@@ -320,8 +320,16 @@ bool TriggerController::select_candidate(const TriggerObservation& observation, 
                 : (static_cast<double>(box.y1) + box.y2) / 2.0;
         const double box_center_x = (static_cast<double>(box.x1) + box.x2) / 2.0;
         const double scale = config_.range_percent / 100.0;
-        const double half_w = (static_cast<double>(box.x2) - box.x1) * width * scale / 200.0;
-        const double half_h = (static_cast<double>(box.y2) - box.y1) * height * scale / 200.0;
+        const bool sniper_full_body_gate =
+            region == TriggerRegion::BODY &&
+            state_.context.weapon_class == weapon::WeaponClass::SNIPER &&
+            config_.body_height_percent >= 99.0f;
+        const double half_w = sniper_full_body_gate
+            ? (static_cast<double>(box.x2) - box.x1) * std::max(scale, 0.78) / 2.0
+            : (static_cast<double>(box.x2) - box.x1) * width * scale / 200.0;
+        const double half_h = sniper_full_body_gate
+            ? (static_cast<double>(box.y2) - box.y1) * std::max(scale, 0.88) / 2.0
+            : (static_cast<double>(box.y2) - box.y1) * height * scale / 200.0;
         const double dx = (observation.center_x - box_center_x) / half_w;
         const double dy = (observation.center_y - body_center_y) / half_h;
         // 围绕检测框中心等比缩小；100%沿用完整矩形，不扩大到框外。

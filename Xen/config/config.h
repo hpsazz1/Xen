@@ -114,8 +114,8 @@ struct AppConfig {
         value.body_aim_height_ratio = 0.20f;
         value.soft_zone_radius_percent = 30.0f;
         value.max_counts_per_frame = 9.0f;
-        value.output_slew_counts_per_second = 136.5f;
-        value.target_transition_ms = 79.0f;
+        value.output_slew_counts_per_second = 480.0f;
+        value.target_transition_ms = 38.0f;
         value.recoil_y_assist_enabled = false;
         value.human_trajectory_enabled = true;
         value.human_tempo_scale = 1.0f;

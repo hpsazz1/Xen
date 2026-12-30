@@ -1558,8 +1558,8 @@ void accurate_fire_interval_context() {
         "Galil点射上下文须采用实测280ms准确单点间隔");
     ak.canonical_id = "awp"; ++ak.source_epoch;
     context = adapter.update(ak, timing, TriggerClock::now(), &intervals);
-    require(context.timing_valid && context.fire_interval_ms == 1000,
-        "未实测发弹周期武器须回退共享点射资料而不臆造间隔");
+    require(context.timing_valid && context.fire_interval_ms == 1500,
+        "未实测发弹周期武器须回退共享点射资料(1500ms)而不臆造间隔");
 
     auto_stop_cycle::Catalog catalog;
     auto_stop_cycle::WeaponEntry entry;

@@ -18180,6 +18180,57 @@ void test_corpse_collapse_releases_lock_without_affecting_crouch() {
     expect(second_target.has_target, "目标 1 倒地后转向健康站立的目标 2 必须立刻重新锁定");
 }
 
+void test_corpse_fast_flat_and_low_head_only_collapse() {
+    AimConfig config;
+    config.min_confirmed_hits = 2;
+    config.max_lost_frames = 4;
+    config.acquisition_range_percent = 100.0f;
+    config.enable_prediction = false;
+    config.enable_delay_compensation = false;
+
+    // 1) 快速瞬躺扁平尸体（1-2 帧内直接由站立窄框坍缩为横躺宽扁框 aspect >= 1.05, height_ratio <= 0.60）必须立刻断锁
+    {
+        Aim aim(config);
+        const auto t0 = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        std::uint64_t seq = 1;
+        const auto step_body = [&](float cx, float cy, float w, float h) {
+            AimFrame frame = make_frame(seq, t0 + std::chrono::milliseconds(static_cast<int>(seq * 4)));
+            frame.control_at = frame.captured_at + std::chrono::milliseconds(1);
+            frame.lock_active = true;
+            frame.detections = {Detection{cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f, 0.88f, 0}};
+            ++seq;
+            return aim.process(frame);
+        };
+        AimResult stand_r;
+        for (int i = 0; i < 4; ++i) stand_r = step_body(165.0f, 175.0f, 38.0f, 100.0f);
+        expect(stand_r.has_target, "站立目标应正常锁定");
+        const AimResult flat = step_body(165.0f, 208.0f, 82.0f, 46.0f);
+        expect(!flat.has_target, "快速瞬躺宽扁尸体框必须立即断锁");
+    }
+
+    // 2) 身体框消失后退化为坠落至原下半截地面的孤立 head_only 死人头：必须立即断锁
+    {
+        Aim aim(config);
+        const auto t0 = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        std::uint64_t seq = 1;
+        AimResult stand_r;
+        for (int i = 0; i < 4; ++i) {
+            AimFrame frame = make_frame(seq, t0 + std::chrono::milliseconds(static_cast<int>(seq * 4)));
+            frame.control_at = frame.captured_at + std::chrono::milliseconds(1);
+            frame.lock_active = true;
+            frame.detections = {Detection{145.0f, 120.0f, 185.0f, 220.0f, 0.90f, 0}};
+            ++seq;
+            stand_r = aim.process(frame);
+        }
+        expect(stand_r.has_target, "全身站立阶段应保持锁定");
+        AimFrame head_drop = make_frame(seq, t0 + std::chrono::milliseconds(static_cast<int>(seq * 4)));
+        head_drop.control_at = head_drop.captured_at + std::chrono::milliseconds(1);
+        head_drop.lock_active = true;
+        head_drop.detections = {Detection{158.0f, 196.0f, 176.0f, 214.0f, 0.85f, 1}};
+        expect(!aim.process(head_drop).has_target, "坠落至原身体下半截的孤立 head_only 死人头必须立即断锁");
+    }
+}
+
 void test_recoil_mixed_aim_damps_jitter_and_caps_spray_transfer() {
     AimConfig config;
     config.min_confirmed_hits = 1;
@@ -18462,6 +18513,7 @@ int main() {
     test_prediction_single_frame_inconsistent_bg_preserves_moving_residual();
     test_opposite_strafe_single_frame_inconsistent_bg_avoids_reverse_kick();
     test_corpse_collapse_releases_lock_without_affecting_crouch();
+    test_corpse_fast_flat_and_low_head_only_collapse();
     test_recoil_mixed_aim_damps_jitter_and_caps_spray_transfer();
 
     Log::shutdown();

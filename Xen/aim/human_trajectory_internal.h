@@ -142,6 +142,19 @@ inline float arc_bump_shape(float u) noexcept {
     return 6.75f * c * (1.0f - c) * (1.0f - c);
 }
 
+// 非重复可变相位手腕微弧核：支持每次拉枪随机化峰值位置 peak_u 与提前直线入靶截止 end_u，
+// 避免固定模板引发的周期性重复绕圈感，同时保证起点 u=0 与 u>=end_u 严格归零。
+inline float variable_arc_bump_shape(float u, float peak_u, float end_u) noexcept {
+    const float safe_end = std::clamp(end_u, 0.55f, 1.0f);
+    if (u <= 0.0f || u >= safe_end) return 0.0f;
+    const float v = u / safe_end;
+    const float p = std::clamp(peak_u / safe_end, 0.22f, 0.50f);
+    const float k = (2.0f * p) / std::max(0.10f, 1.0f - p);
+    const float peak_norm = std::pow(p, k) * (1.0f - p) * (1.0f - p);
+    if (peak_norm <= 1e-6f) return arc_bump_shape(v);
+    return std::clamp((std::pow(v, k) * (1.0f - v) * (1.0f - v)) / peak_norm, 0.0f, 1.0f);
+}
+
 struct HumanStepGuidance {
     float arc_offset_roi_x = 0.0f;
     float arc_offset_roi_y = 0.0f;
@@ -175,6 +188,8 @@ public:
         dir_x_ = 1.0f;
         dir_y_ = 0.0f;
         arc_kappa_signed_ = 0.0f;
+        arc_peak_u_ = 0.30f;
+        arc_end_u_ = 0.80f;
         last_anchor_x_ = 0.0f;
         last_anchor_y_ = 0.0f;
         has_last_anchor_ = false;
@@ -228,7 +243,7 @@ public:
             ? std::hypot((target_roi_x - last_anchor_x_) * source_per_roi_x,
                          (target_roi_y - last_anchor_y_) * source_per_roi_y)
             : 0.0f;
-        const bool anchor_jumped = has_last_anchor_ && (anchor_jump_px > 22.0f);
+        const bool anchor_jumped = has_last_anchor_ && (anchor_jump_px > 32.0f);
 
         const bool any_trigger = activation_edge || empty_to_target || target_switched ||
             gap_reacquire || anchor_jumped || force_reaim;
@@ -245,10 +260,20 @@ public:
             if (max_reaim_duration_ms > 0.0f) {
                 flick_duration_ms_ = std::clamp(flick_duration_ms_, 65.0f, max_reaim_duration_ms);
             }
-            const float u_arc = uniform01();
-            const float kappa_mag = profile_.arc_p25 + (profile_.arc_p75 - profile_.arc_p25) * u_arc;
-            const float sign = (uniform01() <= profile_.arc_positive_ratio) ? 1.0f : -1.0f;
-            arc_kappa_signed_ = sign * kappa_mag;
+            // 仅在中远距跨目标拉枪（>=28px 且非短距重瞄）时施加非重复微弧；随机化幅度、峰值相位与提前入靶点，消除重复画圈感。
+            if (dist_px >= 28.0f && !force_reaim && arc_strength > 1e-4f) {
+                const float u_arc = uniform01();
+                const float variety_scale = 0.35f + 0.65f * uniform01();
+                const float kappa_mag = (profile_.arc_p25 + (profile_.arc_p75 - profile_.arc_p25) * u_arc) * variety_scale;
+                const float sign = (uniform01() <= profile_.arc_positive_ratio) ? 1.0f : -1.0f;
+                arc_kappa_signed_ = sign * kappa_mag;
+                arc_peak_u_ = 0.22f + 0.16f * uniform01();
+                arc_end_u_ = 0.72f + 0.16f * uniform01();
+            } else {
+                arc_kappa_signed_ = 0.0f;
+                arc_peak_u_ = 0.30f;
+                arc_end_u_ = 0.78f;
+            }
             out.just_triggered = true;
         } else if (recoil_y_owned) {
             flick_active_ = false;
@@ -266,29 +291,37 @@ public:
                 : 0.0f;
             const float u = std::clamp(elapsed_ms / std::max(1.0f, flick_duration_ms_), 0.0f, 1.0f);
             out.progress_u = u;
-            if ((u >= 1.0f && dist_cnt < 4.0f) || elapsed_ms > flick_duration_ms_ * 1.25f) {
+            if ((u >= 1.0f && dist_cnt < 4.0f) || dist_px <= deadzone_px * 1.5f || elapsed_ms > flick_duration_ms_ * 1.15f) {
                 flick_active_ = false;
             } else {
                 out.flick_active = true;
                 const float perp_x = -dir_y_;
                 const float perp_y = dir_x_;
-                const float arc_px = arc_kappa_signed_ *
+                const float raw_arc_px = arc_kappa_signed_ *
                     std::clamp(arc_strength, 0.0f, 2.0f) *
-                    start_distance_px_ * arc_bump_shape(u);
+                    start_distance_px_ *
+                    variable_arc_bump_shape(u, arc_peak_u_, arc_end_u_);
+                const float max_arc_px = std::min(5.5f, 0.055f * start_distance_px_);
+                const float arc_px = std::clamp(raw_arc_px, -max_arc_px, max_arc_px);
                 out.arc_offset_roi_x = (perp_x * arc_px) / std::max(0.01f, source_per_roi_x);
                 out.arc_offset_roi_y = recoil_y_owned ? 0.0f
                     : (perp_y * arc_px) / std::max(0.01f, source_per_roi_y);
 
-                const float base_peak =
-                    start_distance_counts_ < 25.0f ? 3.5f :
-                    start_distance_counts_ < 75.0f ? 5.6f : 7.4f;
+                // 按 Fitts 期望帧数匹配位移积分峰值预算，保证对高速移动靶拥有充足追赶带宽（不卡死在 2~3 counts）。
+                const float expected_frames = std::max(8.0f, flick_duration_ms_ / 4.167f);
+                const float fitts_matched_peak = 1.85f * std::max(start_distance_counts_, dist_cnt) / expected_frames;
+                const float base_peak = std::max(
+                    fitts_matched_peak,
+                    start_distance_counts_ < 25.0f ? 4.8f :
+                    start_distance_counts_ < 75.0f ? 7.2f : 9.2f);
                 const float env = sample_bell_envelope(u, profile_.velocity_envelope);
                 const float scaled_cap = (base_peak * env) / std::clamp(tempo_scale, 0.5f, 2.0f);
-                out.envelope_cap_counts = std::clamp(scaled_cap, 1.4f, max_counts_per_frame);
+                out.envelope_cap_counts = std::clamp(scaled_cap, 2.4f, max_counts_per_frame);
             }
         }
 
-        // OU 连续有色生理微波动：仅在有效运动期按活性缩放，死区静止精确归零。
+        // OU 连续有色生理微波动：仅在拉枪冲刺途中（flick_active 且显著偏离死区）生效，
+        // 稳态跟枪与框内瞄准严格归零，彻底消除框内无休止绕圈游走。
         const float safe_dt_ms = std::clamp(dt_ms, 0.5f, 50.0f);
         const float tau = std::max(5.0f, profile_.ou_tau_ms);
         const float alpha = std::exp(-safe_dt_ms / tau);
@@ -296,18 +329,16 @@ public:
             std::sqrt(std::max(0.0f, 1.0f - alpha * alpha)) *
             std::clamp(micro_jitter_scale, 0.0f, 2.0f);
         const auto [z1, z2] = normal_pair();
-        ou_x_ = std::clamp(ou_x_ * alpha + z1 * sigma_step, -0.8f, 0.8f);
-        ou_y_ = std::clamp(ou_y_ * alpha + z2 * sigma_step, -0.8f, 0.8f);
+        ou_x_ = std::clamp(ou_x_ * alpha + z1 * sigma_step, -0.35f, 0.35f);
+        ou_y_ = std::clamp(ou_y_ * alpha + z2 * sigma_step, -0.35f, 0.35f);
 
-        const float active_weight = out.flick_active
-            ? 1.0f
-            : std::clamp((dist_px - deadzone_px) / 12.0f, 0.0f, 1.0f);
-        if (dist_px <= deadzone_px && !out.flick_active) {
+        if (!out.flick_active || dist_px <= std::max(deadzone_pixels_floor(deadzone_px), 4.0f)) {
             out.ou_jitter_x_counts = 0.0f;
             out.ou_jitter_y_counts = 0.0f;
         } else {
-            out.ou_jitter_x_counts = ou_x_ * active_weight;
-            out.ou_jitter_y_counts = recoil_y_owned ? 0.0f : (ou_y_ * active_weight);
+            const float fade = std::clamp((dist_px - 4.0f) / 16.0f, 0.0f, 1.0f);
+            out.ou_jitter_x_counts = ou_x_ * fade;
+            out.ou_jitter_y_counts = recoil_y_owned ? 0.0f : (ou_y_ * fade);
         }
         return out;
     }
@@ -315,6 +346,10 @@ public:
     bool flick_active() const noexcept { return flick_active_; }
 
 private:
+    static float deadzone_pixels_floor(float dz) noexcept {
+        return std::isfinite(dz) && dz > 0.0f ? dz : 0.0f;
+    }
+
     std::uint64_t next_u64() noexcept {
         std::uint64_t z = (prng_state_ += 0x9e3779b97f4a7c15ULL);
         z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
@@ -346,6 +381,8 @@ private:
     float dir_x_ = 1.0f;
     float dir_y_ = 0.0f;
     float arc_kappa_signed_ = 0.0f;
+    float arc_peak_u_ = 0.30f;
+    float arc_end_u_ = 0.80f;
     float last_anchor_x_ = 0.0f;
     float last_anchor_y_ = 0.0f;
     bool has_last_anchor_ = false;

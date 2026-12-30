@@ -526,6 +526,8 @@ void Aim::Impl::reset_controller() noexcept {
     zero_anchor_history = {};
     previous_command_x = 0.0f;
     previous_command_y = 0.0f;
+    ramped_command_x = 0.0f;
+    ramped_command_y = 0.0f;
     controller_at = {};
     controller_initialized = false;
     controller_lock_active = false;

@@ -173,8 +173,8 @@ void test_current_code_defaults() {
                config.recoil.mixed_aim && config.trigger.random_timing_enabled &&
                config.trigger.require_stop && config.trigger.allow_estimated_stop &&
                config.aim.max_counts_per_frame == 9.0f &&
-               config.aim.output_slew_counts_per_second == 136.5f &&
-               config.aim.target_transition_ms == 79.0f &&
+               config.aim.output_slew_counts_per_second == 480.0f &&
+               config.aim.target_transition_ms == 38.0f &&
                !config.aim.recoil_y_assist_enabled &&
                config.aim.human_trajectory_enabled &&
                config.aim.human_tempo_scale == 1.0f &&
@@ -248,8 +248,8 @@ void test_load_or_create_default_config() {
                loaded.recoil.mixed_aim && loaded.trigger.random_timing_enabled &&
                loaded.trigger.require_stop && loaded.trigger.allow_estimated_stop &&
                loaded.aim.max_counts_per_frame == 9.0f &&
-               loaded.aim.output_slew_counts_per_second == 136.5f &&
-               loaded.aim.target_transition_ms == 79.0f &&
+               loaded.aim.output_slew_counts_per_second == 480.0f &&
+               loaded.aim.target_transition_ms == 38.0f &&
                !loaded.aim.recoil_y_assist_enabled &&
                loaded.aim.human_trajectory_enabled &&
                loaded.aim.human_tempo_scale == 1.0f &&
