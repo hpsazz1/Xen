@@ -472,7 +472,7 @@ void Aim::Impl::compute_tracking_demand(
     stage.tracking_proportional_input_x = stage.residual_role ? stage.residual_position_request : stage.proportional_x;
     stage.residual_pi_request = stage.residual_position_request + model_residual_x.counts;
     const float effective_max_counts = frame.is_sniper
-        ? std::max(config.max_counts_per_frame, 22.0f)
+        ? std::max(config.max_counts_per_frame, 14.0f)
         : config.max_counts_per_frame;
     const float unconstrained_x = stage.residual_role ? stage.residual_pi_request :
         stage.proportional_x + feedforward_x + source_phase_request_x;
@@ -552,15 +552,15 @@ void Aim::Impl::filter_and_shape_tracking(
     using FilterUpdate = TrackingControlStage::FilterUpdate;
 
     const float effective_max_counts = frame.is_sniper
-        ? std::max(config.max_counts_per_frame, 22.0f)
+        ? std::max(config.max_counts_per_frame, 14.0f)
         : config.max_counts_per_frame;
     const float effective_smoothing = frame.is_sniper
-        ? std::max(config.smoothing, 0.68f)
+        ? std::max(config.smoothing, 0.56f)
         : config.smoothing;
     const float vertical_allowance = vertical_takeover_limit(frame,
         feedback_target_y - frame.control_center_y, current_controller_at);
     const float transition_duration = target_transition_duration_seconds() *
-        (frame.is_sniper ? 0.35f : 1.0f);
+        (frame.is_sniper ? 0.60f : 1.0f);
     const bool target_transition_active = frame.lock_active &&
         transition_duration > 0.0f &&
         target_transition_seconds < transition_duration;
@@ -1003,7 +1003,7 @@ void Aim::Impl::filter_and_shape_tracking(
     if (stage.y_filter_update == FilterUpdate::Reset) residual_y = 0.0f;
     const bool output_slew_enabled = config.output_slew_counts_per_second > 0.0f;
     const float effective_slew_cps = frame.is_sniper && output_slew_enabled
-        ? std::max(config.output_slew_counts_per_second, 1600.0f)
+        ? std::max(config.output_slew_counts_per_second, 820.0f)
         : config.output_slew_counts_per_second;
     const float output_slew_step = output_slew_enabled
         ? effective_slew_cps * stage.controller_dt : 0.0f;
@@ -1155,7 +1155,7 @@ void Aim::Impl::quantize_and_clamp_tracking(
         residual_y = 0.0f;
     }
     const float effective_max_counts = frame.is_sniper
-        ? std::max(config.max_counts_per_frame, 22.0f)
+        ? std::max(config.max_counts_per_frame, 14.0f)
         : config.max_counts_per_frame;
     const float transfer_cap = config.recoil_x_transfer_max_counts_per_frame *
         std::clamp(config.recoil_human_slew_match_ratio, 0.75f, 1.35f);
@@ -1291,7 +1291,7 @@ bool Aim::Impl::control(const AimFrame& frame, const Track& track,
         controller_track_id = track.id;
     }
     const float effective_max_counts = frame.is_sniper
-        ? std::max(config.max_counts_per_frame, 22.0f)
+        ? std::max(config.max_counts_per_frame, 14.0f)
         : config.max_counts_per_frame;
     active_pistol_gain_scale = 1.0f;
     active_pistol_cap = effective_max_counts;
@@ -1344,9 +1344,9 @@ bool Aim::Impl::control(const AimFrame& frame, const Track& track,
         const float effective_tempo = frame.is_sniper
             ? std::min(config.human_tempo_scale, 0.72f) : config.human_tempo_scale;
         const float effective_arc = frame.is_sniper
-            ? (config.human_arc_strength * 0.70f) : config.human_arc_strength;
+            ? (config.human_arc_strength * 0.75f) : config.human_arc_strength;
         const float effective_jitter = frame.is_sniper
-            ? (config.human_micro_jitter_scale * 0.50f) : config.human_micro_jitter_scale;
+            ? (config.human_micro_jitter_scale * 0.55f) : config.human_micro_jitter_scale;
         active_human_guidance = human_trajectory.advance(
             track.id, aim_x, aim_y,
             frame.control_center_x, frame.control_center_y,

@@ -194,11 +194,16 @@ void test_aim_end_to_end_human_trajectory_and_pistol_reaim() {
     check(std::hypot(r_moving.command.dx_counts, r_moving.command.dy_counts) <= 3.0f,
           "沙鹰横移期软伴随不得满幅焊死头心");
 
-    // 进入急停制动窗（cycle_moving=false, time_to_next_shot_ms=90 <= 115ms）：恢复高增益并触发收拢拉枪
+    // 进入急停制动窗（cycle_moving=false, time_to_next_shot_ms=90 <= 115ms）：u=0 柔和起手后，中段（u≈0.28）钟形加速恢复收拢锁头
     f.sequence = 4;
     f.captured_at = f.control_at = t0 + 460ms;
     f.cycle_moving = false;
     f.time_to_next_shot_ms = 90.0f;
+    (void)aim.process(f);
+    f.sequence = 5;
+    f.captured_at = f.control_at = t0 + 492ms;
+    f.cycle_moving = false;
+    f.time_to_next_shot_ms = 58.0f;
     const auto r_brake = aim.process(f);
     check(r_brake.has_command &&
               std::hypot(r_brake.command.dx_counts, r_brake.command.dy_counts) >
@@ -332,6 +337,7 @@ void test_sniper_straight_full_diagonal_capture() {
 
     Aim sniper(cfg);
     int max_step_sq = 0;
+    double sniper_diag_first_step = 0.0;
     for (int i = 0; i < 8; ++i) {
         AimFrame f;
         f.sequence = static_cast<std::uint64_t>(i + 1);
@@ -349,9 +355,11 @@ void test_sniper_straight_full_diagonal_capture() {
               "重狙身体瞄点必须落在上胸位置 (0.26)");
         const int sq = r.command.dx_counts * r.command.dx_counts +
             r.command.dy_counts * r.command.dy_counts;
+        if (i == 0) sniper_diag_first_step = std::sqrt(static_cast<double>(sq));
         max_step_sq = std::max(max_step_sq, sq);
     }
-    check(max_step_sq >= 225, "狙击模式必须突破常规限幅并实现高带宽直线快锁");
+    check(max_step_sq >= 36 && sniper_diag_first_step <= 7.0,
+          "狙击模式必须具中高速加速能力且首帧不得一帧瞬拉满幅");
 
     // 2) SSG08 与 AWP 统一瞄准上胸（0.26~0.32），且栓动狙击击发后 320ms 退镜期内抑制 Aim 输出，期满立即恢复。
     Aim ssg(cfg);
@@ -412,20 +420,21 @@ void test_sniper_straight_full_diagonal_capture() {
               "栓动狙击满 320ms 后立即恢复上胸 0.26 锁定，不拖延后续预瞄");
     }
 
-    // 3) 水平大距离拉枪必须真实产出垂直法向手腕微弧（非死直线 dy==0）且具钟形加减速曲线
+    // 3) 水平大距离拉枪必须真实产出垂直法向手腕微弧（非死直线 dy==0）且具钟形加减速曲线，
+    //    同时狙击模式比步枪略快但首帧同样不得瞬拉满幅。
     {
         AimConfig hcfg = cfg;
-        hcfg.max_counts_per_frame = 14.0f;
-        hcfg.output_slew_counts_per_second = 960.0f;
-        hcfg.target_transition_ms = 22.0f;
-        hcfg.smoothing = 0.52f;
+        hcfg.max_counts_per_frame = 10.0f;
+        hcfg.output_slew_counts_per_second = 520.0f;
+        hcfg.target_transition_ms = 42.0f;
+        hcfg.smoothing = 0.45f;
         hcfg.soft_zone_radius_percent = 0.0f;
         hcfg.human_arc_strength = 1.0f;
         hcfg.human_micro_jitter_scale = 0.0f;
         Aim human_aim(hcfg);
         int max_abs_dy = 0;
-        double first_step = 0.0;
-        double peak_step = 0.0;
+        double rifle_first_step = 0.0;
+        double rifle_peak_step = 0.0;
         float cx_target = 270.0f;
         for (int i = 0; i < 16; ++i) {
             AimFrame f;
@@ -441,12 +450,36 @@ void test_sniper_straight_full_diagonal_capture() {
             const auto r = human_aim.process(f);
             max_abs_dy = std::max(max_abs_dy, std::abs(r.command.dy_counts));
             const double st = std::hypot(r.command.dx_counts, r.command.dy_counts);
-            if (i == 0) first_step = st;
-            peak_step = std::max(peak_step, st);
+            if (i == 0) rifle_first_step = st;
+            rifle_peak_step = std::max(rifle_peak_step, st);
             cx_target -= static_cast<float>(r.command.dx_counts) / hcfg.counts_per_pixel_x * 0.35f;
         }
-        check(max_abs_dy >= 1 && peak_step > first_step + 3.0,
-              "纯水平大拉枪必须真实体现人手垂直微弧曲线与钟形加速峰值（不得退化为恒速水平直线）");
+        check(max_abs_dy >= 1 && rifle_peak_step > rifle_first_step + 1.5 && rifle_first_step <= 5.0,
+              "步枪纯水平大拉枪必须真实体现人手垂直微弧、钟形爬升且首帧不瞬拉");
+
+        Aim sniper_aim(hcfg);
+        double sniper_first_step = 0.0;
+        double sniper_peak_step = 0.0;
+        cx_target = 270.0f;
+        for (int i = 0; i < 16; ++i) {
+            AimFrame f;
+            f.sequence = static_cast<std::uint64_t>(i + 1);
+            f.observation_epoch = 1;
+            f.captured_at = t0 + std::chrono::seconds(2) + std::chrono::microseconds(static_cast<long long>(i) * 4167LL);
+            f.control_at = f.captured_at + std::chrono::milliseconds(1);
+            f.roi_width = f.roi_height = 320;
+            f.control_center_x = f.control_center_y = 160.0f;
+            f.lock_active = true;
+            f.is_sniper = true;
+            f.detections = {{cx_target - 20.0f, 140.0f, cx_target + 20.0f, 240.0f, 0.94f, 0}};
+            const auto r = sniper_aim.process(f);
+            const double st = std::hypot(r.command.dx_counts, r.command.dy_counts);
+            if (i == 0) sniper_first_step = st;
+            sniper_peak_step = std::max(sniper_peak_step, st);
+            cx_target -= static_cast<float>(r.command.dx_counts) / hcfg.counts_per_pixel_x * 0.35f;
+        }
+        check(sniper_peak_step > rifle_peak_step && sniper_first_step <= 7.0,
+              "狙击水平拉枪峰值步长必须略快于步枪，且首帧同样不得一帧瞬拉");
     }
 }
 

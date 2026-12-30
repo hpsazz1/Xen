@@ -331,18 +331,22 @@ public:
                 out.arc_vel_x_counts = perp_x * delta_arc;
                 out.arc_vel_y_counts = recoil_y_owned ? 0.0f : (perp_y * delta_arc);
 
-                // 按 Fitts 期望帧数与 10-bin 钟形包络调制全行程加减速节奏（起手爬升 -> 中段满速峰值 -> 尾段平滑收拢），
-                // 仅在拉枪尾段 (u>=0.82) 目标仍快速逃逸 (>24px) 时提供追赶下限。
-                const float expected_frames = std::max(8.0f, flick_duration_ms_ / 4.167f);
-                const float fitts_matched_peak = 2.05f * std::max(start_distance_counts_, dist_cnt) / expected_frames;
-                const float tier_peak = start_distance_px_ < 25.0f ? (0.60f * max_counts_per_frame) :
-                    start_distance_px_ < 65.0f ? (0.86f * max_counts_per_frame) : (1.00f * max_counts_per_frame);
-                const float base_peak = std::max(fitts_matched_peak, tier_peak);
+                // 按 Fitts 期望帧数与 10-bin 钟形包络调制全行程加减速节奏（起手爬升 -> 中段峰值 -> 尾段平滑收拢），
+                // 使用 phys_counts 估计真实拉枪计数需求，避免被较小 P 增益缩小；tier_cap 仅作上限封顶而非下限顶穿。
+                // 注意 flick_duration_ms_ 已包含 tempo_scale，此处不再二次除以 tempo_scale。
+                const float phys_counts = std::max(
+                    std::max(start_distance_counts_, dist_cnt),
+                    std::max(start_distance_px_, dist_px) * 1.55f);
+                const float expected_frames = std::max(10.0f, flick_duration_ms_ / 4.167f);
+                const float fitts_peak = 1.65f * phys_counts / expected_frames;
+                const float tier_cap = start_distance_px_ < 25.0f ? (0.55f * max_counts_per_frame) :
+                    start_distance_px_ < 65.0f ? (0.82f * max_counts_per_frame) : (1.00f * max_counts_per_frame);
+                const float base_peak = std::min(fitts_peak, tier_cap);
                 const float env = sample_bell_envelope(u, profile_.velocity_envelope);
-                const float scaled_cap = (base_peak * env) / std::clamp(tempo_scale, 0.5f, 2.0f);
+                const float scaled_cap = base_peak * env;
                 const float min_cap = (u >= 0.82f && dist_px > 24.0f)
-                    ? std::min(max_counts_per_frame, 5.8f)
-                    : 2.2f;
+                    ? std::min(max_counts_per_frame, 5.0f)
+                    : 1.2f;
                 out.envelope_cap_counts = std::clamp(scaled_cap, min_cap, max_counts_per_frame);
             }
         }

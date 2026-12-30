@@ -164,7 +164,7 @@ void test_current_code_defaults() {
            "代码 Capture 默认值应使用本机桌面且不绑定源机器");
     expect(config.aim.person_class_ids == std::vector<int>({0, 2}) &&
                config.aim.head_class_ids == std::vector<int>({1, 3}) &&
-               config.aim.smoothing == 0.52f &&
+               config.aim.smoothing == 0.45f &&
                config.aim.counts_per_pixel_x == 0.425f &&
                config.aim.counts_per_pixel_y == 0.40f &&
                config.aim.body_aim_height_ratio == 0.20f &&
@@ -172,9 +172,9 @@ void test_current_code_defaults() {
                config.recoil.sensitivity == 1.4 &&
                config.recoil.mixed_aim && config.trigger.random_timing_enabled &&
                config.trigger.require_stop && config.trigger.allow_estimated_stop &&
-               config.aim.max_counts_per_frame == 14.0f &&
-               config.aim.output_slew_counts_per_second == 960.0f &&
-               config.aim.target_transition_ms == 22.0f &&
+               config.aim.max_counts_per_frame == 10.0f &&
+               config.aim.output_slew_counts_per_second == 520.0f &&
+               config.aim.target_transition_ms == 42.0f &&
                !config.aim.recoil_y_assist_enabled &&
                config.aim.human_trajectory_enabled &&
                config.aim.human_tempo_scale == 1.0f &&
@@ -239,7 +239,7 @@ void test_load_or_create_default_config() {
                loaded.capture.backend == CaptureBackend::DESKTOP_DUPLICATION &&
                !loaded.aim.enable_prediction &&
                loaded.aim.enable_delay_compensation &&
-               loaded.aim.smoothing == 0.52f &&
+               loaded.aim.smoothing == 0.45f &&
                loaded.aim.counts_per_pixel_x == 0.425f &&
                loaded.aim.counts_per_pixel_y == 0.40f &&
                loaded.aim.body_aim_height_ratio == 0.20f &&
@@ -247,9 +247,9 @@ void test_load_or_create_default_config() {
                loaded.recoil.sensitivity == 1.4 &&
                loaded.recoil.mixed_aim && loaded.trigger.random_timing_enabled &&
                loaded.trigger.require_stop && loaded.trigger.allow_estimated_stop &&
-               loaded.aim.max_counts_per_frame == 14.0f &&
-               loaded.aim.output_slew_counts_per_second == 960.0f &&
-               loaded.aim.target_transition_ms == 22.0f &&
+               loaded.aim.max_counts_per_frame == 10.0f &&
+               loaded.aim.output_slew_counts_per_second == 520.0f &&
+               loaded.aim.target_transition_ms == 42.0f &&
                !loaded.aim.recoil_y_assist_enabled &&
                loaded.aim.human_trajectory_enabled &&
                loaded.aim.human_tempo_scale == 1.0f &&
