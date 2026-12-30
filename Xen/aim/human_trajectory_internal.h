@@ -112,18 +112,29 @@ inline HumanTrajectoryProfile load_human_trajectory_profile(
 }
 
 inline float sample_bell_envelope(float u, const std::array<float, 10>& env) noexcept {
+    const float clamped = std::clamp(u, 0.0f, 1.0f);
+    float prof_norm = 0.0f;
     float peak = 0.0f;
     for (float v : env) peak = std::max(peak, v);
-    if (peak <= 1e-6f) return 1.0f;
-    const float clamped = std::clamp(u, 0.0f, 1.0f);
-    const float pos = clamped * 9.0f;
-    const std::size_t idx0 = static_cast<std::size_t>(pos);
-    const std::size_t idx1 = std::min<std::size_t>(9, idx0 + 1);
-    const float frac = pos - static_cast<float>(idx0);
-    const float val = env[idx0] + (env[idx1] - env[idx0]) * frac;
-    const float norm = std::clamp(val / peak, 0.0f, 1.0f);
-    // 消除大量跨相位样本均值造成的梯形平顶，还原单次真手 Minimum-Jerk 钟形起落节奏
-    return std::clamp(norm * norm, 0.28f, 1.0f);
+    if (peak > 1e-6f) {
+        const float pos = clamped * 9.0f;
+        const std::size_t idx0 = static_cast<std::size_t>(pos);
+        const std::size_t idx1 = std::min<std::size_t>(9, idx0 + 1);
+        const float frac = pos - static_cast<float>(idx0);
+        const float val = env[idx0] + (env[idx1] - env[idx0]) * frac;
+        prof_norm = std::clamp(val / peak, 0.0f, 1.0f);
+    }
+    // 单次真手非对称 Minimum-Jerk 钟形起落曲线：峰值位于 u = 1.45/3.80 ≈ 0.382，
+    // 与实测 decel_ratio_p50 ≈ 0.539 吻合，消除跨相位均值造成的梯形平顶。
+    constexpr float kAlpha = 1.45f;
+    constexpr float kBeta = 2.35f;
+    constexpr float kPeakU = kAlpha / (kAlpha + kBeta);
+    const float peak_b = std::pow(kPeakU, kAlpha) * std::pow(1.0f - kPeakU, kBeta);
+    const float mj = (clamped > 0.0f && clamped < 1.0f && peak_b > 1e-6f)
+        ? std::clamp(std::pow(clamped, kAlpha) * std::pow(1.0f - clamped, kBeta) / peak_b, 0.0f, 1.0f)
+        : 0.0f;
+    const float prof_cube = prof_norm * prof_norm * prof_norm;
+    return std::clamp(0.16f + 0.84f * (0.80f * mj + 0.20f * prof_cube), 0.16f, 1.0f);
 }
 
 inline float compute_fitts_duration_ms(
@@ -135,7 +146,7 @@ inline float compute_fitts_duration_ms(
     const float base_ms = profile.fitts_a_ms +
         profile.fitts_b_ms * std::log2(1.0f + safe_d / safe_w0);
     const float scaled = base_ms * std::clamp(tempo_scale, 0.5f, 2.0f);
-    return std::clamp(scaled, 70.0f, 360.0f);
+    return std::clamp(scaled, 70.0f, 380.0f);
 }
 
 // 归一化非对称手腕圆弧形状 g(u) = (27/4) * u * (1 - u)^2:
@@ -189,6 +200,7 @@ public:
         flick_started_at_ = {};
         flick_duration_ms_ = 160.0f;
         start_distance_counts_ = 0.0f;
+        start_phys_counts_ = 0.0f;
         start_distance_px_ = 0.0f;
         dir_x_ = 1.0f;
         dir_y_ = 0.0f;
@@ -231,7 +243,8 @@ public:
             bool recoil_y_owned,
             bool force_reaim,
             float max_reaim_duration_ms,
-            std::chrono::steady_clock::time_point now) noexcept {
+            std::chrono::steady_clock::time_point now,
+            float plant_px_per_count = 0.5215f) noexcept {
         HumanStepGuidance out{};
         const float err_px_x = (target_roi_x - center_roi_x) * source_per_roi_x;
         const float err_px_y = recoil_y_owned ? 0.0f : (target_roi_y - center_roi_y) * source_per_roi_y;
@@ -239,6 +252,8 @@ public:
         const float err_cnt_x = err_px_x * counts_per_px_x;
         const float err_cnt_y = err_px_y * counts_per_px_y;
         const float dist_cnt = std::hypot(err_cnt_x, err_cnt_y);
+        const float safe_plant = std::clamp(plant_px_per_count, 0.25f, 2.0f);
+        const float phys_dist_cnt = std::max(dist_cnt, dist_px / safe_plant);
 
         const float dt_ms = (last_control_at_ != std::chrono::steady_clock::time_point{} && now > last_control_at_)
             ? static_cast<float>(std::chrono::duration<double, std::milli>(now - last_control_at_).count())
@@ -260,22 +275,23 @@ public:
             flick_active_ = true;
             flick_started_at_ = now;
             start_distance_counts_ = dist_cnt;
+            start_phys_counts_ = phys_dist_cnt;
             start_distance_px_ = dist_px;
             dir_x_ = dist_px > 1e-4f ? err_px_x / dist_px : 1.0f;
             dir_y_ = dist_px > 1e-4f ? err_px_y / dist_px : 0.0f;
-            flick_duration_ms_ = compute_fitts_duration_ms(dist_cnt, profile_, tempo_scale);
+            flick_duration_ms_ = compute_fitts_duration_ms(phys_dist_cnt, profile_, tempo_scale);
             if (max_reaim_duration_ms > 0.0f) {
                 flick_duration_ms_ = std::clamp(flick_duration_ms_, 65.0f, max_reaim_duration_ms);
             }
-            // 在中远距拉枪（>=18px 且非短距重瞄）时施加完整人手自然微弧；随机化幅度、峰值相位与提前入靶点，保留真手曲线同时终点精确归零。
-            if (dist_px >= 18.0f && !force_reaim && arc_strength > 1e-4f) {
+            // 在中短及远距拉枪（>=12px 且非短距重瞄）时施加完整人手自然微弧；随机化幅度、峰值相位与提前入靶点，保留真手曲线同时终点精确归零。
+            if (dist_px >= 12.0f && !force_reaim && arc_strength > 1e-4f) {
                 const float u_arc = uniform01();
-                const float variety_scale = 0.85f + 0.50f * uniform01();
+                const float variety_scale = 1.45f + 0.65f * uniform01();
                 const float kappa_mag = (profile_.arc_p25 + (profile_.arc_p75 - profile_.arc_p25) * u_arc) * variety_scale;
                 const float sign = (uniform01() <= profile_.arc_positive_ratio) ? 1.0f : -1.0f;
                 arc_kappa_signed_ = sign * kappa_mag;
-                arc_peak_u_ = 0.24f + 0.16f * uniform01();
-                arc_end_u_ = 0.74f + 0.16f * uniform01();
+                arc_peak_u_ = 0.28f + 0.16f * uniform01();
+                arc_end_u_ = 0.82f + 0.12f * uniform01();
             } else {
                 arc_kappa_signed_ = 0.0f;
                 arc_peak_u_ = 0.30f;
@@ -300,7 +316,7 @@ public:
                 : 0.0f;
             const float u = std::clamp(elapsed_ms / std::max(1.0f, flick_duration_ms_), 0.0f, 1.0f);
             out.progress_u = u;
-            if ((u >= 1.0f && dist_cnt < 4.0f) || dist_px <= deadzone_px * 1.5f || elapsed_ms > flick_duration_ms_ * 1.15f) {
+            if ((u >= 1.0f && dist_px < 4.5f) || dist_px <= deadzone_px * 1.5f || elapsed_ms > flick_duration_ms_ * 1.25f) {
                 flick_active_ = false;
                 last_arc_counts_ = 0.0f;
             } else {
@@ -311,7 +327,7 @@ public:
                 const float raw_arc_px = arc_kappa_signed_ *
                     std::clamp(arc_strength, 0.0f, 2.0f) *
                     start_distance_px_ * bump;
-                const float max_arc_px = std::min(16.0f, 0.12f * start_distance_px_);
+                const float max_arc_px = std::min(34.0f, 0.20f * start_distance_px_);
                 const float arc_px = std::clamp(raw_arc_px, -max_arc_px, max_arc_px);
                 out.arc_offset_roi_x = (perp_x * arc_px) / std::max(0.01f, source_per_roi_x);
                 out.arc_offset_roi_y = recoil_y_owned ? 0.0f
@@ -319,34 +335,31 @@ public:
 
                 // 守恒微分手腕圆弧速度前馈：直接输出 A(u_now) - A(u_prev) 法向计数步进（在 u=0 与 u>=end_u 积分严格守恒归零），
                 // 避免横向拉枪时法向微弧被死区或植物未见库存吃成 0 直线。
-                const float start_phys_counts = start_distance_px_ * 1.85f;
-                const float max_arc_counts = std::min(22.0f, 0.135f * start_phys_counts);
+                const float start_phys_arc_counts = std::max(start_phys_counts_, start_distance_px_ / safe_plant);
+                const float max_arc_counts = std::min(48.0f, 0.22f * start_phys_arc_counts);
                 const float cur_arc_counts = std::clamp(
-                    arc_kappa_signed_ * std::clamp(arc_strength, 0.0f, 2.0f) * start_phys_counts * bump,
+                    arc_kappa_signed_ * std::clamp(arc_strength, 0.0f, 2.0f) * start_phys_arc_counts * bump,
                     -max_arc_counts, max_arc_counts);
                 const float raw_delta_arc = cur_arc_counts - last_arc_counts_;
                 last_arc_counts_ = cur_arc_counts;
-                const float near_fade = std::clamp((dist_px - deadzone_px * 2.0f) / 14.0f, 0.0f, 1.0f);
+                const float near_fade = std::clamp((dist_px - deadzone_px * 1.5f) / 10.0f, 0.0f, 1.0f);
                 const float delta_arc = std::clamp(raw_delta_arc * near_fade, -4.5f, 4.5f);
                 out.arc_vel_x_counts = perp_x * delta_arc;
                 out.arc_vel_y_counts = recoil_y_owned ? 0.0f : (perp_y * delta_arc);
 
-                // 按 Fitts 期望帧数与 10-bin 钟形包络调制全行程加减速节奏（起手爬升 -> 中段峰值 -> 尾段平滑收拢），
-                // 使用 phys_counts 估计真实拉枪计数需求，避免被较小 P 增益缩小；tier_cap 仅作上限封顶而非下限顶穿。
-                // 注意 flick_duration_ms_ 已包含 tempo_scale，此处不再二次除以 tempo_scale。
-                const float phys_counts = std::max(
-                    std::max(start_distance_counts_, dist_cnt),
-                    std::max(start_distance_px_, dist_px) * 1.55f);
-                const float expected_frames = std::max(10.0f, flick_duration_ms_ / 4.167f);
-                const float fitts_peak = 1.65f * phys_counts / expected_frames;
-                const float tier_cap = start_distance_px_ < 25.0f ? (0.55f * max_counts_per_frame) :
-                    start_distance_px_ < 65.0f ? (0.82f * max_counts_per_frame) : (1.00f * max_counts_per_frame);
+                // 按物理位移计数对应的 Fitts 期望帧数与非对称 Minimum-Jerk 钟形包络调制全行程加减速节奏：
+                // 钟形均值约 0.636，故峰值系数 1.48 (1.48 * 0.636 ≈ 0.94) 使拉枪完整走完起升 -> 峰值 -> 尾段减速。
+                const float phys_counts = std::max(start_phys_counts_, phys_dist_cnt);
+                const float expected_frames = std::max(12.0f, flick_duration_ms_ / 4.167f);
+                const float fitts_peak = 1.48f * phys_counts / expected_frames;
+                const float tier_cap = start_distance_px_ < 25.0f ? (0.62f * max_counts_per_frame) :
+                    start_distance_px_ < 65.0f ? (0.85f * max_counts_per_frame) : (1.00f * max_counts_per_frame);
                 const float base_peak = std::min(fitts_peak, tier_cap);
                 const float env = sample_bell_envelope(u, profile_.velocity_envelope);
                 const float scaled_cap = base_peak * env;
-                const float min_cap = (u >= 0.82f && dist_px > 24.0f)
-                    ? std::min(max_counts_per_frame, 5.0f)
-                    : 1.2f;
+                const float min_cap = (u >= 0.85f && dist_px > 24.0f)
+                    ? std::min(max_counts_per_frame, 3.5f)
+                    : 1.05f;
                 out.envelope_cap_counts = std::clamp(scaled_cap, min_cap, max_counts_per_frame);
             }
         }
@@ -408,6 +421,7 @@ private:
     std::chrono::steady_clock::time_point flick_started_at_{};
     float flick_duration_ms_ = 160.0f;
     float start_distance_counts_ = 0.0f;
+    float start_phys_counts_ = 0.0f;
     float start_distance_px_ = 0.0f;
     float dir_x_ = 1.0f;
     float dir_y_ = 0.0f;

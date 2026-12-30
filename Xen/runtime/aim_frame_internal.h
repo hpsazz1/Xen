@@ -107,8 +107,8 @@ inline AimFrame::PreferredPart aim_preferred_part(
         if (!head || !(detection.x2 > detection.x1) || !(detection.y2 > detection.y1)) continue;
         const float head_width = detection.x2 - detection.x1;
         const float head_height = detection.y2 - detection.y1;
-        const float x_margin = 0.15f * head_width;
-        const float upper_bound = detection.y1 + 1.05f * head_height;
+        const float x_margin = 0.08f * head_width;
+        const float upper_bound = detection.y1 + 0.85f * head_height;
         if (center_x >= detection.x1 - x_margin && center_x <= detection.x2 + x_margin &&
             center_y >= detection.y1 && center_y <= upper_bound) {
             return AimFrame::PreferredPart::HEAD;
@@ -117,10 +117,10 @@ inline AimFrame::PreferredPart aim_preferred_part(
     return AimFrame::PreferredPart::BODY;
 }
 
-// 生产用部位门：步枪顺势瞄头区放宽至完整头框 + 颈上沿（105% 进入 / 125% 滞回 + 左右 15% 头宽容差），
-// 并在单帧头框短暂丢失时保留约 16ms；持续压枪超 140ms 后平滑回落锁骨区 BODY（前 140ms 保留当前部位避免刚点射就硬拽）。
+// 生产用部位门：步枪顺势瞄头区收紧至头框上部 85%（滞回 105% + 左右 8% 头宽容差），
+// 避免锁骨上胸瞄点（0.235）误触发 HEAD 导致压枪飘头；持续压枪超 55ms 即回落 BODY。
 inline constexpr auto kAimPartHeadLossHold = std::chrono::milliseconds(16);
-inline constexpr auto kAimPartRecoilFallbackDelay = std::chrono::milliseconds(140);
+inline constexpr auto kAimPartRecoilFallbackDelay = std::chrono::milliseconds(55);
 
 class AimPartGate final {
 public:
@@ -178,8 +178,8 @@ public:
         if (active_target_track_id != 0) {
             last_target_track_id_ = active_target_track_id;
         }
-        // 进入：完整头框 + 颈上沿（105% 头高，左右 15% 容差）；已瞄头时滞回保持到 125% 头高。
-        const float upper_ratio = part_ == AimFrame::PreferredPart::HEAD ? 1.25f : 1.05f;
+        // 进入：头框上部 85%（左右 8% 容差）；已瞄头时滞回保持到 105% 头高。
+        const float upper_ratio = part_ == AimFrame::PreferredPart::HEAD ? 1.05f : 0.85f;
         const Detection* matched_head = nullptr;
         bool previous_head_still_present = false;
         for (const auto& detection : detections) {
@@ -188,7 +188,7 @@ public:
             if (!head || !(detection.x2 > detection.x1) || !(detection.y2 > detection.y1)) continue;
             const float head_width = detection.x2 - detection.x1;
             const float head_height = detection.y2 - detection.y1;
-            const float x_margin = 0.15f * head_width;
+            const float x_margin = 0.08f * head_width;
             if (center_x >= detection.x1 - x_margin && center_x <= detection.x2 + x_margin &&
                 center_y >= detection.y1 && center_y <= detection.y1 + upper_ratio * head_height) {
                 matched_head = &detection;

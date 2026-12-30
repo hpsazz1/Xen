@@ -315,8 +315,9 @@ bool TriggerController::select_candidate(const TriggerObservation& observation, 
             region == TriggerRegion::BODY ? config_.body_width_percent : config_.general_width_percent;
         const float height = region == TriggerRegion::HEAD ? config_.head_height_percent :
             region == TriggerRegion::BODY ? config_.body_height_percent : config_.general_height_percent;
-        // 狙击（ssg08/awp/连狙）“身体”统一覆盖完整上半身躯干实体（中心 51%~60% 宽、纵向 [0.05, 0.65]），
-        // 准星进入躯干或自瞄拉入上胸即刻击发，同时屏蔽框最外侧空墙（|rel_x|>0.65）；
+        // 狙击（ssg08/awp/连狙）“身体”覆盖上胸至腰腹实体（纵向 [0.16, 0.60]，中心 0.38），
+        // 且肩上方（cross_rel_y < 0.26）横向收窄至 55% 以屏蔽头旁/斜肩空域误触发；
+        // 真实头部命中仍由 TriggerRegion::HEAD 独立放行。
         // 若显式设置了窄比例（body_height_percent < 99%，如锚点单测），沿用 sniper_body_aim_height_ratio。
         const bool sniper_upper_chest_core =
             region == TriggerRegion::BODY &&
@@ -324,21 +325,23 @@ bool TriggerController::select_candidate(const TriggerObservation& observation, 
             config_.body_height_percent >= 99.0f;
         const double box_w = static_cast<double>(box.x2) - box.x1;
         const double box_h = static_cast<double>(box.y2) - box.y1;
+        const double cross_rel_y = (observation.center_y - static_cast<double>(box.y1)) / std::max(1.0, box_h);
         const double body_center_y =
             region == TriggerRegion::BODY && is_sniper
                 ? (sniper_upper_chest_core
-                    ? static_cast<double>(box.y1) + box_h * 0.35
+                    ? static_cast<double>(box.y1) + box_h * 0.38
                     : static_cast<double>(box.y1) +
                           box_h * static_cast<double>(config_.sniper_body_aim_height_ratio))
                 : (static_cast<double>(box.y1) + box.y2) / 2.0;
         const double box_center_x = (static_cast<double>(box.x1) + box.x2) / 2.0;
         const double scale = config_.range_percent / 100.0;
         const double sniper_scale = std::clamp(scale, 0.85, 1.0);
+        const double shoulder_taper = (sniper_upper_chest_core && cross_rel_y < 0.26) ? 0.55 : 1.0;
         const double half_w = sniper_upper_chest_core
-            ? box_w * 0.30 * sniper_scale
+            ? box_w * 0.30 * sniper_scale * shoulder_taper
             : box_w * width * scale / 200.0;
         const double half_h = sniper_upper_chest_core
-            ? box_h * 0.35 * sniper_scale
+            ? box_h * 0.26 * sniper_scale
             : box_h * height * scale / 200.0;
         const double dx = (observation.center_x - box_center_x) / half_w;
         const double dy = (observation.center_y - body_center_y) / half_h;

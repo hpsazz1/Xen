@@ -472,7 +472,7 @@ void Aim::Impl::compute_tracking_demand(
     stage.tracking_proportional_input_x = stage.residual_role ? stage.residual_position_request : stage.proportional_x;
     stage.residual_pi_request = stage.residual_position_request + model_residual_x.counts;
     const float effective_max_counts = frame.is_sniper
-        ? std::max(config.max_counts_per_frame, 14.0f)
+        ? std::max(config.max_counts_per_frame, 11.5f)
         : config.max_counts_per_frame;
     const float unconstrained_x = stage.residual_role ? stage.residual_pi_request :
         stage.proportional_x + feedforward_x + source_phase_request_x;
@@ -552,15 +552,15 @@ void Aim::Impl::filter_and_shape_tracking(
     using FilterUpdate = TrackingControlStage::FilterUpdate;
 
     const float effective_max_counts = frame.is_sniper
-        ? std::max(config.max_counts_per_frame, 14.0f)
+        ? std::max(config.max_counts_per_frame, 11.5f)
         : config.max_counts_per_frame;
     const float effective_smoothing = frame.is_sniper
-        ? std::max(config.smoothing, 0.56f)
+        ? std::max(config.smoothing, 0.48f)
         : config.smoothing;
     const float vertical_allowance = vertical_takeover_limit(frame,
         feedback_target_y - frame.control_center_y, current_controller_at);
     const float transition_duration = target_transition_duration_seconds() *
-        (frame.is_sniper ? 0.60f : 1.0f);
+        (frame.is_sniper ? 0.72f : 1.0f);
     const bool target_transition_active = frame.lock_active &&
         transition_duration > 0.0f &&
         target_transition_seconds < transition_duration;
@@ -1003,7 +1003,7 @@ void Aim::Impl::filter_and_shape_tracking(
     if (stage.y_filter_update == FilterUpdate::Reset) residual_y = 0.0f;
     const bool output_slew_enabled = config.output_slew_counts_per_second > 0.0f;
     const float effective_slew_cps = frame.is_sniper && output_slew_enabled
-        ? std::max(config.output_slew_counts_per_second, 820.0f)
+        ? std::max(config.output_slew_counts_per_second, 620.0f)
         : config.output_slew_counts_per_second;
     const float output_slew_step = output_slew_enabled
         ? effective_slew_cps * stage.controller_dt : 0.0f;
@@ -1042,24 +1042,42 @@ void Aim::Impl::filter_and_shape_tracking(
             active_pistol_cap > 0.0f) {
             kinematic_cap = std::min(kinematic_cap, active_pistol_cap);
         }
+        if (kinematic_cap < effective_max_counts) {
+            clamp_tracking_vector(shaped_x, shaped_y, kinematic_cap);
+        }
         if (config.human_trajectory_enabled && !active_pistol_freeze_integral &&
             active_human_guidance.flick_active &&
             (active_human_guidance.arc_vel_x_counts != 0.0f ||
              active_human_guidance.arc_vel_y_counts != 0.0f)) {
-            const auto apply_arc_step = [](float primary, float arc_step, float axis_error) noexcept {
-                const float candidate = primary + arc_step;
-                if (std::fabs(axis_error) > 4.0f && candidate * axis_error < 0.0f) {
-                    return (primary * axis_error > 0.0f) ? (primary * 0.35f) : 0.0f;
+            const float arc_step_x = active_human_guidance.arc_vel_x_counts;
+            const float arc_step_y = frame.recoil_y_owned ? 0.0f : active_human_guidance.arc_vel_y_counts;
+            float cand_x = shaped_x + arc_step_x;
+            float cand_y = shaped_y + arc_step_y;
+            const float err_mag = std::hypot(stage.error_x, stage.error_y);
+            const float dot = cand_x * stage.error_x + cand_y * stage.error_y;
+            if (err_mag > 6.0f && dot <= 0.0f) {
+                cand_x = shaped_x + arc_step_x * 0.35f;
+                cand_y = shaped_y + arc_step_y * 0.35f;
+                if (cand_x * stage.error_x + cand_y * stage.error_y <= 0.0f) {
+                    cand_x = shaped_x;
+                    cand_y = shaped_y;
                 }
-                return candidate;
-            };
-            shaped_x = apply_arc_step(shaped_x, active_human_guidance.arc_vel_x_counts, stage.error_x);
-            if (!frame.recoil_y_owned) {
-                shaped_y = apply_arc_step(shaped_y, active_human_guidance.arc_vel_y_counts, stage.error_y);
             }
-        }
-        if (kinematic_cap < effective_max_counts) {
-            clamp_tracking_vector(shaped_x, shaped_y, kinematic_cap);
+            if (std::fabs(stage.error_x) > 10.0f &&
+                std::fabs(stage.error_y) <= std::max(8.0f, 0.35f * std::fabs(stage.error_x)) &&
+                cand_x * stage.error_x < 0.0f) {
+                cand_x = (shaped_x * stage.error_x > 0.0f) ? (shaped_x * 0.35f) : 0.0f;
+            }
+            // 保护：单轴大误差且当前输出为 0 时，绝不允许仅靠微弧分量把 X 轴推成与误差反向。
+            if (std::fabs(stage.error_x) > 10.0f && shaped_x * stage.error_x >= 0.0f &&
+                cand_x * stage.error_x < 0.0f) {
+                cand_x = shaped_x;
+            }
+            shaped_x = cand_x;
+            if (!frame.recoil_y_owned) {
+                shaped_y = cand_y;
+            }
+            clamp_tracking_vector(shaped_x, shaped_y, effective_max_counts);
         }
         ramped_command_x = shaped_x;
         ramped_command_y = shaped_y;
@@ -1075,7 +1093,7 @@ void Aim::Impl::filter_and_shape_tracking(
             if (!frame.recoil_y_owned) {
                 shaped_y = add_safe_jitter(shaped_y, active_human_guidance.ou_jitter_y_counts);
             }
-            clamp_tracking_vector(shaped_x, shaped_y, kinematic_cap);
+            clamp_tracking_vector(shaped_x, shaped_y, effective_max_counts);
         }
     } else {
         ramped_command_x = shaped_x;
@@ -1155,7 +1173,7 @@ void Aim::Impl::quantize_and_clamp_tracking(
         residual_y = 0.0f;
     }
     const float effective_max_counts = frame.is_sniper
-        ? std::max(config.max_counts_per_frame, 14.0f)
+        ? std::max(config.max_counts_per_frame, 11.5f)
         : config.max_counts_per_frame;
     const float transfer_cap = config.recoil_x_transfer_max_counts_per_frame *
         std::clamp(config.recoil_human_slew_match_ratio, 0.75f, 1.35f);
@@ -1291,7 +1309,7 @@ bool Aim::Impl::control(const AimFrame& frame, const Track& track,
         controller_track_id = track.id;
     }
     const float effective_max_counts = frame.is_sniper
-        ? std::max(config.max_counts_per_frame, 14.0f)
+        ? std::max(config.max_counts_per_frame, 11.5f)
         : config.max_counts_per_frame;
     active_pistol_gain_scale = 1.0f;
     active_pistol_cap = effective_max_counts;
@@ -1342,11 +1360,13 @@ bool Aim::Impl::control(const AimFrame& frame, const Track& track,
     float guided_aim_y = aim_y;
     if (config.human_trajectory_enabled && frame.lock_active && !track.predicted) {
         const float effective_tempo = frame.is_sniper
-            ? std::min(config.human_tempo_scale, 0.72f) : config.human_tempo_scale;
+            ? std::min(config.human_tempo_scale, 0.86f) : config.human_tempo_scale;
         const float effective_arc = frame.is_sniper
-            ? (config.human_arc_strength * 0.75f) : config.human_arc_strength;
+            ? (config.human_arc_strength * 0.85f) : config.human_arc_strength;
         const float effective_jitter = frame.is_sniper
-            ? (config.human_micro_jitter_scale * 0.55f) : config.human_micro_jitter_scale;
+            ? (config.human_micro_jitter_scale * 0.60f) : config.human_micro_jitter_scale;
+        const float plant_px_per_count = config.plant_source_pixels_per_count_y > 0.0f
+            ? config.plant_source_pixels_per_count_y : 0.5215f;
         active_human_guidance = human_trajectory.advance(
             track.id, aim_x, aim_y,
             frame.control_center_x, frame.control_center_y,
@@ -1355,11 +1375,11 @@ bool Aim::Impl::control(const AimFrame& frame, const Track& track,
             config.deadzone_pixels, effective_max_counts,
             effective_tempo, effective_arc, effective_jitter,
             taking_control_or_switch, frame.recoil_y_owned, force_reaim, max_reaim_ms,
-            current_controller_at);
+            current_controller_at, plant_px_per_count);
         if (!active_pistol_freeze_integral) {
-            guided_aim_x += active_human_guidance.arc_offset_roi_x * 0.35f;
+            guided_aim_x += active_human_guidance.arc_offset_roi_x;
             if (!frame.recoil_y_owned) {
-                guided_aim_y += active_human_guidance.arc_offset_roi_y * 0.35f;
+                guided_aim_y += active_human_guidance.arc_offset_roi_y;
             }
         }
     }

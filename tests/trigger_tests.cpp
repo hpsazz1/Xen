@@ -1265,6 +1265,25 @@ void sniper_ssg08_head_only_and_awp_core_convergence_gates() {
         expect(fired.button_action == TriggerButtonAction::DOWN &&
                    fired.snapshot.region == TriggerRegion::BODY,
                "狙击准星已进入躯干有效范围时必须立即开火，不得因 aim_point 双重门禁卡死");
+
+        // 3) 斜肩上方空域 (cross_rel_y=0.18 < 0.26, |rel_x|=0.22) 禁止 BODY 走火空枪；
+        //    但同位置若存在独立 HEAD 框，仍正常爆头击发。
+        TriggerObservation shoulder_air = edge_obs;
+        shoulder_air.center_x = 138.0f; // |rel_x| = 0.22 (dx/half_w > 1.0 after 0.55 shoulder taper)
+        shoulder_air.center_y = 102.0f; // cross_rel_y = (102-80)/120 = 0.183 < 0.26
+        TriggerController awp_shoulder;
+        arm(awp_shoulder, cfg);
+        expect(awp_shoulder.observe(shoulder_air, p, at(1)).button_action == TriggerButtonAction::NONE,
+               "狙击斜肩上方空域必须拦截，禁止打肩膀上方空枪");
+
+        TriggerObservation shoulder_with_head = shoulder_air;
+        shoulder_with_head.detections.push_back({130.0f, 92.0f, 150.0f, 112.0f, 0.92f, 1});
+        TriggerController awp_head_ok;
+        arm(awp_head_ok, cfg);
+        const auto head_fired = awp_head_ok.observe(shoulder_with_head, p, at(1));
+        expect(head_fired.button_action == TriggerButtonAction::DOWN &&
+                   head_fired.snapshot.region == TriggerRegion::HEAD,
+               "同位置存在真实 HEAD 框时必须继续正常爆头击发");
     }
 }
 

@@ -338,7 +338,7 @@ void test_sniper_straight_full_diagonal_capture() {
     Aim sniper(cfg);
     int max_step_sq = 0;
     double sniper_diag_first_step = 0.0;
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < 16; ++i) {
         AimFrame f;
         f.sequence = static_cast<std::uint64_t>(i + 1);
         f.observation_epoch = 1;
@@ -351,8 +351,8 @@ void test_sniper_straight_full_diagonal_capture() {
         f.detections = {{265.0f, 15.0f, 305.0f, 115.0f, 0.92f, 0}};
         const auto r = sniper.process(f);
         check(r.has_target, "狙击全对角获取半径必须捕获角落目标");
-        check(std::fabs(r.target.base_aim_y - (15.0f + 100.0f * 0.26f)) < 1.0f,
-              "重狙身体瞄点必须落在上胸位置 (0.26)");
+        check(std::fabs(r.target.base_aim_y - (15.0f + 100.0f * 0.32f)) < 1.0f,
+              "重狙身体瞄点必须落在胸部稳定位置 (0.32)");
         const int sq = r.command.dx_counts * r.command.dx_counts +
             r.command.dy_counts * r.command.dy_counts;
         if (i == 0) sniper_diag_first_step = std::sqrt(static_cast<double>(sq));
@@ -375,12 +375,12 @@ void test_sniper_straight_full_diagonal_capture() {
         f.is_sniper = true;
         f.is_bolt_sniper = true;
         f.preferred_part = AimFrame::PreferredPart::BODY;
-        // body [200, 100, 240, 200], head [212, 104, 228, 120] -> 上胸 0.26 => y = 126
+        // body [200, 100, 240, 200], head [212, 104, 228, 120] -> 胸部 0.32 => y = 132
         f.detections = {{200.0f, 100.0f, 240.0f, 200.0f, 0.92f, 0},
                         {212.0f, 104.0f, 228.0f, 120.0f, 0.88f, 1}};
         const auto r = ssg.process(f);
-        check(r.has_target && std::fabs(r.target.base_aim_y - 126.0f) < 1.5f,
-              "SSG08 与 AWP 统一瞄准上胸 (0.26)");
+        check(r.has_target && std::fabs(r.target.base_aim_y - 132.0f) < 1.5f,
+              "SSG08 与 AWP 统一瞄准胸部稳定位置 (0.32)");
     }
     // 触发栓动击发边沿 -> 320ms 内抑制 Aim 输出，满 320ms 后立即恢复锁定与输出
     {
@@ -416,8 +416,8 @@ void test_sniper_straight_full_diagonal_capture() {
         recover.captured_at = t0 + std::chrono::milliseconds(360);
         recover.control_at = recover.captured_at + std::chrono::milliseconds(1);
         const auto r_rec = ssg.process(recover);
-        check(r_rec.has_target && std::fabs(r_rec.target.base_aim_y - 126.0f) < 1.5f,
-              "栓动狙击满 320ms 后立即恢复上胸 0.26 锁定，不拖延后续预瞄");
+        check(r_rec.has_target && std::fabs(r_rec.target.base_aim_y - 132.0f) < 1.5f,
+              "栓动狙击满 320ms 后立即恢复胸部 0.32 锁定，不拖延后续预瞄");
     }
 
     // 3) 水平大距离拉枪必须真实产出垂直法向手腕微弧（非死直线 dy==0）且具钟形加减速曲线，
@@ -483,6 +483,89 @@ void test_sniper_straight_full_diagonal_capture() {
     }
 }
 
+void test_physical_fitts_bell_and_diagonal_wrist_arc() {
+    aim::detail::HumanTrajectoryProfile profile;
+    profile.loaded = true;
+    profile.fitts_a_ms = 48.87f;
+    profile.fitts_b_ms = 75.0f;
+    profile.fitts_w0_counts = 30.0f;
+    profile.arc_p25 = 0.032f;
+    profile.arc_p50 = 0.0615f;
+    profile.arc_p75 = 0.1163f;
+    profile.arc_positive_ratio = 0.538f;
+    profile.ou_sigma = 0.27f;
+
+    // 1) 75px 拉枪（物理计数约 143.8）在 tempo=1.00 下 Fitts 时长应落入真实人手区间 [170, 270]ms，
+    //    且 5-bin 速度包络呈清晰起升 -> 中段峰值 -> 尾段减速钟形。
+    const float phys_75 = 75.0f / 0.5215f;
+    const float dur_75 = aim::detail::compute_fitts_duration_ms(phys_75, profile, 1.00f);
+    check(dur_75 >= 170.0f && dur_75 <= 270.0f,
+          "75px 物理计数 Fitts 时长必须落入真实人手区间 [170, 270]ms");
+    const float env_start = aim::detail::sample_bell_envelope(0.02f, profile.velocity_envelope);
+    const float env_mid = aim::detail::sample_bell_envelope(0.38f, profile.velocity_envelope);
+    const float env_tail = aim::detail::sample_bell_envelope(0.95f, profile.velocity_envelope);
+    check(env_mid > 0.90f && env_start < env_mid * 0.45f && env_tail < env_mid * 0.45f,
+          "钟形速度包络必须首尾显著低于中段峰值，禁止退化为平顶梯形");
+
+    // 2) 水平与对角大距离闭环拉枪（110px）均须产出可见手腕微弧（max_perp >= 5 counts），且不过冲。
+    AimConfig cfg;
+    cfg.min_confirmed_hits = 1;
+    cfg.deadzone_pixels = 1.5f;
+    cfg.body_aim_height_ratio = 0.235f;
+    cfg.smoothing = 0.38f;
+    cfg.counts_per_pixel_x = 0.425f;
+    cfg.counts_per_pixel_y = 0.400f;
+    cfg.plant_source_pixels_per_count_y = 0.5215f;
+    cfg.max_counts_per_frame = 8.5f;
+    cfg.output_slew_counts_per_second = 420.0f;
+    cfg.target_transition_ms = 52.0f;
+    cfg.soft_zone_radius_percent = 0.0f;
+    cfg.enable_delay_compensation = false;
+    cfg.enable_prediction = false;
+    cfg.human_trajectory_enabled = true;
+    cfg.human_tempo_scale = 1.0f;
+    cfg.human_arc_strength = 1.0f;
+    cfg.human_micro_jitter_scale = 0.0f;
+
+    const auto run_case = [&](float dx_px, float dy_px) {
+        Aim aim(cfg);
+        const auto t0 = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        float tx = 160.0f + dx_px;
+        float ty = 160.0f + dy_px;
+        double px = 0.0, py = 0.0;
+        std::vector<std::pair<double, double>> pts{{0.0, 0.0}};
+        for (int i = 0; i < 90; ++i) {
+            AimFrame f;
+            f.sequence = static_cast<std::uint64_t>(i + 1);
+            f.observation_epoch = 1;
+            f.captured_at = t0 + std::chrono::microseconds(static_cast<long long>(i) * 4167LL);
+            f.control_at = f.captured_at + std::chrono::milliseconds(1);
+            f.roi_width = f.roi_height = 320;
+            f.control_center_x = f.control_center_y = 160.0f;
+            f.lock_active = true;
+            const float bh = 100.0f;
+            f.detections = {{tx - 20.0f, ty - bh * 0.235f, tx + 20.0f, ty + bh * (1.0f - 0.235f), 0.94f, 0}};
+            const auto r = aim.process(f);
+            px += r.command.dx_counts;
+            py += r.command.dy_counts;
+            pts.push_back({px, py});
+            tx -= static_cast<float>(r.command.dx_counts) * 0.5215f;
+            ty -= static_cast<float>(r.command.dy_counts) * 0.5215f;
+        }
+        const double chord = std::hypot(px, py);
+        check(chord > 20.0, "闭环拉枪必须有效收敛向目标");
+        const double ux = px / chord, uy = py / chord;
+        double max_perp = 0.0;
+        for (const auto& [x, y] : pts) {
+            max_perp = std::max(max_perp, std::fabs(-uy * x + ux * y));
+        }
+        check(max_perp >= 5.0, "水平/对角大拉枪必须真实产出 >=5 counts 可见手腕微弧");
+        check(std::hypot(tx - 160.0f, ty - 160.0f) <= 6.0f, "带弧闭环拉枪终点必须平滑收拢命中");
+    };
+    run_case(110.0f, 0.0f);
+    run_case(95.0f, -55.0f);
+}
+
 } // namespace
 
 int main() {
@@ -496,6 +579,7 @@ int main() {
         test_aim_end_to_end_human_trajectory_and_pistol_reaim();
         test_ou_jitter_zero_deadlock_and_no_reverse_kick();
         test_sniper_straight_full_diagonal_capture();
+        test_physical_fitts_bell_and_diagonal_wrist_arc();
         Log::shutdown();
         std::cout << "aim_human_kinematics_tests passed\n";
         return 0;

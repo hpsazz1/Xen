@@ -404,13 +404,13 @@ def fit_profile(
     ou_steps = [x["ou_step_rms"] for x in fit_set]
 
     # 按真实峰值加速度量纲映射为 Xen [aim] 运动学参数：
-    # output_slew_counts_per_second 对应 240Hz 下真手峰值加速能力（收敛至 720–1200），
-    # target_transition_ms 对应起手前段线性过渡时长（收敛至 16–32 ms），消除慢爬滞后。
-    max_counts = round(clamp(percentile(v_peaks, 0.80), 11.0, 15.0), 2)
-    transition_ms = round(clamp(percentile(t_peaks, 0.50) * 0.35, 16.0, 32.0), 1)
-    slew = round(clamp(percentile(slews, 0.70) * 6.5, 720.0, 1200.0), 1)
+    # 控制在有节奏的人手区间（max 7.5–9.5、slew 320–480、transition 40–65ms、smoothing 0.34–0.44），
+    # 避免把 240Hz 自瞄推成直线瞬拉。
+    max_counts = round(clamp(percentile(v_peaks, 0.72) * 0.82, 7.5, 9.5), 2)
+    transition_ms = round(clamp(percentile(t_peaks, 0.50) * 0.65, 40.0, 65.0), 1)
+    slew = round(clamp(percentile(slews, 0.60) * 3.8, 320.0, 480.0), 1)
     decel_p50 = percentile(decels, 0.50)
-    smoothing = round(clamp(0.72 - decel_p50 * 0.35, 0.42, 0.62), 3)
+    smoothing = round(clamp(0.56 - decel_p50 * 0.32, 0.34, 0.44), 3)
 
     mean_env = [
         round(max(0.05, sum(x["envelope"][i] for x in parsed) / len(parsed)), 4)
@@ -605,10 +605,10 @@ def run_self_test() -> int:
         assert prof["valid_strokes"] == 40, f"expected 40, got {prof['valid_strokes']}"
         assert prof["ready_to_apply"] is True
         rec = prof["recommended_aim_config"]
-        assert 11.0 <= rec["max_counts_per_frame"] <= 15.0
-        assert 0.42 <= rec["smoothing"] <= 0.62
-        assert 16.0 <= rec["target_transition_ms"] <= 32.0
-        assert 720.0 <= rec["output_slew_counts_per_second"] <= 1200.0
+        assert 7.5 <= rec["max_counts_per_frame"] <= 9.5
+        assert 0.34 <= rec["smoothing"] <= 0.44
+        assert 40.0 <= rec["target_transition_ms"] <= 65.0
+        assert 320.0 <= rec["output_slew_counts_per_second"] <= 480.0
         kin = prof["kinematics"]
         assert 40.0 <= kin["fitts"]["a_ms"] <= 130.0
         assert 15.0 <= kin["fitts"]["b_ms"] <= 75.0

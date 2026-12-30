@@ -238,7 +238,7 @@ void Aim::Impl::begin_vertical_takeover(std::chrono::steady_clock::time_point at
 float Aim::Impl::vertical_takeover_limit(const AimFrame& frame, float roi_error,
                                          std::chrono::steady_clock::time_point at) noexcept {
     const float effective_max_counts = frame.is_sniper
-        ? std::max(config.max_counts_per_frame, 14.0f)
+        ? std::max(config.max_counts_per_frame, 11.5f)
         : config.max_counts_per_frame;
     if (!frame.lock_active) return effective_max_counts;
     if (config.soft_zone_radius_percent <= 0.0f || config.soft_zone_min_strength >= 1.0f) {
