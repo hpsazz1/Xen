@@ -1032,6 +1032,8 @@ void Aim::Impl::filter_and_shape_tracking(
     if (frame.lock_active &&
         (config.human_trajectory_enabled ||
          (config.pistol_three_stage_reaim_enabled && frame.is_single_tap_pistol))) {
+        const float pre_human_x = shaped_x;
+        const float pre_human_y = shaped_y;
         float kinematic_cap = effective_max_counts;
         if (config.human_trajectory_enabled &&
             active_human_guidance.flick_active &&
@@ -1045,39 +1047,202 @@ void Aim::Impl::filter_and_shape_tracking(
         if (kinematic_cap < effective_max_counts) {
             clamp_tracking_vector(shaped_x, shaped_y, kinematic_cap);
         }
-        if (config.human_trajectory_enabled && !active_pistol_freeze_integral &&
-            active_human_guidance.flick_active &&
-            (active_human_guidance.arc_vel_x_counts != 0.0f ||
-             active_human_guidance.arc_vel_y_counts != 0.0f)) {
-            const float arc_step_x = active_human_guidance.arc_vel_x_counts;
-            const float arc_step_y = frame.recoil_y_owned ? 0.0f : active_human_guidance.arc_vel_y_counts;
-            float cand_x = shaped_x + arc_step_x;
-            float cand_y = shaped_y + arc_step_y;
-            const float err_mag = std::hypot(stage.error_x, stage.error_y);
-            const float dot = cand_x * stage.error_x + cand_y * stage.error_y;
-            if (err_mag > 6.0f && dot <= 0.0f) {
-                cand_x = shaped_x + arc_step_x * 0.35f;
-                cand_y = shaped_y + arc_step_y * 0.35f;
-                if (cand_x * stage.error_x + cand_y * stage.error_y <= 0.0f) {
-                    cand_x = shaped_x;
-                    cand_y = shaped_y;
+
+        // Smith Predictor 在途未见位移补偿与终点零过冲着陆制动（贯穿 human_trajectory 全程，不因 flick_active 结束而断电）：
+        // 彻底根除 15~22ms 视觉环路延迟下积分器在靶心门口把准星推穿靶心再反向折返造成的末端 S 钩。
+        if (config.human_trajectory_enabled && !active_pistol_freeze_integral && !frame.recoil_y_owned) {
+            const float plant_y = config.plant_source_pixels_per_count_y > 0.0f
+                ? config.plant_source_pixels_per_count_y : 0.5215f;
+            const float plant_x = stage.tracking_plant_pixels_per_count_x > 0.0f
+                ? stage.tracking_plant_pixels_per_count_x : plant_y;
+
+            float unseen_arc_x = 0.0f;
+            float unseen_arc_y = 0.0f;
+            if (config.enable_delay_compensation && config.control_delay_ms > 0.0f) {
+                // 视觉环路至少覆盖 control_delay_ms 与 4 帧采样窗口中的较大者，确保在途 FIFO 不漏计第 4 帧
+                const float safe_delay_s = std::max(config.control_delay_ms / 1000.0f, stage.controller_dt * 4.1f);
+                const auto cutoff = frame.captured_at - std::chrono::duration_cast<
+                    std::chrono::steady_clock::duration>(std::chrono::duration<float>(safe_delay_s));
+                for (std::size_t offset = 0; offset < issued_command_count; ++offset) {
+                    const auto& entry = issued_commands[
+                        (issued_command_next + issued_commands.size() - 1U - offset) % issued_commands.size()];
+                    if (entry.issued_at <= cutoff) continue;
+                    if (entry.issued_at <= current_controller_at) {
+                        unseen_arc_x += entry.dx_counts;
+                        unseen_arc_y += entry.dy_counts;
+                    }
+                }
+                if (const auto external = external_motion_issued_sum(
+                        frame.external_motion, cutoff, current_controller_at)) {
+                    unseen_arc_x += static_cast<float>(external->first);
+                    unseen_arc_y += static_cast<float>(external->second);
                 }
             }
-            if (std::fabs(stage.error_x) > 10.0f &&
-                std::fabs(stage.error_y) <= std::max(8.0f, 0.35f * std::fabs(stage.error_x)) &&
-                cand_x * stage.error_x < 0.0f) {
-                cand_x = (shaped_x * stage.error_x > 0.0f) ? (shaped_x * 0.35f) : 0.0f;
+            const float pred_err_x = stage.error_x - unseen_arc_x * plant_x;
+            const float pred_err_y = stage.error_y - unseen_arc_y * plant_y;
+            const float pred_err_mag = std::hypot(pred_err_x, pred_err_y);
+
+            float braked_x = shaped_x;
+            float braked_y = shaped_y;
+            if (!stage.background_role && !lead_active &&
+                config.enable_delay_compensation && config.control_delay_ms > 0.0f) {
+                if (braked_x * stage.error_x > 0.0f) {
+                    if (pred_err_x * stage.error_x <= 0.0f) {
+                        braked_x = 0.0f;
+                        model_residual_x.counts = 0.0f;
+                        feedforward_x = 0.0f;
+                    } else {
+                        const float rem_x_cnt = std::fabs(pred_err_x) / plant_x;
+                        if (std::fabs(braked_x) > rem_x_cnt) {
+                            braked_x = std::copysign(rem_x_cnt, braked_x);
+                            model_residual_x.counts *= 0.25f;
+                        }
+                    }
+                }
+                if (braked_y * stage.error_y > 0.0f &&
+                    !(active_human_guidance.flick_active &&
+                      active_human_guidance.arc_sign != 0.0f &&
+                      active_human_guidance.rising_arc_phase)) {
+                    if (pred_err_y * stage.error_y <= 0.0f) {
+                        braked_y = 0.0f;
+                        feedforward_y = 0.0f;
+                    } else {
+                        const float rem_y_cnt = std::fabs(pred_err_y) / plant_y;
+                        if (std::fabs(braked_y) > rem_y_cnt) {
+                            braked_y = std::copysign(rem_y_cnt, braked_y);
+                        }
+                    }
+                }
             }
-            // 保护：单轴大误差且当前输出为 0 时，绝不允许仅靠微弧分量把 X 轴推成与误差反向。
-            if (std::fabs(stage.error_x) > 10.0f && shaped_x * stage.error_x >= 0.0f &&
-                cand_x * stage.error_x < 0.0f) {
-                cand_x = shaped_x;
+
+            if (active_human_guidance.flick_active) {
+                float aligned_x = braked_x;
+                float aligned_y = braked_y;
+
+                // 1. 无锁死双轴射线协调（基于扣除在途指令后的预测剩余误差）：
+                //    消除 X/Y 增益、导数阻尼与延迟不对称引发的对角曲棍球折线/S弯，同时规避 OPT2 小轴死区锁死大轴。
+                if (pred_err_mag > std::max(config.deadzone_pixels * 1.5f, 2.2f) &&
+                    pred_err_x * stage.error_x >= 0.0f && pred_err_y * stage.error_y >= 0.0f &&
+                    !stage.background_role && !lead_active) {
+                    const float ray_x = pred_err_x / pred_err_mag;
+                    const float ray_y = pred_err_y / pred_err_mag;
+                    const float v_ray = braked_x * ray_x + braked_y * ray_y;
+                    if (v_ray > 0.0f && braked_x * stage.error_x >= 0.0f && braked_y * stage.error_y >= 0.0f) {
+                        const float max_step_x = std::fabs(pred_err_x) / plant_x;
+                        const float max_step_y = std::fabs(pred_err_y) / plant_y;
+                        const float target_ray_x = std::clamp(v_ray * ray_x, -max_step_x, max_step_x);
+                        const float target_ray_y = std::clamp(v_ray * ray_y, -max_step_y, max_step_y);
+                        aligned_x = braked_x + 0.85f * (target_ray_x - braked_x);
+                        aligned_y = braked_y + 0.85f * (target_ray_y - braked_y);
+                    }
+                }
+
+                // 2. 空间进度参数化的单侧无拐点浅 C 弧导引（彻底切断双重注入与延迟反抽 S 形振荡）：
+                float cand_x = aligned_x;
+                float cand_y = aligned_y;
+                if (active_human_guidance.arc_sign != 0.0f &&
+                    active_human_guidance.max_arc_counts > 0.5f &&
+                    active_human_guidance.start_phys_counts > 8.0f) {
+                    const float ux = active_human_guidance.chord_dir_x;
+                    const float uy = active_human_guidance.chord_dir_y;
+                    const float nx = -uy;
+                    const float ny = ux;
+                    const float sigma = active_human_guidance.arc_sign;
+                    const float v_along = aligned_x * ux + aligned_y * uy;
+                    const float v_base_perp = aligned_x * nx + aligned_y * ny;
+                    const float obs_perp_cnt = -(stage.error_x * nx + stage.error_y * ny) / plant_y;
+                    const float unseen_perp_cnt = unseen_arc_x * nx + unseen_arc_y * ny;
+                    const float pred_perp_cnt = obs_perp_cnt + unseen_perp_cnt;
+                    const float signed_arch_pred = sigma * pred_perp_cnt;
+
+                    const float start_px = active_human_guidance.start_phys_counts * plant_y;
+                    const float pred_rem_along_px = pred_err_x * ux + pred_err_y * uy;
+                    const float s_pred_cur = start_px > 1.0f
+                        ? std::max(active_human_guidance.spatial_progress_s,
+                                   std::clamp(1.0f - pred_rem_along_px / start_px, 0.0f, 1.0f))
+                        : active_human_guidance.spatial_progress_s;
+
+                    if (v_along > 0.15f) {
+                        const float ds = v_along / active_human_guidance.start_phys_counts;
+                        const float s_next = std::clamp(s_pred_cur + ds, 0.0f, 1.0f);
+                        float v_final_perp = v_base_perp;
+                        if (s_next <= active_human_guidance.arc_peak_s) {
+                            const float bump_next = smooth_unilateral_c_arc_shape(
+                                s_next, active_human_guidance.arc_peak_s, active_human_guidance.arc_end_s);
+                            const float target_arch = active_human_guidance.max_arc_counts * bump_next;
+                            const float cur_pos_arch = std::max(0.0f, signed_arch_pred);
+                            if (target_arch > cur_pos_arch) {
+                                const float needed = std::min({
+                                    target_arch - cur_pos_arch,
+                                    0.26f * v_along,
+                                    2.4f});
+                                v_final_perp = sigma * needed;
+                                if (std::fabs(ny) > 0.5f && feedforward_y * v_final_perp < 0.0f) {
+                                    feedforward_y *= 0.35f;
+                                }
+                            }
+                        } else {
+                            if (signed_arch_pred > 0.25f) {
+                                if (sigma * v_final_perp > 0.0f) {
+                                    v_final_perp = 0.0f;
+                                } else {
+                                    const float max_return = 0.80f * signed_arch_pred;
+                                    if (-sigma * v_final_perp > max_return) {
+                                        v_final_perp = -sigma * max_return;
+                                    }
+                                }
+                            } else if (signed_arch_pred <= 0.25f && (-sigma * v_final_perp) > 0.0f &&
+                                       std::fabs(pred_err_x * nx + pred_err_y * ny) <= config.deadzone_pixels * 1.6f) {
+                                v_final_perp = 0.0f;
+                                if (std::fabs(ny) > 0.5f && (-sigma * feedforward_y * ny) > 0.0f) {
+                                    feedforward_y = 0.0f;
+                                }
+                            }
+                        }
+                        cand_x = v_along * ux + v_final_perp * nx;
+                        cand_y = v_along * uy + v_final_perp * ny;
+                    }
+                }
+
+                // 3. 双轴对称单调象限硬护栏：
+                const auto guard_monotonic_axis = [](float cand, float base_aligned, float axis_err) noexcept {
+                    if (std::fabs(axis_err) > 10.0f && base_aligned * axis_err > 0.0f) {
+                        const float floor_mag = 0.45f * std::fabs(base_aligned);
+                        if (cand * axis_err < 0.0f || std::fabs(cand) < floor_mag) {
+                            return std::copysign(floor_mag, base_aligned);
+                        }
+                    }
+                    if (std::fabs(axis_err) > 3.5f && cand * axis_err < 0.0f) {
+                        return (base_aligned * axis_err > 0.0f) ? (0.35f * base_aligned) : 0.0f;
+                    }
+                    return cand;
+                };
+                shaped_x = guard_monotonic_axis(cand_x, aligned_x, stage.error_x);
+                shaped_y = guard_monotonic_axis(cand_y, aligned_y, stage.error_y);
+            } else {
+                shaped_x = braked_x;
+                shaped_y = braked_y;
             }
-            shaped_x = cand_x;
-            if (!frame.recoil_y_owned) {
-                shaped_y = cand_y;
+            const float post_arc_cap = (config.pistol_three_stage_reaim_enabled && frame.is_single_tap_pistol)
+                ? kinematic_cap
+                : std::min(effective_max_counts, std::max(kinematic_cap * 1.05f, kinematic_cap + 0.35f));
+            clamp_tracking_vector(shaped_x, shaped_y, post_arc_cap);
+        }
+
+        // Anti-Windup 回写：当 Fitts 包络或着陆制动压低了输出时，同步抑制后台积分与低通残差，
+        // 严禁在拉枪减速期偷蓄满额积分在靶心门口决堤炸穿靶心。
+        if (!stage.background_role && !lead_active) {
+            if (std::fabs(pre_human_x) > 1e-4f && std::fabs(shaped_x) < std::fabs(pre_human_x) &&
+                shaped_x * pre_human_x >= 0.0f) {
+                const float ratio_x = std::clamp(std::fabs(shaped_x) / std::fabs(pre_human_x), 0.0f, 1.0f);
+                model_residual_x.counts *= (0.35f + 0.65f * ratio_x);
+                feedforward_x *= (0.35f + 0.65f * ratio_x);
             }
-            clamp_tracking_vector(shaped_x, shaped_y, effective_max_counts);
+            if (std::fabs(pre_human_y) > 1e-4f && std::fabs(shaped_y) < std::fabs(pre_human_y) &&
+                shaped_y * pre_human_y >= 0.0f) {
+                const float ratio_y = std::clamp(std::fabs(shaped_y) / std::fabs(pre_human_y), 0.0f, 1.0f);
+                feedforward_y *= (0.35f + 0.65f * ratio_y);
+            }
         }
         ramped_command_x = shaped_x;
         ramped_command_y = shaped_y;
@@ -1299,6 +1464,7 @@ bool Aim::Impl::control(const AimFrame& frame, const Track& track,
             begin_vertical_takeover(current_controller_at);
             target_transition_at = current_controller_at;
             target_transition_gap = true;
+            recoil_release_ramp_active = false;
         }
         held_control_track_id = track.id;
     }
@@ -1376,12 +1542,6 @@ bool Aim::Impl::control(const AimFrame& frame, const Track& track,
             effective_tempo, effective_arc, effective_jitter,
             taking_control_or_switch, frame.recoil_y_owned, force_reaim, max_reaim_ms,
             current_controller_at, plant_px_per_count);
-        if (!active_pistol_freeze_integral) {
-            guided_aim_x += active_human_guidance.arc_offset_roi_x;
-            if (!frame.recoil_y_owned) {
-                guided_aim_y += active_human_guidance.arc_offset_roi_y;
-            }
-        }
     }
     diagnostics = {};
     diagnostics.evaluated = true;

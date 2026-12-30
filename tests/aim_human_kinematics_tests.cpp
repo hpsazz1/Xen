@@ -566,6 +566,189 @@ void test_physical_fitts_bell_and_diagonal_wrist_arc() {
     run_case(95.0f, -55.0f);
 }
 
+void test_zero_s_curve_under_loop_delay_and_natural_mode_mix() {
+    AimConfig cfg;
+    cfg.min_confirmed_hits = 1;
+    cfg.deadzone_pixels = 1.5f;
+    cfg.body_aim_height_ratio = 0.235f;
+    cfg.smoothing = 0.38f;
+    cfg.counts_per_pixel_x = 0.425f;
+    cfg.counts_per_pixel_y = 0.400f;
+    cfg.plant_source_pixels_per_count_y = 0.5215f;
+    cfg.max_counts_per_frame = 8.5f;
+    cfg.output_slew_counts_per_second = 420.0f;
+    cfg.target_transition_ms = 52.0f;
+    cfg.soft_zone_radius_percent = 0.0f;
+    cfg.enable_delay_compensation = true;
+    cfg.control_delay_ms = 15.0f;
+    cfg.max_delay_compensation_ms = 44.0f;
+    cfg.enable_prediction = false;
+    cfg.human_trajectory_enabled = true;
+    cfg.human_tempo_scale = 1.0f;
+    cfg.human_arc_strength = 1.0f;
+    cfg.human_micro_jitter_scale = 1.0f;
+
+    // 覆盖训练场实测暴露 S 形的全部典型靶位：浅斜角 (+153.9,+9.4)、左上对角 (-149.3,-64.1)、
+    // 右下大对角 (+110.1,+103.5)、左右水平往返切靶、中距斜拉与短距微调。
+    const std::vector<std::pair<float, float>> targets = {
+        {153.9f, 9.4f},   {-149.3f, -64.1f}, {110.1f, 103.5f}, {-135.0f, 11.5f},
+        {95.0f, -55.0f},  {-118.0f, 0.0f},   {18.0f, -6.0f},   {126.0f, -8.5f},
+        {-88.0f, 64.0f},  {74.0f, 0.0f},     {-22.0f, 9.0f},   {-142.0f, -12.0f},
+        {104.0f, 48.0f},  {-96.0f, -42.0f},  {62.0f, -35.0f},  {-128.0f, 24.0f},
+        {21.0f, 4.0f},    {138.0f, 0.0f},    {-76.0f, -58.0f}, {84.0f, 14.0f},
+        {-112.0f, -7.5f}, {68.0f, 52.0f},    {-54.0f, 28.0f},  {145.0f, -32.0f},
+        {-16.0f, -8.0f},  {92.0f, 6.5f},     {-124.0f, 44.0f}, {78.0f, -19.0f},
+        {-105.0f, 0.0f},  {116.0f, -68.0f}
+    };
+
+    const auto evaluate_suite = [&](bool is_sniper) {
+        Aim aim(cfg);
+        auto now = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        std::uint64_t seq = 1;
+        int s_curve_count = 0;
+        int near_straight_count = 0;
+        int shallow_c_arc_count = 0;
+        int long_near_straight = 0;
+        int long_total = 0;
+        std::vector<double> arc_ratios;
+        std::vector<double> straightnesses;
+
+        for (std::size_t ti = 0; ti < targets.size(); ++ti) {
+            // 每次切新靶推进 observation_epoch 或插入失锁帧清空旧轨迹驻留，聚焦纯控制器+轨迹引擎闭环动态
+            {
+                AimFrame empty;
+                empty.sequence = seq++;
+                empty.observation_epoch = static_cast<std::uint64_t>(ti + 1);
+                empty.captured_at = now;
+                empty.control_at = now + 1ms;
+                empty.roi_width = empty.roi_height = 320;
+                empty.control_center_x = empty.control_center_y = 160.0f;
+                empty.lock_active = false;
+                empty.is_sniper = is_sniper;
+                (void)aim.process(empty);
+                now += std::chrono::microseconds(4167);
+            }
+
+            const float init_dx = targets[ti].first;
+            const float init_dy = targets[ti].second;
+            const float init_dist = std::hypot(init_dx, init_dy);
+            float tx = 160.0f + init_dx;
+            float ty = 160.0f + init_dy;
+            // 真实 4 帧 (~16.7ms) 视觉反馈延迟 FIFO
+            std::array<std::pair<int, int>, 4> delay_fifo{};
+            double sum_x = 0.0, sum_y = 0.0, path_len = 0.0;
+            std::vector<std::pair<double, double>> pts{{0.0, 0.0}};
+            int settle_streak = 0;
+
+            for (int f_idx = 0; f_idx < 115; ++f_idx) {
+                // 4 帧前的鼠标指令在本帧生效到画面坐标上
+                const auto [eff_dx, eff_dy] = delay_fifo[static_cast<std::size_t>(f_idx % 4)];
+                tx -= static_cast<float>(eff_dx) * 0.5215f;
+                ty -= static_cast<float>(eff_dy) * 0.5215f;
+
+                AimFrame f;
+                f.sequence = seq++;
+                f.observation_epoch = static_cast<std::uint64_t>(ti + 1);
+                f.captured_at = now;
+                f.control_at = now + 1ms;
+                f.roi_width = f.roi_height = 320;
+                f.control_center_x = f.control_center_y = 160.0f;
+                f.lock_active = true;
+                f.is_sniper = is_sniper;
+                const float bh = 100.0f;
+                const float aim_ratio = is_sniper ? 0.32f : 0.235f;
+                f.detections = {{tx - 20.0f, ty - bh * aim_ratio, tx + 20.0f, ty + bh * (1.0f - aim_ratio), 0.94f, 0}};
+                const auto r = aim.process(f);
+                delay_fifo[static_cast<std::size_t>(f_idx % 4)] = {r.command.dx_counts, r.command.dy_counts};
+
+                sum_x += r.command.dx_counts;
+                sum_y += r.command.dy_counts;
+                path_len += std::hypot(r.command.dx_counts, r.command.dy_counts);
+                pts.push_back({sum_x, sum_y});
+
+                // 对角大拉枪单轴单调性硬校验：绝不允许像旧版 bout #88 一样向远离初始大误差轴的反方向倒走 >1 count
+                if (std::fabs(init_dx) > 15.0f) {
+                    check(init_dx > 0.0f ? (sum_x >= -1.0) : (sum_x <= 1.0),
+                          "15ms 环路延迟下 X 轴大位移拉枪严禁反向倒走");
+                }
+                if (std::fabs(init_dy) > 15.0f) {
+                    check(init_dy > 0.0f ? (sum_y >= -1.0) : (sum_y <= 1.0),
+                          "15ms 环路延迟下 Y 轴大位移拉枪严禁反向倒走（根除对角先反走再急拐的 J/S 钩子）");
+                }
+
+                now += std::chrono::microseconds(4167);
+                if (std::hypot(tx - 160.0f, ty - 160.0f) <= 2.4f) {
+                    if (++settle_streak >= 5) break;
+                } else {
+                    settle_streak = 0;
+                }
+            }
+
+            const double chord = std::hypot(sum_x, sum_y);
+            const double rem_err = std::hypot(tx - 160.0f, ty - 160.0f);
+            if (!(chord > 10.0 && rem_err <= 4.5)) {
+                std::cerr << "FAIL ti=" << ti << " sniper=" << is_sniper
+                          << " init=(" << init_dx << "," << init_dy << ") chord=" << chord
+                          << " rem_err=" << rem_err << " sum=(" << sum_x << "," << sum_y << ")\n";
+            }
+            check(chord > 10.0 && rem_err <= 4.5,
+                  "15ms 视觉延迟闭环下所有角度拉枪必须平稳收敛入靶");
+            const double ux = sum_x / chord;
+            const double uy = sum_y / chord;
+            double max_pos = 0.0, min_neg = 0.0;
+            for (const auto& [x, y] : pts) {
+                const double lat = -uy * x + ux * y;
+                max_pos = std::max(max_pos, lat);
+                min_neg = std::min(min_neg, lat);
+            }
+            const double peak_abs = std::max(max_pos, -min_neg);
+            const double second_lobe = std::min(max_pos, -min_neg);
+            // S 形双侧过零判据：反侧第二瓣既超过整数栅格+微颤底噪 (1.8 counts ≈ 0.9px) 又达到弦长 2%
+            if (second_lobe >= 1.8 && second_lobe >= 0.020 * chord) {
+                ++s_curve_count;
+            }
+            if (peak_abs < 2.2) {
+                ++near_straight_count;
+            } else {
+                ++shallow_c_arc_count;
+            }
+            if (init_dist >= 30.0f) {
+                ++long_total;
+                if (peak_abs < 2.5) ++long_near_straight;
+            }
+            // 短距微调 (<25px) 必须保持干净近直线，不得强行画弧
+            if (init_dist < 25.0f) {
+                check(peak_abs <= 2.2, "短距微调 (<25px) 必须走干净直线，禁止强行画弧");
+            }
+            arc_ratios.push_back(peak_abs / chord);
+            straightnesses.push_back(chord / std::max(1e-5, path_len));
+        }
+
+        std::sort(arc_ratios.begin(), arc_ratios.end());
+        std::sort(straightnesses.begin(), straightnesses.end());
+        const double med_arc = arc_ratios[arc_ratios.size() / 2];
+        const double p90_arc = arc_ratios[static_cast<std::size_t>(arc_ratios.size() * 0.90)];
+        const double med_str = straightnesses[straightnesses.size() / 2];
+        std::cout << (is_sniper ? "[SNIPER]" : "[RIFLE]")
+                  << " N=" << targets.size()
+                  << " s_curve=" << s_curve_count
+                  << " near_straight=" << near_straight_count
+                  << " shallow_c_arc=" << shallow_c_arc_count
+                  << " long_straight=" << long_near_straight << "/" << long_total
+                  << " arc_p50=" << med_arc << " arc_p90=" << p90_arc
+                  << " straightness_p50=" << med_str << "\n";
+
+        check(s_curve_count == 0, "15ms 延迟闭环连续切靶必须严格 0 次双侧过零 S 形轨迹");
+        check(near_straight_count >= 8 && shallow_c_arc_count >= 10 && long_near_straight >= 5,
+              "连续拉枪必须自然混合肘部直拉模态与手腕单侧浅 C 弧模态，拒绝每枪千篇一律走曲线");
+        check(med_arc <= 0.050 && p90_arc <= 0.072 && med_str >= 0.985,
+              "轨迹弧度必须克制自然（中位弧弦比 <=5%、中位直度 >=0.985）");
+    };
+
+    evaluate_suite(false);
+    evaluate_suite(true);
+}
+
 } // namespace
 
 int main() {
@@ -580,6 +763,7 @@ int main() {
         test_ou_jitter_zero_deadlock_and_no_reverse_kick();
         test_sniper_straight_full_diagonal_capture();
         test_physical_fitts_bell_and_diagonal_wrist_arc();
+        test_zero_s_curve_under_loop_delay_and_natural_mode_mix();
         Log::shutdown();
         std::cout << "aim_human_kinematics_tests passed\n";
         return 0;
