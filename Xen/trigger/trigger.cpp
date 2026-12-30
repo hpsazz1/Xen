@@ -256,13 +256,7 @@ bool TriggerController::select_candidate(const TriggerObservation& observation, 
     std::size_t selected = observation.detections.size();
     float best_margin = -1.0f, best_confidence = -1.0f;
     const bool is_sniper = state_.context.weapon_class == weapon::WeaponClass::SNIPER;
-    const bool is_headshot_sniper = is_sniper &&
-        (state_.context.is_headshot_sniper || state_.context.timing_weapon_id == "ssg08");
-    const bool is_bolt_sniper = is_sniper &&
-        (state_.context.is_bolt_sniper ||
-         state_.context.timing_weapon_id == "awp" ||
-         state_.context.timing_weapon_id == "ssg08");
-    const bool sniper_scope_blocked = is_bolt_sniper && !observation.sniper_scope_ready;
+    const bool is_headshot_sniper = is_sniper && state_.context.is_headshot_sniper;
     const TriggerRegion preferred = is_headshot_sniper
         ? TriggerRegion::HEAD
         : preferred_region(state_.context.weapon_class);
@@ -306,7 +300,7 @@ bool TriggerController::select_candidate(const TriggerObservation& observation, 
             config_.ct_class_ids, config_.t_class_ids,
             observation.roi_width, observation.roi_height, config_.min_confidence);
     };
-    for (std::size_t i = 0; !sniper_scope_blocked && i < observation.detections.size(); ++i) {
+    for (std::size_t i = 0; i < observation.detections.size(); ++i) {
         const auto& box = observation.detections[i];
         if (!valid_box(box, observation, config_.min_confidence)) continue;
         const auto region = role(config_, box.class_id);
@@ -321,8 +315,9 @@ bool TriggerController::select_candidate(const TriggerObservation& observation, 
             region == TriggerRegion::BODY ? config_.body_width_percent : config_.general_width_percent;
         const float height = region == TriggerRegion::HEAD ? config_.head_height_percent :
             region == TriggerRegion::BODY ? config_.body_height_percent : config_.general_height_percent;
-        // 重狙/连狙“身体”收紧为上半身脊柱中轴核心（中心 36% 宽、纵向 [0.08, 0.46]），严禁框外侧空墙提前开枪；
-        // 若显式设置了窄比例（body_height_percent < 99%，如单测），沿用 sniper_body_aim_height_ratio。
+        // 狙击（ssg08/awp/连狙）“身体”统一覆盖完整上半身躯干实体（中心 51%~60% 宽、纵向 [0.05, 0.65]），
+        // 准星进入躯干或自瞄拉入上胸即刻击发，同时屏蔽框最外侧空墙（|rel_x|>0.65）；
+        // 若显式设置了窄比例（body_height_percent < 99%，如锚点单测），沿用 sniper_body_aim_height_ratio。
         const bool sniper_upper_chest_core =
             region == TriggerRegion::BODY &&
             is_sniper &&
@@ -332,17 +327,18 @@ bool TriggerController::select_candidate(const TriggerObservation& observation, 
         const double body_center_y =
             region == TriggerRegion::BODY && is_sniper
                 ? (sniper_upper_chest_core
-                    ? static_cast<double>(box.y1) + box_h * 0.27
+                    ? static_cast<double>(box.y1) + box_h * 0.35
                     : static_cast<double>(box.y1) +
                           box_h * static_cast<double>(config_.sniper_body_aim_height_ratio))
                 : (static_cast<double>(box.y1) + box.y2) / 2.0;
         const double box_center_x = (static_cast<double>(box.x1) + box.x2) / 2.0;
         const double scale = config_.range_percent / 100.0;
+        const double sniper_scale = std::clamp(scale, 0.85, 1.0);
         const double half_w = sniper_upper_chest_core
-            ? box_w * 0.18 * scale
+            ? box_w * 0.30 * sniper_scale
             : box_w * width * scale / 200.0;
         const double half_h = sniper_upper_chest_core
-            ? box_h * 0.19 * scale
+            ? box_h * 0.35 * sniper_scale
             : box_h * height * scale / 200.0;
         const double dx = (observation.center_x - box_center_x) / half_w;
         const double dy = (observation.center_y - body_center_y) / half_h;
@@ -378,19 +374,6 @@ bool TriggerController::select_candidate(const TriggerObservation& observation, 
             }
         }
         if (margin < 0.0f) continue;
-        if (is_bolt_sniper && observation.aim_lock_active && has_aim_track &&
-            std::isfinite(observation.aim_point_x) && std::isfinite(observation.aim_point_y)) {
-            const std::size_t cand_anchor = anchor_index(config_, observation, i);
-            if (matched_aim_track_id(observation.detections[cand_anchor]) != 0 ||
-                matched_aim_track_id(box) != 0) {
-                const double tol_x = std::min(8.0, std::max(2.5, half_w * 0.60));
-                const double tol_y = std::min(10.0, std::max(3.0, half_h * 0.60));
-                if (std::abs(static_cast<double>(observation.center_x) - observation.aim_point_x) > tol_x ||
-                    std::abs(static_cast<double>(observation.center_y) - observation.aim_point_y) > tol_y) {
-                    continue;
-                }
-            }
-        }
         if (margin > best_margin || (margin == best_margin && box.confidence > best_confidence)) {
             selected = i; best_margin = margin; best_confidence = box.confidence;
         }

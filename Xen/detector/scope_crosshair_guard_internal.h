@@ -40,7 +40,7 @@ inline std::uint8_t bgr_luma(const cv::Vec3b& px) noexcept {
          77U * static_cast<unsigned>(px[2])) >> 8);
 }
 
-inline std::pair<float, float> scan_row_luma(const cv::Mat& image, int r) noexcept {
+inline std::pair<float, float> scan_row_luma(const cv::Mat& image, int r, int dark_threshold = 68) noexcept {
     const int cols = image.cols;
     std::uint64_t sum = 0;
     int dark = 0;
@@ -49,14 +49,14 @@ inline std::pair<float, float> scan_row_luma(const cv::Mat& image, int r) noexce
         for (int x = 0; x < cols; ++x) {
             const std::uint8_t y = bgr_luma(ptr[x]);
             sum += y;
-            if (y < 68) ++dark;
+            if (y < dark_threshold) ++dark;
         }
     } else {
         const auto* ptr = image.ptr<std::uint8_t>(r);
         for (int x = 0; x < cols; ++x) {
             const std::uint8_t y = ptr[x];
             sum += y;
-            if (y < 68) ++dark;
+            if (y < dark_threshold) ++dark;
         }
     }
     return {
@@ -65,7 +65,7 @@ inline std::pair<float, float> scan_row_luma(const cv::Mat& image, int r) noexce
     };
 }
 
-inline std::pair<float, float> scan_col_luma(const cv::Mat& image, int c) noexcept {
+inline std::pair<float, float> scan_col_luma(const cv::Mat& image, int c, int dark_threshold = 68) noexcept {
     const int rows = image.rows;
     std::uint64_t sum = 0;
     int dark = 0;
@@ -73,13 +73,13 @@ inline std::pair<float, float> scan_col_luma(const cv::Mat& image, int c) noexce
         for (int y = 0; y < rows; ++y) {
             const std::uint8_t l = bgr_luma(image.ptr<cv::Vec3b>(y)[c]);
             sum += l;
-            if (l < 68) ++dark;
+            if (l < dark_threshold) ++dark;
         }
     } else {
         for (int y = 0; y < rows; ++y) {
             const std::uint8_t l = image.ptr<std::uint8_t>(y)[c];
             sum += l;
-            if (l < 68) ++dark;
+            if (l < dark_threshold) ++dark;
         }
     }
     return {
@@ -99,11 +99,25 @@ inline ScopeCrosshairGuardResult evaluate_scope_crosshair(const cv::Mat& image) 
     const int cy = image.rows / 2;
     const int cx = image.cols / 2;
 
+    const float flank_r = 0.25f * (
+        scope_detail::scan_row_luma(image, cy - 14).first +
+        scope_detail::scan_row_luma(image, cy - 10).first +
+        scope_detail::scan_row_luma(image, cy + 10).first +
+        scope_detail::scan_row_luma(image, cy + 14).first);
+    const float flank_c = 0.25f * (
+        scope_detail::scan_col_luma(image, cx - 14).first +
+        scope_detail::scan_col_luma(image, cx - 10).first +
+        scope_detail::scan_col_luma(image, cx + 10).first +
+        scope_detail::scan_col_luma(image, cx + 14).first);
+
+    const int r_dark_thresh = std::max(68, static_cast<int>(flank_r - 20.0f));
+    const int c_dark_thresh = std::max(68, static_cast<int>(flank_c - 20.0f));
+
     int best_r = cy;
     float min_r_mean = 255.0f;
     float best_r_dark = 0.0f;
     for (int r = cy - 3; r <= cy + 3; ++r) {
-        const auto [mean, dark_frac] = scope_detail::scan_row_luma(image, r);
+        const auto [mean, dark_frac] = scope_detail::scan_row_luma(image, r, r_dark_thresh);
         if (mean < min_r_mean) {
             min_r_mean = mean;
             best_r = r;
@@ -115,24 +129,13 @@ inline ScopeCrosshairGuardResult evaluate_scope_crosshair(const cv::Mat& image) 
     float min_c_mean = 255.0f;
     float best_c_dark = 0.0f;
     for (int c = cx - 3; c <= cx + 3; ++c) {
-        const auto [mean, dark_frac] = scope_detail::scan_col_luma(image, c);
+        const auto [mean, dark_frac] = scope_detail::scan_col_luma(image, c, c_dark_thresh);
         if (mean < min_c_mean) {
             min_c_mean = mean;
             best_c = c;
             best_c_dark = dark_frac;
         }
     }
-
-    const float flank_r = 0.25f * (
-        scope_detail::scan_row_luma(image, cy - 14).first +
-        scope_detail::scan_row_luma(image, cy - 10).first +
-        scope_detail::scan_row_luma(image, cy + 10).first +
-        scope_detail::scan_row_luma(image, cy + 14).first);
-    const float flank_c = 0.25f * (
-        scope_detail::scan_col_luma(image, cx - 14).first +
-        scope_detail::scan_col_luma(image, cx - 10).first +
-        scope_detail::scan_col_luma(image, cx + 10).first +
-        scope_detail::scan_col_luma(image, cx + 14).first);
 
     const float r_drop = flank_r - min_r_mean;
     const float c_drop = flank_c - min_c_mean;
@@ -145,8 +148,9 @@ inline ScopeCrosshairGuardResult evaluate_scope_crosshair(const cv::Mat& image) 
     out.col_flank_drop = c_drop;
 
     const bool is_scoped =
-        best_r_dark >= 0.82f && best_c_dark >= 0.82f &&
-        min_r_mean < 68.0f && min_c_mean < 68.0f &&
+        best_r_dark >= 0.80f && best_c_dark >= 0.80f &&
+        (min_r_mean < 68.0f || r_drop >= 32.0f) &&
+        (min_c_mean < 68.0f || c_drop >= 32.0f) &&
         r_drop >= 18.0f && c_drop >= 18.0f;
     if (!is_scoped) {
         out.state = ScopeCrosshairState::UNSCOPED;

@@ -54,6 +54,10 @@ int main(int argc, char** argv) {
         check(ledger.permits({14, 0}, t + milliseconds(3)), "Recoil外部位移不消费Aim单帧上限");
         check(!ledger.permits({15, 0}, t + milliseconds(3)) && !ledger.permits({0, -15}, t + milliseconds(3)),
             "Aim正负单次上限仍有效");
+        check(ledger.permits({-7, -18}, t + milliseconds(3), 22.0) &&
+              ledger.permits({0, -22}, t + milliseconds(3), 22.0) &&
+              !ledger.permits({0, -23}, t + milliseconds(3), 22.0),
+            "狙击高带宽单帧 22 counts 上限透传须准确放行且不破越界");
         receipt.backend_completed_at = t + milliseconds(4);
         check(ledger.record({14, 0}, receipt, false) && ledger.permits({14, 0}, t + milliseconds(8)),
             "连续240Hz满幅命令不被16ms窗口降速");

@@ -304,7 +304,7 @@ AimResult Aim::process(const AimFrame& frame) noexcept {
             if (impl_->bolt_sniper_shot_seen) {
                 const double bolt_elapsed_ms = std::chrono::duration<double, std::milli>(
                     control_at - impl_->last_bolt_sniper_shot_at).count();
-                if (bolt_elapsed_ms >= 0.0 && bolt_elapsed_ms < 850.0) {
+                if (bolt_elapsed_ms >= 0.0 && bolt_elapsed_ms < 320.0) {
                     impl_->tracks.clear();
                     impl_->selected_track_id = 0;
                     impl_->leading_track_id = 0;

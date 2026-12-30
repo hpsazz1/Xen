@@ -353,8 +353,7 @@ void test_sniper_straight_full_diagonal_capture() {
     }
     check(max_step_sq >= 225, "狙击模式必须突破常规限幅并实现高带宽直线快锁");
 
-    // 2) SSG08 爆头轻狙：有头框时锁头心（PreferredPart::HEAD），无头框回退上胸 0.20；
-    //    且栓动狙击击发后 850ms 退镜拉栓期内必须抑制 Aim 输出并重置轨迹，期满恢复。
+    // 2) SSG08 与 AWP 统一瞄准上胸（0.26~0.32），且栓动狙击击发后 320ms 退镜期内抑制 Aim 输出，期满立即恢复。
     Aim ssg(cfg);
     for (int i = 0; i < 4; ++i) {
         AimFrame f;
@@ -366,17 +365,16 @@ void test_sniper_straight_full_diagonal_capture() {
         f.control_center_x = f.control_center_y = 160.0f;
         f.lock_active = true;
         f.is_sniper = true;
-        f.is_headshot_sniper = true;
         f.is_bolt_sniper = true;
-        f.preferred_part = AimFrame::PreferredPart::HEAD;
-        // body [200, 100, 240, 200], head [212, 104, 228, 120] -> head cy=112
+        f.preferred_part = AimFrame::PreferredPart::BODY;
+        // body [200, 100, 240, 200], head [212, 104, 228, 120] -> 上胸 0.26 => y = 126
         f.detections = {{200.0f, 100.0f, 240.0f, 200.0f, 0.92f, 0},
                         {212.0f, 104.0f, 228.0f, 120.0f, 0.88f, 1}};
         const auto r = ssg.process(f);
-        check(r.has_target && std::fabs(r.target.base_aim_y - 112.0f) < 1.5f,
-              "SSG08 轻狙有头框时必须精确瞄准头心而非腰部");
+        check(r.has_target && std::fabs(r.target.base_aim_y - 126.0f) < 1.5f,
+              "SSG08 与 AWP 统一瞄准上胸 (0.26)");
     }
-    // 触发栓动击发边沿 -> 500ms 内抑制 Aim 输出，满 850ms 后恢复锁定与输出
+    // 触发栓动击发边沿 -> 320ms 内抑制 Aim 输出，满 320ms 后立即恢复锁定与输出
     {
         AimFrame shot;
         shot.sequence = 5;
@@ -387,32 +385,68 @@ void test_sniper_straight_full_diagonal_capture() {
         shot.control_center_x = shot.control_center_y = 160.0f;
         shot.lock_active = true;
         shot.is_sniper = true;
-        shot.is_headshot_sniper = true;
         shot.is_bolt_sniper = true;
         shot.shot_fired_edge = true;
-        shot.preferred_part = AimFrame::PreferredPart::HEAD;
+        shot.preferred_part = AimFrame::PreferredPart::BODY;
         shot.detections = {{200.0f, 100.0f, 240.0f, 200.0f, 0.92f, 0}};
         const auto r_shot = ssg.process(shot);
         check(!r_shot.has_command && !r_shot.has_target,
-              "栓动狙击击发退镜拉栓期首帧必须立即抑制 Aim 并清轨迹");
+              "栓动狙击击发退镜期首帧必须立即抑制 Aim 并清轨迹");
 
         AimFrame hold = shot;
         hold.sequence = 6;
         hold.shot_fired_edge = false;
-        hold.captured_at = t0 + std::chrono::milliseconds(400);
+        hold.captured_at = t0 + std::chrono::milliseconds(200);
         hold.control_at = hold.captured_at + std::chrono::milliseconds(1);
         const auto r_mid = ssg.process(hold);
         check(!r_mid.has_command && !r_mid.has_target,
-              "栓动狙击击发后 380ms（<850ms）退镜期内不得继续下拽死尸");
+              "栓动狙击击发后 180ms（<320ms）退镜期内不得继续下拽死尸");
 
         AimFrame recover = shot;
         recover.sequence = 7;
         recover.shot_fired_edge = false;
-        recover.captured_at = t0 + std::chrono::milliseconds(880);
+        recover.captured_at = t0 + std::chrono::milliseconds(360);
         recover.control_at = recover.captured_at + std::chrono::milliseconds(1);
         const auto r_rec = ssg.process(recover);
-        check(r_rec.has_target && std::fabs(r_rec.target.base_aim_y - 120.0f) < 1.5f,
-              "栓动狙击满 850ms 后恢复锁定，SSG08 无头框回退 0.20 上胸而非腰部");
+        check(r_rec.has_target && std::fabs(r_rec.target.base_aim_y - 126.0f) < 1.5f,
+              "栓动狙击满 320ms 后立即恢复上胸 0.26 锁定，不拖延后续预瞄");
+    }
+
+    // 3) 水平大距离拉枪必须真实产出垂直法向手腕微弧（非死直线 dy==0）且具钟形加减速曲线
+    {
+        AimConfig hcfg = cfg;
+        hcfg.max_counts_per_frame = 14.0f;
+        hcfg.output_slew_counts_per_second = 960.0f;
+        hcfg.target_transition_ms = 22.0f;
+        hcfg.smoothing = 0.52f;
+        hcfg.soft_zone_radius_percent = 0.0f;
+        hcfg.human_arc_strength = 1.0f;
+        hcfg.human_micro_jitter_scale = 0.0f;
+        Aim human_aim(hcfg);
+        int max_abs_dy = 0;
+        double first_step = 0.0;
+        double peak_step = 0.0;
+        float cx_target = 270.0f;
+        for (int i = 0; i < 16; ++i) {
+            AimFrame f;
+            f.sequence = static_cast<std::uint64_t>(i + 1);
+            f.observation_epoch = 1;
+            f.captured_at = t0 + std::chrono::seconds(1) + std::chrono::microseconds(static_cast<long long>(i) * 4167LL);
+            f.control_at = f.captured_at + std::chrono::milliseconds(1);
+            f.roi_width = f.roi_height = 320;
+            f.control_center_x = f.control_center_y = 160.0f;
+            f.lock_active = true;
+            // 纯水平偏移（base_aim_y == 160.0f），Y 输出完全来自人手手腕微弧
+            f.detections = {{cx_target - 20.0f, 140.0f, cx_target + 20.0f, 240.0f, 0.94f, 0}};
+            const auto r = human_aim.process(f);
+            max_abs_dy = std::max(max_abs_dy, std::abs(r.command.dy_counts));
+            const double st = std::hypot(r.command.dx_counts, r.command.dy_counts);
+            if (i == 0) first_step = st;
+            peak_step = std::max(peak_step, st);
+            cx_target -= static_cast<float>(r.command.dx_counts) / hcfg.counts_per_pixel_x * 0.35f;
+        }
+        check(max_abs_dy >= 1 && peak_step > first_step + 3.0,
+              "纯水平大拉枪必须真实体现人手垂直微弧曲线与钟形加速峰值（不得退化为恒速水平直线）");
     }
 }
 

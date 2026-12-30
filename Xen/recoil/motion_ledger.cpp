@@ -8,12 +8,14 @@ void MotionLedger::reset(double limit, int window_ms, std::chrono::steady_clock:
     limit_ = limit;
     fault_ = !std::isfinite(limit) || limit <= 0 || window_ms <= 0;
 }
-bool MotionLedger::permits(const MouseMoveCommand& command, std::chrono::steady_clock::time_point now) {
+bool MotionLedger::permits(const MouseMoveCommand& command, std::chrono::steady_clock::time_point now,
+        double min_limit) {
     std::lock_guard lock(mutex_);
     if (fault_ || now < covered_from_) return false;
-    // Aim已经按真实帧计算并限制二维步长。这里仅复核单次上限，不能把每帧上限重复解释为滚动速率。
+    // Aim已经按真实帧计算并限制二维步长。这里仅复核单次上限，支持狙击高带宽单帧上限透传。
+    const double effective_limit = (std::isfinite(min_limit) && min_limit > limit_) ? min_limit : limit_;
     return std::hypot(static_cast<double>(command.dx_counts),
-        static_cast<double>(command.dy_counts)) <= limit_;
+        static_cast<double>(command.dy_counts)) <= effective_limit;
 }
 bool MotionLedger::record(const MouseMoveCommand& command, const MouseMoveReceipt& receipt, bool external,
         std::chrono::steady_clock::time_point issued_at) {

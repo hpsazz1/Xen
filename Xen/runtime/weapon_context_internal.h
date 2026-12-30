@@ -79,7 +79,7 @@ public:
         result.trust_generation = weapon.control_safety_epoch;
         result.session_trusted = weapon_session_trusted(weapon, now);
         result.weapon_class = weapon.weapon_class;
-        result.is_headshot_sniper = (id == "ssg08");
+        result.is_headshot_sniper = false;
         result.is_bolt_sniper = (id == "awp" || id == "ssg08");
         result.timing_required = true;
         result.timing_catalog_revision = catalog.revision;

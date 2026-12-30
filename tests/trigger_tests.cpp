@@ -1216,36 +1216,26 @@ void sniper_ssg08_head_only_and_awp_core_convergence_gates() {
     cfg.head_width_percent = cfg.head_height_percent = 100.0f;
     cfg.body_width_percent = cfg.body_height_percent = 100.0f;
 
-    // 1) SSG08：禁止胸腰开火（只有身体框时 NO_CANDIDATE），有头框才触发 HEAD
-    {
-        TriggerController ssg_body;
-        arm(ssg_body, cfg);
+    // 1) SSG08 与 AWP 统一上胸/躯干立即开火（不因无头框或亮墙 scope_ready=false 拒发）
+    for (const char* wid : {"ssg08", "awp"}) {
+        TriggerController sniper_chest;
+        arm(sniper_chest, cfg);
         auto p = permit();
         p.context.weapon_class = weapon::WeaponClass::SNIPER;
-        p.context.timing_weapon_id = "ssg08";
-        p.context.is_headshot_sniper = true;
+        p.context.timing_weapon_id = wid;
         p.context.is_bolt_sniper = true;
         TriggerObservation obs = frame(1);
         obs.roi_width = obs.roi_height = 320;
-        obs.center_x = 160.0f; obs.center_y = 145.0f;
+        obs.center_x = 160.0f; obs.center_y = 132.0f;
+        obs.sniper_scope_ready = false; // 即使亮背景十字检测未置位也不阻断正常开火
         obs.detections = {{140.0f, 100.0f, 180.0f, 200.0f, 0.95f, 0}};
-        const auto no_body_fire = ssg_body.observe(obs, p, at(1));
-        expect(no_body_fire.button_action == TriggerButtonAction::NONE &&
-                   no_body_fire.snapshot.reason == TriggerReason::NO_CANDIDATE,
-               "SSG08 严禁在仅身体胸腰处自动走火");
-
-        TriggerController ssg_head;
-        arm(ssg_head, cfg);
-        obs.center_y = 112.0f;
-        obs.detections.push_back({152.0f, 104.0f, 168.0f, 120.0f, 0.90f, 1});
-        const auto head_fire = ssg_head.observe(obs, p, at(1));
-        expect(head_fire.button_action == TriggerButtonAction::DOWN &&
-                   head_fire.snapshot.region == TriggerRegion::HEAD,
-               "SSG08 清晰开镜且准星入头核必须精准触发 HEAD");
+        const auto body_fire = sniper_chest.observe(obs, p, at(1));
+        expect(body_fire.button_action == TriggerButtonAction::DOWN &&
+                   body_fire.snapshot.region == TriggerRegion::BODY,
+               "SSG08 与 AWP 准星进入上胸/躯干范围时必须立即触发 BODY 击发");
     }
 
-    // 2) AWP：外侧胳膊边缘空墙 (|cross_rel_x|=0.72) 禁止提前走火；模糊/未开镜禁止走火；
-    //    Aim 锁定未收敛到位时等待，收敛进中轴核心才触发
+    // 2) 外侧胳膊边缘空墙 (|cross_rel_x|=0.72) 仍禁止打空墙；准星进入躯干内（哪怕尚未精确贴合 aim_point）立即开火
     {
         auto p = permit();
         p.context.weapon_class = weapon::WeaponClass::SNIPER;
@@ -1255,44 +1245,26 @@ void sniper_ssg08_head_only_and_awp_core_convergence_gates() {
         TriggerObservation edge_obs = frame(1);
         edge_obs.roi_width = edge_obs.roi_height = 320;
         // body [110, 80, 210, 200] -> bw=100, center=160; center_x=124 -> |rel_x|=0.72
-        edge_obs.center_x = 124.0f; edge_obs.center_y = 112.0f;
+        edge_obs.center_x = 124.0f; edge_obs.center_y = 115.0f;
         edge_obs.detections = {{110.0f, 80.0f, 210.0f, 200.0f, 0.95f, 0}};
         TriggerController awp_edge;
         arm(awp_edge, cfg);
         expect(awp_edge.observe(edge_obs, p, at(1)).button_action == TriggerButtonAction::NONE,
-               "AWP 严禁在人物框外侧边缘空墙处提前走火");
+               "狙击严禁在人物框最外侧边缘空墙处提前走火");
 
-        // 模糊/未开镜阻断
-        TriggerObservation blurry_obs = edge_obs;
-        blurry_obs.center_x = 160.0f;
-        blurry_obs.sniper_scope_ready = false;
-        TriggerController awp_blur;
-        arm(awp_blur, cfg);
-        expect(awp_blur.observe(blurry_obs, p, at(1)).button_action == TriggerButtonAction::NONE,
-               "AWP 未开镜或移动模糊态必须阻断自动走火");
-
-        // Aim 锁定时要求收敛至 Aim 目标核内
-        TriggerObservation unconverged = edge_obs;
-        unconverged.center_x = 148.0f; // 在 36% 核心边缘内 (142..178)，但距 aim_point_x=160 差 12px > tol_x
-        unconverged.sniper_scope_ready = true;
-        unconverged.aim_lock_active = true;
-        unconverged.aim_track_id = 12;
-        unconverged.aim_target_x1 = 110.0f; unconverged.aim_target_y1 = 80.0f;
-        unconverged.aim_target_x2 = 210.0f; unconverged.aim_target_y2 = 200.0f;
-        unconverged.aim_point_x = 160.0f; unconverged.aim_point_y = 111.0f;
-        TriggerController awp_conv;
-        arm(awp_conv, cfg);
-        expect(awp_conv.observe(unconverged, p, at(1)).button_action == TriggerButtonAction::NONE,
-               "AWP 持 Aim 锁定时准星尚未收敛到 Aim 目标核不得提前开火");
-
-        auto converged = unconverged;
-        converged.sequence = 2;
-        converged.observed_at = at(2);
-        converged.center_x = 158.0f;
-        const auto fired = awp_conv.observe(converged, p, at(2));
+        TriggerObservation in_torso = edge_obs;
+        in_torso.center_x = 142.0f; // |rel_x| = 0.36 <= 0.60 躯干有效区内，即使距 aim_point_x=160 有 18px 也立即开火
+        in_torso.aim_lock_active = true;
+        in_torso.aim_track_id = 12;
+        in_torso.aim_target_x1 = 110.0f; in_torso.aim_target_y1 = 80.0f;
+        in_torso.aim_target_x2 = 210.0f; in_torso.aim_target_y2 = 200.0f;
+        in_torso.aim_point_x = 160.0f; in_torso.aim_point_y = 111.0f;
+        TriggerController awp_torso;
+        arm(awp_torso, cfg);
+        const auto fired = awp_torso.observe(in_torso, p, at(1));
         expect(fired.button_action == TriggerButtonAction::DOWN &&
                    fired.snapshot.region == TriggerRegion::BODY,
-               "AWP 清晰开镜且 Aim 收敛入上胸中轴核后必须立即击发");
+               "狙击准星已进入躯干有效范围时必须立即开火，不得因 aim_point 双重门禁卡死");
     }
 }
 

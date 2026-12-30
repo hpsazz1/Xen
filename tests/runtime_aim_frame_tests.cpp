@@ -1198,17 +1198,45 @@ int main() {
         expect(g_blur.state == detector::detail::ScopeCrosshairState::SCOPED_BLURRY && !repaired_blur.empty(),
                "移动模糊开镜黑十字必须判为 SCOPED_BLURRY 供栓动狙击阻断提前走火");
 
-        // 4) AimPartGate 轻狙 (is_headshot_sniper=true) 强制 HEAD，重狙保持 BODY
+        // 4) 亮墙背景细十字线（亮度 82 vs 侧翼 190）也必须识别并修补，且 SSG08/AWP 统一默认 BODY 上胸
+        cv::Mat bright_scoped(320, 320, CV_8UC3, cv::Scalar(190, 190, 190));
+        cv::line(bright_scoped, cv::Point(0, 160), cv::Point(319, 160), cv::Scalar(82, 82, 82), 1);
+        cv::line(bright_scoped, cv::Point(160, 0), cv::Point(160, 319), cv::Scalar(82, 82, 82), 1);
+        cv::Mat repaired_bright;
+        const auto g_bright = detector::detail::evaluate_and_repair_scope_crosshair(bright_scoped, repaired_bright);
+        expect(g_bright.state != detector::detail::ScopeCrosshairState::UNSCOPED &&
+                   !repaired_bright.empty() && repaired_bright.at<cv::Vec3b>(160, 160)[1] > 175,
+               "亮墙背景 NDI 细十字暗线（luma~82, drop>100）必须识别开镜并插值修补");
+
+        runtime::detail::AimWeaponSessionGate session_gate;
+        const auto now_tp = std::chrono::steady_clock::now();
+        weapon::WeaponSnapshot ssg_snap;
+        ssg_snap.valid = true;
+        ssg_snap.identity_match = true;
+        ssg_snap.source_epoch = 1;
+        ssg_snap.control_safety_epoch = 1;
+        ssg_snap.received_at = now_tp;
+        ssg_snap.valid_until = now_tp + std::chrono::seconds(5);
+        ssg_snap.status = weapon::Status::READY;
+        ssg_snap.state = weapon::WeaponState::ACTIVE;
+        ssg_snap.ammo_clip = 10;
+        ssg_snap.canonical_id = "ssg08";
+        ssg_snap.weapon_class = weapon::WeaponClass::SNIPER;
+        const auto ssg_dec = session_gate.update(
+            ssg_snap, true, source_context::disabled_focused_snapshot(), false, false, now_tp, false);
+        expect(ssg_dec.allowed && !ssg_dec.is_headshot_sniper && ssg_dec.is_bolt_sniper,
+               "SSG08 与 AWP 生产会话门统一走上胸狙击 (is_headshot_sniper=false)");
+
         runtime::detail::AimPartGate sniper_gate;
         AimConfig scfg;
         scfg.head_class_ids = {1};
         const std::vector<Detection> no_head;
-        expect(sniper_gate.update(weapon::WeaponClass::SNIPER, false, no_head, 160, 160, scfg, 320, 320, {}, 1, true) ==
-                   AimFrame::PreferredPart::HEAD,
-               "SSG08 轻狙必须返回 PreferredPart::HEAD");
+        expect(sniper_gate.update(weapon::WeaponClass::SNIPER, false, no_head, 160, 160, scfg, 320, 320, {}, 1, ssg_dec.is_headshot_sniper) ==
+                   AimFrame::PreferredPart::BODY,
+               "SSG08 必须返回 PreferredPart::BODY 瞄准上胸");
         expect(sniper_gate.update(weapon::WeaponClass::SNIPER, false, no_head, 160, 160, scfg, 320, 320, {}, 1, false) ==
                    AimFrame::PreferredPart::BODY,
-               "重狙/连狙保持 PreferredPart::BODY");
+               "AWP/连狙保持 PreferredPart::BODY 瞄准上胸");
     }
     expect(failures == 0, "Runtime/Aim 组装合同失败");
     return failures ? 1 : 0;

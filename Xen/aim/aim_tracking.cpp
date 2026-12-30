@@ -94,11 +94,9 @@ std::vector<Observation> Aim::Impl::build_observations(const AimFrame& frame) co
     }
     const std::vector<int> head_assignment = minimum_cost_assignment(head_costs);
 
-    const float effective_body_aim_ratio = frame.is_headshot_sniper
-        ? 0.20f
-        : (frame.is_sniper
-            ? std::clamp(config.body_aim_height_ratio, 0.26f, 0.32f)
-            : config.body_aim_height_ratio);
+    const float effective_body_aim_ratio = frame.is_sniper
+        ? std::clamp(config.body_aim_height_ratio, 0.26f, 0.32f)
+        : config.body_aim_height_ratio;
     std::vector<Observation> observations;
     observations.reserve(bodies.size() + heads.size());
     std::vector<bool> head_used(heads.size(), false);

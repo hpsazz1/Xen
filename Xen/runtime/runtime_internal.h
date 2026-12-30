@@ -126,7 +126,7 @@ inline AutoStopTargetPermits auto_stop_target_permits(
     // 未锁定沿用原准星入框准入，滑行/域外/低置信轨迹不能提前接管方向键。
     // 只允许准星已经紧贴目标框边缘时提前制动（5% ROI ≈ 16px）：避免准星离目标较远
     // （如 30~40px 外）或横向扫过目标附近时提前锁死方向键。
-    const float margin_ratio = frame.is_sniper ? 0.12f : 0.05f;
+    const float margin_ratio = frame.is_sniper ? 0.50f : 0.05f;
     const float early_margin = margin_ratio * static_cast<float>(std::min(frame.roi_width, frame.roi_height));
     const bool near_target = frame.roi_width > 0 && frame.roi_height > 0 &&
         frame.control_center_x >= selected.target.x1 - early_margin &&

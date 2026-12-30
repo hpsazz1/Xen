@@ -54,7 +54,7 @@ struct AimWeaponSessionDecision {
 };
 
 // 持续按住左键压枪时所有武器瞄点切身体，保证有效射击；其余情况：
-// 手枪及轻狙(ssg08)始终优先头，重狙/连狙保持上胸身体；步枪/冲锋枪/机枪/霰弹枪默认身体，
+// 手枪始终优先头，所有狙击（含 ssg08 与 awp）统一瞄准上胸身体；步枪/冲锋枪/机枪/霰弹枪默认身体，
 // 只有准星已落在头框上半部（真正瞄脸）时才切头。该策略只影响瞄点，
 // 不改变开火许可；手枪不受影响。
 inline AimFrame::PreferredPart aim_preferred_part(
@@ -288,7 +288,7 @@ public:
         const bool single_tap_pistol = weapon_required &&
             (weapon.canonical_id == "deagle" || weapon.canonical_id == "revolver" ||
              (weapon.weapon_class == weapon::WeaponClass::PISTOL && weapon.canonical_id.empty()));
-        const bool headshot_sniper = weapon_required && weapon.canonical_id == "ssg08";
+        const bool headshot_sniper = false;
         const bool bolt_sniper = weapon_required &&
             (weapon.canonical_id == "awp" || weapon.canonical_id == "ssg08");
         return {ready && trusted && focused && team_allowed && !release_required_ && !exhausted_,

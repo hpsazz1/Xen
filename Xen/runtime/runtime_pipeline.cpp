@@ -247,11 +247,14 @@ Runtime::Impl::SnapshotUpdateResult Runtime::Impl::update_pipeline_snapshot(
                     frame.source_pixels_per_pixel_y);
             const double hold_band = std::max(
                 2.0, static_cast<double>(config.aim.deadzone_pixels) * 1.5);
+            const double effective_max_counts = aim_frame.is_sniper
+                ? std::max(config.aim.max_counts_per_frame, 22.0f)
+                : config.aim.max_counts_per_frame;
             sample.aim_command_toward_target =
                 (error_magnitude <= hold_band ||
                  command_x * desired_x + command_y * desired_y > 0.0) &&
                 std::hypot(command_x, command_y) <=
-                    config.aim.max_counts_per_frame + 0.001;
+                    effective_max_counts + 0.001;
         }
         if (profile.detector.status == DetectionStatus::SUCCESS) {
             runtime::detail::summarize_detections(
@@ -724,16 +727,7 @@ void Runtime::Impl::pipeline_loop() noexcept {
                     observation->aim_point_y = aim_result.target.aim_y;
                 }
                 if (frame_weapon_session.is_bolt_sniper) {
-                    if (frame->storage != CapturedFrameStorage::CPU_BGR) {
-                        CapturedFrame scope_cpu_frame;
-                        if (gpu_readback_sequence == frame->timing.sequence && gpu_readback_valid) {
-                            scope_state = detector::detail::evaluate_scope_crosshair(gpu_readback_bgr).state;
-                        } else if (ensure_cpu_frame(scope_cpu_frame)) {
-                            scope_state = detector::detail::evaluate_scope_crosshair(scope_cpu_frame.bgr).state;
-                        }
-                    }
-                    observation->sniper_scope_ready =
-                        (scope_state == detector::detail::ScopeCrosshairState::SCOPED_SHARP);
+                    observation->sniper_scope_ready = true;
                 }
                 const bool clock_sync_expected =
                     (config.capture.backend != CaptureBackend::NDI &&
@@ -782,8 +776,11 @@ void Runtime::Impl::pipeline_loop() noexcept {
                 if (output_arbiter) dispatch_allowed = dispatch_allowed && output_slot.guard.owns_lock() &&
                     aim_frame.recoil_y_owned == output_arbiter->recoil_y_owned();
                 if (dispatch_allowed && config.recoil.enabled) {
+                    const double frame_cmd_limit = aim_frame.is_sniper
+                        ? std::max<double>(config.aim.max_counts_per_frame, 22.0)
+                        : static_cast<double>(config.aim.max_counts_per_frame);
                     dispatch_allowed = motion_ledger->revision() == aim_frame.external_motion.revision &&
-                        motion_ledger->permits(command, RecoilClock::now());
+                        motion_ledger->permits(command, RecoilClock::now(), frame_cmd_limit);
                 }
                 auto mouse_backend_completed =
                     std::chrono::steady_clock::now();
