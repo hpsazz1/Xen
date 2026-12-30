@@ -77,6 +77,9 @@ struct TriggerObservation {
     float aim_velocity_x = 0.0f, aim_velocity_y = 0.0f;
     bool aim_target_confirmed = false;
     bool aim_target_predicted = false;
+    bool aim_lock_active = false;
+    float aim_point_x = 0.0f, aim_point_y = 0.0f;
+    bool sniper_scope_ready = true;
 };
 
 // 可选的持续上下文；generation 由来源 owner 在身份/连续性/有效性变化时递增。
@@ -100,6 +103,8 @@ struct TriggerContext {
     std::uint64_t source_context_epoch = 0;
     // 只影响部位偏好（手枪头/狙击身体），不改变开火资格或安全门。
     weapon::WeaponClass weapon_class = weapon::WeaponClass::UNKNOWN;
+    bool is_headshot_sniper = false;
+    bool is_bolt_sniper = false;
 };
 
 struct TriggerPermit {

@@ -64,6 +64,8 @@ void Aim::Impl::reset_all() noexcept {
     human_trajectory.reset();
     last_pistol_shot_at = {};
     pistol_shot_seen = false;
+    last_bolt_sniper_shot_at = {};
+    bolt_sniper_shot_seen = false;
     pistol_reaim_brake_triggered = false;
     previous_pistol_cycle_moving = false;
     active_pistol_gain_scale = 1.0f;
@@ -294,6 +296,36 @@ AimResult Aim::process(const AimFrame& frame) noexcept {
         impl_->activation_frame_seen = true;
         impl_->previous_frame_locked = frame.lock_active;
         impl_->held_control_epoch = frame.observation_epoch;
+        if (frame.is_bolt_sniper) {
+            if (frame.shot_fired_edge) {
+                impl_->bolt_sniper_shot_seen = true;
+                impl_->last_bolt_sniper_shot_at = control_at;
+            }
+            if (impl_->bolt_sniper_shot_seen) {
+                const double bolt_elapsed_ms = std::chrono::duration<double, std::milli>(
+                    control_at - impl_->last_bolt_sniper_shot_at).count();
+                if (bolt_elapsed_ms >= 0.0 && bolt_elapsed_ms < 850.0) {
+                    impl_->tracks.clear();
+                    impl_->selected_track_id = 0;
+                    impl_->leading_track_id = 0;
+                    impl_->leading_frames = 0;
+                    impl_->human_trajectory.on_no_target();
+                    impl_->target_transition_gap = true;
+                    impl_->vertical_takeover.gap = true;
+                    impl_->reset_controller();
+                    const auto finished = clock::now();
+                    result.profile.total_ms =
+                        std::chrono::duration_cast<milliseconds>(finished - started).count();
+                    result.status = AimStatus::SUCCESS;
+                    impl_->commit_frame_order(frame, control_at);
+                    impl_->log_status_transition(result.status, frame.sequence, "栓动狙击拉栓退镜退避");
+                    return result;
+                }
+                impl_->bolt_sniper_shot_seen = false;
+            }
+        } else {
+            impl_->bolt_sniper_shot_seen = false;
+        }
         const auto observations = impl_->build_observations(frame);
         const auto observed = clock::now();
         impl_->update_tracks(observations, frame);

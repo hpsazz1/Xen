@@ -49,14 +49,18 @@ struct AimWeaponSessionDecision {
     weapon::GamePhase game_phase = weapon::GamePhase::UNKNOWN;
     weapon::WeaponClass weapon_class = weapon::WeaponClass::UNKNOWN;
     bool is_single_tap_pistol = false;
+    bool is_headshot_sniper = false;
+    bool is_bolt_sniper = false;
 };
 
 // 持续按住左键压枪时所有武器瞄点切身体，保证有效射击；其余情况：
-// 手枪始终优先头，狙击保持身体；步枪/冲锋枪/机枪/霰弹枪默认身体，
+// 手枪及轻狙(ssg08)始终优先头，重狙/连狙保持上胸身体；步枪/冲锋枪/机枪/霰弹枪默认身体，
 // 只有准星已落在头框上半部（真正瞄脸）时才切头。该策略只影响瞄点，
 // 不改变开火许可；手枪不受影响。
 inline AimFrame::PreferredPart aim_preferred_part(
-        weapon::WeaponClass weapon_class, bool physical_left_down) noexcept {
+        weapon::WeaponClass weapon_class, bool physical_left_down,
+        bool is_headshot_sniper = false) noexcept {
+    if (is_headshot_sniper) return AimFrame::PreferredPart::HEAD;
     if (physical_left_down) return AimFrame::PreferredPart::BODY;
     switch (weapon_class) {
     case weapon::WeaponClass::PISTOL:
@@ -89,9 +93,10 @@ inline bool aim_part_is_dynamic(weapon::WeaponClass value) noexcept {
 inline AimFrame::PreferredPart aim_preferred_part(
         weapon::WeaponClass weapon_class, bool physical_left_down,
         std::span<const Detection> detections, float center_x, float center_y,
-        const AimConfig& config, int roi_width, int roi_height) noexcept {
+        const AimConfig& config, int roi_width, int roi_height,
+        bool is_headshot_sniper = false) noexcept {
     if (!aim_part_is_dynamic(weapon_class)) {
-        return aim_preferred_part(weapon_class, physical_left_down);
+        return aim_preferred_part(weapon_class, physical_left_down, is_headshot_sniper);
     }
     // 持续压枪时统一瞄身体，避免自动扳机在扫射中追头造成抖动。
     if (physical_left_down) return AimFrame::PreferredPart::BODY;
@@ -131,14 +136,15 @@ public:
             std::span<const Detection> detections, float center_x, float center_y,
             const AimConfig& config, int roi_width, int roi_height,
             std::chrono::steady_clock::time_point now = {},
-            std::uint64_t active_target_track_id = 0) noexcept {
+            std::uint64_t active_target_track_id = 0,
+            bool is_headshot_sniper = false) noexcept {
         if (weapon_class != weapon_) {
             weapon_ = weapon_class;
             reset();
         }
         if (!aim_part_is_dynamic(weapon_class)) {
             reset();
-            return aim_preferred_part(weapon_class, physical_left_down);
+            return aim_preferred_part(weapon_class, physical_left_down, is_headshot_sniper);
         }
         if (roi_width <= 0 || roi_height <= 0) {
             reset();
@@ -282,10 +288,13 @@ public:
         const bool single_tap_pistol = weapon_required &&
             (weapon.canonical_id == "deagle" || weapon.canonical_id == "revolver" ||
              (weapon.weapon_class == weapon::WeaponClass::PISTOL && weapon.canonical_id.empty()));
+        const bool headshot_sniper = weapon_required && weapon.canonical_id == "ssg08";
+        const bool bolt_sniper = weapon_required &&
+            (weapon.canonical_id == "awp" || weapon.canonical_id == "ssg08");
         return {ready && trusted && focused && team_allowed && !release_required_ && !exhausted_,
             changed, generation_, team, team_epoch, team_allowed, phase,
             weapon_required ? weapon.weapon_class : weapon::WeaponClass::UNKNOWN,
-            single_tap_pistol};
+            single_tap_pistol, headshot_sniper, bolt_sniper};
     }
 private:
     bool initialized_ = false, ready_ = false, trusted_ = false, focused_ = false;

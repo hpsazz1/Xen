@@ -345,13 +345,75 @@ void test_sniper_straight_full_diagonal_capture() {
         f.detections = {{265.0f, 15.0f, 305.0f, 115.0f, 0.92f, 0}};
         const auto r = sniper.process(f);
         check(r.has_target, "狙击全对角获取半径必须捕获角落目标");
-        check(std::fabs(r.target.base_aim_y - (15.0f + 100.0f * 0.38f)) < 1.0f,
-              "狙击身体瞄点必须自动下移至上胸高容错位置 (0.38)");
+        check(std::fabs(r.target.base_aim_y - (15.0f + 100.0f * 0.26f)) < 1.0f,
+              "重狙身体瞄点必须落在上胸位置 (0.26)");
         const int sq = r.command.dx_counts * r.command.dx_counts +
             r.command.dy_counts * r.command.dy_counts;
         max_step_sq = std::max(max_step_sq, sq);
     }
-    check(max_step_sq >= 100, "狙击模式必须突破常规 9 counts 限幅并实现高带宽直线快锁");
+    check(max_step_sq >= 225, "狙击模式必须突破常规限幅并实现高带宽直线快锁");
+
+    // 2) SSG08 爆头轻狙：有头框时锁头心（PreferredPart::HEAD），无头框回退上胸 0.20；
+    //    且栓动狙击击发后 850ms 退镜拉栓期内必须抑制 Aim 输出并重置轨迹，期满恢复。
+    Aim ssg(cfg);
+    for (int i = 0; i < 4; ++i) {
+        AimFrame f;
+        f.sequence = static_cast<std::uint64_t>(i + 1);
+        f.observation_epoch = 1;
+        f.captured_at = t0 + std::chrono::microseconds(static_cast<long long>(i) * 4167LL);
+        f.control_at = f.captured_at + std::chrono::milliseconds(1);
+        f.roi_width = f.roi_height = 320;
+        f.control_center_x = f.control_center_y = 160.0f;
+        f.lock_active = true;
+        f.is_sniper = true;
+        f.is_headshot_sniper = true;
+        f.is_bolt_sniper = true;
+        f.preferred_part = AimFrame::PreferredPart::HEAD;
+        // body [200, 100, 240, 200], head [212, 104, 228, 120] -> head cy=112
+        f.detections = {{200.0f, 100.0f, 240.0f, 200.0f, 0.92f, 0},
+                        {212.0f, 104.0f, 228.0f, 120.0f, 0.88f, 1}};
+        const auto r = ssg.process(f);
+        check(r.has_target && std::fabs(r.target.base_aim_y - 112.0f) < 1.5f,
+              "SSG08 轻狙有头框时必须精确瞄准头心而非腰部");
+    }
+    // 触发栓动击发边沿 -> 500ms 内抑制 Aim 输出，满 850ms 后恢复锁定与输出
+    {
+        AimFrame shot;
+        shot.sequence = 5;
+        shot.observation_epoch = 1;
+        shot.captured_at = t0 + std::chrono::milliseconds(20);
+        shot.control_at = shot.captured_at + std::chrono::milliseconds(1);
+        shot.roi_width = shot.roi_height = 320;
+        shot.control_center_x = shot.control_center_y = 160.0f;
+        shot.lock_active = true;
+        shot.is_sniper = true;
+        shot.is_headshot_sniper = true;
+        shot.is_bolt_sniper = true;
+        shot.shot_fired_edge = true;
+        shot.preferred_part = AimFrame::PreferredPart::HEAD;
+        shot.detections = {{200.0f, 100.0f, 240.0f, 200.0f, 0.92f, 0}};
+        const auto r_shot = ssg.process(shot);
+        check(!r_shot.has_command && !r_shot.has_target,
+              "栓动狙击击发退镜拉栓期首帧必须立即抑制 Aim 并清轨迹");
+
+        AimFrame hold = shot;
+        hold.sequence = 6;
+        hold.shot_fired_edge = false;
+        hold.captured_at = t0 + std::chrono::milliseconds(400);
+        hold.control_at = hold.captured_at + std::chrono::milliseconds(1);
+        const auto r_mid = ssg.process(hold);
+        check(!r_mid.has_command && !r_mid.has_target,
+              "栓动狙击击发后 380ms（<850ms）退镜期内不得继续下拽死尸");
+
+        AimFrame recover = shot;
+        recover.sequence = 7;
+        recover.shot_fired_edge = false;
+        recover.captured_at = t0 + std::chrono::milliseconds(880);
+        recover.control_at = recover.captured_at + std::chrono::milliseconds(1);
+        const auto r_rec = ssg.process(recover);
+        check(r_rec.has_target && std::fabs(r_rec.target.base_aim_y - 120.0f) < 1.5f,
+              "栓动狙击满 850ms 后恢复锁定，SSG08 无头框回退 0.20 上胸而非腰部");
+    }
 }
 
 } // namespace

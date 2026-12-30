@@ -197,6 +197,9 @@ struct AimFrame {
     float time_to_next_shot_ms = -1.0f;
     // 狙击枪实时上下文（扩大 ROI 全对角获取半径、上胸高容错瞄点、无侧弧高带宽跟枪；默认 false 零回归）。
     bool is_sniper = false;
+    // 爆头流轻狙（ssg08）与栓动狙击（awp/ssg08）分流上下文。
+    bool is_headshot_sniper = false;
+    bool is_bolt_sniper = false;
 };
 
 struct AimCommand {

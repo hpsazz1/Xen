@@ -18231,6 +18231,55 @@ void test_corpse_fast_flat_and_low_head_only_collapse() {
     }
 }
 
+void test_kneeling_corpse_world_drop_and_height_memory_zone() {
+    AimConfig config;
+    config.min_confirmed_hits = 2;
+    config.max_lost_frames = 4;
+    config.acquisition_range_percent = 100.0f;
+    config.enable_prediction = false;
+    config.enable_delay_compensation = false;
+    Aim aim(config);
+    const auto t0 = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    std::uint64_t seq = 1;
+    const auto step_box = [&](float x1, float y1, float x2, float y2, float conf = 0.88f) {
+        AimFrame frame = make_frame(seq, t0 + std::chrono::milliseconds(static_cast<int>(seq * 4)));
+        frame.control_at = frame.captured_at + std::chrono::milliseconds(1);
+        frame.lock_active = true;
+        frame.detections = {Detection{x1, y1, x2, y2, conf, 0}};
+        ++seq;
+        return aim.process(frame);
+    };
+
+    // 1. 站立目标稳定锁定：身高 100px (y1=125..y2=225, aim_y=160)，aspect=0.36
+    AimResult standing;
+    for (int i = 0; i < 4; ++i) standing = step_box(148.0f, 125.0f, 184.0f, 225.0f, 0.92f);
+    expect(standing.has_target, "跪姿倒地测试：站立阶段必须正常锁定");
+
+    // 2. 正面跪倒/蜷缩：宽高比仍为窄框 (<0.62) 且置信度仍高达 0.88 (>=0.65)，
+    //    连续缩水伴随世界系头顶持续下坠（y1 125->136->145->153, h 100->89->80->72）应提前断锁，无需等到 0.62。
+    (void)step_box(148.0f, 136.0f, 184.0f, 225.0f, 0.88f);
+    (void)step_box(148.0f, 145.0f, 184.0f, 225.0f, 0.88f);
+    const AimResult kneeling_collapsed = step_box(148.0f, 153.0f, 184.0f, 225.0f, 0.88f);
+    expect(!kneeling_collapsed.has_target,
+           "正面跪姿倒地即使 aspect<0.62 且 conf>=0.65，头顶下坠+连续缩水至 <=76% 也必须立即断锁");
+
+    // 3. 紧接着下一帧在同一跪倒位置冒出高置信度窄框死尸（h=72, y1=153, aspect=0.50, conf=0.88）：
+    //    collapsed_zones 身高记忆必须拦截接力新建 Track，防止 trk 接力下拽。
+    for (int i = 0; i < 3; ++i) {
+        const AimResult relay = step_box(148.0f, 153.0f, 184.0f, 225.0f, 0.88f);
+        expect(!relay.has_target,
+               "倒地禁区身高记忆必须阻断高置信窄框跪倒死尸新建 Track 接力锁尸");
+    }
+
+    // 4. 同区域走入满身高站立新活人（h=96 >= 0.84*100, y1=127）：必须立即放行锁定。
+    AimResult fresh_standing;
+    for (int i = 0; i < 3; ++i) {
+        fresh_standing = step_box(149.0f, 127.0f, 185.0f, 223.0f, 0.94f);
+    }
+    expect(fresh_standing.has_target,
+           "倒地禁区内满身高站立新活人必须零延迟恢复锁定");
+}
+
 void test_recoil_mixed_aim_damps_jitter_and_caps_spray_transfer() {
     AimConfig config;
     config.min_confirmed_hits = 1;
@@ -18514,6 +18563,7 @@ int main() {
     test_opposite_strafe_single_frame_inconsistent_bg_avoids_reverse_kick();
     test_corpse_collapse_releases_lock_without_affecting_crouch();
     test_corpse_fast_flat_and_low_head_only_collapse();
+    test_kneeling_corpse_world_drop_and_height_memory_zone();
     test_recoil_mixed_aim_damps_jitter_and_caps_spray_transfer();
 
     Log::shutdown();

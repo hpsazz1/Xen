@@ -250,6 +250,7 @@ struct Track {
     float filtered_width = 0.0f;
     float filtered_height = 0.0f;
     float reference_body_height = 0.0f;
+    float reference_y1 = 0.0f;
     float reference_body_y2 = 0.0f;
     float reference_body_aspect = 0.0f;
     float collapse_last_height = 0.0f;
@@ -541,6 +542,8 @@ struct Aim::Impl {
         float x2 = 0.0f;
         float y2 = 0.0f;
         std::chrono::steady_clock::time_point expires_at{};
+        float reference_body_height = 0.0f;
+        float reference_y1 = 0.0f;
     };
     std::vector<aim::detail::Track> tracks;
     std::vector<CollapsedZone> collapsed_zones;
@@ -591,6 +594,8 @@ struct Aim::Impl {
     aim::detail::HumanTrajectoryGenerator human_trajectory{};
     std::chrono::steady_clock::time_point last_pistol_shot_at{};
     bool pistol_shot_seen = false;
+    std::chrono::steady_clock::time_point last_bolt_sniper_shot_at{};
+    bool bolt_sniper_shot_seen = false;
     bool pistol_reaim_brake_triggered = false;
     bool previous_pistol_cycle_moving = false;
     float active_pistol_gain_scale = 1.0f;

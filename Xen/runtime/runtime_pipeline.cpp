@@ -2,6 +2,7 @@
 #include "runtime/collection_frame_internal.h"
 #include "runtime/team_filter_internal.h"
 #include "runtime/weapon_context_internal.h"
+#include "detector/scope_crosshair_guard_internal.h"
 #include "log/log.h"
 
 #include <algorithm>
@@ -459,7 +460,21 @@ void Runtime::Impl::pipeline_loop() noexcept {
             aim_part_gate.reset();
             last_aim_target_track_id = 0;
         }
+        CapturedFrame scope_repaired_frame;
+        cv::Mat scope_repaired_bgr;
+        const CapturedFrame* infer_and_motion_frame = frame.get();
+        auto scope_state = detector::detail::ScopeCrosshairState::UNSCOPED;
         if (frame->storage == CapturedFrameStorage::CPU_BGR) {
+            const auto scope_guard =
+                detector::detail::evaluate_and_repair_scope_crosshair(
+                    frame->bgr, scope_repaired_bgr);
+            scope_state = scope_guard.state;
+            if (scope_state != detector::detail::ScopeCrosshairState::UNSCOPED &&
+                !scope_repaired_bgr.empty()) {
+                scope_repaired_frame = *frame;
+                scope_repaired_frame.bgr = scope_repaired_bgr;
+                infer_and_motion_frame = &scope_repaired_frame;
+            }
             preview_clock = observation_clock;
             bg_clock_reset = preview_clock.apply(frame->timing, bg_meta);
             bg_meta.roi_width = frame->width;
@@ -468,7 +483,7 @@ void Runtime::Impl::pipeline_loop() noexcept {
                 static_cast<float>(frame->source_pixels_per_pixel_x);
             bg_meta.source_pixels_per_roi_pixel_y =
                 static_cast<float>(frame->source_pixels_per_pixel_y);
-            bg_worker.start(frame.get(), &bg_meta, bg_clock_reset);
+            bg_worker.start(infer_and_motion_frame, &bg_meta, bg_clock_reset);
             bg_async_started = true;
         }
         {
@@ -486,7 +501,7 @@ void Runtime::Impl::pipeline_loop() noexcept {
                     frame->width,
                     frame->height});
             } else {
-                detections = detector->detect(frame->bgr);
+                detections = detector->detect(infer_and_motion_frame->bgr);
             }
             profile.detector = detector->profile();
             frame_detector_generation = active_detector_generation;
@@ -607,7 +622,8 @@ void Runtime::Impl::pipeline_loop() noexcept {
                 frame_weapon_session.weapon_class, physical_left_down,
                 aim_frame.detections, aim_frame.control_center_x, aim_frame.control_center_y,
                 config.aim, aim_frame.roi_width, aim_frame.roi_height,
-                pipeline_started, last_aim_target_track_id);
+                pipeline_started, last_aim_target_track_id,
+                frame_weapon_session.is_headshot_sniper);
             profile.background_motion_ms = prepared.background_motion_ms;
             if (config.recoil.enabled && !config.recoil.mixed_aim) aim_frame.lock_active = false;
             // 在计算前等待正在执行的短事务；辅助动作计时不占通道。
@@ -654,6 +670,8 @@ void Runtime::Impl::pipeline_loop() noexcept {
             aim_frame.recoil_y_owned = output_arbiter && output_arbiter->recoil_y_owned();
             aim_frame.is_single_tap_pistol = frame_weapon_session.is_single_tap_pistol;
             aim_frame.is_sniper = (frame_weapon_session.weapon_class == weapon::WeaponClass::SNIPER);
+            aim_frame.is_headshot_sniper = frame_weapon_session.is_headshot_sniper;
+            aim_frame.is_bolt_sniper = frame_weapon_session.is_bolt_sniper;
             bool shot_edge = physical_left_down && !prev_physical_left_down;
             prev_physical_left_down = physical_left_down;
             if (const auto trig = trigger_worker.load()) {
@@ -701,6 +719,21 @@ void Runtime::Impl::pipeline_loop() noexcept {
                     observation->aim_velocity_y = aim_result.target.velocity_y;
                     observation->aim_target_confirmed = aim_result.target.state == TrackState::CONFIRMED;
                     observation->aim_target_predicted = aim_result.target.predicted;
+                    observation->aim_lock_active = aim_frame.lock_active && aim_result.range_allows_control;
+                    observation->aim_point_x = aim_result.target.aim_x;
+                    observation->aim_point_y = aim_result.target.aim_y;
+                }
+                if (frame_weapon_session.is_bolt_sniper) {
+                    if (frame->storage != CapturedFrameStorage::CPU_BGR) {
+                        CapturedFrame scope_cpu_frame;
+                        if (gpu_readback_sequence == frame->timing.sequence && gpu_readback_valid) {
+                            scope_state = detector::detail::evaluate_scope_crosshair(gpu_readback_bgr).state;
+                        } else if (ensure_cpu_frame(scope_cpu_frame)) {
+                            scope_state = detector::detail::evaluate_scope_crosshair(scope_cpu_frame.bgr).state;
+                        }
+                    }
+                    observation->sniper_scope_ready =
+                        (scope_state == detector::detail::ScopeCrosshairState::SCOPED_SHARP);
                 }
                 const bool clock_sync_expected =
                     (config.capture.backend != CaptureBackend::NDI &&

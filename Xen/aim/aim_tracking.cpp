@@ -94,9 +94,11 @@ std::vector<Observation> Aim::Impl::build_observations(const AimFrame& frame) co
     }
     const std::vector<int> head_assignment = minimum_cost_assignment(head_costs);
 
-    const float effective_body_aim_ratio = frame.is_sniper
-        ? std::max(config.body_aim_height_ratio, 0.38f)
-        : config.body_aim_height_ratio;
+    const float effective_body_aim_ratio = frame.is_headshot_sniper
+        ? 0.20f
+        : (frame.is_sniper
+            ? std::clamp(config.body_aim_height_ratio, 0.26f, 0.32f)
+            : config.body_aim_height_ratio);
     std::vector<Observation> observations;
     observations.reserve(bodies.size() + heads.size());
     std::vector<bool> head_used(heads.size(), false);
@@ -133,7 +135,7 @@ std::vector<Observation> Aim::Impl::build_observations(const AimFrame& frame) co
                 const float head_bottom_ratio = std::clamp(
                     (head.y2 - body->y1) / std::max(1.0f, body_height), 0.0f, 1.0f);
                 constexpr float kBodyBelowHeadMargin = 0.015f;
-                const float max_below_head_ratio = frame.is_sniper ? 0.45f : 0.28f;
+                const float max_below_head_ratio = frame.is_sniper ? 0.32f : 0.28f;
                 const float min_body_ratio = std::min(
                     max_below_head_ratio, head_bottom_ratio + kBodyBelowHeadMargin);
                 if (observation.aim_ratio_y < min_body_ratio) {
@@ -370,11 +372,12 @@ void Aim::Impl::update_tracks(const std::vector<Observation>& observations, cons
         created_track.last_observation_y1 = observation.y1;
         if (!observation.head_only) {
             created_track.reference_body_height = created_track.filtered_height;
+            created_track.reference_y1 = observation.y1;
             created_track.reference_body_y2 = observation.y2;
             created_track.reference_body_aspect =
                 created_track.filtered_width / std::max(1.0f, created_track.filtered_height);
         }
-        // 刚倒地位置 900ms 内冒出的扁平/低置信度尸体残影或坠地死人头不重新锁定（正常高置信度站立活人零延迟放行）。
+        // 刚倒地位置 1000ms 内冒出的扁平/低置信度/矮化或下沉跪倒尸体残影或坠地死人头不重新锁定（正常满身高站立活人零延迟放行）。
         if (!collapsed_zones.empty()) {
             const float cx = (observation.x1 + observation.x2) * 0.5f;
             const float cy = (observation.y1 + observation.y2) * 0.5f;
@@ -384,9 +387,16 @@ void Aim::Impl::update_tracks(const std::vector<Observation>& observations, cons
             const bool flat_or_weak =
                 (!observation.head_only && (aspect_ratio >= 0.62f || observation.confidence < 0.65f)) ||
                 (observation.head_only && observation.confidence < 0.85f);
-            if (flat_or_weak) {
-                for (const auto& zone : collapsed_zones) {
-                    if (cx >= zone.x1 && cx <= zone.x2 && cy >= zone.y1 && cy <= zone.y2) {
+            for (const auto& zone : collapsed_zones) {
+                if (cx >= zone.x1 && cx <= zone.x2 && cy >= zone.y1 && cy <= zone.y2) {
+                    const bool shorter_or_lower_corpse = !observation.head_only &&
+                        zone.reference_body_height >= 18.0f &&
+                        (obs_h < 0.84f * zone.reference_body_height ||
+                         observation.y1 > zone.reference_y1 + 0.16f * zone.reference_body_height);
+                    const bool low_isolated_head = observation.head_only &&
+                        zone.reference_body_height >= 18.0f &&
+                        cy > zone.reference_y1 + 0.45f * zone.reference_body_height;
+                    if (flat_or_weak || shorter_or_lower_corpse || low_isolated_head) {
                         created_track.collapsed = true;
                         break;
                     }

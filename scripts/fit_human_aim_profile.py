@@ -254,7 +254,7 @@ def analyze_runtime_telemetry(
             "reason": f"未找到遥测 CSV: {telemetry_path}",
         }
 
-    max_cap = float(recommended_aim.get("max_counts_per_frame", 9.0))
+    max_cap = float(recommended_aim.get("max_counts_per_frame", 14.0))
     clip_thresh = max_cap * 0.95
     active_aim_frames = 0
     clipped_dx_frames = 0
@@ -320,15 +320,15 @@ def analyze_runtime_telemetry(
     adjustments: dict[str, Any] = {}
     notes: list[str] = []
     if active_aim_frames >= 50:
-        if clip_rate_pct > 12.0 and max_cap < 10.0:
-            new_cap = round(clamp(max_cap + 0.5, 7.5, 10.0), 2)
+        if clip_rate_pct > 12.0 and max_cap < 15.0:
+            new_cap = round(clamp(max_cap + 0.5, 11.0, 15.0), 2)
             adjustments["max_counts_per_frame"] = {
                 "from": max_cap,
                 "to": new_cap,
                 "reason": f"实局 Aim X 轴削顶率 {clip_rate_pct:.2f}% > 12%，建议小步抬升上限改善大位移跟手度",
             }
-        elif clip_rate_pct < 1.0 and max_cap > 8.0 and percentile(abs_dx_samples, 0.95) < max_cap * 0.65:
-            new_cap = round(clamp(max_cap - 0.4, 7.5, 10.0), 2)
+        elif clip_rate_pct < 1.0 and max_cap > 12.0 and percentile(abs_dx_samples, 0.95) < max_cap * 0.65:
+            new_cap = round(clamp(max_cap - 0.4, 11.0, 15.0), 2)
             adjustments["max_counts_per_frame"] = {
                 "from": max_cap,
                 "to": new_cap,
@@ -404,13 +404,13 @@ def fit_profile(
     ou_steps = [x["ou_step_rms"] for x in fit_set]
 
     # 按真实峰值加速度量纲映射为 Xen [aim] 运动学参数：
-    # output_slew_counts_per_second 对应 240Hz 下真手峰值加速能力（约 3.5x 平均斜率，收敛至 360–620），
-    # target_transition_ms 对应起手前段线性过渡时长（约 0.48 * t_peak_ms，收敛至 20–50 ms），避免 240Hz 死板慢爬坡。
-    max_counts = round(clamp(percentile(v_peaks, 0.70), 7.5, 10.0), 2)
-    transition_ms = round(clamp(percentile(t_peaks, 0.50) * 0.48, 20.0, 50.0), 1)
-    slew = round(clamp(percentile(slews, 0.65) * 3.5, 360.0, 620.0), 1)
+    # output_slew_counts_per_second 对应 240Hz 下真手峰值加速能力（收敛至 720–1200），
+    # target_transition_ms 对应起手前段线性过渡时长（收敛至 16–32 ms），消除慢爬滞后。
+    max_counts = round(clamp(percentile(v_peaks, 0.80), 11.0, 15.0), 2)
+    transition_ms = round(clamp(percentile(t_peaks, 0.50) * 0.35, 16.0, 32.0), 1)
+    slew = round(clamp(percentile(slews, 0.70) * 6.5, 720.0, 1200.0), 1)
     decel_p50 = percentile(decels, 0.50)
-    smoothing = round(clamp(0.68 - decel_p50 * 0.45, 0.28, 0.58), 3)
+    smoothing = round(clamp(0.72 - decel_p50 * 0.35, 0.42, 0.62), 3)
 
     mean_env = [
         round(max(0.05, sum(x["envelope"][i] for x in parsed) / len(parsed)), 4)
@@ -427,7 +427,7 @@ def fit_profile(
     distance_bands = _summarize_distance_bands(roi_parsed if roi_parsed else parsed)
 
     # 压枪横向跟手度与个人轨迹平滑度的统一建议
-    recoil_slew_match = round(clamp(slew / 480.0, 0.75, 1.35), 3)
+    recoil_slew_match = round(clamp(slew / 960.0, 0.75, 1.35), 3)
     recoil_hint = (
         "手部微操稳健直度高，混合压枪保持标准横向跟手增益即可"
         if straight_p50 >= 0.88
@@ -595,7 +595,7 @@ def run_self_test() -> int:
             "sequence,total_ms,aim_has_command,aim_command_dx_counts,aim_command_dy_counts,aim_recoil_y_owned",
         ]
         for i in range(60):
-            dx = 9.5 if (i % 4 == 0) else 2.5
+            dx = 14.5 if (i % 4 == 0) else 2.5
             owned = "true" if (i % 5 == 0) else "false"
             csv_lines.append(f"{i + 1},3.1,true,{dx},0.0,{owned}")
         csv_path.write_text("\n".join(csv_lines) + "\n", encoding="utf-8")
@@ -605,10 +605,10 @@ def run_self_test() -> int:
         assert prof["valid_strokes"] == 40, f"expected 40, got {prof['valid_strokes']}"
         assert prof["ready_to_apply"] is True
         rec = prof["recommended_aim_config"]
-        assert 7.5 <= rec["max_counts_per_frame"] <= 10.0
-        assert 0.28 <= rec["smoothing"] <= 0.58
-        assert 20.0 <= rec["target_transition_ms"] <= 50.0
-        assert 360.0 <= rec["output_slew_counts_per_second"] <= 620.0
+        assert 11.0 <= rec["max_counts_per_frame"] <= 15.0
+        assert 0.42 <= rec["smoothing"] <= 0.62
+        assert 16.0 <= rec["target_transition_ms"] <= 32.0
+        assert 720.0 <= rec["output_slew_counts_per_second"] <= 1200.0
         kin = prof["kinematics"]
         assert 40.0 <= kin["fitts"]["a_ms"] <= 130.0
         assert 15.0 <= kin["fitts"]["b_ms"] <= 75.0

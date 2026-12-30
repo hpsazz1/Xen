@@ -52,6 +52,7 @@ inline HumanTrajectoryProfile parse_human_trajectory_profile(const nlohmann::jso
                 peak = std::max(peak, v);
             }
             if (peak <= 1e-4f) return false;
+            for (float& v : tmp) v /= peak;
             out.velocity_envelope = tmp;
             return true;
         };
@@ -316,7 +317,10 @@ public:
                     start_distance_counts_ < 75.0f ? 7.2f : 9.2f);
                 const float env = sample_bell_envelope(u, profile_.velocity_envelope);
                 const float scaled_cap = (base_peak * env) / std::clamp(tempo_scale, 0.5f, 2.0f);
-                out.envelope_cap_counts = std::clamp(scaled_cap, 2.4f, max_counts_per_frame);
+                const float min_cap = (dist_px > 18.0f)
+                    ? std::min(max_counts_per_frame, std::max(2.4f, 0.75f * max_counts_per_frame))
+                    : 2.4f;
+                out.envelope_cap_counts = std::clamp(scaled_cap, min_cap, max_counts_per_frame);
             }
         }
 

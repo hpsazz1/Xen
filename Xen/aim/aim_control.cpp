@@ -467,7 +467,7 @@ void Aim::Impl::compute_tracking_demand(
     stage.tracking_proportional_input_x = stage.residual_role ? stage.residual_position_request : stage.proportional_x;
     stage.residual_pi_request = stage.residual_position_request + model_residual_x.counts;
     const float effective_max_counts = frame.is_sniper
-        ? std::max(config.max_counts_per_frame, 14.0f)
+        ? std::max(config.max_counts_per_frame, 22.0f)
         : config.max_counts_per_frame;
     const float unconstrained_x = stage.residual_role ? stage.residual_pi_request :
         stage.proportional_x + feedforward_x + source_phase_request_x;
@@ -547,15 +547,15 @@ void Aim::Impl::filter_and_shape_tracking(
     using FilterUpdate = TrackingControlStage::FilterUpdate;
 
     const float effective_max_counts = frame.is_sniper
-        ? std::max(config.max_counts_per_frame, 14.0f)
+        ? std::max(config.max_counts_per_frame, 22.0f)
         : config.max_counts_per_frame;
     const float effective_smoothing = frame.is_sniper
-        ? std::max(config.smoothing, 0.58f)
+        ? std::max(config.smoothing, 0.68f)
         : config.smoothing;
     const float vertical_allowance = vertical_takeover_limit(frame,
         feedback_target_y - frame.control_center_y, current_controller_at);
     const float transition_duration = target_transition_duration_seconds() *
-        (frame.is_sniper ? 0.45f : 1.0f);
+        (frame.is_sniper ? 0.35f : 1.0f);
     const bool target_transition_active = frame.lock_active &&
         transition_duration > 0.0f &&
         target_transition_seconds < transition_duration;
@@ -841,9 +841,13 @@ void Aim::Impl::filter_and_shape_tracking(
         !stage.use_current_common_motion_x || stage.error_x * stage.current_common_motion_x < 0.0f;
     const float closing_slope_x = derivative_closing_evidence_x
         ? std::max(0.0f, -error_direction_x * tracking_error_derivative_x) : 0.0f;
+    const float damping_zone_weight = (config.human_trajectory_enabled || frame.is_sniper)
+        ? std::clamp((36.0f - std::fabs(stage.error_x)) / 14.0f, 0.0f, 1.0f)
+        : 1.0f;
     const float derivative_damping_x = std::min(
         same_direction_request_x,
-        kTrackingErrorDerivativeGainSeconds * closing_slope_x * config.counts_per_pixel_x);
+        kTrackingErrorDerivativeGainSeconds * closing_slope_x *
+            config.counts_per_pixel_x * damping_zone_weight);
     diagnostics.closing_response_tapered_x = false;
     shaped_x = motion_compensated_x - error_direction_x * derivative_damping_x;
     shaped_y = motion_compensated_y;
@@ -912,7 +916,12 @@ void Aim::Impl::filter_and_shape_tracking(
     const float position_x = shaped_x - protected_maintenance;
     const float reference_x = stage.error_x;
     const float reference_y = stage.error_y;
-    if (stage.coordinated_path && position_x * reference_x > 0.0f && shaped_y * reference_y > 0.0f) {
+    const bool suppress_x_for_small_y =
+        (config.human_trajectory_enabled || frame.is_sniper) &&
+        std::fabs(reference_x) > 2.2f * std::fabs(reference_y) &&
+        std::fabs(shaped_y) < 1.2f;
+    if (stage.coordinated_path && !suppress_x_for_small_y &&
+        position_x * reference_x > 0.0f && shaped_y * reference_y > 0.0f) {
         const float progress = std::min(position_x / reference_x, shaped_y / reference_y);
         const auto axis_weight = [&](float error) {
             if (config.deadzone_pixels <= 0.0f) return 1.0f;
@@ -989,7 +998,7 @@ void Aim::Impl::filter_and_shape_tracking(
     if (stage.y_filter_update == FilterUpdate::Reset) residual_y = 0.0f;
     const bool output_slew_enabled = config.output_slew_counts_per_second > 0.0f;
     const float effective_slew_cps = frame.is_sniper && output_slew_enabled
-        ? std::max(config.output_slew_counts_per_second, 900.0f)
+        ? std::max(config.output_slew_counts_per_second, 1600.0f)
         : config.output_slew_counts_per_second;
     const float output_slew_step = output_slew_enabled
         ? effective_slew_cps * stage.controller_dt : 0.0f;
@@ -1125,7 +1134,7 @@ void Aim::Impl::quantize_and_clamp_tracking(
         residual_y = 0.0f;
     }
     const float effective_max_counts = frame.is_sniper
-        ? std::max(config.max_counts_per_frame, 14.0f)
+        ? std::max(config.max_counts_per_frame, 22.0f)
         : config.max_counts_per_frame;
     const float transfer_cap = config.recoil_x_transfer_max_counts_per_frame *
         std::clamp(config.recoil_human_slew_match_ratio, 0.75f, 1.35f);
@@ -1259,7 +1268,7 @@ bool Aim::Impl::control(const AimFrame& frame, const Track& track,
         controller_track_id = track.id;
     }
     const float effective_max_counts = frame.is_sniper
-        ? std::max(config.max_counts_per_frame, 14.0f)
+        ? std::max(config.max_counts_per_frame, 22.0f)
         : config.max_counts_per_frame;
     active_pistol_gain_scale = 1.0f;
     active_pistol_cap = effective_max_counts;

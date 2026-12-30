@@ -1,5 +1,6 @@
 #include "runtime/aim_frame_internal.h"
 #include "runtime/collection_frame_internal.h"
+#include "detector/scope_crosshair_guard_internal.h"
 #include "weapon/weapon_internal.h"
 #include "source_context/source_context.h"
 #include "trigger/trigger.h"
@@ -1167,6 +1168,47 @@ int main() {
         expect(!runtime::detail::suppress_flashbang_whiteout(empty_img, gpu_dets) &&
                    gpu_dets.size() == 1,
                "空 CPU 图像帧必须安全放行不得误清空");
+    }
+    // 开镜十字线预处理修补与 SSG08/AWP 部位分流回归：
+    {
+        // 1) 未开镜背景帧：UNSCOPED，不产出修改副本
+        cv::Mat unscoped(320, 320, CV_8UC3, cv::Scalar(120, 125, 130));
+        cv::Mat repaired;
+        const auto g_unscoped = detector::detail::evaluate_and_repair_scope_crosshair(unscoped, repaired);
+        expect(g_unscoped.state == detector::detail::ScopeCrosshairState::UNSCOPED && repaired.empty(),
+               "未开镜常规图像必须判为 UNSCOPED 且零拷贝");
+
+        // 2) 清晰开镜黑十字：SCOPED_SHARP，工作副本十字暗带被插值消除，源图像严格零改动
+        cv::Mat scoped_sharp = unscoped.clone();
+        cv::line(scoped_sharp, cv::Point(0, 160), cv::Point(319, 160), cv::Scalar(0, 0, 0), 2);
+        cv::line(scoped_sharp, cv::Point(160, 0), cv::Point(160, 319), cv::Scalar(0, 0, 0), 2);
+        const cv::Mat sharp_before = scoped_sharp.clone();
+        const auto g_sharp = detector::detail::evaluate_and_repair_scope_crosshair(scoped_sharp, repaired);
+        expect(g_sharp.state == detector::detail::ScopeCrosshairState::SCOPED_SHARP &&
+                   cv::norm(scoped_sharp, sharp_before, cv::NORM_INF) == 0.0 &&
+                   !repaired.empty() && repaired.at<cv::Vec3b>(160, 160)[1] > 100,
+               "清晰开镜黑十字必须判 SCOPED_SHARP 并仅在工作副本上消除中心黑线");
+
+        // 3) 模糊开镜暗十字：SCOPED_BLURRY
+        cv::Mat scoped_blurry = unscoped.clone();
+        cv::line(scoped_blurry, cv::Point(0, 160), cv::Point(319, 160), cv::Scalar(48, 48, 48), 5);
+        cv::line(scoped_blurry, cv::Point(160, 0), cv::Point(160, 319), cv::Scalar(48, 48, 48), 5);
+        cv::Mat repaired_blur;
+        const auto g_blur = detector::detail::evaluate_and_repair_scope_crosshair(scoped_blurry, repaired_blur);
+        expect(g_blur.state == detector::detail::ScopeCrosshairState::SCOPED_BLURRY && !repaired_blur.empty(),
+               "移动模糊开镜黑十字必须判为 SCOPED_BLURRY 供栓动狙击阻断提前走火");
+
+        // 4) AimPartGate 轻狙 (is_headshot_sniper=true) 强制 HEAD，重狙保持 BODY
+        runtime::detail::AimPartGate sniper_gate;
+        AimConfig scfg;
+        scfg.head_class_ids = {1};
+        const std::vector<Detection> no_head;
+        expect(sniper_gate.update(weapon::WeaponClass::SNIPER, false, no_head, 160, 160, scfg, 320, 320, {}, 1, true) ==
+                   AimFrame::PreferredPart::HEAD,
+               "SSG08 轻狙必须返回 PreferredPart::HEAD");
+        expect(sniper_gate.update(weapon::WeaponClass::SNIPER, false, no_head, 160, 160, scfg, 320, 320, {}, 1, false) ==
+                   AimFrame::PreferredPart::BODY,
+               "重狙/连狙保持 PreferredPart::BODY");
     }
     expect(failures == 0, "Runtime/Aim 组装合同失败");
     return failures ? 1 : 0;

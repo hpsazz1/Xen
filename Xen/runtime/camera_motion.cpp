@@ -1,4 +1,5 @@
 #include "runtime/camera_motion_internal.h"
+#include "detector/scope_crosshair_guard_internal.h"
 
 #include <algorithm>
 #include <cmath>
@@ -31,61 +32,8 @@ bool has_texture(const cv::Mat& gray) {
     return deviation[0] >= kMinimumGrayDeviation;
 }
 
-// 消除 CS2 开镜瞄准镜贯穿 ROI 中心的静止黑色横竖十字准星线对频域相位相关的零位移钉死污染：
-// 仅在检测到中心行/列相对上下左右侧翼存在显著全跨度暗带（>=22 灰度级跌落且暗线均值 < 48）时，
-// 在内部灰度工作副本上用紧邻真实背景像素线性插值修补该十字窄带（不触碰原始输入帧，未开镜帧零改动）。
 void suppress_scope_crosshair_lines(cv::Mat& gray) noexcept {
-    if (gray.rows < 64 || gray.cols < 64 || gray.type() != CV_8UC1) return;
-    const int cy = gray.rows / 2;
-    const int cx = gray.cols / 2;
-    auto row_mean = [&](int r) -> double {
-        return cv::mean(gray.row(r))[0];
-    };
-    auto col_mean = [&](int c) -> double {
-        return cv::mean(gray.col(c))[0];
-    };
-    int best_r = cy;
-    double min_r_mean = 255.0;
-    for (int r = cy - 2; r <= cy + 2; ++r) {
-        const double m = row_mean(r);
-        if (m < min_r_mean) { min_r_mean = m; best_r = r; }
-    }
-    int best_c = cx;
-    double min_c_mean = 255.0;
-    for (int c = cx - 2; c <= cx + 2; ++c) {
-        const double m = col_mean(c);
-        if (m < min_c_mean) { min_c_mean = m; best_c = c; }
-    }
-    const double flank_r = 0.25 * (
-        row_mean(cy - 12) + row_mean(cy - 8) + row_mean(cy + 8) + row_mean(cy + 12));
-    const double flank_c = 0.25 * (
-        col_mean(cx - 12) + col_mean(cx - 8) + col_mean(cx + 8) + col_mean(cx + 12));
-    if (min_r_mean < 48.0 && min_c_mean < 52.0 &&
-        (flank_r - min_r_mean) >= 22.0 && (flank_c - min_c_mean) >= 22.0) {
-        const int r_top = std::max(0, best_r - 3);
-        const int r_bot = std::min(gray.rows - 1, best_r + 3);
-        for (int r = r_top + 1; r < r_bot; ++r) {
-            const float alpha = static_cast<float>(r - r_top) / static_cast<float>(r_bot - r_top);
-            const std::uint8_t* top_ptr = gray.ptr<std::uint8_t>(r_top);
-            const std::uint8_t* bot_ptr = gray.ptr<std::uint8_t>(r_bot);
-            std::uint8_t* dst_ptr = gray.ptr<std::uint8_t>(r);
-            for (int x = 0; x < gray.cols; ++x) {
-                dst_ptr[x] = static_cast<std::uint8_t>(
-                    std::lround((1.0f - alpha) * top_ptr[x] + alpha * bot_ptr[x]));
-            }
-        }
-        const int c_left = std::max(0, best_c - 3);
-        const int c_right = std::min(gray.cols - 1, best_c + 3);
-        for (int y = 0; y < gray.rows; ++y) {
-            std::uint8_t* row_ptr = gray.ptr<std::uint8_t>(y);
-            const float lv = static_cast<float>(row_ptr[c_left]);
-            const float rv = static_cast<float>(row_ptr[c_right]);
-            for (int c = c_left + 1; c < c_right; ++c) {
-                const float alpha = static_cast<float>(c - c_left) / static_cast<float>(c_right - c_left);
-                row_ptr[c] = static_cast<std::uint8_t>(std::lround((1.0f - alpha) * lv + alpha * rv));
-            }
-        }
-    }
+    (void)detector::detail::suppress_scope_crosshair_gray(gray);
 }
 } // namespace
 
