@@ -32,8 +32,12 @@ inline constexpr float kMidLowConfHeadlessBodyMaxConfidence = 0.65f;
 inline constexpr float kThinPillarHeadlessBodyMinHeightRatio = 0.18f;
 inline constexpr float kThinPillarHeadlessBodyMinAspectRatio = 5.0f;
 inline constexpr float kThinPillarHeadlessBodyMaxConfidence = 0.80f;
-inline constexpr float kFlatHeadlessBodyMinWidthOverHeight = 1.15f;
-inline constexpr float kFlatHeadlessBodyMaxConfidence = 0.70f;
+inline constexpr float kFlatHeadlessBodyMinWidthRatio = 0.16f;
+inline constexpr float kFlatHeadlessBodyMinWidthOverHeight = 1.45f;
+inline constexpr float kFlatHeadlessBodyMaxConfidence = 0.60f;
+inline constexpr float kExtremeFlatHeadlessBodyMinWidthRatio = 0.14f;
+inline constexpr float kExtremeFlatHeadlessBodyMinWidthOverHeight = 1.85f;
+inline constexpr float kExtremeFlatHeadlessBodyMaxConfidence = 0.68f;
 
 inline bool class_id_in_list(std::span<const int> ids, int class_id) noexcept {
     return std::find(ids.begin(), ids.end(), class_id) != ids.end();
@@ -184,8 +188,12 @@ inline bool is_giant_phantom_body(
         height > kThinPillarHeadlessBodyMinHeightRatio * roi_h &&
         height > kThinPillarHeadlessBodyMinAspectRatio * width;
     const bool flat_corpse_or_prop =
-        box.confidence < kFlatHeadlessBodyMaxConfidence &&
-        width > kFlatHeadlessBodyMinWidthOverHeight * height;
+        (box.confidence < kFlatHeadlessBodyMaxConfidence &&
+         width > kFlatHeadlessBodyMinWidthRatio * roi_w &&
+         width > kFlatHeadlessBodyMinWidthOverHeight * height) ||
+        (box.confidence < kExtremeFlatHeadlessBodyMaxConfidence &&
+         width > kExtremeFlatHeadlessBodyMinWidthRatio * roi_w &&
+         width > kExtremeFlatHeadlessBodyMinWidthOverHeight * height);
     if (!tall_wide_background && !full_span_vertical_strip &&
         !mid_low_conf_background && !thin_vertical_pillar &&
         !flat_corpse_or_prop) {
@@ -238,7 +246,11 @@ inline std::uint32_t filter_giant_phantom_heads_in_place(
                   h > kThinPillarHeadlessBodyMinHeightRatio * roi_h &&
                   h > kThinPillarHeadlessBodyMinAspectRatio * w) ||
                  (box.confidence < kFlatHeadlessBodyMaxConfidence &&
-                  w > kFlatHeadlessBodyMinWidthOverHeight * h))) {
+                  w > kFlatHeadlessBodyMinWidthRatio * roi_w &&
+                  w > kFlatHeadlessBodyMinWidthOverHeight * h) ||
+                 (box.confidence < kExtremeFlatHeadlessBodyMaxConfidence &&
+                  w > kExtremeFlatHeadlessBodyMinWidthRatio * roi_w &&
+                  w > kExtremeFlatHeadlessBodyMinWidthOverHeight * h))) {
                 any_oversized_body = true;
             }
         }

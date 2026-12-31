@@ -122,7 +122,10 @@ std::vector<Observation> Aim::Impl::build_observations(const AimFrame& frame) co
                 const float body_width = body->x2 - body->x1;
                 const float body_height = body->y2 - body->y1;
                 const float head_x = (head.x1 + head.x2) * 0.5f;
-                const float head_y = (head.y1 + head.y2) * 0.5f;
+                const float head_box_ratio_y = frame.is_pistol
+                    ? (frame.is_fast_pistol ? 0.68f : 0.62f)
+                    : 0.56f;
+                const float head_y = head.y1 + (head.y2 - head.y1) * head_box_ratio_y;
                 observation.aim_ratio_x = std::clamp(
                     (head_x - body->x1) / std::max(1.0f, body_width), 0.0f, 1.0f);
                 observation.aim_ratio_y = std::clamp(
@@ -158,9 +161,10 @@ std::vector<Observation> Aim::Impl::build_observations(const AimFrame& frame) co
         observation.x2 = head.x2;
         observation.y2 = head.y2;
         observation.aim_ratio_x = 0.5f;
-        observation.aim_ratio_y = config.body_aim_height_ratio;
+        observation.aim_ratio_y = frame.is_pistol
+            ? (frame.is_fast_pistol ? 0.64f : 0.60f)
+            : 0.54f;
         if (frame.preferred_part == AimFrame::PreferredPart::HEAD) {
-            observation.aim_ratio_y = 0.5f;
             observation.head_aim = true;
         }
         observation.aim_x = head.x1 + (head.x2 - head.x1) * observation.aim_ratio_x;
@@ -350,7 +354,10 @@ void Aim::Impl::update_tracks(const std::vector<Observation>& observations, cons
     }
 
     for (std::size_t index = 0; index < observations.size(); ++index) {
-        if (observation_matched[index] || observations[index].confidence < config.high_confidence) continue;
+        const float init_conf = observations[index].head_only
+            ? std::max(config.low_confidence, config.high_confidence - 0.10f)
+            : config.high_confidence;
+        if (observation_matched[index] || observations[index].confidence < init_conf) continue;
         const Observation& observation = observations[index];
         tracks.push_back({
             next_track_id_advance(),
@@ -437,7 +444,8 @@ void Aim::Impl::update_tracks(const std::vector<Observation>& observations, cons
             const int max_lost = dying_shrink
                 ? std::min(config.max_lost_frames, 2)
                 : (frame.recoil_y_owned ? std::max(config.max_lost_frames, 20) : config.max_lost_frames);
-            const int limit = track.state == TrackState::TENTATIVE ? 1 : max_lost;
+            const int tentative_limit = track.head_only ? 2 : 1;
+            const int limit = track.state == TrackState::TENTATIVE ? tentative_limit : max_lost;
             return track.lost_frames > limit;
         }), tracks.end());
 }

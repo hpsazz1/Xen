@@ -869,6 +869,10 @@ bool Service::requires_spawn_confirmation() {
     return !slots.empty() && std::all_of(slots.begin(),slots.end(),
         [](const auto& entry){return entry.second.verified;});
 }
+bool Service::in_freezetime() const noexcept {
+    std::lock_guard lock(mutex_);
+    return phase_ == RoundPhase::FREEZETIME;
+}
 std::vector<MovementAnchor> Service::movement_anchors() const {
     std::lock_guard lock(mutex_);
     return movement_anchors_;

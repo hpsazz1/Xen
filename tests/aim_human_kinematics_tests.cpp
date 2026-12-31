@@ -749,6 +749,120 @@ void test_zero_s_curve_under_loop_delay_and_natural_mode_mix() {
     evaluate_suite(true);
 }
 
+void test_pistol_head_drop_burst_heat_and_diagonal_y_continuity() {
+    using namespace std::chrono_literals;
+    // 1) 手枪头框基准瞄点下移：fast pistol (0.68) > single-tap pistol (0.62) > rifle (0.56)
+    const auto make_aim = [] {
+        AimConfig cfg;
+        cfg.min_confirmed_hits = 1;
+        cfg.deadzone_pixels = 0.0f;
+        cfg.smoothing = 0.40f;
+        cfg.counts_per_pixel_x = 0.425f;
+        cfg.counts_per_pixel_y = 0.400f;
+        cfg.max_counts_per_frame = 8.5f;
+        cfg.output_slew_counts_per_second = 420.0f;
+        cfg.target_transition_ms = 38.0f;
+        cfg.enable_delay_compensation = true;
+        cfg.control_delay_ms = 22.0f;
+        cfg.max_delay_compensation_ms = 50.0f;
+        cfg.human_trajectory_enabled = true;
+        cfg.human_micro_jitter_scale = 0.0f;
+        return cfg;
+    };
+    const auto t0 = std::chrono::steady_clock::now() + 1s;
+    const auto query_head_y = [&](bool is_pistol, bool is_fast, bool is_single, bool head_only_case) {
+        Aim aim(make_aim());
+        AimFrame f;
+        f.sequence = 1; f.observation_epoch = 1;
+        f.captured_at = t0; f.control_at = t0 + 1ms;
+        f.roi_width = f.roi_height = 320;
+        f.control_center_x = f.control_center_y = 160.0f;
+        f.lock_active = true;
+        f.preferred_part = AimFrame::PreferredPart::HEAD;
+        f.is_pistol = is_pistol;
+        f.is_fast_pistol = is_fast;
+        f.is_single_tap_pistol = is_single;
+        if (head_only_case) {
+            f.detections = {{152.0f, 130.0f, 168.0f, 150.0f, 0.92f, 1}}; // 16x20 head_only
+        } else {
+            f.detections = {{140.0f, 100.0f, 180.0f, 220.0f, 0.92f, 0},
+                            {152.0f, 102.0f, 168.0f, 122.0f, 0.92f, 1}}; // head h=20
+        }
+        return aim.process(f).target.base_aim_y;
+    };
+    const float y_rifle = query_head_y(false, false, false, false);
+    const float y_deagle = query_head_y(true, false, true, false);
+    const float y_fast = query_head_y(true, true, false, false);
+    check(y_fast > y_deagle && y_deagle > y_rifle,
+          "快手枪头框瞄点必须低于单发手枪，单发手枪必须低于步枪（防偏高空枪）");
+    check(std::fabs(query_head_y(true, true, false, true) - (130.0f + 20.0f * 0.64f)) < 0.1f,
+          "快手枪 head_only 瞄点比例必须为 0.64f");
+
+    // 2) 快手枪连续开火热度下移及 300ms+ 衰减
+    {
+        Aim aim(make_aim());
+        AimFrame f;
+        f.roi_width = f.roi_height = 320;
+        f.control_center_x = f.control_center_y = 160.0f;
+        f.lock_active = true;
+        f.preferred_part = AimFrame::PreferredPart::HEAD;
+        f.is_pistol = true;
+        f.is_fast_pistol = true;
+        f.detections = {{140.0f, 100.0f, 180.0f, 220.0f, 0.92f, 0},
+                        {152.0f, 102.0f, 168.0f, 122.0f, 0.92f, 1}};
+        f.sequence = 1; f.observation_epoch = 1;
+        f.captured_at = t0; f.control_at = t0 + 1ms;
+        const float y0 = aim.process(f).target.base_aim_y;
+        float y_hot = y0;
+        for (int s = 1; s <= 3; ++s) {
+            f.sequence = static_cast<std::uint64_t>(s + 1);
+            f.captured_at = t0 + std::chrono::milliseconds(s * 60);
+            f.control_at = f.captured_at + 1ms;
+            f.shot_fired_edge = true;
+            y_hot = aim.process(f).target.base_aim_y;
+        }
+        check(y_hot > y0 + 2.0f, "快手枪连点 3 发后瞄点必须明显下移补偿弹道上扬");
+        f.shot_fired_edge = false;
+        f.sequence = 5;
+        f.captured_at = t0 + 580ms;
+        f.control_at = f.captured_at + 1ms;
+        const float y_cool = aim.process(f).target.base_aim_y;
+        check(y_cool < y_hot, "停射 400ms 后快手枪热度下移补偿必须明显衰减");
+    }
+
+    // 3) 横向大位移 + 垂直 -12px 误差：浅 C 弧不得吞掉 Y 造成连续多帧 dy==0 的 L 形折角
+    {
+        Aim aim(make_aim());
+        const auto t1 = t0 + 2s;
+        float cx = 160.0f, cy = 160.0f;
+        int max_y_zero_streak = 0;
+        int cur_y_zero = 0;
+        for (int i = 0; i < 40; ++i) {
+            AimFrame f;
+            f.sequence = static_cast<std::uint64_t>(i + 1);
+            f.observation_epoch = 1;
+            f.captured_at = t1 + std::chrono::microseconds(static_cast<long long>(i) * 4167LL);
+            f.control_at = f.captured_at + 1ms;
+            f.roi_width = f.roi_height = 320;
+            f.control_center_x = 160.0f; f.control_center_y = 160.0f;
+            f.lock_active = true;
+            f.preferred_part = AimFrame::PreferredPart::BODY;
+            const float tx = 250.0f - (cx - 160.0f);
+            const float ty = 148.0f - (cy - 160.0f);
+            f.detections = {{tx - 15.0f, ty - 25.0f, tx + 15.0f, ty + 75.0f, 0.92f, 0}};
+            const auto r = aim.process(f);
+            if (std::fabs(ty - 160.0f) >= 5.0f) {
+                if (r.command.dy_counts == 0) ++cur_y_zero;
+                else cur_y_zero = 0;
+                max_y_zero_streak = std::max(max_y_zero_streak, cur_y_zero);
+            }
+            cx += r.command.dx_counts * 0.52f;
+            cy += r.command.dy_counts * 0.52f;
+        }
+        check(max_y_zero_streak <= 10, "横向大位移伴随 >=5px 垂直误差时不得长期冻结 Y 轴形成 L 形折角");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -764,6 +878,7 @@ int main() {
         test_sniper_straight_full_diagonal_capture();
         test_physical_fitts_bell_and_diagonal_wrist_arc();
         test_zero_s_curve_under_loop_delay_and_natural_mode_mix();
+        test_pistol_head_drop_burst_heat_and_diagonal_y_continuity();
         Log::shutdown();
         std::cout << "aim_human_kinematics_tests passed\n";
         return 0;

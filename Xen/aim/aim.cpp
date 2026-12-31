@@ -64,6 +64,8 @@ void Aim::Impl::reset_all() noexcept {
     human_trajectory.reset();
     last_pistol_shot_at = {};
     pistol_shot_seen = false;
+    fast_pistol_burst_heat = 0.0f;
+    last_fast_pistol_update_at = {};
     last_bolt_sniper_shot_at = {};
     bolt_sniper_shot_seen = false;
     pistol_reaim_brake_triggered = false;
@@ -386,6 +388,44 @@ AimResult Aim::process(const AimFrame& frame) noexcept {
                 impl_->prediction_offset_y = 0.0f;
                 projection.final_y = projection.delay_compensated_y = projection.base_y;
             }
+            if (frame.is_fast_pistol && frame.lock_active && !frame.recoil_y_owned && !target->predicted) {
+                if (impl_->controller_track_id != target->id) {
+                    impl_->fast_pistol_burst_heat = 0.0f;
+                    impl_->last_fast_pistol_update_at = control_at;
+                } else if (impl_->last_fast_pistol_update_at != std::chrono::steady_clock::time_point{} &&
+                           control_at > impl_->last_fast_pistol_update_at) {
+                    const float dt_ms = std::clamp(static_cast<float>(
+                        std::chrono::duration<double, std::milli>(
+                            control_at - impl_->last_fast_pistol_update_at).count()), 0.0f, 500.0f);
+                    impl_->fast_pistol_burst_heat *= std::exp(-dt_ms / 260.0f);
+                }
+                impl_->last_fast_pistol_update_at = control_at;
+                if (frame.shot_fired_edge) {
+                    impl_->fast_pistol_burst_heat = std::min(1.0f, impl_->fast_pistol_burst_heat + 0.34f);
+                }
+                if (impl_->fast_pistol_burst_heat > 0.05f) {
+                    float drop_y = 0.0f;
+                    float max_y = projection.base_y;
+                    if (!target->head_only) {
+                        const float body_h = std::max(1.0f, target->y2 - target->y1);
+                        drop_y = 0.10f * body_h * impl_->fast_pistol_burst_heat;
+                        max_y = target->y1 + 0.34f * body_h;
+                    } else {
+                        const float head_h = std::max(1.0f, target->y2 - target->y1);
+                        drop_y = 0.22f * head_h * impl_->fast_pistol_burst_heat;
+                        max_y = target->y2;
+                    }
+                    const float applied_drop = std::max(0.0f, std::min(drop_y, max_y - projection.base_y));
+                    if (applied_drop > 0.0f) {
+                        projection.base_y += applied_drop;
+                        projection.delay_compensated_y += applied_drop;
+                        projection.final_y += applied_drop;
+                    }
+                }
+            } else {
+                impl_->fast_pistol_burst_heat = 0.0f;
+                impl_->last_fast_pistol_update_at = {};
+            }
             impl_->update_prediction_y_observer(frame, *target, control_at);
             result.has_target = true;
             result.target.track_id = target->id;
@@ -431,6 +471,8 @@ AimResult Aim::process(const AimFrame& frame) noexcept {
                     impl_->human_trajectory.on_no_target();
                     impl_->pistol_shot_seen = false;
                     impl_->pistol_reaim_brake_triggered = false;
+                    impl_->fast_pistol_burst_heat = 0.0f;
+                    impl_->last_fast_pistol_update_at = {};
                 }
                 result.has_command = impl_->control(
                     frame, *target,
@@ -443,6 +485,8 @@ AimResult Aim::process(const AimFrame& frame) noexcept {
                 impl_->human_trajectory.on_no_target();
                 impl_->pistol_shot_seen = false;
                 impl_->pistol_reaim_brake_triggered = false;
+                impl_->fast_pistol_burst_heat = 0.0f;
+                impl_->last_fast_pistol_update_at = {};
                 impl_->target_transition_gap = true;
                 impl_->vertical_takeover.gap = true;
                 impl_->reset_controller();
@@ -451,6 +495,8 @@ AimResult Aim::process(const AimFrame& frame) noexcept {
             impl_->human_trajectory.on_no_target();
             impl_->pistol_shot_seen = false;
             impl_->pistol_reaim_brake_triggered = false;
+            impl_->fast_pistol_burst_heat = 0.0f;
+            impl_->last_fast_pistol_update_at = {};
             impl_->target_transition_gap = true;
             impl_->vertical_takeover.gap = true;
             impl_->reset_controller();

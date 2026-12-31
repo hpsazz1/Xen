@@ -477,6 +477,8 @@ void Aim::Impl::reset_controller() noexcept {
     online_plant_pixels_per_count_x = 0.0f;
     online_plant_samples = 0;
     controller_track_id = 0;
+    fast_pistol_burst_heat = 0.0f;
+    last_fast_pistol_update_at = {};
     tracking_filtered_integral_x = 0.0f;
     tracking_filtered_proportional_x = 0.0f;
     filtered_x = 0.0f;

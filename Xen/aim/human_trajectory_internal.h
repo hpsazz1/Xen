@@ -448,9 +448,12 @@ public:
                 const float base_peak = std::min(fitts_peak, tier_cap);
                 const float env = sample_bell_envelope(u, profile_.velocity_envelope);
                 const float scaled_cap = base_peak * env;
-                const float glide_floor = std::clamp(0.24f * phys_dist_cnt, 1.45f, std::min(max_counts_per_frame, 4.2f));
-                const float min_cap = (u >= 0.82f) ? glide_floor : 1.20f;
-                out.envelope_cap_counts = std::clamp(scaled_cap, min_cap, max_counts_per_frame);
+                const float glide_floor = std::clamp(0.18f * phys_dist_cnt, 1.10f, std::min(max_counts_per_frame, 2.60f));
+                const float min_cap = (u >= 0.82f) ? glide_floor : 1.00f;
+                const float near_taper = dist_px < 18.0f
+                    ? std::clamp(dist_px / 18.0f, 0.35f, 1.0f)
+                    : 1.0f;
+                out.envelope_cap_counts = std::clamp(scaled_cap * near_taper, min_cap * near_taper, max_counts_per_frame);
             }
         }
 

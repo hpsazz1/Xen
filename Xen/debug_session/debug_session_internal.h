@@ -251,7 +251,8 @@ struct Session::Impl {
     void record_movement(const Request& request, const Context& context);
     void run_movement(const Prepared& work, const std::function<void()>& before_execute = {},
                       const std::function<bool()>& start_permitted = {},
-                      bool hold_to_pin = false, bool* early_pin_release_out = nullptr);
+                      bool hold_to_pin = false, bool* early_pin_release_out = nullptr,
+                      const std::function<bool()>& in_freezetime = {});
     void run(Prepared work, bool allow, const std::string& confirmation);
 };
 

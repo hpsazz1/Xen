@@ -449,8 +449,15 @@ bool Session::throw_grenade(const Context& context) noexcept {
                 // 按住下键进入拉环并保持，松开下键才执行后续投掷动作；去掉的只是下键前的画面复核。
                 // 首次输出前复核确认代际。执行中的 W/跳跃会主动离位，不能中断动作时间线。
                 std::function<bool()> check_spawn;
-                if (ready->spawn_generation) check_spawn = permitted;
-                impl_->run_movement(work,{},check_spawn,true,&early_pin_release);
+                std::function<bool()> in_freezetime;
+                if (ready->spawn_generation) {
+                    check_spawn = permitted;
+                    if (work.context.radar) {
+                        const auto radar = work.context.radar;
+                        in_freezetime = [radar] { return radar->in_freezetime(); };
+                    }
+                }
+                impl_->run_movement(work,{},check_spawn,true,&early_pin_release,in_freezetime);
                 execution_returned = true;
                 if (control && snapshot()->cleanup_unknown) control->finish(false);
                 if (early_pin_release && permitted() && !snapshot()->cleanup_unknown) {

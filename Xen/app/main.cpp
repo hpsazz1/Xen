@@ -167,6 +167,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         return startup_boundary.finish(0);
     }
     Log::register_module("app", LogLevel::INFO);
+    Log::register_module("movement_timeline", LogLevel::INFO);
     LOG_INFO("app","配置路径={} created={} error={} detector_backend={} capture_backend={} mouse_backend={} model={}",
         config_path,config_created,config_error,
         static_cast<int>(config.detector.backend),static_cast<int>(config.capture.backend),

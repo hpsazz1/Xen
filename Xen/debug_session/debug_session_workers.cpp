@@ -87,7 +87,8 @@ void Session::Impl::record_movement(const Request& request, const Context& conte
 }
 void Session::Impl::run_movement(const Prepared& work, const std::function<void()>& before_execute,
                   const std::function<bool()>& start_permitted,
-                  bool hold_to_pin, bool* early_pin_release_out) {
+                  bool hold_to_pin, bool* early_pin_release_out,
+                  const std::function<bool()>& in_freezetime) {
     using namespace movement::timeline;
     Plan plan; std::string error;
     if (!parse_plan(work.plan,plan,error)) throw DebugRunFailure(error,true);
@@ -132,6 +133,7 @@ void Session::Impl::run_movement(const Prepared& work, const std::function<void(
     Callbacks callbacks;
     callbacks.canceled = emergency;
     callbacks.first_output_permitted = start_permitted;
+    callbacks.in_freezetime = in_freezetime;
     callbacks.permitted = [&] {
         InputSnapshot input;
         return !canceled.load() && (!work.context.output_permitted || work.context.output_permitted()) &&

@@ -133,10 +133,18 @@ namespace grenade_web {
 std::string Server::Impl::selection_json() {
     update_context();
     std::lock_guard lock(mutex);
-    Json result{{"state",selection_state},{"reason",selection_reason},
-        {"request_id",selection_request ? std::to_string(selection_request->id) : ""},
-        {"plan_id",selection_request ? selection_request->plan_id : ""},
-        {"generation",selection_request ? selection_request->generation : selection_context},
+    const bool active_request = selection_request && selection_request->generation == selection_context;
+    const std::string& shown_state = active_request
+        ? selection_state
+        : (selection_state == "failed" ? selection_state : "idle");
+    const std::string& shown_reason = active_request
+        ? selection_reason
+        : (selection_state == "failed" ? selection_reason : std::string{});
+    Json result{{"state",shown_state},
+        {"reason",shown_reason},
+        {"request_id",active_request ? std::to_string(selection_request->id) : ""},
+        {"plan_id",active_request ? selection_request->plan_id : ""},
+        {"generation",selection_context},
         {"actual_plan_id",""},{"guidance",{{"state","hidden"},{"plan_id",""},{"message",""}}}};
     const auto& selected = capture_selection;
     if (!color_changed.load() && selected && current.valid && Clock::now() < capture_received + kCaptureHeartbeat &&

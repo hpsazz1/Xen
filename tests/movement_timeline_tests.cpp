@@ -45,6 +45,7 @@ public:
         if (!down && left) {released_without_shift|=!shift;shift_on_mouse_release|=shift;}
         events.push_back(down ? "left_down" : "left_up");
         if (!down) ++left_ups;
+        timed_events.emplace_back(down ? "left_down" : "left_up", std::chrono::steady_clock::now());
         left = down;
         return {((down && fail_button_down) || (!down && fail_button_up)) ?
             ButtonDisposition::APPLICATION_UNKNOWN : ButtonDisposition::ACKNOWLEDGED};
@@ -62,6 +63,28 @@ public:
     }
     MouseMoveReceipt scroll_wheel(int value) noexcept override {
         wheels += value; ++wheel_calls; MouseMoveReceipt r; r.succeeded = !fail_move; return r;
+    }
+    std::vector<std::pair<std::string, std::chrono::steady_clock::time_point>> timed_events;
+    bool atomic_kb_called = false;
+    bool supports_atomic_keyboard_state() const noexcept override { return true; }
+    KeyboardReceipt set_keyboard_state(std::uint8_t wasd_mask, bool sp, bool lc, bool ls) noexcept override {
+        atomic_kb_called = true;
+        if (wasd_mask) { ctrl_on_w = lc; shift_on_w = ls; }
+        if (sp) { ctrl_on_jump = lc; shift_on_jump = ls; }
+        if (lc && !ctrl) { shift_on_ctrl = ls; }
+        if (!wasd_mask && software) shift_on_w_up = ls;
+        if (!sp && space) shift_on_jump_up = ls;
+        if (ls && !shift) { ++shift_downs; events.push_back("shift_down"); }
+        if (!ls && shift) { ++shift_ups; events.push_back("shift_up"); }
+        if (wasd_mask != software) { keys.push_back(wasd_mask); events.push_back("keys"); }
+        if (sp != space) {
+            events.push_back(sp ? "space_down" : "space_up");
+            timed_events.emplace_back(sp ? "space_down" : "space_up", std::chrono::steady_clock::now());
+        }
+        if (lc != ctrl) { if (!lc) ++ctrl_ups; events.push_back(lc ? "ctrl_down" : "ctrl_up"); }
+        software = wasd_mask; space = sp; ctrl = lc; shift = ls;
+        if (delay_key) std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        return {fail_key || (ls && fail_shift_down) ? KeyboardDisposition::APPLICATION_UNKNOWN : KeyboardDisposition::ACKNOWLEDGED};
     }
     KeyboardReceipt set_wasd_keyboard(std::uint8_t value) noexcept override {
         if (value) ctrl_on_w = ctrl;
@@ -576,6 +599,39 @@ void validate_directory(const std::filesystem::path& directory) {
     require(count > 0, "方案目录没有待校验JSON");
     std::cout << "方案目录生产解析及往返通过：" << count << " 条；未执行任何方案\n";
 }
+void atomic_jumpthrow_lead_and_freezetime_guard() {
+    // 1) 同刻 W+SPACE+左键释放：必须走原子 set_keyboard_state，SPACE DOWN 早于 LEFT UP >=8ms，且 SPACE 持有 >=80ms
+    Plan p;
+    p.mask = {true, 15, 1000, 0};
+    p.actions = {button(Button::LEFT, 0, 1000), key(Key::SPACE, 1000, 40), key(Key::W, 1000, 100)};
+    Fake dev;
+    auto cb = permission();
+    auto t0 = std::chrono::steady_clock::now();
+    bool freeze_flag = true;
+    cb.pin_hold_active = [&] {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count() < 20;
+    };
+    cb.in_freezetime = [&] {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        if (elapsed >= 70) freeze_flag = false;
+        return freeze_flag;
+    };
+    const auto r = run_plan(dev, p, scale(), cb);
+    require(r.outcome == Outcome::COMPLETED && r.cleanup_known, "跳投原子执行与冻结期等待须成功完成并清理");
+    require(dev.atomic_kb_called, "跳投组合键必须通过原子 set_keyboard_state 下发");
+    std::chrono::steady_clock::time_point t_space_down{}, t_space_up{}, t_left_up{};
+    for (const auto& [name, ts] : dev.timed_events) {
+        if (name == "space_down" && t_space_down == std::chrono::steady_clock::time_point{}) t_space_down = ts;
+        if (name == "space_up" && t_space_up == std::chrono::steady_clock::time_point{}) t_space_up = ts;
+        if (name == "left_up" && t_left_up == std::chrono::steady_clock::time_point{}) t_left_up = ts;
+    }
+    const auto lead_ms = std::chrono::duration_cast<std::chrono::milliseconds>(t_left_up - t_space_down).count();
+    const auto hold_ms = std::chrono::duration_cast<std::chrono::milliseconds>(t_space_up - t_space_down).count();
+    require(lead_ms >= 8, "跳投 SPACE DOWN 必须早于 LEFT UP 至少 8ms");
+    require(hold_ms >= 75, "跳投 40ms 短 SPACE 脉冲必须自动抬升至 >=80ms（允许 5ms 调度误差）");
+    require(std::chrono::duration_cast<std::chrono::milliseconds>(t_space_down - t0).count() >= 65,
+            "出生点跳投处于 FREEZETIME 时必须保持拉环等待离开冻结期后再起跳");
+}
 }
 int main(int argc, char** argv) {
     try {
@@ -589,6 +645,7 @@ int main(int argc, char** argv) {
         json_contract(); plan_team_json_contract(); parallel_union_and_restore(); failures_and_cancel(); missed_interval_and_mask_window(); recorded_tracks();
         button_contract_and_jump_order(); button_failure_cleanup_and_missed_interval();
         first_output_admission();
+        atomic_jumpthrow_lead_and_freezetime_guard();
         std::cout << "身法时间轴专项通过\n"; return 0;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

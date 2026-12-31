@@ -355,6 +355,8 @@ Result run_plan(IMouseController& device, const Plan& p, const movement::Config&
     Result result;
     bool debt = false;
     std::array<bool, 2> button_debt{};
+    int space_lead_ms = 0;
+    int freezetime_wait_ms = 0;
     const auto run_begin = std::chrono::steady_clock::now();
     try {
         if (!validate_output(device, p, scale, result.error)) return result;
@@ -387,7 +389,24 @@ Result run_plan(IMouseController& device, const Plan& p, const movement::Config&
         };
         using Clock = std::chrono::steady_clock;
         auto begin = Clock::now();
-        const int total = duration_ms(p), mask_begin = mask_start(p);
+        const auto action_end_ms = [&](const Action& a) noexcept -> int {
+            int end = a.start_ms + a.duration_ms;
+            if (a.kind == ActionKind::KEY && a.key == Key::SPACE && a.duration_ms < 80) {
+                const bool paired_with_button_release = std::any_of(
+                    p.actions.begin(), p.actions.end(), [&](const Action& b) {
+                        return b.kind == ActionKind::BUTTON &&
+                            std::abs((b.start_ms + b.duration_ms) - a.start_ms) <= 5;
+                    });
+                if (paired_with_button_release) end = a.start_ms + 80;
+            }
+            return end;
+        };
+        const bool has_space_action = std::any_of(
+            p.actions.begin(), p.actions.end(),
+            [](const Action& a) { return a.kind == ActionKind::KEY && a.key == Key::SPACE; });
+        int total = duration_ms(p);
+        for (const auto& a : p.actions) total = std::max(total, action_end_ms(a));
+        const int mask_begin = mask_start(p);
         const int mask_end = p.mask.duration_ms ? mask_begin + p.mask.duration_ms : total;
         int keys = 0, masked = 0; bool space = false, ctrl = false, shift = false;
         std::array<bool, 2> buttons{};
@@ -440,6 +459,23 @@ Result run_plan(IMouseController& device, const Plan& p, const movement::Config&
                 for (;;) {
                     if (!allowed()) { result.outcome = Outcome::CANCELED; result.error = "拉环已取消或输出许可撤回"; break; }
                     if (!callbacks.pin_hold_active()) {
+                        // 出生点跳投冻结期末尾保护：仍在 FREEZETIME 时保持拉环最多等待 350ms，避免早松下键被吞跳跃。
+                        if (has_space_action && callbacks.in_freezetime && callbacks.in_freezetime()) {
+                            const auto wait_begin = Clock::now();
+                            constexpr int kMaxFreezeWaitMs = 350;
+                            while (allowed() && callbacks.in_freezetime()) {
+                                const int waited = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    Clock::now() - wait_begin).count());
+                                if (waited >= kMaxFreezeWaitMs) break;
+                                xen::common::timing::wait_high_resolution(std::chrono::milliseconds(4));
+                            }
+                            if (allowed() && !callbacks.in_freezetime()) {
+                                xen::common::timing::wait_high_resolution(std::chrono::milliseconds(15));
+                            }
+                            freezetime_wait_ms = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                Clock::now() - wait_begin).count());
+                            if (!allowed()) { result.outcome = Outcome::CANCELED; result.error = "拉环已取消或输出许可撤回"; break; }
+                        }
                         // 用户释放下键：立即把时间轴推进到 pin_cut，直接衔接跳投/W/松键等后续动作。
                         begin = Clock::now() - std::chrono::milliseconds(pin_cut);
                         break;
@@ -475,17 +511,18 @@ Result run_plan(IMouseController& device, const Plan& p, const movement::Config&
             for (std::size_t i = 0; i < p.actions.size(); ++i) {
                 const auto& a = p.actions[i];
                 if (a.kind != ActionKind::KEY) continue;
+                const int a_end = action_end_ms(a);
                 // 找点姿态覆盖整段；短CTRL动作不能制造提前站起或“已错过”的假故障。
                 const bool already_held = a.key == Key::SPACE ? space : a.key == Key::CTRL ? (ctrl || p.crouch) :
                     a.key == Key::SHIFT ? shift :
                     (keys & (1 << static_cast<unsigned>(a.key))) != 0;
                 // 完整落在其他同键持有段内的短动作已由并集满足，不制造误报。
-                if (elapsed >= a.start_ms + a.duration_ms && already_held) seen[i] = true;
+                if (elapsed >= a_end && already_held) seen[i] = true;
                 // 原始物理轨道可完整处于屏蔽内，此时没有任何应发出的按下区间。
-                if (elapsed >= a.start_ms + a.duration_ms && !seen[i] && fully_masked(p, a)) seen[i] = true;
-                if (elapsed >= a.start_ms + a.duration_ms && !seen[i] && !already_held)
+                if (elapsed >= a_end && !seen[i] && fully_masked(p, a)) seen[i] = true;
+                if (elapsed >= a_end && !seen[i] && !already_held)
                     throw std::runtime_error("调度或设备确认延迟导致整个按键区间被错过，已停止");
-                if (elapsed < a.start_ms || elapsed >= a.start_ms + a.duration_ms) continue;
+                if (elapsed < a.start_ms || elapsed >= a_end) continue;
                 seen[i] = true;
                 if (a.physical && static_cast<unsigned>(a.key) < 4 && (want_mask & (1 << static_cast<unsigned>(a.key)))) continue;
                 if (a.key == Key::SPACE) want_space = true;
@@ -493,11 +530,26 @@ Result run_plan(IMouseController& device, const Plan& p, const movement::Config&
                 else if (a.key == Key::SHIFT) want_shift = true;
                 else want_keys |= 1 << static_cast<unsigned>(a.key);
             }
-            // 先静步再按方向；结束时保留到同轮方向/跳跃和鼠标释放之后，不制造短暂跑动。
-            if (want_shift && !shift) { command([&] { return device.set_left_shift_key(true); }); shift = true; }
-            if (keys != want_keys) { command([&] { return device.set_wasd_keyboard(static_cast<std::uint8_t>(want_keys)); }); keys = want_keys; }
-            if (space != want_space) { command([&] { return device.set_space_key(want_space); }); space = want_space; }
-            if (ctrl != want_ctrl) { command([&] { return device.set_left_ctrl_key(want_ctrl); }); ctrl = want_ctrl; }
+            // 先原子更新 WASD/SPACE/CTRL 与待按下的 SHIFT；结束时的 SHIFT 留到鼠标释放之后再松开，避免短暂跑动。
+            const bool keep_shift = want_shift || shift;
+            const bool kb_changed = (keys != want_keys) || (space != want_space) ||
+                (ctrl != want_ctrl) || (want_shift && !shift);
+            const bool space_rising_edge = !space && want_space;
+            if (kb_changed) {
+                if (device.supports_atomic_keyboard_state()) {
+                    command([&] { return device.set_keyboard_state(
+                        static_cast<std::uint8_t>(want_keys), want_space, want_ctrl, keep_shift); });
+                    keys = want_keys;
+                    space = want_space;
+                    ctrl = want_ctrl;
+                    shift = keep_shift;
+                } else {
+                    if (want_shift && !shift) { command([&] { return device.set_left_shift_key(true); }); shift = true; }
+                    if (keys != want_keys) { command([&] { return device.set_wasd_keyboard(static_cast<std::uint8_t>(want_keys)); }); keys = want_keys; }
+                    if (space != want_space) { command([&] { return device.set_space_key(want_space); }); space = want_space; }
+                    if (ctrl != want_ctrl) { command([&] { return device.set_left_ctrl_key(want_ctrl); }); ctrl = want_ctrl; }
+                }
+            }
             // 跳跃与蹲姿先更新，再处理同一时刻的松鼠标；不把双键投掷顺序交给列表排列。
             std::array<bool, 2> want_buttons{};
             const double button_elapsed = elapsed;
@@ -510,6 +562,13 @@ Result run_plan(IMouseController& device, const Plan& p, const movement::Config&
                     throw std::runtime_error("调度或设备确认延迟导致整个鼠标按钮区间被错过，已停止");
                 if (button_elapsed < a.start_ms || button_elapsed >= a.start_ms + a.duration_ms) continue;
                 seen[i] = true; want_buttons[button] = true;
+            }
+            const bool releasing_button =
+                (buttons[0] && !want_buttons[0]) || (buttons[1] && !want_buttons[1]);
+            if (space_rising_edge && releasing_button) {
+                // 确定性 10ms 提前量：确保 USB 键盘端点 SPACE DOWN 严格先于鼠标端点 MOUSE1 UP 抵达 CS2。
+                xen::common::timing::wait_high_resolution(std::chrono::milliseconds(10));
+                space_lead_ms = 10;
             }
             std::array<unsigned, 2> button_order{0, 1};
             const auto release_at = [&](unsigned button) {
@@ -591,9 +650,9 @@ Result run_plan(IMouseController& device, const Plan& p, const movement::Config&
     if (!result.cleanup_known) { result.outcome = Outcome::FAILED; result.error = "身法清理未确认，禁止再次输出"; }
     result.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - run_begin).count();
     LOG_INFO("movement_timeline",
-             "plan={} map={} outcome={} elapsed_ms={:.2f} target_ms={} sent_dx={} cleanup_known={} steady_ns={}",
+             "plan={} map={} outcome={} elapsed_ms={:.2f} target_ms={} sent_dx={} space_lead_ms={} freezetime_wait_ms={} cleanup_known={} steady_ns={}",
              p.name, p.map, static_cast<int>(result.outcome), result.elapsed_ms, duration_ms(p),
-             result.sent_dx, result.cleanup_known, xen::common::timing::steady_now_ns());
+             result.sent_dx, space_lead_ms, freezetime_wait_ms, result.cleanup_known, xen::common::timing::steady_now_ns());
     return result;
 }
 }

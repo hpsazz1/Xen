@@ -525,7 +525,10 @@ GrenadeAutoWalkOutcome run_grenade_auto_walk(
         }
     }
 
-    // 阶段 2：近距 Shift 精密收口到 <= 5.0u
+    // 阶段 2：近距 Shift 精密收口到 <= 5.0u（含贴墙/拐角停滞容错 <= 9.5u 交由视觉精对）
+    const double phase2_start_dist = cur_dist;
+    double prev_step_dist = cur_dist;
+    int stall_steps = 0;
     for (int step = 0; step < 6; ++step) {
         if (!permitted() || user_interrupt_pressed(device)) {
             out.canceled = true;
@@ -588,12 +591,38 @@ GrenadeAutoWalkOutcome run_grenade_auto_walk(
             out.cleanup_known = cleanup();
             return out;
         }
+        if (const auto after = context.radar->latest_position(); after && after->valid) {
+            const double after_dist = std::hypot(target_x - after->world_x, target_y - after->world_y);
+            out.final_distance_u = after_dist;
+            if (after_dist <= kArriveTol) {
+                out.arrived = true;
+                out.cleanup_known = cleanup();
+                return out;
+            }
+            if (after_dist <= 9.5 && (prev_step_dist - after_dist) < 1.0) {
+                if (++stall_steps >= 2) {
+                    LOG_INFO("debug_session", "道具自动走位贴墙收敛容错放行 dist={:.1f}u", after_dist);
+                    out.arrived = true;
+                    out.cleanup_known = cleanup();
+                    return out;
+                }
+            } else {
+                stall_steps = 0;
+            }
+            prev_step_dist = after_dist;
+        }
     }
 
     if (const auto p = context.radar->latest_position(); p && p->valid) {
         cur_dist = std::hypot(target_x - p->world_x, target_y - p->world_y);
         out.final_distance_u = cur_dist;
         if (cur_dist <= kArriveTol + 0.5) {
+            out.arrived = true;
+            out.cleanup_known = cleanup();
+            return out;
+        }
+        if (cur_dist <= 9.5 && (phase2_start_dist - cur_dist) < 2.0) {
+            LOG_INFO("debug_session", "道具自动走位贴墙收敛容错放行 dist={:.1f}u", cur_dist);
             out.arrived = true;
             out.cleanup_known = cleanup();
             return out;

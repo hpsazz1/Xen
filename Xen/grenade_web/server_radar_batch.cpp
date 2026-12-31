@@ -299,8 +299,14 @@ weapon::MapSnapshot Server::Impl::update_context(std::uint64_t* generation_out) 
         selection_context = selection_key();
         clear_auto_hud_locked();
         if (selection_request) {
+            selection_request.reset();
+            selection_delivered = false;
             selection_state = "failed";
             selection_reason = "地图或阵营已改变，请重新选择";
+        } else {
+            selection_delivered = false;
+            selection_state = "idle";
+            selection_reason.clear();
         }
     }
     if (selection_state == "pending" && now >= selection_deadline) {

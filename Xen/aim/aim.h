@@ -192,6 +192,8 @@ struct AimFrame {
     PreferredPart preferred_part = PreferredPart::BODY;
     // 单发手枪三段式人类重瞄实时上下文（由 Runtime 填充；默认 false/-1 保留既有契约）。
     bool is_single_tap_pistol = false;
+    bool is_pistol = false;
+    bool is_fast_pistol = false;
     bool shot_fired_edge = false;
     bool cycle_moving = false;
     float time_to_next_shot_ms = -1.0f;

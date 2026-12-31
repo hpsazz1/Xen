@@ -687,8 +687,8 @@ function restoreSelection(){
     if(!value.group||!values.some(group=>group.key===value.group))return false;
     state.group=value.group;state.groupSignature='';
     const plan=value.plan?findPlan(value.plan):null;
-    if(plan&&!state.selected){state.selected=plan.id;state.plan=plan;}
-    if(plan&&state.selected===plan.id){
+    if(plan){
+      state.plan=plan;
       state.autoSelect=typeof value.autoSelect==='boolean'?value.autoSelect:true;
       state.autoHold=typeof value.autoHold==='boolean'?value.autoHold:false;
       resetManualHudCache();updateAutoButton();rememberSelection();

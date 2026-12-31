@@ -672,6 +672,8 @@ void Runtime::Impl::pipeline_loop() noexcept {
             }
             aim_frame.recoil_y_owned = output_arbiter && output_arbiter->recoil_y_owned();
             aim_frame.is_single_tap_pistol = frame_weapon_session.is_single_tap_pistol;
+            aim_frame.is_pistol = frame_weapon_session.is_pistol;
+            aim_frame.is_fast_pistol = frame_weapon_session.is_fast_pistol;
             aim_frame.is_sniper = (frame_weapon_session.weapon_class == weapon::WeaponClass::SNIPER);
             aim_frame.is_headshot_sniper = frame_weapon_session.is_headshot_sniper;
             aim_frame.is_bolt_sniper = frame_weapon_session.is_bolt_sniper;

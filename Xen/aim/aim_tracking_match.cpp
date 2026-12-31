@@ -657,7 +657,7 @@ void Aim::Impl::update_matched_track(
         }
     } else if (track.head_only) {
         track.aim_ratio_x = 0.5f;
-        track.aim_ratio_y = 0.5f;
+        track.aim_ratio_y = observation.aim_ratio_y;
         track.aim_from_head = true;
         track.head_aim = frame.preferred_part == AimFrame::PreferredPart::HEAD;
     } else {

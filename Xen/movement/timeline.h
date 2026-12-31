@@ -56,6 +56,8 @@ struct Callbacks {
     // 随后从 pin_hold_cut_ms 立即续接跳投/W/松键等后续动作；进入前已为 false 时零输出取消。
     std::function<bool()> pin_hold_active;
     std::function<void(int)> pin_hold_progress;
+    // 可选：出生点跳投冻结期末尾保护，返回 true 表示当前仍在 FREEZETIME。
+    std::function<bool()> in_freezetime;
 };
 enum class Outcome { COMPLETED, CANCELED, FAILED };
 struct Result {

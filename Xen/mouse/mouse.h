@@ -285,6 +285,23 @@ public:
     virtual bool read_keyboard_reports(InputReportCursor&, InputReportBatch& batch) noexcept {
         batch = {}; return false;
     }
+    // 原子更新组合软件键态（WASD/Space/Ctrl/Shift），避免跳投时多包拆分引发竞态丢跳。
+    virtual bool supports_atomic_keyboard_state() const noexcept { return false; }
+    virtual KeyboardReceipt set_keyboard_state(
+            std::uint8_t wasd_mask, bool space, bool left_ctrl, bool left_shift) noexcept {
+        auto r = set_wasd_keyboard(wasd_mask);
+        if (r.disposition != KeyboardDisposition::ACKNOWLEDGED) return r;
+        r = set_space_key(space);
+        if (r.disposition != KeyboardDisposition::ACKNOWLEDGED) return r;
+        if (supports_left_ctrl_key()) {
+            r = set_left_ctrl_key(left_ctrl);
+            if (r.disposition != KeyboardDisposition::ACKNOWLEDGED) return r;
+        }
+        if (supports_left_shift_key()) {
+            r = set_left_shift_key(left_shift);
+        }
+        return r;
+    }
 
 protected:
     IMouseController() = default;

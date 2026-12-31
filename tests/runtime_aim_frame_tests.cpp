@@ -1036,17 +1036,24 @@ int main() {
                    coexisting_phantom.empty(),
                "两阶段过滤必须先滤除幻影头框再滤除失去虚假头框保护的幻影身体框");
 
-        // 12) 远古遗迹 VIP 匪口细长墙边（14x155, h=48.4%, h/w=11.1, conf=0.54）与荒漠迷城横躺尸体/矮箱
-        //     （22x18, w/h=1.22, conf=0.42; 68x48, w/h=1.42, conf=0.62）必须过滤；
-        //     伴随头框或高置信度（>=0.70）的扁平近身/蹲姿目标必须保留。
+        // 12) 远古遗迹 VIP 匪口细长墙边（14x155, h=48.4%, h/w=11.1, conf=0.54）与大尺寸无头横躺尸体
+        //     （140x80, w/h=1.75, conf=0.55; 120x60, w/h=2.0, conf=0.65）必须过滤；
+        //     中远距紧凑半墙头肩露头框（22x18, 35x28）、伴随头框或高置信度目标必须保留。
         std::vector<Detection> wall_and_flat_props{
             {165.0f, 100.0f, 179.0f, 255.0f, 0.54f, 2}, // VIP 墙边细长竖条 (14x155)
-            {150.0f, 150.0f, 172.0f, 168.0f, 0.42f, 0}, // 矮箱子 (22x18)
-            {120.0f, 180.0f, 188.0f, 228.0f, 0.62f, 0}, // 横躺尸体 (68x48)
+            {100.0f, 180.0f, 240.0f, 260.0f, 0.55f, 0}, // 大尺寸横躺尸体 (140x80, w/h=1.75)
+            {100.0f, 180.0f, 220.0f, 240.0f, 0.65f, 0}, // 极扁横躺尸体 (120x60, w/h=2.00)
         };
         expect(runtime::detail::filter_giant_phantom_heads(wall_and_flat_props, aim_cfg, factions, 320, 320) == 3 &&
                    wall_and_flat_props.empty(),
-               "VIP细长墙边与无头低置信扁平尸体/箱子假框必须全部过滤");
+               "VIP细长墙边与大尺寸无头低置信横躺尸体假框必须全部过滤");
+        std::vector<Detection> head_glitch_shoulders{
+            {150.0f, 150.0f, 172.0f, 168.0f, 0.42f, 0}, // 紧凑露头肩框 (22x18, w/h=1.22)
+            {140.0f, 145.0f, 175.0f, 173.0f, 0.40f, 2}, // 半墙露肩框 (35x28, w/h=1.25)
+        };
+        expect(runtime::detail::filter_giant_phantom_heads(head_glitch_shoulders, aim_cfg, factions, 320, 320) == 0 &&
+                   head_glitch_shoulders.size() == 2,
+               "半墙/箱体后紧凑头肩露头目标不得被扁平假框守卫误杀");
         std::vector<Detection> flat_with_head_or_high_conf{
             {120.0f, 180.0f, 188.0f, 228.0f, 0.62f, 0}, // 带头框
             {145.0f, 178.0f, 160.0f, 194.0f, 0.55f, 1},
@@ -1101,17 +1108,25 @@ int main() {
         expect(kept_real.size() == 2 && kept_real[0].class_id == 0 && kept_real[1].class_id == 1,
                "真实敌方置信度高于重合弱友军误框时必须完整保留敌方身体与头框");
 
-        // 4) 规则 D（第 24 轮 M1 #26 Ancient 4-11 背光队友误锁）：T 队友同位置重合检出
-        //    CT-body(0.76) + CT-head(0.48) + T-body(0.42, IoU=0.97) -> 抑制歧义 CT 身体与弱头框。
+        // 4) 规则 D 收紧验证：真正强重叠高歧义（enemy=0.65, friendly=0.45, fb/eb=0.69>=0.65）必须抑制；
+        //    敌我分差悬殊的极弱友军残影（enemy=0.75, friendly=0.27, fb/eb=0.36）不得误杀真敌。
         const std::vector<Detection> backlit_teammate{
-            {142.1f, 144.2f, 160.8f, 195.5f, 0.76f, 0}, // CT-body (<0.80)
-            {147.2f, 144.4f, 152.6f, 151.6f, 0.48f, 1}, // weak CT-head (<0.75)
-            {141.9f, 144.0f, 160.6f, 195.3f, 0.42f, 2}, // T-body (>=0.35, IoU=0.97)
+            {142.1f, 144.2f, 160.8f, 195.5f, 0.65f, 0}, // CT-body (<0.72)
+            {147.2f, 144.4f, 152.6f, 151.6f, 0.48f, 1}, // weak CT-head (<0.72)
+            {141.9f, 144.0f, 160.6f, 195.3f, 0.45f, 2}, // T-body (>=0.34, >=0.65*eb, IoU=0.97)
         };
         const auto filtered_backlit = runtime::detail::enemy_detections(
             backlit_teammate, policy, weapon::Team::T, weapon::GamePhase::ACTIVE, true, persons, heads);
         expect(filtered_backlit.empty(),
-               "规则D：同框强重叠(IoU>=0.75)且友军>=0.35、敌方<0.80且无高置信敌方头时必须抑制以防误锁队友");
+               "规则D：同框强重叠(IoU>=0.70)且友军>=0.34及>=0.65*敌方、敌方<0.72且无高置信敌方头时必须抑制");
+        const std::vector<Detection> clear_enemy_weak_ghost{
+            {142.1f, 144.2f, 160.8f, 195.5f, 0.75f, 0}, // CT-body (clear enemy)
+            {141.9f, 144.0f, 160.6f, 195.3f, 0.27f, 2}, // weak T-body ghost (<0.34)
+        };
+        const auto kept_clear_enemy = runtime::detail::enemy_detections(
+            clear_enemy_weak_ghost, policy, weapon::Team::T, weapon::GamePhase::ACTIVE, true, persons, heads);
+        expect(kept_clear_enemy.size() == 1 && kept_clear_enemy[0].class_id == 0,
+               "规则D：极弱友军残影(0.27)不得抑制明确敌人(0.75)");
 
         // 5) 规则 D 安全边界：高置信敌方（CT-body>=0.80 或 CT-head>=0.75）伴随友军重框仍完整放行真敌。
         const std::vector<Detection> high_conf_enemy_overlap{

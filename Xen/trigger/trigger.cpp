@@ -302,9 +302,14 @@ bool TriggerController::select_candidate(const TriggerObservation& observation, 
     };
     for (std::size_t i = 0; i < observation.detections.size(); ++i) {
         const auto& box = observation.detections[i];
-        if (!valid_box(box, observation, config_.min_confidence)) continue;
         const auto region = role(config_, box.class_id);
         if (region == TriggerRegion::NONE) continue;
+        float cand_min_conf = config_.min_confidence;
+        if (region == TriggerRegion::HEAD && observation.aim_target_confirmed &&
+            matched_aim_track_id(box) != 0) {
+            cand_min_conf = std::max(0.28f, config_.min_confidence - 0.10f);
+        }
+        if (!valid_box(box, observation, cand_min_conf)) continue;
         if (is_headshot_sniper && region != TriggerRegion::HEAD) continue;
         if ((region == TriggerRegion::HEAD && phantom_head_at(i)) ||
             (region == TriggerRegion::BODY && phantom_body_at(i))) {
@@ -398,13 +403,19 @@ bool TriggerController::select_candidate(const TriggerObservation& observation, 
     if (candidate_valid_) {
         for (std::size_t i = 0; i < observation.detections.size(); ++i) {
             const auto& box = observation.detections[i];
-            if (!valid_box(box, observation, config_.min_confidence) ||
-                (role(config_, box.class_id) == TriggerRegion::HEAD && phantom_head_at(i)) ||
-                (role(config_, box.class_id) == TriggerRegion::BODY && phantom_body_at(i)) ||
+            const auto box_role = role(config_, box.class_id);
+            float match_min_conf = config_.min_confidence;
+            if (box_role == TriggerRegion::HEAD && observation.aim_target_confirmed &&
+                matched_aim_track_id(box) != 0) {
+                match_min_conf = std::max(0.28f, config_.min_confidence - 0.10f);
+            }
+            if (!valid_box(box, observation, match_min_conf) ||
+                (box_role == TriggerRegion::HEAD && phantom_head_at(i)) ||
+                (box_role == TriggerRegion::BODY && phantom_body_at(i)) ||
                 anchor_index(config_, observation, i) != i) continue;
             const bool id_match = anchor_track_id_ != 0 &&
                 matched_aim_track_id(box) == anchor_track_id_;
-            if (role(config_, box.class_id) == anchor_region_ && (id_match || iou(anchor_, box) > 0.5f)) {
+            if (box_role == anchor_region_ && (id_match || iou(anchor_, box) > 0.5f)) {
                 ++matches;
                 matched_anchor = i;
             }

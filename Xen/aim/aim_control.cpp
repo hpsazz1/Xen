@@ -1176,7 +1176,8 @@ void Aim::Impl::filter_and_shape_tracking(
                                     target_arch - cur_pos_arch,
                                     0.26f * v_along,
                                     2.4f});
-                                v_final_perp = sigma * needed;
+                                const float same_side_base = (sigma * v_base_perp > 0.0f) ? (sigma * v_base_perp) : 0.0f;
+                                v_final_perp = sigma * std::min(std::max(needed, same_side_base + 0.5f * needed), 2.8f);
                                 if (std::fabs(ny) > 0.5f && feedforward_y * v_final_perp < 0.0f) {
                                     feedforward_y *= 0.35f;
                                 }
@@ -1204,10 +1205,12 @@ void Aim::Impl::filter_and_shape_tracking(
                     }
                 }
 
-                // 3. 双轴对称单调象限硬护栏：
-                const auto guard_monotonic_axis = [](float cand, float base_aligned, float axis_err) noexcept {
-                    if (std::fabs(axis_err) > 10.0f && base_aligned * axis_err > 0.0f) {
-                        const float floor_mag = 0.45f * std::fabs(base_aligned);
+                // 3. 双轴对称单调象限硬护栏（Y 轴存在 >=5px 真实误差时保底 0.72，防浅 C 弧吃掉 Y 引发 L 钩）：
+                const auto guard_monotonic_axis = [](float cand, float base_aligned, float axis_err, bool is_y) noexcept {
+                    const float floor_err_thr = is_y ? 5.0f : 10.0f;
+                    const float floor_ratio = is_y ? 0.72f : 0.45f;
+                    if (std::fabs(axis_err) >= floor_err_thr && base_aligned * axis_err > 0.0f) {
+                        const float floor_mag = floor_ratio * std::fabs(base_aligned);
                         if (cand * axis_err < 0.0f || std::fabs(cand) < floor_mag) {
                             return std::copysign(floor_mag, base_aligned);
                         }
@@ -1217,8 +1220,8 @@ void Aim::Impl::filter_and_shape_tracking(
                     }
                     return cand;
                 };
-                shaped_x = guard_monotonic_axis(cand_x, aligned_x, stage.error_x);
-                shaped_y = guard_monotonic_axis(cand_y, aligned_y, stage.error_y);
+                shaped_x = guard_monotonic_axis(cand_x, aligned_x, stage.error_x, false);
+                shaped_y = guard_monotonic_axis(cand_y, aligned_y, stage.error_y, true);
             } else {
                 shaped_x = braked_x;
                 shaped_y = braked_y;

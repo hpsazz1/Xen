@@ -131,6 +131,7 @@ public:
     std::optional<Position> latest_position() override;
     std::optional<ConfirmedSpawn> confirmed_spawn() override;
     bool requires_spawn_confirmation() override;
+    bool in_freezetime() const noexcept override;
     std::vector<MovementAnchor> movement_anchors() const;
     bool reload_movement_anchors(std::string& error);
 

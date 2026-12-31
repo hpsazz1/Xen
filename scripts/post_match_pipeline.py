@@ -25,10 +25,17 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 HOST_REC_DEFAULT = pathlib.Path(r"C:\Users\Administrator\Videos\XenRecorder")
 AUX_ROOT_DEFAULT = pathlib.Path(r"\\192.168.3.20\XenLab$\releases\Xen-current")
 HARVEST_BASE_DEFAULT = ROOT / "cache" / "datasets"
+_CANDIDATE_V9_PT = ROOT / "cache" / "model-training-20261231" / "95K-v11n-0.4.pt"
 _CANDIDATE_V8_PT = ROOT / "cache" / "model-training-20261229" / "90K-v11n-0.3.pt"
 _LEGACY_V7_PT = ROOT / "cache" / "model-training-20261227" / "runs" / "v7-maxperf-rtx5070ti" / "weights" / "best.pt"
-DEFAULT_PT_MODEL = _CANDIDATE_V8_PT if _CANDIDATE_V8_PT.is_file() else _LEGACY_V7_PT
-DEFAULT_CS2_TEACHER = ROOT / "cache" / "model-training-20261229" / "90K-v26n-1.0.pt"
+DEFAULT_PT_MODEL = (
+    _CANDIDATE_V9_PT
+    if _CANDIDATE_V9_PT.is_file()
+    else (_CANDIDATE_V8_PT if _CANDIDATE_V8_PT.is_file() else _LEGACY_V7_PT)
+)
+_CANDIDATE_V9_CS2_TEACHER = ROOT / "cache" / "model-training-20261231" / "95K-v26n-1.1.pt"
+_LEGACY_V8_CS2_TEACHER = ROOT / "cache" / "model-training-20261229" / "90K-v26n-1.0.pt"
+DEFAULT_CS2_TEACHER = _CANDIDATE_V9_CS2_TEACHER if _CANDIDATE_V9_CS2_TEACHER.is_file() else _LEGACY_V8_CS2_TEACHER
 DEFAULT_COCO_TEACHER = ROOT / "cache" / "model-training-20261229" / "yolo26l.pt"
 
 
@@ -848,7 +855,7 @@ def main() -> int:
     ap.add_argument("--model", type=pathlib.Path, default=DEFAULT_PT_MODEL, help="录像抽帧使用的现役轻量 YOLO .pt 权重")
     ap.add_argument("--teacher-model", type=pathlib.Path, default=None, help="可选强教师模型 .pt 权重（如 YOLO26l/x），用于视频正例二次复核")
     ap.add_argument("--teacher-conf", type=float, default=0.50, help="强教师模型二次复核置信度门槛（默认 0.50）")
-    ap.add_argument("--cs2-teacher", type=pathlib.Path, default=DEFAULT_CS2_TEACHER, help="双强教师之跨架构 CS2 4 类模型 .pt（默认 90K-v26n-1.0.pt）")
+    ap.add_argument("--cs2-teacher", type=pathlib.Path, default=DEFAULT_CS2_TEACHER, help="双强教师之跨架构 CS2 4 类模型 .pt（默认 95K-v26n-1.1.pt）")
     ap.add_argument("--coco-teacher", type=pathlib.Path, default=DEFAULT_COCO_TEACHER, help="双强教师之通用大视觉 COCO 模型 .pt（默认 yolo26l.pt）")
     ap.add_argument("--no-dual-teacher", action="store_true", help="显式关闭辅机素材双强教师自动清洗分流")
     ap.add_argument("--aux-root", type=pathlib.Path, default=AUX_ROOT_DEFAULT)

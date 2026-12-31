@@ -36,6 +36,7 @@ public:
     virtual std::optional<Position> latest_position() { return std::nullopt; }
     virtual std::optional<ConfirmedSpawn> confirmed_spawn() { return std::nullopt; }
     virtual bool requires_spawn_confirmation() { return false; }
+    virtual bool in_freezetime() const noexcept { return false; }
 };
 }
 

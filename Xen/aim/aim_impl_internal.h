@@ -594,6 +594,8 @@ struct Aim::Impl {
     aim::detail::HumanTrajectoryGenerator human_trajectory{};
     std::chrono::steady_clock::time_point last_pistol_shot_at{};
     bool pistol_shot_seen = false;
+    float fast_pistol_burst_heat = 0.0f;
+    std::chrono::steady_clock::time_point last_fast_pistol_update_at{};
     std::chrono::steady_clock::time_point last_bolt_sniper_shot_at{};
     bool bolt_sniper_shot_seen = false;
     bool pistol_reaim_brake_triggered = false;

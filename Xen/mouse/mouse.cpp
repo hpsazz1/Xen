@@ -346,6 +346,14 @@ public:
         if (!inner_ || !output_owner_.held()) { batch = {}; return false; }
         return inner_->read_keyboard_reports(cursor, batch);
     }
+    bool supports_atomic_keyboard_state() const noexcept override {
+        return inner_ && output_owner_.held() && inner_->supports_atomic_keyboard_state();
+    }
+    KeyboardReceipt set_keyboard_state(
+            std::uint8_t wasd_mask, bool space, bool left_ctrl, bool left_shift) noexcept override {
+        if (!inner_ || !output_owner_.held()) return {KeyboardDisposition::REJECTED};
+        return inner_->set_keyboard_state(wasd_mask, space, left_ctrl, left_shift);
+    }
 
     void close() noexcept override {
         if (inner_) inner_->close();

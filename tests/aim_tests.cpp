@@ -423,12 +423,14 @@ void test_head_only_uses_parameterized_aim_region() {
         1, std::chrono::steady_clock::now() + std::chrono::seconds(1));
     frame.detections = {head(200.0f, 140.0f)};
     const AimResult result = aim.process(frame);
+    // head(200,140) 为 14x14 (y1=133, y2=147)；默认 head_only 瞄点比例为 0.54 (133 + 14*0.54 = 140.56)，
+    // 禁止复用 body_aim_height_ratio (0.25) 导致打到头皮上方空枪。
     expect(result.has_target && result.has_command &&
                std::fabs(result.target.base_aim_x - 200.0f) < 0.1f &&
-               std::fabs(result.target.base_aim_y - 136.5f) < 0.1f &&
+               std::fabs(result.target.base_aim_y - (133.0f + 14.0f * 0.54f)) < 0.1f &&
                result.target.base_aim_x >= result.target.x1 &&
                result.target.base_aim_x <= result.target.x2,
-           "单独头框必须正常确认，并服从统一高度与范围参数");
+           "单独头框必须正常确认，并使用头框中部偏下比例而非身体比例");
 }
 
 void test_command_limit_and_reset() {

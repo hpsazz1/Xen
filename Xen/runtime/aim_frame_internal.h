@@ -49,6 +49,8 @@ struct AimWeaponSessionDecision {
     weapon::GamePhase game_phase = weapon::GamePhase::UNKNOWN;
     weapon::WeaponClass weapon_class = weapon::WeaponClass::UNKNOWN;
     bool is_single_tap_pistol = false;
+    bool is_pistol = false;
+    bool is_fast_pistol = false;
     bool is_headshot_sniper = false;
     bool is_bolt_sniper = false;
 };
@@ -285,16 +287,18 @@ public:
         focus_epoch_ = focus_epoch;
         weapon_id_ = weapon_id;
         team_allowed_ = team_allowed; team_epoch_ = team_epoch; team_ = team; game_phase_ = phase;
+        const bool is_pistol = weapon_required && weapon.weapon_class == weapon::WeaponClass::PISTOL;
         const bool single_tap_pistol = weapon_required &&
             (weapon.canonical_id == "deagle" || weapon.canonical_id == "revolver" ||
              (weapon.weapon_class == weapon::WeaponClass::PISTOL && weapon.canonical_id.empty()));
+        const bool is_fast_pistol = is_pistol && !single_tap_pistol;
         const bool headshot_sniper = false;
         const bool bolt_sniper = weapon_required &&
             (weapon.canonical_id == "awp" || weapon.canonical_id == "ssg08");
         return {ready && trusted && focused && team_allowed && !release_required_ && !exhausted_,
             changed, generation_, team, team_epoch, team_allowed, phase,
             weapon_required ? weapon.weapon_class : weapon::WeaponClass::UNKNOWN,
-            single_tap_pistol, headshot_sniper, bolt_sniper};
+            single_tap_pistol, is_pistol, is_fast_pistol, headshot_sniper, bolt_sniper};
     }
 private:
     bool initialized_ = false, ready_ = false, trusted_ = false, focused_ = false;

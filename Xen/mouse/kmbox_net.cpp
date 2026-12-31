@@ -442,6 +442,12 @@ public:
         std::lock_guard<std::mutex> lock(io_mutex_);
         return keyboard_locked(mask, software_space_, software_left_ctrl_, software_left_shift_, software_digit3_);
     }
+    bool supports_atomic_keyboard_state() const noexcept override { return true; }
+    KeyboardReceipt set_keyboard_state(
+            std::uint8_t wasd_mask, bool space, bool left_ctrl, bool left_shift) noexcept override {
+        std::lock_guard<std::mutex> lock(io_mutex_);
+        return keyboard_locked(wasd_mask, space, left_ctrl, left_shift, software_digit3_);
+    }
     KeyboardReceipt set_wasd_mask(std::uint8_t key, bool masked) noexcept override {
         std::lock_guard<std::mutex> lock(io_mutex_);
         return mask_locked(key, masked);
