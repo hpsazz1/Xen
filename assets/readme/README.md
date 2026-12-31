@@ -1,22 +1,20 @@
 # README 展示资源
 
-2026-10-12 已对照当前源码核对本目录的用途：截图和录像继续保留原始日期，本轮没有重新截图或录制。当前操作步骤见[使用指南](../../README.md#使用指南)，当前源码变化见[更新记录](../guide/releases/2026-10-12.md)。
+2026-12-31 全面刷新：重绘系统架构图 `architecture.svg`，补齐辅机当前生产版本 6 个侧边栏页面的实机配置截图，并更新全部实测案例素材（见 [showcase/README.md](showcase/README.md)）。
 
-## 程序界面截图
+## 程序界面截图（2026-12-31 辅机实采）
 
-以下截图于 2026-09-29 使用当时的生产 Overlay 生成，统一白色主题，窗口1000×820。它们是注明源码基线的界面快照，不是设计稿；后续版本的控件与布局可能已有调整。
+以下截图于 2026-12-31 直接采自辅机 `Xen.exe`（Session 1 交互桌面，窗口 `1180×900`，浅色主题，原图展示）：
 
-- UI 源码基线：ad7aa2615a66b424c27dacc192e4e050a3d262ec。
-- 生成入口：tests/model_workspace_ui_preview.cpp，对应已构建的 model_workspace_ui_preview 目标。
-- 不传 --dark 或 --minimum，保持统一主题及窗口尺寸。
-- collection.png：采集与批量审核。
-- aim.png：瞄准与阵营筛选。
-- training.png：训练环境及数据设置。
+- `ui-overview.png`：概览页（运行状态、延迟链路、运行检查、帧与目标统计、实时算法遥测与录像同步）
+- `ui-detection.png`：检测页（`90K-v11n-0.3.onnx`、TensorRT 推理参数与 NDI 画面设置）
+- `ui-aim.png`：瞄准页（核心手感、Schema 3 类人轨迹引擎、沙鹰三段式重瞄与搜索范围）
+- `ui-auxiliary.png`：辅助页（自动扳机、阶段二移动点射循环急停与自动压枪）
+- `ui-collection.png`：采集页（训练素材采集状态、已保存计数与素材目录）
+- `ui-settings.png`：设置页（详细运行记录、安全门、KMBOX NET 与雷达身法快捷键）
 
-预览入口渲染生产UI，使用合成状态和示例路径，不创建Runtime或输入设备、不执行训练。截图中的示例值不是推荐参数或实战结果。原图直接使用，未进行图像编辑。
+旧版合成预览图（`aim.png`、`collection.png`、`training.png`）已移除。
 
 ## 项目架构图
 
-`architecture.svg` 是 2026-10-07 整理的模块职责与数据流示意，2026-10-12 核对后主要关系仍适用，保留原图。它使用固定横向布局，不是程序截图，不表示固定线程数量；身法和模型工作流均保留。候选模型仍由用户显式采用。
-
-图中以实时处理主链为主，配置、状态、诊断和模型工作流分别排列。SVG 是可编辑源文件，修改后应在 README 常见的 830px 内容宽度下检查文字、边界与连线。
+`architecture.svg` 于 2026-12-31 重绘（`1200×780` 矢量图），涵盖 6 页控制台、`Runtime` 实时主链（`Capture → Detector → Aim / AutoStop / Trigger / Recoil / Movement / GrenadeAlignment → OutputLease → Mouse / Input`）、主机 OBS 道具/雷达/身法 `5015` 协作链、数据双强教师闭环与 240FPS 复盘飞轮。

@@ -1,46 +1,258 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="680" viewBox="0 0 1160 680" role="img" aria-labelledby="title desc">
-<title id="title">Xen 项目架构</title><desc id="desc">原生控制台和配置、上下文共同服务 Runtime；采集、检测、瞄准及辅助控制经安全协调送往输入后端。素材与预测进入审核训练，候选模型需用户手动采用。运行记录用于离线诊断。</desc>
-<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8Z" fill="#58816f"/></marker><marker id="blueArrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8Z" fill="#668cae"/></marker></defs>
-<style>text{font-family:"Segoe UI","Microsoft YaHei",sans-serif;fill:#173c35} .heading{font-size:23px;font-weight:650}.body{font-size:20px}.small{font-size:18px;fill:#536e61}.module{font-size:18px;fill:#58786b}.node{fill:white;stroke:#bfd4c7;stroke-width:1.5}.flow{fill:none;stroke:#58816f;stroke-width:2.4;marker-end:url(#arrow)}.support{fill:none;stroke:#668cae;stroke-width:2;stroke-dasharray:6 5;marker-end:url(#blueArrow)}</style>
-<rect width="1160" height="680" rx="16" fill="#f5f8f3"/>
-<!-- 配置与状态入口 -->
-<rect class="node" x="32" y="24" width="555" height="105" rx="10"/>
-<text class="heading" x="52" y="55">原生控制台与配置</text><text class="module" x="52" y="82">Overlay / Config</text><text class="small" x="52" y="109">配置与模型选择 · 作业操作 · 运行快照展示</text>
-<rect x="619" y="24" width="509" height="105" rx="10" fill="#edf3f9" stroke="#c7d8e7"/>
-<text class="heading" x="640" y="55">输入与游戏上下文</text><text class="body" x="640" y="84">热键 / GSI / 源端焦点与时钟</text><text class="small" x="640" y="110">提供状态与许可条件</text>
-<path class="support" d="M300 129 V155"/><path class="support" d="M810 129 V155"/>
-<!-- Runtime 的主要流程 -->
-<rect x="24" y="156" width="880" height="304" rx="12" fill="#eaf2e8" stroke="#a9c7b5" stroke-width="1.5"/>
-<text class="heading" x="44" y="188">Runtime</text><text class="body" x="165" y="188">生命周期 · 队列 · 运行状态</text>
-<rect class="node" x="44" y="216" width="158" height="105" rx="8"/>
-<text class="heading" x="62" y="249">画面采集</text><text class="module" x="62" y="276">Capture</text><text class="small" x="62" y="303">本机 / 双机源</text>
-<rect class="node" x="240" y="216" width="178" height="105" rx="8"/>
-<text class="heading" x="259" y="249">模型检测</text><text class="module" x="259" y="276">Detector</text><text class="small" x="259" y="303">ONNX Runtime</text>
-<rect class="node" x="458" y="216" width="210" height="105" rx="8"/>
-<text class="heading" x="478" y="249">瞄准控制 · Aim</text><text class="body" x="478" y="278">追踪与目标选择</text><text class="small" x="478" y="303">生成控制请求</text>
-<rect class="node" x="706" y="216" width="174" height="105" rx="8"/>
-<text class="heading" x="724" y="249">安全输出协调</text><text class="module" x="724" y="276">SafetyGate</text><text class="small" x="724" y="303">许可与清理</text>
-<path class="flow" d="M202 264 H237"/><path class="flow" d="M418 264 H455"/><path class="flow" d="M668 264 H703"/>
-<rect class="node" x="458" y="357" width="210" height="78" rx="8"/>
-<text class="heading" x="478" y="387">辅助控制</text><text class="small" x="478" y="410">身法 / 扳机</text><text class="small" x="478" y="431">急停 / 弹道</text>
-<path class="support" d="M329 321 V396 H455"/><text class="small" x="343" y="378">目标观测</text>
-<path class="flow" d="M668 396 H793 V324"/>
-<!-- 设备输出和诊断独立于图像链 -->
-<rect x="942" y="216" width="186" height="122" rx="8" fill="#edf3f9" stroke="#b8cee0"/>
-<text class="heading" x="960" y="248">设备输出</text><text class="module" x="960" y="275">Mouse / Input</text><text class="small" x="960" y="302">SendInput</text><text class="small" x="950" y="325">KMBOX NET / MAKCU</text>
-<path class="flow" d="M880 264 H939"/>
-<rect x="942" y="378" width="186" height="183" rx="8" fill="#edf3f9" stroke="#b8cee0"/>
-<text class="heading" x="960" y="411">诊断与复盘</text><text class="module" x="960" y="442">Debug / Log</text><text class="body" x="960" y="479">运行报告</text><text class="body" x="960" y="509">原始记录归档</text><text class="small" x="960" y="541">离线分析与对照</text>
-<path class="support" d="M904 421 H939"/>
-<!-- 数据工作流；候选采用用说明代替跨图回路 -->
-<path d="M275 321 V343 H124" fill="none" stroke="#668cae" stroke-width="2" stroke-dasharray="6 5"/><path class="support" d="M124 321 V510"/><text class="small" x="145" y="488">原图与预测</text>
-<rect class="node" x="32" y="513" width="226" height="106" rx="8"/>
-<text class="heading" x="51" y="548">素材与预测归档</text><text class="module" x="51" y="577">Data Collector</text><text class="small" x="51" y="603">按需采集</text>
-<rect class="node" x="302" y="513" width="370" height="106" rx="8"/>
-<text class="heading" x="323" y="548">审核 → 数据集 → 训练与评价</text><text class="module" x="323" y="577">Model Workspace</text><text class="small" x="323" y="603">人工审核 · 独立评价</text>
-<rect class="node" x="716" y="513" width="187" height="106" rx="8"/>
-<text class="heading" x="736" y="548">候选模型</text><text class="module" x="736" y="577">ONNX</text><text class="small" x="736" y="603">保留原模型</text>
-<path class="flow" d="M258 564 H299"/><path class="flow" d="M672 564 H713"/>
-<text class="body" x="32" y="656">候选模型由用户显式导入和选择，不自动替换现用模型。</text>
-<text class="small" x="820" y="656">职责与数据流 ≠ 固定线程数</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="780" viewBox="0 0 1200 780" role="img" aria-labelledby="title desc">
+  <title id="title">Xen 系统架构图</title>
+  <desc id="desc">展示 Xen 原生 6 页控制台、Runtime 实时主链（采集/推理/类人瞄准/辅助控制/安全输出）、主机 OBS 道具与身法插件协作链，以及数据训练与复盘双闭环。</desc>
+  <defs>
+    <style>
+      .bg { fill: #f6f8fb; }
+      .panel { fill: #ffffff; stroke: #d6dde8; stroke-width: 1.5; rx: 12; }
+      .panel-blue { fill: #eef4ff; stroke: #9bb8e8; stroke-width: 1.5; rx: 12; }
+      .panel-teal { fill: #edf8f6; stroke: #8cc9be; stroke-width: 1.5; rx: 12; }
+      .panel-amber { fill: #fff8eb; stroke: #e3be7e; stroke-width: 1.5; rx: 12; }
+      .panel-red { fill: #fef1f1; stroke: #e4a3a3; stroke-width: 1.5; rx: 12; }
+      .panel-slate { fill: #f1f4f8; stroke: #c2ccd9; stroke-width: 1.5; rx: 12; }
+      .band { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1.5; stroke-dasharray: 6 4; rx: 14; }
+      .title { font: 700 20px "Microsoft YaHei", "Segoe UI", sans-serif; fill: #0f172a; }
+      .subtitle { font: 400 12px "Microsoft YaHei", "Segoe UI", sans-serif; fill: #475569; }
+      .h2 { font: 700 14px "Microsoft YaHei", "Segoe UI", sans-serif; fill: #0f172a; }
+      .mod { font: 700 12.5px "Segoe UI", "Microsoft YaHei", sans-serif; fill: #1d4ed8; }
+      .mod-teal { font: 700 12.5px "Segoe UI", "Microsoft YaHei", sans-serif; fill: #0f766e; }
+      .mod-red { font: 700 12.5px "Segoe UI", "Microsoft YaHei", sans-serif; fill: #b91c1c; }
+      .mod-amber { font: 700 12.5px "Segoe UI", "Microsoft YaHei", sans-serif; fill: #b45309; }
+      .txt { font: 400 11.5px "Microsoft YaHei", "Segoe UI", sans-serif; fill: #334155; }
+      .small { font: 400 10.5px "Microsoft YaHei", "Segoe UI", sans-serif; fill: #64748b; }
+      .badge { font: 700 10.5px "Segoe UI", "Microsoft YaHei", sans-serif; fill: #ffffff; }
+      .arrow { fill: none; stroke: #2563eb; stroke-width: 2; marker-end: url(#arr-blue); }
+      .arrow-gray { fill: none; stroke: #64748b; stroke-width: 1.6; marker-end: url(#arr-gray); }
+      .arrow-teal { fill: none; stroke: #0f766e; stroke-width: 1.8; marker-end: url(#arr-teal); }
+      .arrow-dash { fill: none; stroke: #64748b; stroke-width: 1.5; stroke-dasharray: 5 4; marker-end: url(#arr-gray); }
+    </style>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/>
+    </marker>
+    <marker id="arr-gray" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/>
+    </marker>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f766e"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" width="1200" height="780"/>
+
+  <!-- 标题区 -->
+  <text class="title" x="30" y="38">Xen 实时视觉与双机辅助系统架构</text>
+  <text class="subtitle" x="30" y="58">C++20 · Runtime 统一编排 · 辅机实时控制 + 主机 OBS 道具/雷达/身法协作 · 数据训练与实局复盘双闭环</text>
+  <rect x="1032" y="22" width="138" height="24" rx="12" fill="#1e293b"/>
+  <text class="badge" x="1101" y="38" text-anchor="middle">Baseline 2026-12-31</text>
+
+  <!-- 顶层控制与上下文 -->
+  <rect class="panel" x="30" y="76" width="440" height="82"/>
+  <text class="h2" x="48" y="102">原生控制台与配置</text>
+  <text class="mod" x="180" y="102">Overlay (6 页) / ConfigStore</text>
+  <text class="txt" x="48" y="126">概览 · 检测 · 瞄准 · 辅助 · 采集 · 设置（Dear ImGui 原生桌面）</text>
+  <text class="small" x="48" y="146">异步提交意图 · 实时快照与状态展示 · 配置校验与原子落盘</text>
+
+  <rect class="panel" x="492" y="76" width="448" height="82"/>
+  <text class="h2" x="510" y="102">输入与游戏上下文</text>
+  <text class="mod" x="646" y="102">GSI · SourceContext · ClockSync</text>
+  <text class="txt" x="510" y="126">KMBOX USB Host 物理键态监听 · 武器/阵营/回合上下文</text>
+  <text class="small" x="510" y="146">SessionEnvelope 统一运行信封 · 焦点/切图即停与时钟映射</text>
+
+  <!-- 主机 OBS 协作链 (右侧纵列) -->
+  <rect class="panel-teal" x="962" y="76" width="208" height="414"/>
+  <text class="h2" x="980" y="104">主机协作链</text>
+  <text class="mod-teal" x="980" y="126">obs_grenade_overlay</text>
+  <line x1="980" y1="138" x2="1152" y2="138" stroke="#8cc9be" stroke-width="1"/>
+
+  <rect x="978" y="150" width="176" height="62" rx="8" fill="#ffffff" stroke="#b6ddd6"/>
+  <text class="h2" x="990" y="172" style="font-size:12.5px">雷达抓帧与自动锁色</text>
+  <text class="small" x="990" y="191">5v5 零固定色表差分锁色</text>
+  <text class="small" x="990" y="205">出生号位 + 600ms 抖动保持</text>
+
+  <rect x="978" y="222" width="176" height="62" rx="8" fill="#ffffff" stroke="#b6ddd6"/>
+  <text class="h2" x="990" y="244" style="font-size:12.5px">左侧道具菜单与参考卡</text>
+  <text class="small" x="990" y="263">小键盘 6 / 右键呼出菜单</text>
+  <text class="small" x="990" y="277">24 套投法 · 站位/瞄点卡</text>
+
+  <rect x="978" y="294" width="176" height="58" rx="8" fill="#ffffff" stroke="#b6ddd6"/>
+  <text class="h2" x="990" y="316" style="font-size:12.5px">左侧身法文字 HUD</text>
+  <text class="small" x="990" y="335">路线推荐 / 触发阶段 / 状态</text>
+
+  <rect x="978" y="362" width="176" height="56" rx="8" fill="#ffffff" stroke="#b6ddd6"/>
+  <text class="h2" x="990" y="384" style="font-size:12.5px">PgUp/PgDn 采图与同步</text>
+  <text class="small" x="990" y="403">站位/瞄点采集 · Ctrl+F7 SYNC</text>
+
+  <rect x="978" y="428" width="176" height="48" rx="8" fill="#0f766e"/>
+  <text class="badge" x="1066" y="449" text-anchor="middle">HTTP 5015 内部接口</text>
+  <text class="badge" x="1066" y="465" text-anchor="middle" style="font-weight:400">radar / grenade_web</text>
+
+  <!-- Runtime 核心实时主链容器 -->
+  <rect class="band" x="30" y="182" width="910" height="308"/>
+  <text class="h2" x="48" y="208">Runtime 实时编排主链</text>
+  <text class="small" x="210" y="208">统一生命周期 · 有界队列 · 零污染中央 320×320 NDI 推理画布</text>
+
+  <!-- 1. Capture -->
+  <rect class="panel-blue" x="48" y="226" width="144" height="114"/>
+  <text class="h2" x="62" y="252">画面采集</text>
+  <text class="mod" x="62" y="274">Capture</text>
+  <text class="small" x="62" y="296">DXGI 桌面采集</text>
+  <text class="small" x="62" y="312">XUDP / UDP MJPEG</text>
+  <text class="small" x="62" y="328">NDI 双机低延迟</text>
+
+  <!-- 2. Detector -->
+  <rect class="panel-blue" x="214" y="226" width="176" height="114"/>
+  <text class="h2" x="228" y="252">模型推理</text>
+  <text class="mod" x="228" y="274">Detector (ORT)</text>
+  <text class="small" x="228" y="296">CUDA / TRT / DML / OV</text>
+  <text class="small" x="228" y="312">TRT SHA-256 缓存隔离</text>
+  <text class="small" x="228" y="328">END_TO_END · 闪光/开镜守卫</text>
+
+  <!-- 3. Aim (Schema 3) -->
+  <rect class="panel-blue" x="412" y="226" width="194" height="114"/>
+  <text class="h2" x="426" y="252">类人瞄准</text>
+  <text class="mod" x="426" y="274">Aim (Schema 3)</text>
+  <text class="small" x="426" y="296">4×3 光流 + IMM 追踪</text>
+  <text class="small" x="426" y="312">Fitts 钟形 + Smith 预测制动</text>
+  <text class="small" x="426" y="328">单侧浅 C 弧 / 直拉混合</text>
+
+  <!-- 4. SafetyGate / OutputLease -->
+  <rect class="panel-red" x="628" y="226" width="150" height="114"/>
+  <text class="h2" x="642" y="252">安全输出协调</text>
+  <text class="mod-red" x="642" y="274">OutputLease</text>
+  <text class="small" x="642" y="296">End 急停 · 失焦即停</text>
+  <text class="small" x="642" y="312">输入归零释放 ACK</text>
+  <text class="small" x="642" y="328">cleanup_unknown 硬阻断</text>
+
+  <!-- 5. Mouse / Input -->
+  <rect class="panel-slate" x="798" y="226" width="126" height="114"/>
+  <text class="h2" x="812" y="252">设备输出</text>
+  <text class="mod" x="812" y="274" style="color:#334155">Mouse / Input</text>
+  <text class="small" x="812" y="296">SendInput</text>
+  <text class="small" x="812" y="312">KMBOX NET</text>
+  <text class="small" x="812" y="328">MAKCU</text>
+
+  <!-- 辅助控制集群 (下部行) -->
+  <rect class="panel-amber" x="48" y="362" width="136" height="110"/>
+  <text class="h2" x="62" y="388" style="font-size:13px">自动扳机</text>
+  <text class="mod-amber" x="62" y="408">Trigger</text>
+  <text class="small" x="62" y="429">Aim 观测联动</text>
+  <text class="small" x="62" y="445">狙击肩空护栏</text>
+  <text class="small" x="62" y="461">9 武器实测周期</text>
+
+  <rect class="panel-amber" x="196" y="362" width="152" height="110"/>
+  <text class="h2" x="210" y="388" style="font-size:13px">自动急停</text>
+  <text class="mod-amber" x="210" y="408">AutoStop</text>
+  <text class="small" x="210" y="429">HUD 速度影子模型</text>
+  <text class="small" x="210" y="445">阶段二六段纠正循环</text>
+  <text class="small" x="210" y="461">AK 300 / M4A1-S 260ms</text>
+
+  <rect class="panel-amber" x="360" y="362" width="152" height="110"/>
+  <text class="h2" x="374" y="388" style="font-size:13px">自动压枪</text>
+  <text class="mod-amber" x="374" y="408">Recoil</text>
+  <text class="small" x="374" y="429">7 枪 ILC + PCHIP 样条</text>
+  <text class="small" x="374" y="445">零均值守恒微拟人</text>
+  <text class="small" x="374" y="461">压枪 × 自瞄正交融合</text>
+
+  <rect class="panel-amber" x="524" y="362" width="194" height="110"/>
+  <text class="h2" x="538" y="388" style="font-size:13px">雷达身法</text>
+  <text class="mod-amber" x="538" y="408">Movement (Radar)</text>
+  <text class="small" x="538" y="429">现役 8 路线（Mirage/Ancient）</text>
+  <text class="small" x="538" y="445">Flying 助跑起跳 + Corner-Snap</text>
+  <text class="small" x="538" y="461">手动时间轴 · 切刀与清理保护</text>
+
+  <rect class="panel-amber" x="730" y="362" width="194" height="110"/>
+  <text class="h2" x="744" y="388" style="font-size:13px">道具精对与投掷</text>
+  <text class="mod-amber" x="744" y="408">GrenadeAlignment</text>
+  <text class="small" x="744" y="429">五图 keep75 道具库</text>
+  <text class="small" x="744" y="445">方案 A 自动走位 + 视觉精对</text>
+  <text class="small" x="744" y="461">10-bin 实测人手速度包络</text>
+
+  <!-- 底部左：数据与模型闭环 -->
+  <rect class="panel" x="30" y="514" width="626" height="210"/>
+  <text class="h2" x="48" y="542">数据与模型迭代闭环（Model Workspace &amp; Offline Pipeline）</text>
+  <text class="small" x="48" y="562">按对局切分防泄漏 · 现役生产权重 90K-v11n-0.3.onnx（Test mAP50 0.9947）</text>
+
+  <rect x="48" y="582" width="106" height="84" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/>
+  <text class="h2" x="101" y="608" text-anchor="middle" style="font-size:12px">采集 / 抽帧</text>
+  <text class="small" x="101" y="628" text-anchor="middle">按需采集</text>
+  <text class="small" x="101" y="644" text-anchor="middle">xen_video_collect</text>
+
+  <rect x="172" y="582" width="108" height="84" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/>
+  <text class="h2" x="226" y="608" text-anchor="middle" style="font-size:12px">双强教师清洗</text>
+  <text class="small" x="226" y="628" text-anchor="middle">仲裁分歧硬负</text>
+  <text class="small" x="226" y="644" text-anchor="middle">人工批量审核</text>
+
+  <rect x="298" y="582" width="102" height="84" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/>
+  <text class="h2" x="349" y="608" text-anchor="middle" style="font-size:12px">冻结数据集</text>
+  <text class="small" x="349" y="628" text-anchor="middle">dataset-v8</text>
+  <text class="small" x="349" y="644" text-anchor="middle">→ v9 蓄池</text>
+
+  <rect x="418" y="582" width="108" height="84" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/>
+  <text class="h2" x="472" y="608" text-anchor="middle" style="font-size:12px">训练与评分卡</text>
+  <text class="small" x="472" y="628" text-anchor="middle">专用环境训练</text>
+  <text class="small" x="472" y="644" text-anchor="middle">黄金难例评分卡</text>
+
+  <rect x="544" y="582" width="94" height="84" rx="8" fill="#eef4ff" stroke="#9bb8e8"/>
+  <text class="h2" x="591" y="608" text-anchor="middle" style="font-size:12px">候选 ONNX</text>
+  <text class="small" x="591" y="628" text-anchor="middle">显式采用</text>
+  <text class="small" x="591" y="644" text-anchor="middle">或一键回滚</text>
+
+  <path class="arrow-gray" d="M 154 624 H 170"/>
+  <path class="arrow-gray" d="M 280 624 H 296"/>
+  <path class="arrow-gray" d="M 400 624 H 416"/>
+  <path class="arrow-gray" d="M 526 624 H 542"/>
+  <text class="small" x="48" y="698">注：候选模型经独立评价后由用户显式采用，不自动覆盖现役模型与已确认类别 Schema。</text>
+
+  <!-- 底部右：录制与实局复盘飞轮 -->
+  <rect class="panel" x="678" y="514" width="492" height="210"/>
+  <text class="h2" x="696" y="542">240FPS 同步录制与实局复盘飞轮</text>
+  <text class="small" x="696" y="562">分离定位采集、推理、控制、压枪漂移与设备 ACK 问题</text>
+
+  <rect x="696" y="582" width="140" height="84" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/>
+  <text class="h2" x="766" y="608" text-anchor="middle" style="font-size:12px">XenRecorder</text>
+  <text class="small" x="766" y="628" text-anchor="middle">NVENC 240FPS</text>
+  <text class="small" x="766" y="644" text-anchor="middle">首尾 SYNC 时钟锚点</text>
+
+  <rect x="854" y="582" width="140" height="84" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/>
+  <text class="h2" x="924" y="608" text-anchor="middle" style="font-size:12px">运行归档与日志</text>
+  <text class="small" x="924" y="628" text-anchor="middle">Debug / Log</text>
+  <text class="small" x="924" y="644" text-anchor="middle">F9 异常标记</text>
+
+  <rect x="1012" y="582" width="140" height="84" rx="8" fill="#fff8eb" stroke="#e3be7e"/>
+  <text class="h2" x="1082" y="608" text-anchor="middle" style="font-size:12px">离线复盘飞轮</text>
+  <text class="small" x="1082" y="628" text-anchor="middle">review_run.py</text>
+  <text class="small" x="1082" y="644" text-anchor="middle">post_match_pipeline</text>
+
+  <path class="arrow-gray" d="M 836 624 H 852"/>
+  <path class="arrow-gray" d="M 994 624 H 1010"/>
+  <text class="small" x="696" y="698">产出：全模块审计报告 · 压枪漂移 ILC 重训建议 · 难例素材自动回流 dataset 蓄池</text>
+
+  <!-- 主链箭头 -->
+  <path class="arrow" d="M 192 283 H 212"/>
+  <path class="arrow" d="M 390 283 H 410"/>
+  <path class="arrow" d="M 606 283 H 626"/>
+  <path class="arrow" d="M 778 283 H 796"/>
+
+  <!-- 顶层向下控制连线 -->
+  <path class="arrow-gray" d="M 250 158 V 180"/>
+  <path class="arrow-gray" d="M 716 158 V 180"/>
+
+  <!-- Detector -> 辅助控制总线 -->
+  <path class="arrow-dash" d="M 302 340 V 352 H 116 V 360"/>
+  <path class="arrow-dash" d="M 302 352 H 272 V 360"/>
+  <path class="arrow-dash" d="M 302 352 H 436 V 360"/>
+
+  <!-- 辅助控制 -> SafetyGate (右侧总线汇总) -->
+  <path class="arrow-gray" d="M 703 362 V 342"/>
+
+  <!-- 主机 OBS <-> 辅机 HTTP 5015 双向 -->
+  <path class="arrow-teal" d="M 978 452 H 942"/>
+  <path class="arrow-teal" d="M 942 464 H 978"/>
+
+  <!-- 采集/推理 -> 底部数据闭环 -->
+  <path class="arrow-dash" d="M 101 472 V 580" style="opacity:0.45"/>
+  <path class="arrow-dash" d="M 1082 514 V 490 H 861 V 474" style="opacity:0.55"/>
+
+  <!-- 底注 -->
+  <text class="small" x="30" y="756">注：图示表达模块职责与数据流，不代表固定线程数；构建测试、离线回放与真实 KMBOX/实局闭环三层证据独立记录。</text>
 </svg>

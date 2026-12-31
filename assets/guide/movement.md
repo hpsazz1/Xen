@@ -85,12 +85,12 @@ Long Jump 的蹲键按设定时间触发，并不会判断是否落地。动作�
 
 ## 看看效果
 
-**Long Jump · 原速 4.4 秒**
+当前现役 8 条雷达身法（`de_mirage` 7 条 + `de_ancient` 1 条）的完整成功实录与落点验真均已更新至 [README 现役雷达身法演示](../../README.md#4-现役雷达身法演示全部-8-条成功实录--含左侧-obs-文字-hud)，均保留左侧 OBS 身法文字 HUD。[素材说明](../readme/showcase/README.md)记录录制与显示规格。
 
-![Long Jump 助跑、起跳和落地](../readme/showcase/longjump.gif)
+| Mirage · 中路上VIP（flying） | Mirage · 拱门上B小（corner_snap） |
+| :--: | :--: |
+| ![Mirage 中路上VIP](../readme/showcase/movement-mirage-mid-to-vip.gif) | ![Mirage 拱门上B小](../readme/showcase/movement-mirage-arch-to-cat.gif) |
 
-**旋转跳 · 原速 7.5 秒**
-
-![旋转跳起跳与一轮转向](../readme/showcase/spin-jump.gif)
-
-两段来自用户于 2026-10-07 提供的录像。[素材说明](../readme/showcase/README.md#身法展示)记录剪辑和显示规格。
+| Mirage · 中路过VIP上黑屋（corner_snap） | Ancient · VIP上跳台（corner_snap） |
+| :--: | :--: |
+| ![Mirage 中路过VIP上黑屋](../readme/showcase/movement-mirage-mid-to-ladder.gif) | ![Ancient VIP上跳台](../readme/showcase/movement-ancient-vip-to-boost.gif) |

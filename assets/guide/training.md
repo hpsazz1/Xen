@@ -4,6 +4,8 @@
 
 本文中的命令均在仓库根目录执行；正式包路径另有说明。界面参数以当前配置校验为准。离线录像可通过可执行目标 `xen_video_collect` 按中心 ROI 批量送检并导出与游戏内 `data_collection` 同构的采集会话。
 
+> **2026-12-31 流程更新**：当前原生控制台左侧已精简为 6 页，保留 **采集** 页用于控制训练素材采集与目录查看（审核与训练工作流通过 `scripts/model_data_pipeline.py` 与 `scripts/post_match_pipeline.py` 执行）。主链已接入双强教师清洗仲裁分歧硬负、`END_TO_END`（`[B, N, 6]` 无 NMS）推理格式支持及黄金难例离线回归评分卡（`scripts/golden_regression_scorecard.py`），现役生产权重 `90K-v11n-0.3.onnx`（Test mAP50 `0.9947`）。
+
 ## 目录
 
 - [工作区与操作流程](#工作区与操作流程)

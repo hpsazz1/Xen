@@ -1,41 +1,53 @@
-# 实际录像精选
+# 实测案例素材说明
 
-本页于 2026-10-12 核对来源说明；媒体仍为下述历史日期的原素材，本轮未新增实测录像。当前使用方式见[控制指南](../../guide/controls.md)和[身法指南](../../guide/movement.md)，后续源码变化见[更新记录](../../guide/releases/2026-10-12.md)。
+2026-12-31 全面刷新：除保留历史追踪三模式对比外，压枪、急停开火循环、脱敏实战演示、现役 8 条雷达身法及 OBS 道具助手素材均于 2026-12-31 在双机环境重新采集。
 
-素材来自用户提供的录像，包含压枪、急停与扳机、实际对局、追踪和身法展示。每段均保留原速，裁剪身份信息区域并移除音频；GIF 为轻量预览，不代表定量性能测试。
+## 压枪与急停开火（2026-12-31）
 
-| 文件 | 内容 | 时长 |
-|---|---|---|
-| [recoil.gif](recoil.gif) | 靶场连续射击 | 5 秒 |
-| [stop-trigger-01-07.gif](stop-trigger-01-07.gif) | 靶场移动与射击（原录像 1–7 秒） | 6 秒 |
-| [match.gif](match.gif) | 本人视角的实际对局片段（原录像 22:55–23:00） | 5 秒 |
+| 文件 | 内容 | 备注 |
+| :-- | :-- | :-- |
+| [recoil-ak47.gif](recoil-ak47.gif) | AK-47 现役 `r4` 曲线整匣压枪实录 | CS2 私人训练场，`sv_showimpacts 1`，KMBOX NET 输出 |
+| [recoil-m4a1s.gif](recoil-m4a1s.gif) | M4A1-S 现役 `r4` 曲线整匣压枪实录 | 同上 |
+| [autostop-cycle-fire.gif](autostop-cycle-fire.gif) | AK-47 开火 → 左移 → 反向急停 → 开火 6 发循环 | `cl_showpos 1` 显示速度归零与墙面弹着点 |
 
-上表三段 GIF 为 480×270、10 fps，未加速、未拼接中间动作，未重绘目标或修改轨迹。精选画面用于说明使用场景，不从短片推导命中率、急停时延或其他量化结论。游戏画面及相关素材的权利归各自权利人，不因本仓库源码采用 MIT 而改变。
+## 实战综合演示（2026-12-31 · 已脱敏）
 
+| 文件 | 内容 | 规格 |
+| :-- | :-- | :-- |
+| [match-demo.mp4](match-demo.mp4) | 完整实战演示（22.9 秒，无音频） | `1280×720`，30 fps，H.264 |
+| [match-demo.gif](match-demo.gif) | 精彩片段预览（原视频 7–15 秒） | `480×270`，10 fps，原速 |
 
-## 追踪模块展示
+已对右上角击杀记录与画面下方中间玩家头像及昵称施加像素化 + 高斯模糊脱敏处理。
+
+## 现役雷达身法演示（2026-12-31 · 全 8 条成功案例）
+
+全部采自辅机现役 `cache/radar/movement-anchors.json` 启用路线，保留左侧 OBS 身法文字 HUD，均经 `getpos` 与末尾帧核实成功到达目标区域；旧版旋转跳 / Long Jump 历史 GIF 已移除。
+
+| 文件 | 地图 | ID | 路线 | 模式 |
+| :-- | :-- | :-- | :-- | :-- |
+| [movement-mirage-a-to-a2.gif](movement-mirage-a-to-a2.gif) | `de_mirage` | `MH-MIRAGE-01-NEAR` | A包上A2 | `flying` |
+| [movement-mirage-mid-to-vip.gif](movement-mirage-mid-to-vip.gif) | `de_mirage` | `MH-MIRAGE-04` | 中路上VIP | `flying` |
+| [movement-mirage-cat-to-vip.gif](movement-mirage-cat-to-vip.gif) | `de_mirage` | `MH-MIRAGE-05` | 小道上VIP | `flying` |
+| [movement-mirage-b-to-b2.gif](movement-mirage-b-to-b2.gif) | `de_mirage` | `MH-MIRAGE-06` | B包上B2 | `flying` |
+| [movement-mirage-vip-to-cat.gif](movement-mirage-vip-to-cat.gif) | `de_mirage` | `MH-MIRAGE-11` | VIP上B小 | `flying` |
+| [movement-mirage-arch-to-cat.gif](movement-mirage-arch-to-cat.gif) | `de_mirage` | `MH-MIRAGE-12` | 拱门上B小 | `corner_snap` |
+| [movement-mirage-mid-to-ladder.gif](movement-mirage-mid-to-ladder.gif) | `de_mirage` | `MH-MIRAGE-14` | 中路过VIP上黑屋 | `corner_snap` |
+| [movement-ancient-vip-to-boost.gif](movement-ancient-vip-to-boost.gif) | `de_ancient` | `MH-ANCIENT-06` | VIP上跳台 | `corner_snap` |
+
+## OBS 道具助手演示（2026-12-31）
+
+| 文件 | 内容 |
+| :-- | :-- |
+| [grenade-menu.png](grenade-menu.png) | 主机 OBS 左侧道具推荐菜单（站位列表、站位图、瞄点图与投法） |
+| [grenade-card.png](grenade-card.png) | 站位就绪后左侧 OBS 参考卡与推荐文字提示 |
+| [grenade-demo.gif](grenade-demo.gif) | Mirage T 阵营 `T右楼梯 跳台烟`：参考卡 → `↑` 视觉精对（`hf_consensus inliers=6/6`）→ `↓` 拉环松开投掷 |
+
+## 历史追踪模块展示（2026-09-29）
 
 | 文件 | 模式 | 原录像截取区间 |
-|---|---|---|
+| :-- | :-- | :-- |
 | [tracking.gif](tracking.gif) | 基础追踪 | 1–6 秒 |
 | [tracking-compensation.gif](tracking-compensation.gif) | 基础＋补偿 | 2–7 秒 |
 | [tracking-prediction.gif](tracking-prediction.gif) | 基础＋补偿＋预测 | 16–21 秒 |
 
-三段均为原速连续 5 秒；GIF 为 768×432、10 fps，Release 中的同名 MP4 为 1280×720、30 fps，无音频。统一使用白色标注面板；主画面裁剪个人信息区域，右上角将原画面中心 112×112 像素放大至 336×336。
-
-绿点与橙圈分别取对应 Runtime 报告的基础瞄点和预测瞄点，箭头表示基础到预测的方向，距离为两点的欧氏距离（原画面像素），不随展示倍率改变。未开启预测时重合显示 0 px；未锁定时显示“未锁定”。补偿本身不以这条连线的长度表示。
-
-报告开关与素材一一匹配，其余 Aim 配置一致；三段均开启死区（1.5 px）和软化区（半径30%、最小强度20%）。通过来源时间码和目标框画面匹配进行近似对齐；这不是硬件同步或端到端物理时延标定。只添加说明图层，不修改游戏目标、原有准星或运动轨迹。原始报告和个人路径保留于本地验收证据，不随公开素材发布。
-
-## 身法展示
-
-2026-10-07 新增用户提供的 Long Jump、旋转跳实录，与上面的 2026-09-29 素材分开记录。
-
-| 文件 | 内容 | 原录像截取区间 |
-|---|---|---|
-| [longjump.gif](longjump.gif) | 助跑、起跳和落地 | 0–4.4 秒 |
-| [spin-jump.gif](spin-jump.gif) | 起跳与一轮转向 | 0–7.5 秒 |
-
-来源分别为 `longjump.mp4` 与 `旋转跳.mp4`。原画面为 2560×1440；统一从 `(80, 90)` 起裁取 2400×1350，去掉顶部头像区域，保留底部按键与速度显示。GIF 为 480×270、10 fps、原速循环播放，无音频；片段连续，不拼接动作、不重绘画面、不修改轨迹。
-
-本组只展示用户录像中的身法使用场景，不据此推导跳跃距离、成功率或跨环境效果，也不改变各功能任务原有的验收状态。原始录像保留在本地，未上传完整文件。
+三段均为 2026-09-29 历史素材（`768×432`，10 fps，原速 5 秒），保留作追踪模式示意；游戏画面及相关素材的权利归各自权利人。

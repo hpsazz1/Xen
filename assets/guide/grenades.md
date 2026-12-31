@@ -4,6 +4,8 @@
 
 日常统一使用主机 [OBS 道具插件](../../tools/obs_grenade_overlay/README.md)。辅机 Xen 和 Runtime 保持运行，地图及本地阵营跟随 GSI；HTTP 5015 用作 OBS 与辅机之间的内部接口。
 
+> **2026-12-31 增强与实录**：辅机已支持五图 keep75 道具库、非出生点 KMBOX 自动走位（`auto_walk_enabled`）以及基于个人手感画像（`cache/human-motion/profile.json`）的 **10-bin 实测人手速度包络**视觉精对。界面与实录见 [OBS 推荐菜单截图](../readme/showcase/grenade-menu.png)、[站位与瞄点参考卡](../readme/showcase/grenade-card.png) 与 [自动精对投掷动图](../readme/showcase/grenade-demo.gif)。
+
 ## 日常使用
 
 1. 辅机启用道具辅助按键并保存。保持 Runtime 运行，以复用已有的 320×320 画面。
