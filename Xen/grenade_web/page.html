@@ -107,7 +107,7 @@
 <script>
 const state={plans:[],catalogLoaded:false,catalogError:false,map:'',team:'',contextKey:'',serviceGeneration:'',deadline:0,generation:0,
 radarColor:'auto',colorGeneration:'',colorSaving:false,radarColorGeneration:'',
-mode:'station',group:null,plan:null,selected:null,pending:null,refs:new Map(),marks:new Map(),nameFixes:new Map(),referenceLoading:false,groupSignature:'',radar:null,debugOpen:false,onlyCommon:true,onlyInventory:false,stationRadar:null,heldItem:'',inventory:[],autoSelect:true,autoHold:false,roundPhase:'',autoSwitchGeneration:null,cycleStationGeneration:null,preferredByStation:{},stationCyclePick:null,lastAutoHud:null,lastAutoAt:0};
+mode:'station',group:null,plan:null,selected:null,pending:null,refs:new Map(),marks:new Map(),nameFixes:new Map(),referenceLoading:false,groupSignature:'',radar:null,debugOpen:false,onlyCommon:true,onlyInventory:false,inventorySynced:false,stationRadar:null,heldItem:'',inventory:[],autoSelect:true,autoHold:false,roundPhase:'',autoSwitchGeneration:null,cycleStationGeneration:null,preferredByStation:{},stationCyclePick:null,lastAutoHud:null,lastAutoAt:0};
 try{state.onlyInventory=localStorage.getItem('xen.menu.onlyInventory.v1')==='1';}catch{}
 const $=id=>document.getElementById(id);
 const radarColors=['auto','yellow','blue','green','orange','purple'];
@@ -237,15 +237,16 @@ function stationZh(plan){
 function targetZh(plan){return localizeCallouts(withoutMapPrefix(plan,planName(plan)),plan.map);}
 function ready(){return Boolean(state.map&&state.team&&performance.now()<state.deadline);}
 function planUtility(plan){
-  const entry=state.stationRadar?.plans?.[plan?.id];
+  const map=plan?.map||state.map,team=plan?.team||state.team;
+  const entry=state.stationRadar?.maps?.[map]?.[team]?.plans?.[plan?.id];
   return entry?.utility||plan?.utility_type||inferredUtility(plan);
 }
 function hasInInventory(plan){
-  if(!Array.isArray(state.inventory)||!state.inventory.length)return true;
+  if(!state.inventorySynced||!Array.isArray(state.inventory))return true;
   const u=planUtility(plan);
-  return !u||state.inventory.includes(u);
+  return Boolean(u)&&state.inventory.includes(u);
 }
-function visiblePlans(){return ready()?state.plans.filter(plan=>plan.map===state.map&&plan.team===state.team&&(!state.onlyCommon||plan.sybz!==0)&&(!state.onlyInventory||!Array.isArray(state.inventory)||!state.inventory.length||hasInInventory(plan))&&state.marks.get(plan.id)?.mark!=='remove').sort((a,b)=>(Number(b.sybz===1)-Number(a.sybz===1))||a.name.localeCompare(b.name,'zh-CN',{numeric:true})):[];}
+function visiblePlans(){return ready()?state.plans.filter(plan=>plan.map===state.map&&plan.team===state.team&&(!state.onlyCommon||plan.sybz!==0)&&(!state.onlyInventory||hasInInventory(plan))&&state.marks.get(plan.id)?.mark!=='remove').sort((a,b)=>(Number(b.sybz===1)-Number(a.sybz===1))||a.name.localeCompare(b.name,'zh-CN',{numeric:true})):[];}
 function findPlan(id){return visiblePlans().find(plan=>plan.id===id)||null;}
 function groupKey(plan){return stationPositionKey(plan);}
 function groupPlans(){return state.group?visiblePlans().filter(plan=>groupKey(plan)===state.group):[];}
@@ -408,8 +409,11 @@ function render(){
   $('group-hint').textContent='先选站位';
   const values=groups();
   $('count').textContent=ready()?values.length+' 个站位':'等待同步';
-  $('list').innerHTML=!ready()?'<div class="empty">进入游戏后自动同步地图与阵营</div>':state.catalogError?'<div class="empty">暂时无法读取方案，请刷新页面。</div>':!state.catalogLoaded?'<div class="empty">正在读取方案…</div>':values.length?values.map(group=>`<button class="group${state.group===group.key?' selected':''}" data-group="${escapeText(group.key)}" aria-current="${state.group===group.key?'true':'false'}"><strong>${escapeText(group.label)}${group.coordinate?`<small class="group-coord">${escapeText(group.coordinate)}</small>`:''}</strong><span>${group.plans.length} 套道具<b>›</b></span></button>`).join(''):'<div class="empty">这个阵营还没有已保存的方案</div>';
-  const plans=groupPlans();if(state.group&&!plans.length)state.group=null;
+  const emptyMsg=state.onlyInventory&&state.inventorySynced?(Array.isArray(state.inventory)&&state.inventory.length?'当前背包内没有匹配的投掷物方案':'当前背包暂无可用投掷物'):'这个阵营还没有已保存的方案';
+  $('list').innerHTML=!ready()?'<div class="empty">进入游戏后自动同步地图与阵营</div>':state.catalogError?'<div class="empty">暂时无法读取方案，请刷新页面。</div>':!state.catalogLoaded?'<div class="empty">正在读取方案…</div>':values.length?values.map(group=>`<button class="group${state.group===group.key?' selected':''}" data-group="${escapeText(group.key)}" aria-current="${state.group===group.key?'true':'false'}"><strong>${escapeText(group.label)}${group.coordinate?`<small class="group-coord">${escapeText(group.coordinate)}</small>`:''}</strong><span>${group.plans.length} 套道具<b>›</b></span></button>`).join(''):`<div class="empty">${emptyMsg}</div>`;
+  const plans=groupPlans();
+  if(state.group&&!plans.length){state.group=null;state.selected=null;state.plan=null;}
+  else if(state.selected&&!plans.some(p=>p.id===state.selected)){state.selected=null;if(state.plan&&!plans.some(p=>p.id===state.plan.id))state.plan=null;}
   $('catalog').classList.toggle('hidden',Boolean(state.group));$('details').classList.toggle('hidden',!state.group);$('welcome').classList.toggle('hidden',Boolean(state.group));
   if(!state.group){state.groupSignature='';return;}
   const currentGroup=values.find(group=>group.key===state.group);const label=currentGroup?currentGroup.label:stationZh(plans[0]);
@@ -562,7 +566,7 @@ async function saveNameFix(label){
 function loadStationRadar(){
   fetch('/radar/station-radar.json',{cache:'no-store'}).then(response=>{
     if(!response.ok)throw Error('站位雷达映射不可用');return response.json();
-  }).then(value=>{if(value&&value.maps&&typeof value.maps==='object')state.stationRadar=value;}).catch(()=>{});
+  }).then(value=>{if(value&&value.maps&&typeof value.maps==='object'){state.stationRadar=value;if(ready()){if(state.onlyInventory)render();else updateCardMarks();}}}).catch(()=>{});
 }
 let lastAutoHudSignature='';
 function heldLabel(value){return {smoke:'烟雾弹',flash:'闪光弹',molotov:'燃烧弹',he:'高爆手雷',decoy:'诱饵弹'}[value]||'';}
@@ -722,7 +726,7 @@ function restoreSelection(){
   }catch{return false;}
 }
 let expiryTimer;
-function clearContext(){clearTimeout(expiryTimer);if(state.contextKey||state.group||state.selected)resetSelection();state.radar=null;state.lastAutoHud=null;state.stationCyclePick=null;state.map='';state.team='';state.roundPhase='';state.contextKey='';state.serviceGeneration='';state.deadline=0;state.heldItem='';state.inventory=[];render();maybeAutoSelect();}
+function clearContext(){clearTimeout(expiryTimer);if(state.contextKey||state.group||state.selected)resetSelection();state.radar=null;state.lastAutoHud=null;state.stationCyclePick=null;state.map='';state.team='';state.roundPhase='';state.contextKey='';state.serviceGeneration='';state.deadline=0;state.heldItem='';state.inventory=[];state.inventorySynced=false;render();maybeAutoSelect();}
 function validIdentity(value){return(typeof value==='string'&&value.length>0&&value.length<=128&&!/[\u0000-\u001f\u007f]/.test(value))||(Number.isSafeInteger(value)&&value>=0);}
 function applyContext(value,started){
   if(state.colorSaving)return;
@@ -766,10 +770,11 @@ function applyContext(value,started){
   if(value.map!==state.map||value.team!==state.team){state.lastAutoHud=null;state.lastAutoAt=0;state.stationCyclePick=null;lastAutoHudSignature='';}
  if(changed){resetSelection();state.spawnImageFailed='';state.radarPaintedFor='';}state.map=value.map;state.team=value.team;state.roundPhase=roundPhase;state.contextKey=key;state.serviceGeneration=String(value.generation);state.deadline=deadline;
   updateRadarColor();
-  const nextInv=Array.isArray(value.inventory)?value.inventory:[];
-  const invChanged=JSON.stringify(nextInv)!==JSON.stringify(state.inventory);
+  const invSynced=Array.isArray(value.inventory);
+  const nextInv=invSynced?value.inventory:[];
+  const invChanged=invSynced!==state.inventorySynced||JSON.stringify(nextInv)!==JSON.stringify(state.inventory);
   const heldChanged=(value.held_item?.utility||'')!==state.heldItem;
-  clearTimeout(expiryTimer);expiryTimer=setTimeout(clearContext,deadline-now);state.heldItem=value.held_item?.utility||'';state.inventory=nextInv;if((changed&&!restoreSelection())||(state.onlyInventory&&invChanged))render();else if(invChanged||heldChanged)updateCardMarks();if(switchToAuto)resumeAutoSelection();if(doCycleStation)cycleStationPlan();else maybeAutoSelect();
+  clearTimeout(expiryTimer);expiryTimer=setTimeout(clearContext,deadline-now);state.heldItem=value.held_item?.utility||'';state.inventorySynced=invSynced;state.inventory=nextInv;const restored=changed?restoreSelection():false;if((changed&&!restored)||(!restored&&state.onlyInventory&&invChanged))render();else if(invChanged||heldChanged)updateCardMarks();if(switchToAuto)resumeAutoSelection();if(doCycleStation)cycleStationPlan();else maybeAutoSelect();
 }
 $('list').addEventListener('click',event=>{const row=event.target.closest('[data-group]');if(row){stopAutoForManual();showGroup(row.dataset.group);selectDefaultStationPoint();}});
 $('cards').addEventListener('click',event=>{const card=event.target.closest('[data-id]');if(card){stopAutoForManual();selectPlan(card.dataset.id);}});

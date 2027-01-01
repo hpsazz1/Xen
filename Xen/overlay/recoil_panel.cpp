@@ -200,6 +200,17 @@ struct RecoilPanel::Impl {
             ImGui::Checkbox("##recoil_mixed", &c.mixed_aim);
             row("游戏灵敏度", "与实际游戏灵敏度保持一致（须匹配弹道曲线）。");
             ImGui::InputDouble("##recoil_sensitivity", &c.sensitivity, 0, 0, "%.4f");
+            row("蹲姿缩放", "按住蹲键（默认左Ctrl）按比例缩放压枪输出（小数残差守恒；默认关闭，开启前请靶场实测）。");
+            ImGui::Checkbox("##recoil_crouch_scale_enabled", &c.crouch_scale_enabled);
+            {
+                DisabledScope crouch_disabled(!c.crouch_scale_enabled);
+                row("蹲姿缩放系数", "范围 0.50～1.00，默认 0.85；对应键码在 config.ini 的 crouch_virtual_key 配置。");
+                ImGui::InputDouble("##recoil_crouch_scale", &c.crouch_scale, 0.01, 0.05, "%.2f");
+                if (std::isfinite(c.crouch_scale))
+                    c.crouch_scale = std::clamp(c.crouch_scale, kRecoilCrouchScaleMin, kRecoilCrouchScaleMax);
+                else
+                    c.crouch_scale = 0.85;
+            }
             ImGui::EndTable();
         }
         std::string missing;

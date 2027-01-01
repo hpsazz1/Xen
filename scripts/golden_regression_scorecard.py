@@ -444,7 +444,6 @@ def compute_detection_metrics(
     def eval_at_conf(
         conf_min: float,
         class_filter: set[int] | None = None,
-        gt_predicate: Any = None,
         image_filter: set[str] | None = None,
     ) -> dict[str, Any]:
         tp_sum = 0
@@ -457,8 +456,7 @@ def compute_detection_metrics(
             matched_images += 1
             gts = [
                 g for g in all_gts.get(img_id, [])
-                if (class_filter is None or g["cls"] in class_filter)
-                and (gt_predicate is None or gt_predicate(g))
+                if class_filter is None or g["cls"] in class_filter
             ]
             preds = [
                 d for d in dets
@@ -499,8 +497,47 @@ def compute_detection_metrics(
             res["images"] = matched_images
         return res
 
-    def is_small_head(g: dict[str, Any]) -> bool:
-        return max(g["x2"] - g["x1"], g["y2"] - g["y1"]) <= 28.0
+    def eval_small_head_at_conf(conf_min: float, max_side_px: float = 28.0) -> dict[str, Any]:
+        """Match against all head GTs first so normal/large-head TPs are never counted as small-head FPs."""
+        tp_sum = 0
+        fp_sum = 0
+        gt_sum = 0
+        for img_id, dets in all_preds:
+            head_gts = [g for g in all_gts.get(img_id, []) if g["cls"] in HEAD_CLASS_IDS]
+            head_preds = [d for d in dets if d["conf"] >= conf_min and d["cls"] in HEAD_CLASS_IDS]
+            head_preds.sort(key=lambda d: -d["conf"])
+            gt_sum += sum(1 for g in head_gts if max(g["x2"] - g["x1"], g["y2"] - g["y1"]) <= max_side_px)
+            used = [False] * len(head_gts)
+            for p in head_preds:
+                best_iou = 0.0
+                best_idx = -1
+                p_box = np.array([[p["x1"], p["y1"], p["x2"], p["y2"]]], dtype=np.float32)
+                for gi, g in enumerate(head_gts):
+                    if used[gi] or g["cls"] != p["cls"]:
+                        continue
+                    g_box = np.array([[g["x1"], g["y1"], g["x2"], g["y2"]]], dtype=np.float32)
+                    iou = float(box_iou_matrix(p_box, g_box)[0, 0])
+                    if iou > best_iou:
+                        best_iou = iou
+                        best_idx = gi
+                if best_idx >= 0 and best_iou >= iou_thresh:
+                    used[best_idx] = True
+                    g_hit = head_gts[best_idx]
+                    if max(g_hit["x2"] - g_hit["x1"], g_hit["y2"] - g_hit["y1"]) <= max_side_px:
+                        tp_sum += 1
+                elif max(p["x2"] - p["x1"], p["y2"] - p["y1"]) <= max_side_px:
+                    fp_sum += 1
+        prec = tp_sum / max(1, tp_sum + fp_sum)
+        rec = tp_sum / max(1, gt_sum)
+        f1 = (2 * prec * rec) / max(1e-9, prec + rec)
+        return {
+            "precision": round(prec, 4),
+            "recall": round(rec, 4),
+            "f1": round(f1, 4),
+            "tp": tp_sum,
+            "fp": fp_sum,
+            "gt": gt_sum,
+        }
 
     head_only_ids = {
         img_id
@@ -515,8 +552,8 @@ def compute_detection_metrics(
         "at_conf_025": eval_at_conf(0.25),
         "at_conf_045": eval_at_conf(op_conf),
         "head_at_conf_045": eval_at_conf(op_conf, HEAD_CLASS_IDS),
-        "small_head_le28px_at_045": eval_at_conf(op_conf, HEAD_CLASS_IDS, is_small_head),
-        "head_only_at_045": eval_at_conf(op_conf, HEAD_CLASS_IDS, None, head_only_ids),
+        "small_head_le28px_at_045": eval_small_head_at_conf(op_conf, 28.0),
+        "head_only_at_045": eval_at_conf(op_conf, HEAD_CLASS_IDS, head_only_ids),
     }
 
 
@@ -819,6 +856,22 @@ def compare_against_baseline(
                 "passed": ok_shr,
             })
 
+        cur_mho = cur_d["metrics"].get("head_only_at_045")
+        base_mho = base_d["metrics"].get("head_only_at_045")
+        if cur_mho and base_mho and int(cur_mho.get("gt", 0)) > 0 and int(base_mho.get("gt", 0)) > 0:
+            cur_mhor = float(cur_mho["recall"])
+            base_mhor = float(base_mho["recall"])
+            delta_mhor = round(cur_mhor - base_mhor, 4)
+            ok_mhor = delta_mhor >= -0.02
+            checks.append({
+                "metric": "head_only_recall@0.45",
+                "baseline": base_mhor,
+                "current": cur_mhor,
+                "delta": delta_mhor,
+                "threshold": ">= -0.02",
+                "passed": ok_mhor,
+            })
+
     cur_ho = current.get("head_only_subset") or {}
     base_ho = baseline.get("head_only_subset") or {}
     if cur_ho and base_ho:
@@ -957,17 +1010,18 @@ def main() -> int:
         )
         if args.head_only_dir:
             ho_imgs, ho_lbls = resolve_subset_dirs(args.head_only_dir, split=args.split)
-            if ho_imgs.is_dir() and any(
-                p.suffix.lower() in {".jpg", ".jpeg", ".png", ".bmp", ".webp"} for p in ho_imgs.iterdir()
-            ):
-                scorecard["head_only_subset"] = evaluate_onnx_on_golden_set(
-                    args.model,
-                    args.head_only_dir,
-                    split=args.split,
-                    max_images=args.max_images,
-                    images_dir_override=ho_imgs,
-                    labels_dir_override=ho_lbls,
-                )
+            if not ho_imgs.is_dir():
+                raise FileNotFoundError(f"独立半墙探头 head-only 评测目录不存在: {ho_imgs}")
+            if not any(p.suffix.lower() in {".jpg", ".jpeg", ".png", ".bmp", ".webp"} for p in ho_imgs.iterdir()):
+                raise ValueError(f"独立半墙探头 head-only 评测目录无有效图片: {ho_imgs}")
+            scorecard["head_only_subset"] = evaluate_onnx_on_golden_set(
+                args.model,
+                args.head_only_dir,
+                split=args.split,
+                max_images=args.max_images,
+                images_dir_override=ho_imgs,
+                labels_dir_override=ho_lbls,
+            )
     if args.run_module_tests:
         scorecard["module_regression"] = run_module_regression_suite(args.build_dir)
 

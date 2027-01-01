@@ -81,8 +81,9 @@ inline std::vector<Detection> enemy_detections(std::span<const Detection> origin
     }
 
     constexpr float kSamePartConflictIou = 0.45f;
-    // 规则 D（同框双阵营强重叠歧义守卫）：当敌方身体与友军身体高度重合（IoU >= 0.60）、
-    // 友军置信度明确（>= 0.26）、敌方身体置信度未达高可信（< 0.80）且无高可信敌方头框（>= 0.72）
+    // 规则 D（同框双阵营强重叠歧义守卫）：当敌方身体与友军身体高度重合（IoU >= 0.70）、
+    // 友军置信度明确（>= 0.34，雷达视锥有队友时收紧至 >= 0.28；且 >= 敌方 0.65x / 0.55x）、
+    // 敌方身体置信度未达高可信（< 0.72，雷达视锥有队友时 < 0.78）且无高可信敌方头框（>= 0.72）
     // 时，视为背光/暗角/特殊探员队友阵营误判，宁保守抑制以免误锁队友。
     constexpr float kAmbiguousSameBoxIou = 0.70f;
     const float ambiguous_friendly_min_confidence = radar_teammate_in_front_cone ? 0.28f : 0.34f;
@@ -161,9 +162,9 @@ inline std::vector<Detection> enemy_detections(std::span<const Detection> origin
 
     // 再判定敌方身体框：
     // 规则 A：同部位高重合（IoU >= 0.45）且友军身体置信度 >= 敌方身体置信度 -> 抑制；
-    // 规则 D：同框双阵营强重叠歧义（IoU >= 0.75、友军 >= 0.35、敌方 < 0.80 且无高置信敌方头）-> 抑制；
+    // 规则 D：同框双阵营强重叠歧义（IoU >= 0.70、友军 >= 0.34/0.28、敌方 < 0.72/0.78 且无 >= 0.72 敌方头）-> 抑制；
     // 规则 C：局部小敌方身体框（高度 <= 2.5 * 友军头高）包裹更高置信度的友军头且无存活敌方头 -> 抑制；
-    // 规则 E：低中置信敌方身体框（< 0.80）上部头区存在明确友军头（>= 0.35）且无任何存活敌方头 -> 抑制
+    // 规则 E：低中置信敌方身体框（< 0.72/0.78）上部头区存在明确友军头（>= 0.40 且 >= 敌方 0.60x）且无任何存活敌方头 -> 抑制
     //        （阻断深色皮肤队友身体被误判为敌方、但头部仍被识别为友军头的跨阵营误锁）。
     constexpr float kFriendlyHeadOverrideMinConfidence = 0.40f;
     std::vector<const Detection*> surviving_enemy_bodies;

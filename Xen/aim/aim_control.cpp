@@ -561,15 +561,17 @@ void Aim::Impl::filter_and_shape_tracking(
         const float box_h_ratio = (track.y2 - track.y1) / static_cast<float>(frame.roi_height);
         if (box_h_ratio > 0.48f) {
             const float boost = std::clamp((box_h_ratio - 0.48f) / 0.30f, 0.0f, 1.0f) * 0.08f;
-            effective_smoothing = std::min(std::min(0.78f, config.smoothing + 0.08f),
-                                           effective_smoothing + boost);
+            const float boosted_cap = std::max(effective_smoothing, std::min(0.78f, config.smoothing + 0.08f));
+            effective_smoothing = std::min(boosted_cap, effective_smoothing + boost);
         }
     }
     const float vertical_allowance = vertical_takeover_limit(frame,
         feedback_target_y - frame.control_center_y, current_controller_at);
     float transition_duration = target_transition_duration_seconds() *
         (frame.is_sniper ? 0.72f : 1.0f);
-    if (frame.recoil_y_owned && recoil_spray_transfer_transition && transition_duration > 0.0f) {
+    if (!frame.recoil_y_owned) {
+        recoil_spray_transfer_transition = false;
+    } else if (recoil_spray_transfer_transition && transition_duration > 0.0f) {
         transition_duration = std::max(0.015f, transition_duration * 0.55f);
     }
     const bool target_transition_active = frame.lock_active &&
@@ -1482,12 +1484,7 @@ bool Aim::Impl::control(const AimFrame& frame, const Track& track,
             target_transition_at = current_controller_at;
             target_transition_gap = true;
             recoil_release_ramp_active = false;
-            if (frame.recoil_y_owned) {
-                recoil_spray_transfer_transition = true;
-                tracking_filtered_integral_x = 0.0f;
-            } else {
-                recoil_spray_transfer_transition = false;
-            }
+            recoil_spray_transfer_transition = frame.recoil_y_owned;
         }
         held_control_track_id = track.id;
     }

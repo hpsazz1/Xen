@@ -390,6 +390,8 @@ void Runtime::Impl::pipeline_loop() noexcept {
     const bool probes_enabled = config.runtime.enable_performance_probes;
     std::chrono::steady_clock::time_point last_phantom_head_log_at{};
     std::chrono::steady_clock::time_point last_whiteout_log_at{};
+    std::chrono::steady_clock::time_point last_smoke_log_at{};
+    std::chrono::steady_clock::time_point last_molotov_log_at{};
     std::uint64_t last_aim_target_track_id = 0;
     std::uint64_t last_trigger_shot_command_id = 0;
     bool prev_physical_left_down = false;
@@ -604,13 +606,15 @@ void Runtime::Impl::pipeline_loop() noexcept {
                 }
                 if (scene_bgr && !scene_bgr->empty()) {
                     detector::detail::SceneStateMetrics scene_metrics;
-                    auto& guard_target = !aim_frame.detections.empty() ? aim_frame.detections : detections;
-                    if (runtime::detail::apply_scene_state_guard(
-                            *scene_bgr, guard_target, &scene_metrics)) {
+                    const bool guarding_aim = !aim_frame.detections.empty();
+                    auto& guard_target = guarding_aim ? aim_frame.detections : detections;
+                    const bool guard_modified = runtime::detail::apply_scene_state_guard(
+                            *scene_bgr, guard_target, &scene_metrics);
+                    const auto log_now = std::chrono::steady_clock::now();
+                    if (guard_modified) {
                         if (scene_metrics.flashbang_whiteout) {
                             aim_frame.detections.clear();
                             detections.clear();
-                            const auto log_now = std::chrono::steady_clock::now();
                             if (last_whiteout_log_at == std::chrono::steady_clock::time_point{} ||
                                 log_now - last_whiteout_log_at >= std::chrono::seconds(1)) {
                                 LOG_INFO("runtime",
@@ -621,20 +625,31 @@ void Runtime::Impl::pipeline_loop() noexcept {
                             }
                         } else if (scene_metrics.dense_smoke_occluded &&
                                    scene_metrics.smoke_suppressed_count > 0) {
-                            if (!aim_frame.detections.empty() && !detections.empty()) {
+                            // 与巨型幻影头过滤语义一致：仅在未启用 team_filter 时同步清理 detections，避免污染采集预标注。
+                            if (!config.team_filter.enabled && guarding_aim && !detections.empty()) {
                                 std::erase_if(detections, [](const Detection& d) noexcept {
                                     return d.confidence < detector::detail::kSmokeLowConfSuppressThreshold;
                                 });
                             }
-                            const auto log_now = std::chrono::steady_clock::now();
-                            if (last_whiteout_log_at == std::chrono::steady_clock::time_point{} ||
-                                log_now - last_whiteout_log_at >= std::chrono::seconds(1)) {
+                            if (last_smoke_log_at == std::chrono::steady_clock::time_point{} ||
+                                log_now - last_smoke_log_at >= std::chrono::seconds(1)) {
                                 LOG_INFO("runtime",
                                          "浓烟盲区态已抑制低置信框: suppressed={}, mean_luma={:.1f}, std={:.1f}, low_sat={:.2f}",
                                          scene_metrics.smoke_suppressed_count, scene_metrics.mean_luma,
                                          scene_metrics.luma_stddev, scene_metrics.low_sat_gray_ratio);
-                                last_whiteout_log_at = log_now;
+                                last_smoke_log_at = log_now;
                             }
+                        }
+                    }
+                    if (!scene_metrics.flashbang_whiteout &&
+                        scene_metrics.molotov_glare_ratio >= detector::detail::kMolotovGlareLogThreshold) {
+                        if (last_molotov_log_at == std::chrono::steady_clock::time_point{} ||
+                            log_now - last_molotov_log_at >= std::chrono::seconds(2)) {
+                            LOG_INFO("runtime",
+                                     "火焰强光诊断: molotov_glare_ratio={:.2f}, mean_luma={:.1f}, std={:.1f}",
+                                     scene_metrics.molotov_glare_ratio, scene_metrics.mean_luma,
+                                     scene_metrics.luma_stddev);
+                            last_molotov_log_at = log_now;
                         }
                     }
                 }

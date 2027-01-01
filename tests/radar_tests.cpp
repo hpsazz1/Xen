@@ -1820,6 +1820,72 @@ void teammate_front_cone_unit() {
     expect(d_side.valid && d_side.teammates.size() == 1 && !d_side.teammate_in_front_cone &&
                std::abs(d_side.teammates[0].relative_bearing_deg - 90.0) <= 10.0,
            "队友位于自身右侧90度时不得误置 teammate_in_front_cone");
+
+    // 479x479 雷达下 ROI=240 跟踪态覆盖 75px/85px 正前方队友不裁切失效。
+    for (int dist_px : {75, 85}) {
+        cv::Mat frame_roi(479, 479, CV_8UC3, cv::Scalar(40, 40, 40));
+        draw_player(frame_roi, {240, 260}, cv::Scalar(40, 220, 250), 0.0);
+        draw_player(frame_roi, {240, 260 - dist_px}, cv::Scalar(240, 170, 40), 0.0);
+        radar::DetectOptions roi_opts = opts;
+        roi_opts.background_gray = nullptr;
+        roi_opts.has_roi_hint = true;
+        roi_opts.roi_center_x = 240.0;
+        roi_opts.roi_center_y = 260.0;
+        roi_opts.roi_size = 240;
+        const auto d_roi = radar::detect_self(frame_roi, roi_opts);
+        expect(d_roi.valid && d_roi.teammates.size() == 1 && d_roi.teammate_in_front_cone,
+               "ROI=240 跟踪窗口下正前方 " + std::to_string(dist_px) + "px 队友不得被裁切漏检");
+    }
+
+    // radar::Service 端到端：锁色后进入 ROI=240 跟踪帧仍能保持 teammate_in_front_cone=true，死亡立即清零。
+    {
+        radar::Config cfg;
+        cfg.enabled = true;
+        cfg.position_max_age_ms = 3000;
+        cfg.cache_root = (std::filesystem::temp_directory_path() / "xen-radar-tests/cone-service-cache").string();
+        std::error_code ec;
+        std::filesystem::remove_all(std::filesystem::u8path(cfg.cache_root), ec);
+        std::filesystem::create_directories(std::filesystem::u8path(cfg.cache_root) / "backgrounds");
+        write_json(std::filesystem::u8path(cfg.cache_root) / "anchors.json",
+                   {{"schema_version", 1}, {"anchors", Json::array()}});
+        write_json(std::filesystem::u8path(cfg.cache_root) / "spawns.json",
+                   {{"schema_version", 1}, {"maps", Json::object()}});
+        cv::Mat bg479(479, 479, CV_8U, cv::Scalar(55));
+        cv::imwrite((std::filesystem::u8path(cfg.cache_root) / "backgrounds" / "de_mirage.png").string(), bg479);
+        radar::Service service(cfg);
+        std::string cal_err;
+        expect(service.load(cal_err), "视锥服务测试加载失败：" + cal_err);
+        radar::Calibration cal;
+        expect(service.calibrate_points("de_mirage", {100, 100, -1000, 1000}, {300, 300, 1000, -1000},
+                                        std::nullopt, cal, cal_err),
+               "视锥服务测试两点标定失败：" + cal_err);
+        const auto t_now = Clock::now();
+        service.update_game("de_mirage", "T", radar::RoundPhase::LIVE, t_now, true, false, 1);
+        expect(service.set_self_color("yellow"), "视锥服务测试切换自身颜色失败");
+        const auto draw_self_with_cone = [&](cv::Mat& img, cv::Point c, cv::Scalar color) {
+            std::vector<cv::Point> cone{c, {c.x - 95, c.y - 77}, {c.x + 95, c.y - 77}};
+            cv::fillConvexPoly(img, cone, cv::Scalar(92, 92, 92), cv::LINE_AA);
+            draw_player(img, c, color, 0.0);
+        };
+        const auto encode_jpg = [](const cv::Mat& img) {
+            std::vector<std::uint8_t> buf;
+            cv::imencode(".jpg", img, buf, {cv::IMWRITE_JPEG_QUALITY, 90});
+            return buf;
+        };
+        // 连续喂入 4 帧（第 2~4 帧走 ROI=240 跟踪路径），正前方 75px 为蓝色队友。
+        for (int i = 0; i < 4; ++i) {
+            cv::Mat img(479, 479, CV_8UC3, cv::Scalar(55, 55, 55));
+            draw_self_with_cone(img, {240, 260}, cv::Scalar(73, 230, 230));
+            draw_player(img, {240, 185}, cv::Scalar(240, 170, 40), 0.0);
+            service.submit_frame(encode_jpg(img), {0, "de_mirage", "T", 0}, Clock::now());
+        }
+        expect(service.teammate_in_front_cone(),
+               "radar::Service 连续 ROI 跟踪帧下 75px 正前方队友必须保持 teammate_in_front_cone=true");
+        service.update_game("de_mirage", "T", radar::RoundPhase::LIVE, Clock::now(), false, false, 1);
+        expect(!service.teammate_in_front_cone(),
+               "本地玩家死亡后 teammate_in_front_cone 必须立即清零");
+        std::filesystem::remove_all(std::filesystem::u8path(cfg.cache_root), ec);
+    }
 }
 }
 int main(int argc,char** argv) {

@@ -125,6 +125,7 @@ class GoldenRegressionScorecardTests(unittest.TestCase):
             "full_body_small_head": [
                 {"x1": 100.0, "y1": 100.0, "x2": 140.0, "y2": 200.0, "cls": 0},
                 {"x1": 110.0, "y1": 100.0, "x2": 128.0, "y2": 120.0, "cls": 1},  # <=28px
+                {"x1": 200.0, "y1": 50.0, "x2": 260.0, "y2": 110.0, "cls": 1},   # 60x60 正常/大头
             ],
             "head_peek_only": [
                 {"x1": 50.0, "y1": 50.0, "x2": 72.0, "y2": 74.0, "cls": 3},  # <=28px & head-only image
@@ -134,6 +135,7 @@ class GoldenRegressionScorecardTests(unittest.TestCase):
             ("full_body_small_head", [
                 {"x1": 100.0, "y1": 100.0, "x2": 140.0, "y2": 200.0, "conf": 0.90, "cls": 0},
                 {"x1": 110.0, "y1": 100.0, "x2": 128.0, "y2": 120.0, "conf": 0.85, "cls": 1},
+                {"x1": 200.0, "y1": 50.0, "x2": 260.0, "y2": 110.0, "conf": 0.92, "cls": 1},
             ]),
             ("head_peek_only", [
                 {"x1": 50.0, "y1": 50.0, "x2": 72.0, "y2": 74.0, "conf": 0.80, "cls": 3},
@@ -146,7 +148,10 @@ class GoldenRegressionScorecardTests(unittest.TestCase):
         m_good = grs.compute_detection_metrics(good_preds, all_gts, iou_thresh=0.50, op_conf=0.45)
         m_bad = grs.compute_detection_metrics(missed_peek_preds, all_gts, iou_thresh=0.50, op_conf=0.45)
         self.assertEqual(m_good["small_head_le28px_at_045"]["gt"], 2)
+        self.assertEqual(m_good["small_head_le28px_at_045"]["fp"], 0)
+        self.assertAlmostEqual(m_good["small_head_le28px_at_045"]["precision"], 1.0, places=3)
         self.assertAlmostEqual(m_good["small_head_le28px_at_045"]["recall"], 1.0, places=3)
+        self.assertAlmostEqual(m_good["small_head_le28px_at_045"]["f1"], 1.0, places=3)
         self.assertEqual(m_good["head_only_at_045"]["images"], 1)
         self.assertAlmostEqual(m_good["head_only_at_045"]["recall"], 1.0, places=3)
         self.assertAlmostEqual(m_bad["small_head_le28px_at_045"]["recall"], 0.5, places=3)
@@ -189,12 +194,21 @@ class GoldenRegressionScorecardTests(unittest.TestCase):
         self.assertEqual(gate["verdict"], "REGRESSION")
         failed_metrics = {c["metric"] for c in gate["checks"] if not c["passed"]}
         self.assertIn("small_head_le28px_recall@0.45", failed_metrics)
+        self.assertIn("head_only_recall@0.45", failed_metrics)
         self.assertIn("head_only_subset_recall@0.45", failed_metrics)
 
         md = grs.render_markdown_scorecard(base)
         self.assertIn("小头框 (<=28px)", md)
         self.assertIn("纯头框样本 (head-only)", md)
         self.assertIn("独立半墙探头 (head-only) 专项子集", md)
+
+    def test_missing_head_only_dir_raises(self) -> None:
+        from unittest import mock
+        missing_dir = Path("nonexistent_head_only_subset_dir_20270101")
+        with mock.patch("sys.argv", ["golden_regression_scorecard.py", "--model", "dummy.onnx", "--head-only-dir", str(missing_dir)]):
+            with mock.patch.object(grs, "evaluate_onnx_on_golden_set", return_value={}):
+                with self.assertRaises(FileNotFoundError):
+                    grs.main()
 
 
 if __name__ == "__main__":

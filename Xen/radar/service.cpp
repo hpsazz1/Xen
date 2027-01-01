@@ -116,6 +116,10 @@ void Service::update_game(const std::string& map, const std::string& team, Round
     if (changed || phase != phase_) {
         if (changed || phase_ != RoundPhase::FREEZETIME || phase != RoundPhase::LIVE)
             confirmed_spawn_.reset();
+        if (changed || !local_alive) {
+            latest_.teammate_in_front_cone = false;
+            teammate_cone_valid_at_ns_.store(0, std::memory_order_release);
+        }
         departure_votes_ = 0;
         c4_marker_.clear();
         freeze_spawn_ = {};
@@ -212,6 +216,7 @@ void Service::reset_self_color_locked() {
     lobby_returned_dirty_ = false;
     self_color_b_ = self_color_g_ = self_color_r_ = 0;
     latest_.self_color_locked = false;
+    latest_.teammate_in_front_cone = false;
     if (const auto* selected=player_color(self_color_mode_)) {
         self_color_locked_=true;
         latest_.self_color_locked = true;
@@ -481,7 +486,7 @@ UploadReply Service::process_frame(const std::vector<std::uint8_t>& jpeg, const 
             detect_options.has_roi_hint = true;
             detect_options.roi_center_x = roi_track_x_;
             detect_options.roi_center_y = roi_track_y_;
-            detect_options.roi_size = 128;
+            detect_options.roi_size = 240;
             ++roi_frames_since_full_;
         } else {
             roi_frames_since_full_ = 0;
@@ -730,6 +735,12 @@ UploadReply Service::process_frame(const std::vector<std::uint8_t>& jpeg, const 
     return reply;
 }
 void Service::publish_latest_snapshot_locked() noexcept {
+    const bool cone_active = has_latest_ && latest_.valid && latest_.teammate_in_front_cone;
+    const std::int64_t cone_ns = cone_active
+        ? std::chrono::duration_cast<std::chrono::nanoseconds>(
+              latest_received_.time_since_epoch()).count()
+        : 0;
+    teammate_cone_valid_at_ns_.store(cone_ns > 0 ? cone_ns : 0, std::memory_order_release);
     try {
         auto snap = std::make_shared<LatestSnapshot>();
         snap->position = latest_;
@@ -737,12 +748,6 @@ void Service::publish_latest_snapshot_locked() noexcept {
         snap->has_latest = has_latest_;
         snap->map = map_;
         snap->team = team_;
-        teammate_in_front_cone_.store(
-            has_latest_ && latest_.valid && latest_.teammate_in_front_cone,
-            std::memory_order_release);
-        teammate_cone_updated_ns_.store(
-            has_latest_ ? latest_received_.time_since_epoch().count() : 0,
-            std::memory_order_release);
         latest_snapshot_.store(std::move(snap), std::memory_order_release);
     } catch (...) {}
 }
@@ -882,11 +887,14 @@ bool Service::in_freezetime() const noexcept {
     return phase_ == RoundPhase::FREEZETIME;
 }
 bool Service::teammate_in_front_cone() const noexcept {
-    if (!teammate_in_front_cone_.load(std::memory_order_acquire)) return false;
-    const std::int64_t updated_ns = teammate_cone_updated_ns_.load(std::memory_order_acquire);
+    const std::int64_t updated_ns = teammate_cone_valid_at_ns_.load(std::memory_order_acquire);
     if (updated_ns <= 0) return false;
-    const std::int64_t age_ns = Clock::now().time_since_epoch().count() - updated_ns;
-    const std::int64_t max_age_ns = static_cast<std::int64_t>(std::max(1, config_.position_max_age_ms)) * 1'000'000LL;
+    const std::int64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        Clock::now().time_since_epoch()).count();
+    const std::int64_t age_ns = now_ns - updated_ns;
+    constexpr int kMaxConeAgeMs = 800;
+    const int effective_max_ms = std::clamp(config_.position_max_age_ms, 1, kMaxConeAgeMs);
+    const std::int64_t max_age_ns = static_cast<std::int64_t>(effective_max_ms) * 1'000'000LL;
     return age_ns >= 0 && age_ns <= max_age_ns;
 }
 std::vector<MovementAnchor> Service::movement_anchors() const {

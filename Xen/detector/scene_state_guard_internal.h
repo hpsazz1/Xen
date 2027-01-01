@@ -3,6 +3,7 @@
 
 #include "detector/detector.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -31,6 +32,7 @@ inline constexpr float kSmokeLowConfSuppressThreshold = 0.55f;
 inline constexpr std::uint8_t kMolotovMinR = 190;
 inline constexpr int kMolotovMinRBDelta = 75;
 inline constexpr std::uint8_t kMolotovMinG = 60;
+inline constexpr float kMolotovGlareLogThreshold = 0.25f;
 
 struct SceneStateMetrics {
     bool evaluated = false;

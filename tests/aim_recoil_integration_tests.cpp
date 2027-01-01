@@ -457,12 +457,55 @@ void test_humanizer_conservation_and_aim_recoil_assist() {
         check(transfer_dx_sum > 0 && transfer_dx_sum > cold_dx_sum,
               "压枪期连杀换靶必须比常规100ms斜坡更快衔接且无旧目标反向积分拖尾");
 
-        // 近距大框 (>48% ROI高) 平滑自适应响应对比中远距小框
-        Aim aim_close(cfg), aim_far(cfg);
-        const auto rc = aim_close.process(make_frame(1, t0 + 4ms, false, {{175, 40, 235, 260, 0.95f, 0}}));
-        const auto rf = aim_far.process(make_frame(1, t0 + 4ms, false, {{190, 130, 220, 200, 0.95f, 0}}));
-        check(rc.has_command && rf.has_command && std::abs(rc.command.dx_counts) > 0,
-              "近距大框与中远距正常框均应平稳输出控制");
+        // 近距大框 (>48% ROI高) 平滑自适应响应对比中远距小框（静止目标隔离，避免瞬移速度前馈顶死限幅）：
+        {
+            AimConfig smooth_cfg = cfg;
+            smooth_cfg.target_transition_ms = 0.0f;
+            smooth_cfg.output_slew_counts_per_second = 0.0f;
+            smooth_cfg.max_counts_per_frame = 20.0f;
+            smooth_cfg.counts_per_pixel_x = 0.50f;
+            smooth_cfg.smoothing = 0.38f;
+            const Detection close_box{158, 50, 218, 270, 0.95f, 0};   // h=220/320=0.6875 > 0.48, center=(188,160)
+            const Detection far_box{173, 125, 203, 195, 0.95f, 0};    // h=70/320=0.21875 <= 0.48, center=(188,160)
+            Aim aim_close(smooth_cfg), aim_far(smooth_cfg);
+            // 第 1 帧 lock_active=false 建立 controller_has_history=true；第 2~4 帧接管进入 effective_smoothing 滤波分支。
+            auto f_init_c = make_frame(1, t0 + 4ms, false, {close_box});
+            auto f_init_f = make_frame(1, t0 + 4ms, false, {far_box});
+            f_init_c.lock_active = false;
+            f_init_f.lock_active = false;
+            (void)aim_close.process(f_init_c);
+            (void)aim_far.process(f_init_f);
+            int close_dx_sum = 0;
+            int far_dx_sum = 0;
+            for (int i = 2; i <= 4; ++i) {
+                const auto ts = t0 + std::chrono::milliseconds(4 * i);
+                const auto rc = aim_close.process(make_frame(static_cast<std::uint64_t>(i), ts, false, {close_box}));
+                const auto rf = aim_far.process(make_frame(static_cast<std::uint64_t>(i), ts, false, {far_box}));
+                close_dx_sum += std::abs(rc.command.dx_counts);
+                far_dx_sum += std::abs(rf.command.dx_counts);
+            }
+            check(close_dx_sum > far_dx_sum && far_dx_sum > 0,
+                  ("近距大框在多帧 EMA 滤波分支中必须比中远距小框更快响应 (close=" +
+                      std::to_string(close_dx_sum) + ", far=" + std::to_string(far_dx_sum) + ")").c_str());
+
+            // 当配置 smoothing > 0.78 时，贴脸大框不得反向将其压低到 0.78。
+            AimConfig high_cfg = smooth_cfg;
+            high_cfg.smoothing = 0.85f;
+            Aim aim_high_close(high_cfg), aim_high_far(high_cfg);
+            (void)aim_high_close.process(f_init_c);
+            (void)aim_high_far.process(f_init_f);
+            int high_close_dx_sum = 0;
+            int high_far_dx_sum = 0;
+            for (int i = 2; i <= 4; ++i) {
+                const auto ts = t0 + std::chrono::milliseconds(4 * i);
+                const auto rc = aim_high_close.process(make_frame(static_cast<std::uint64_t>(i), ts, false, {close_box}));
+                const auto rf = aim_high_far.process(make_frame(static_cast<std::uint64_t>(i), ts, false, {far_box}));
+                high_close_dx_sum += std::abs(rc.command.dx_counts);
+                high_far_dx_sum += std::abs(rf.command.dx_counts);
+            }
+            check(high_close_dx_sum == high_far_dx_sum && high_close_dx_sum > 0,
+                  "smoothing > 0.78 时贴脸大框不得反向压低响应");
+        }
     }
 }
 }

@@ -370,6 +370,9 @@ public:
                     const auto& intent = decision.intent;
                     RecoilReceipt receipt{intent.command_id, RecoilReceiptStatus::NOT_SENT, RecoilClock::now()};
                     bool backend_called = false;
+                    int recorded_dx = intent.dx_counts;
+                    int recorded_dy = intent.dy_counts;
+                    bool recorded_crouch_scaled = false;
                     RecoilDispatchRejection rejection = RecoilDispatchRejection::NONE;
                     RecoilTime context_checked_at{}, backend_called_at{}, backend_returned_at{};
                     std::optional<RecoilInput> ordinary_block;
@@ -409,14 +412,7 @@ public:
                             // 权限与上下文校验通过后再消费融合追踪增量，避免拒发分支丢失位移导致漂移。
                             int base_dx = intent.dx_counts;
                             int base_dy = intent.dy_counts;
-                            if (config.humanize_enabled && !calibration_budget && before.profile &&
-                                before.profile->events.size() >= 40) {
-                                const auto last_planned = before.profile->events.back().time_ms;
-                                const double cur_ms = std::chrono::duration<double, std::milli>(
-                                    intent.planned_at - controller.snapshot().firing_started_at).count();
-                                const bool is_last = cur_ms + 1.0 >= last_planned;
-                                humanizer.apply(intent.session_id, base_dx, base_dy, is_last);
-                            }
+                            // 先执行蹲姿小数残差守恒缩放，再叠加零均值微拟人整形，避免扫射中途起蹲破坏拟人尾步守恒。
                             if (config.crouch_scale_enabled && !calibration_budget && physical_crouch_down) {
                                 if (intent.session_id != crouch_residual_session) {
                                     crouch_residual_x = 0.0;
@@ -431,12 +427,23 @@ public:
                                 crouch_residual_y = sy - static_cast<double>(iy);
                                 base_dx = ix;
                                 base_dy = iy;
+                                recorded_crouch_scaled = true;
                             } else {
                                 crouch_residual_x = 0.0;
                                 crouch_residual_y = 0.0;
                             }
+                            if (config.humanize_enabled && !calibration_budget && before.profile &&
+                                before.profile->events.size() >= 40) {
+                                const auto last_planned = before.profile->events.back().time_ms;
+                                const double cur_ms = std::chrono::duration<double, std::milli>(
+                                    intent.planned_at - controller.snapshot().firing_started_at).count();
+                                const bool is_last = cur_ms + 1.0 >= last_planned;
+                                humanizer.apply(intent.session_id, base_dx, base_dy, is_last);
+                            }
                             const MouseMoveCommand actual_recipe{
                                 std::clamp(base_dx, -32767, 32767), std::clamp(base_dy, -32767, 32767)};
+                            recorded_dx = actual_recipe.dx_counts;
+                            recorded_dy = actual_recipe.dy_counts;
                             std::vector<PendingTrackingItem> taken_tracking;
                             const auto [tracking_dx, tracking_dy] = config.mixed_aim
                                 ? take_tracking(taken_tracking) : std::pair<int, int>{0, 0};
@@ -487,7 +494,8 @@ public:
                         before_source==1?RecoilFiringSource::INPUT_ESTIMATED:
                         before_source==2?RecoilFiringSource::COMMAND_ESTIMATED:RecoilFiringSource::UNKNOWN,
                         rejection,sampled_at,arbitration_at,context_checked_at,backend_called_at,backend_returned_at,
-                        before_firing_id,before_firing_uncertainty_ns};
+                        before_firing_id,before_firing_uncertainty_ns,
+                        recorded_dx,recorded_dy,recorded_crouch_scaled};
                     record(execution);
                     if(active_batch) {
                         auto event=*active_batch;event.kind=RecoilExecutionEventKind::COMMAND;

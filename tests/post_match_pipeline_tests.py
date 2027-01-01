@@ -170,15 +170,25 @@ class PostMatchPipelineTests(unittest.TestCase):
         summary = {
             "audit": {
                 "alert": "<script>alert(1)</script>",
-                "recoil_flywheel": {"ak47": {"drift_px": 1.2}},
+                "recoil_flywheel": {"ak47": {"drift_px": 1.2, "note": "a|b`c"}},
             },
-            "harvest": {"clean_positives": 42, "teacher_disagreed_hn": 11},
+            "harvest": {"clean_positives": 42, "teacher_disagreed_hn": 11, "batches": {"b1": 10}},
             "human_motion": {"valid_strokes": 1000},
-            "cleanup": {"freed_host_gb": 12.5, "freed_aux_gb": 3.2, "removed_synced_aux_datasets": 2, "dry_run": True},
+            "cleanup": {
+                "freed_host_gb": 12.5,
+                "freed_aux_gb": 3.2,
+                "removed_synced_aux_datasets": 2,
+                "dry_run": True,
+                "extra_key": "ok",
+            },
         }
         md = pmp.render_markdown_report(summary, tag="20270101-test")
         self.assertIn("20270101-test", md)
         self.assertIn("ak47", md)
+        self.assertIn("a\\|b`c", md)
+        self.assertIn('``{"drift_px": 1.2, "note": "a\\|b`c"}``', md)
+        self.assertIn('{"b1": 10}', md)
+        self.assertIn("extra_key", md)
         self.assertIn("12.5", md)
 
         html_out = pmp.render_html_report(summary, tag="<tag>")

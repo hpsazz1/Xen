@@ -55,6 +55,10 @@ struct RecoilExecutionRecord {
     // 软件扳机命令关联；实体输入无命令id。区间仅属于设备调用，不是实弹时刻误差。
     std::uint64_t source_firing_id = 0;
     std::optional<std::int64_t> firing_uncertainty_ns;
+    // 经蹲姿缩放/微拟人后的实际压枪配方位移（不含混合瞄准追踪增量），供漂移复盘与日志对齐。
+    int actual_dx_counts = 0;
+    int actual_dy_counts = 0;
+    bool crouch_scaled = false;
 };
 struct RecoilExecutionLog {
     std::vector<RecoilExecutionRecord> records;

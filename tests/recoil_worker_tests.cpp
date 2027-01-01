@@ -949,6 +949,16 @@ int main() {
             int sum_dy = 0;
             for (const auto& c : calls) sum_dy += c.command.dy_counts;
             check(sum_dy == 34, "蹲姿0.85缩放4x10总位移必须严格守恒为34（8+9+8+9）");
+            const auto log = worker.execution_log();
+            check(log.records.size() == 4, "蹲姿执行日志应记录4步");
+            int log_intent_dy = 0, log_actual_dy = 0;
+            for (const auto& rec : log.records) {
+                check(rec.crouch_scaled, "蹲姿执行日志应标记 crouch_scaled=true");
+                log_intent_dy += rec.intent.dy_counts;
+                log_actual_dy += rec.actual_dy_counts;
+            }
+            check(log_intent_dy == 40 && log_actual_dy == 34,
+                  "蹲姿执行日志必须同时保留原始 intent(40) 与实际缩放位移(34)");
             worker.stop();
         }
         std::cout << "recoil_worker_tests passed\n";

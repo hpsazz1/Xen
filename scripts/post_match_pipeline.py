@@ -845,6 +845,21 @@ def run_cleanup(
     }
 
 
+def _md_inline_code(val: object, escape_pipe: bool = False) -> str:
+    if isinstance(val, (dict, list)):
+        text = json.dumps(val, ensure_ascii=False)
+    else:
+        text = str(val)
+    text = text.replace("\r", " ").replace("\n", " ")
+    if escape_pipe:
+        text = text.replace("|", "\\|")
+    max_ticks = max((len(m.group(0)) for m in re.finditer(r"`+", text)), default=0)
+    fence = "`" * (max_ticks + 1)
+    if text.startswith("`") or text.endswith("`"):
+        text = f" {text} "
+    return f"{fence}{text}{fence}"
+
+
 def render_markdown_report(summary: dict, tag: str = "") -> str:
     title = f"Xen 实局综合战报{f' · {tag}' if tag else ''}"
     lines = [f"# {title}", ""]
@@ -854,40 +869,40 @@ def render_markdown_report(summary: dict, tag: str = "") -> str:
         for k in sorted(audit.keys()):
             if k == "recoil_flywheel":
                 continue
-            v = audit[k]
-            if isinstance(v, (dict, list)):
-                lines.append(f"- **{k}**：`{json.dumps(v, ensure_ascii=False)}`")
-            else:
-                lines.append(f"- **{k}**：`{v}`")
+            lines.append(f"- **{k}**：{_md_inline_code(audit[k])}")
         rf = audit.get("recoil_flywheel")
         if isinstance(rf, dict) and rf:
             lines.extend(["", "### 压枪漂移飞轮", "", "| 武器 | 统计摘要 |", "|---|---|"])
             for wk, wv in sorted(rf.items()):
-                lines.append(f"| `{wk}` | `{json.dumps(wv, ensure_ascii=False)}` |")
+                lines.append(f"| {_md_inline_code(wk, escape_pipe=True)} | {_md_inline_code(wv, escape_pipe=True)} |")
         lines.append("")
     harvest = summary.get("harvest")
     if isinstance(harvest, dict):
         lines.extend(["## 2. 双强教师素材归集", ""])
         for k, v in sorted(harvest.items()):
-            lines.append(f"- **{k}**：`{v}`")
+            lines.append(f"- **{k}**：{_md_inline_code(v)}")
         lines.append("")
     hm = summary.get("human_motion")
     if isinstance(hm, dict):
         lines.extend(["## 3. 人手运动学画像摘要", ""])
         for k, v in sorted(hm.items()):
-            lines.append(f"- **{k}**：`{json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v}`")
+            lines.append(f"- **{k}**：{_md_inline_code(v)}")
         lines.append("")
     cleanup = summary.get("cleanup")
     if isinstance(cleanup, dict):
-        lines.extend([
-            "## 4. 清理与空间释放",
-            "",
-            f"- **主机释放 (GB)**：`{cleanup.get('freed_host_gb', 0)}`",
-            f"- **辅机释放 (GB)**：`{cleanup.get('freed_aux_gb', 0)}`",
-            f"- **移除已同步辅机数据集**：`{cleanup.get('removed_synced_aux_datasets', 0)}`",
-            f"- **预演模式**：`{cleanup.get('dry_run', False)}`",
-            "",
-        ])
+        cleanup_labels = {
+            "freed_host_gb": "主机释放 (GB)",
+            "freed_aux_gb": "辅机释放 (GB)",
+            "removed_synced_aux_datasets": "移除已同步辅机数据集",
+            "dry_run": "预演模式",
+        }
+        lines.extend(["## 4. 清理与空间释放", ""])
+        for k in ("freed_host_gb", "freed_aux_gb", "removed_synced_aux_datasets", "dry_run"):
+            lines.append(f"- **{cleanup_labels[k]}**：{_md_inline_code(cleanup.get(k, False if k == 'dry_run' else 0))}")
+        for k in sorted(cleanup.keys()):
+            if k not in cleanup_labels:
+                lines.append(f"- **{k}**：{_md_inline_code(cleanup[k])}")
+        lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 
 

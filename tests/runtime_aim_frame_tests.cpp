@@ -1242,8 +1242,22 @@ int main() {
         const bool fire_modified = runtime::detail::apply_scene_state_guard(
             molotov_scene, fire_dets, &m_fire);
         expect(!fire_modified && !m_fire.flashbang_whiteout && !m_fire.dense_smoke_occluded &&
-                   m_fire.molotov_glare_ratio > 0.90f && fire_dets.size() == 1,
+                   m_fire.molotov_glare_ratio > 0.90f &&
+                   m_fire.molotov_glare_ratio >= detector::detail::kMolotovGlareLogThreshold &&
+                   fire_dets.size() == 1,
                "火焰强光像素必须正确统计 molotov_glare_ratio 且不误抑制清晰目标");
+
+        // 8) 浓烟盲区全低置信框被清空：smoke_suppressed_count 必须等于原数量。
+        std::vector<Detection> all_low_smoke{
+            {100.0f, 100.0f, 130.0f, 170.0f, 0.35f, 0},
+            {180.0f, 100.0f, 210.0f, 170.0f, 0.49f, 2},
+        };
+        detector::detail::SceneStateMetrics m_smoke_all{};
+        const bool smoke_all_modified = runtime::detail::apply_scene_state_guard(
+            smoke_scene, all_low_smoke, &m_smoke_all);
+        expect(smoke_all_modified && m_smoke_all.dense_smoke_occluded &&
+                   m_smoke_all.smoke_suppressed_count == 2 && all_low_smoke.empty(),
+               "浓烟盲区下全为低置信框时必须全部抑制并准确计数");
     }
     // 开镜十字线预处理修补与 SSG08/AWP 部位分流回归：
     {

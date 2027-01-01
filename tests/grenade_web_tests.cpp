@@ -1328,6 +1328,12 @@ int main(int argc, char** argv) {
     expect(page.body.find("id=\"only-common\"") != std::string::npos &&
         page.body.find("state.onlyCommon") != std::string::npos,
         "OBS内嵌菜单必须提供 sybz=1 常用筛选");
+    expect(page.body.find("id=\"only-inventory\"") != std::string::npos &&
+        page.body.find("state.stationRadar?.maps?.[map]?.[team]?.plans?.[plan?.id]") != std::string::npos &&
+        page.body.find("state.inventorySynced") != std::string::npos &&
+        page.body.find(".card-inv") != std::string::npos &&
+        page.body.find("当前背包暂无可用投掷物") != std::string::npos,
+        "OBS内嵌菜单背包过滤必须使用正确 stationRadar.maps 层级并区分未同步与空背包");
     }
     const auto waiting = get(started.port,"/context.json").json();
     expect(waiting.is_object() && !waiting.value("valid",true) && waiting.value("map",std::string("old")).empty() &&

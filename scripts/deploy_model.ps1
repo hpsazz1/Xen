@@ -25,7 +25,12 @@ $XenScriptDir = if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
 } elseif ($MyInvocation.MyCommand.Path) {
     Split-Path -Parent $MyInvocation.MyCommand.Path
 } else {
-    (Get-Location).Path
+    $cwd = (Get-Location).Path
+    if (Test-Path -LiteralPath (Join-Path $cwd 'scripts\path_safety.psm1') -PathType Leaf) {
+        Join-Path $cwd 'scripts'
+    } else {
+        $cwd
+    }
 }
 $XenRepoRoot = Split-Path -Parent $XenScriptDir
 if ([string]::IsNullOrWhiteSpace($HostPackageRoot)) {
@@ -128,6 +133,27 @@ if is_channel_first and any(node.op_type == "NonMaxSuppression" for node in grap
 
 session = ort.InferenceSession(raw, providers=["CPUExecutionProvider"])
 meta = session.get_modelmeta().custom_metadata_map
+
+def _parse_bool_meta(val):
+    if val is None:
+        return None
+    norm = str(val).strip().lower()
+    if norm in ("true", "1"):
+        return True
+    if norm in ("false", "0"):
+        return False
+    return None
+
+import re
+e2e_meta = _parse_bool_meta(meta.get("end2end"))
+nms_direct = _parse_bool_meta(meta.get("nms"))
+args_val = meta.get("args", "") or ""
+graph_nms_meta = bool(nms_direct is True or re.search(r"[\x27\x22]nms[\x27\x22]\s*:\s*(True|true|1)\b", args_val))
+if is_end_to_end and not (e2e_meta is True or graph_nms_meta):
+    raise ValueError(
+        "END_TO_END [1,N,6] 模型缺少 end2end=true 或 nms=true 元数据，C++ Detector(output_format=auto) 将失败关闭拒绝加载"
+    )
+
 encoded = meta.get("names", "")
 if not encoded:
     raise ValueError("ONNX 缺少 names 类别元数据")
@@ -159,11 +185,15 @@ print(json.dumps({
     "input_shape": inp_dims,
     "output_shape": out_dims,
     "output_contract": output_contract,
+    "end2end_meta": e2e_meta,
+    "graph_nms_meta": graph_nms_meta,
     "names": names,
     "raw_names": encoded,
 }, ensure_ascii=False))
 '@
-    $output = & $PythonExe -c $script $ModelPath $ImgSize 2>&1
+    $scriptB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($script))
+    $loader = 'import base64,sys; exec(base64.b64decode(sys.argv.pop(1)).decode())'
+    $output = & $PythonExe -c $loader $scriptB64 $ModelPath $ImgSize 2>&1
     if ($LASTEXITCODE -ne 0) {
         throw "ONNX 契约校验失败：`n$($output -join "`n")"
     }
@@ -329,6 +359,7 @@ function Extract-XenJsonFromSshOutput([string]$RawOutput) {
         throw 'SSH 回读输出为空。'
     }
     $clean = $RawOutput.TrimStart([char]0xFEFF)
+    $clean = [regex]::Replace($clean, '\x1B(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\))', '')
     $clean = [regex]::Replace($clean, '[\x00-\x08\x0B\x0C\x0E-\x1F]', '')
     $m = [regex]::Match($clean, 'XEN_READBACK_JSON_BEGIN\s*(\{[\s\S]*?\})\s*XEN_READBACK_JSON_END')
     if ($m.Success) {
