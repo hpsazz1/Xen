@@ -476,13 +476,53 @@ bool Runtime::Impl::configure_movement(const movement::Config& value) noexcept {
         auto worker = std::make_shared<movement::Worker>(mouse, [this] {
             // 只沿用应用已有输出开关/急停；身法没有视觉、武器或地面前提。
             return config.mouse.allow_send_input && !stop_requested.load() &&
-                !safety_gate.grenade_suspended() && safety_gate.output_armed() && !safety_gate.emergency_stopped();
+                !safety_gate.grenade_suspended() && safety_gate.output_armed() && !safety_gate.emergency_stopped() &&
+                (!output_arbiter || !output_arbiter->output_faulted());
         }, [this](bool suspended) {
             if (auto counter_strafe = auto_stop_worker.load()) {
                 counter_strafe->set_movement_suspended(suspended);
                 return !suspended || counter_strafe->movement_suspension_ready();
             }
             return true;
+        });
+        worker->set_output_lease_acquirer([this](std::string& reason) -> movement::Worker::OutputLease {
+            if (!config.mouse.allow_send_input || stop_requested.load() ||
+                safety_gate.grenade_suspended() || !safety_gate.output_armed() ||
+                safety_gate.emergency_stopped() ||
+                (output_arbiter && output_arbiter->output_faulted())) {
+                reason = "当前不允许输出";
+                return {};
+            }
+            if (safety_gate.movement_suspended()) {
+                reason = "身法输出租约已占用";
+                return {};
+            }
+            // 先挂起 Aim/Trigger/AutoStop/Recoil，再短持并释放 barrier 以排空在途硬件事务，
+            // 避免跨 200-850ms 身法执行期持有 arbiter mutex 造成死锁。
+            safety_gate.set_movement_suspended(true);
+            if (output_arbiter) {
+                auto barrier = output_arbiter->try_enter_cleanup(std::chrono::milliseconds(120));
+                if (!barrier.owns_lock()) {
+                    safety_gate.set_movement_suspended(false);
+                    reason = "输出通道忙";
+                    return {};
+                }
+            }
+            movement::Worker::OutputLease lease;
+            lease.valid = [this] {
+                return config.mouse.allow_send_input && !stop_requested.load() &&
+                    !safety_gate.grenade_suspended() && safety_gate.output_armed() &&
+                    !safety_gate.emergency_stopped() &&
+                    (!output_arbiter || !output_arbiter->output_faulted());
+            };
+            lease.finish = [this](bool cleanup_known) {
+                safety_gate.set_movement_suspended(false);
+                if (!cleanup_known) {
+                    safety_gate.emergency_stop();
+                    if (output_arbiter) output_arbiter->latch_output_fault();
+                }
+            };
+            return lease;
         });
         if (!worker->start(value)) {
             movement_start_failed = true;
@@ -515,8 +555,12 @@ bool Runtime::Impl::stop_grenade_outputs(std::string& reason) {
     const auto deadline = std::chrono::steady_clock::now() +
         std::chrono::milliseconds(std::clamp(config.mouse.kmbox_command_timeout_ms, 1, 1000) + 100);
     std::unique_lock<std::timed_mutex> barrier;
-    while (output_arbiter && std::chrono::steady_clock::now() < deadline) {
-        barrier = output_arbiter->try_enter_cleanup();
+    while (output_arbiter) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) break;
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+        barrier = output_arbiter->try_enter_cleanup(
+            std::clamp(remaining, std::chrono::milliseconds(1), std::chrono::milliseconds(100)));
         if (barrier.owns_lock()) break;
     }
     if (output_arbiter && !barrier.owns_lock()) {

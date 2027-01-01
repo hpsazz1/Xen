@@ -43,7 +43,7 @@ struct LocalColorMatch {
     cv::Vec3d color{};
 };
 
-std::vector<Blob> components(const cv::Mat& mask, cv::Mat& labels);
+std::vector<Blob> components(const cv::Mat& mask, cv::Mat& labels, int min_area = 1);
 double median(std::vector<double> values);
 bool marker_core_color(const cv::Mat& frame, const cv::Mat& color_labels, int label,
                        const cv::Rect& box, cv::Vec3d& color);
@@ -54,7 +54,8 @@ bool fit_tip_from_white(const cv::Mat& white_labels, int label, const cv::Rect& 
                         const cv::Point2d& center, double radius, cv::Point2d& tip, double& yaw_deg);
 bool fit_tip_soft_centroid(const cv::Mat& frame, const cv::Point2d& center, double radius,
                            double coarse_yaw_deg, cv::Point2d& tip, double& yaw_deg);
-cv::Point2d farthest_point(const cv::Mat& labels, int label, const cv::Point2d& origin);
+cv::Point2d farthest_point(const cv::Mat& labels, int label, const cv::Point2d& origin,
+                           const cv::Rect& roi = {});
 
 TipGeometry tip_geometry(const cv::Mat& frame, const cv::Mat& white_labels,
                          const Blob& tip, double base_distance);

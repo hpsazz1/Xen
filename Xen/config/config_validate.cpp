@@ -509,9 +509,12 @@ bool validate_typed_config_values(const CSimpleIniA& ini,
         {"trigger", "range_percent"},
         {"trigger", "general_height_percent"},
         {"trigger", "min_confidence"},
+        // 兼容旧配置键名（TriggerConfig 内部字段保留给历史单测）
         {"trigger", "sniper_body_aim_height_ratio"},
         {"trigger", "lead_gate_ms"},
         {"grenade_alignment", "auto_walk_radius_units"},
+        {"grenade_alignment", "max_error_px"},
+        {"grenade_alignment", "comfort_error_px"},
         {"recoil", "sensitivity"}, {"recoil", "crouch_scale"},
     };
     for (const auto& key : kNumberKeys) {
@@ -920,6 +923,15 @@ bool validate_app_config(const AppConfig& config,
             config.grenade_alignment.auto_walk_radius_units < 0.0 ||
             config.grenade_alignment.auto_walk_radius_units > 2000.0) {
             error = "道具自动走位半径参数非法（允许范围 0 至 2000 单位）";
+            return false;
+        }
+        if (!std::isfinite(config.grenade_alignment.max_error_px) ||
+            config.grenade_alignment.max_error_px < 0.05 ||
+            config.grenade_alignment.max_error_px > 5.0 ||
+            !std::isfinite(config.grenade_alignment.comfort_error_px) ||
+            config.grenade_alignment.comfort_error_px < 0.05 ||
+            config.grenade_alignment.comfort_error_px > config.grenade_alignment.max_error_px) {
+            error = "道具精对误差阈值非法（允许范围 0.05 至 5.0 像素，且 comfort_error_px <= max_error_px）";
             return false;
         }
         if (config.radar.enabled) {

@@ -185,6 +185,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (!crash_handler.install(crash_log_dir)) {
         LOG_ERROR("app", "崩溃诊断安装失败");
     }
+    struct LogAndCrashGuard {
+        CrashHandler& handler;
+        bool active = true;
+        void shutdown() noexcept {
+            if (!active) return;
+            active = false;
+            handler.uninstall();
+            Log::shutdown();
+        }
+        ~LogAndCrashGuard() noexcept { shutdown(); }
+    } log_and_crash_guard{crash_handler};
 
     auto shared_gsi = std::make_shared<weapon::GsiReceiver>();
     auto active_gsi_config = config.gsi;
@@ -248,8 +259,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (!startup_boundary.observe_overlay_initialization(
             overlay.init(config.ui))) {
         LOG_ERROR("app", "Overlay 初始化失败");
-        crash_handler.uninstall();
-        Log::shutdown();
         return startup_boundary.finish(0);
     }
 
@@ -1036,8 +1045,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     human_motion_collector.stop(input_device);
     if (input_device) input_device->close();
     overlay.shutdown();
-    crash_handler.uninstall();
-    Log::shutdown();
+    log_and_crash_guard.shutdown();
     return startup_boundary.finish(
         release_restart_requested
             ? static_cast<int>(app::detail::kReleaseRestartExitCode)

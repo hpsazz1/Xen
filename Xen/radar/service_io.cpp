@@ -458,9 +458,7 @@ bool Service::set_spawn_verified(const std::string& map, const std::string& team
             output.close();
             if (!output) { error = "出生点表写回失败"; return false; }
         }
-        std::error_code code;
-        std::filesystem::rename(temporary,path,code);
-        if (code) { error = "出生点表替换失败"; return false; }
+        if (!service_detail::replace_file(temporary, path)) { error = "出生点表替换失败"; return false; }
         auto& memory = library_.spawns[map_key][team_key][slot];
         if (map_key==map_ && team_key==team_ && !verified) {
             confirmed_spawn_.reset();

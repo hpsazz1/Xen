@@ -5,7 +5,7 @@
 ## 当前入口
 
 - [2026-12-26 主线更新与整理记录](../assets/guide/releases/2026-12-26.md) · [10 月 12 日历史基线](../assets/guide/releases/2026-10-12.md)：列出受测提交、验证范围及未执行门禁。
-- 63 份带日期的历史专项报告统一归档在 `tests/reports/`；11 个退役旧诊断/测试脚本归档在 `scripts/archive/`。本地与辅机测试结束后可用 `pwsh -NoProfile -File scripts/clean_test_artifacts.ps1 -DryRun` 核对并清理临时产物与录像。
+- 63 份带日期的历史专项报告统一归档在 `tests/reports/`；15 个退役旧诊断/测试脚本归档在 `scripts/archive/`。本地与辅机测试结束后可用 `pwsh -NoProfile -File scripts/clean_test_artifacts.ps1 -DryRun` 核对并清理临时产物与录像。
 - 先对受影响目标使用 Release 构建，再运行匹配的 CTest；完整矩阵只用于正式发布、共享 ABI/运行库等扩大影响面的变化。文档变更只做文档检查。
 - 可用 `ctest --test-dir build/nvidia -C Release -N` 查看该目录已经配置的集合；DirectML/OpenVINO 换用对应固定目录。测试集合依赖本机模型与 SDK 配置，未注册不表示已通过。
 - [实际 EXE 退出](reports/xen_exe_shutdown_validation_20261011.md)与[Runtime/弹窗组件组合](reports/runtime_file_dialog_shutdown_validation_20261011.md)分别证明各自入口；桌面探针需要真实桌面操作，不是无人值守 CTest。

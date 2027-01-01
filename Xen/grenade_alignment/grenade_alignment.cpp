@@ -449,8 +449,13 @@ Match refine_match(const cv::Mat& reference,const cv::Mat& current,Match coarse,
     template_mask(excluded).setTo(0);input_mask(excluded).setTo(0);
     cv::Mat warp=(cv::Mat_<float>(2,3)<<1,0,static_cast<float>(coarse.shift.x),
                                         0,1,static_cast<float>(coarse.shift.y));
-    const double score=cv::findTransformECCWithMask(reference,current,template_mask,input_mask,warp,
-        cv::MOTION_TRANSLATION,{cv::TermCriteria::COUNT|cv::TermCriteria::EPS,30,1e-5},1);
+    double score = 0.0;
+    try {
+        score=cv::findTransformECCWithMask(reference,current,template_mask,input_mask,warp,
+            cv::MOTION_TRANSLATION,{cv::TermCriteria::COUNT|cv::TermCriteria::EPS,30,1e-5},1);
+    } catch (const cv::Exception&) {
+        return coarse;
+    }
     const cv::Point2d refined(warp.at<float>(0,2),warp.at<float>(1,2));
     if(!std::isfinite(score)||!std::isfinite(refined.x)||!std::isfinite(refined.y)||
         std::abs(refined.x-coarse.shift.x)>side*kAgreementRatio||
@@ -1371,7 +1376,9 @@ Result run(const Reference& reference, const AppConfig& config,
             detail::Dependencies dependencies{
                 [&](const CaptureConfig&){return std::make_unique<SharedCapture>(stream.grab);},
                 []{return Clock::now();},
-                [](std::chrono::milliseconds duration){std::this_thread::sleep_for(duration);},
+                [](std::chrono::milliseconds duration){
+                    detail::wait_high_resolution(std::chrono::duration_cast<std::chrono::microseconds>(duration));
+                },
                 stream.source ? stream.source : []{return source_context::disabled_focused_snapshot();},
                 stream.settle_before_alignment};
             auto result = detail::run_with_dependencies(reference,config,std::move(device),canceled,
@@ -1382,7 +1389,9 @@ Result run(const Reference& reference, const AppConfig& config,
         detail::Dependencies dependencies{
             [](const CaptureConfig& value){return create_capture(value);},
             []{return Clock::now();},
-            [](std::chrono::milliseconds duration){std::this_thread::sleep_for(duration);},
+            [](std::chrono::milliseconds duration){
+                detail::wait_high_resolution(std::chrono::duration_cast<std::chrono::microseconds>(duration));
+            },
             []{return source_context::disabled_focused_snapshot();},
             stream.settle_before_alignment};
         auto result=detail::run_with_dependencies(reference,config,std::move(device),canceled,
@@ -1415,7 +1424,7 @@ ImageProbe probe_image(const Reference& reference,const AppConfig& config,
             if (stream.grab(candidate)==CaptureStatus::FRAME) {
                 frame=std::move(candidate);got=true;break;
             }
-            std::this_thread::sleep_for(2ms);
+            detail::wait_high_resolution(std::chrono::milliseconds(2));
         }
         if (!got || !geometry_matches(reference,frame)) return result;
         const auto now=Clock::now();

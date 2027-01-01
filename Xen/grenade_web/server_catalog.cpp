@@ -16,6 +16,35 @@
 
 namespace grenade_web::detail {
 
+namespace {
+void write_json_atomic(const std::filesystem::path& target, const std::string& payload, const char* label) {
+    auto tmp_path = target;
+    tmp_path += ".tmp";
+    {
+        std::ofstream output(tmp_path, std::ios::binary | std::ios::trunc);
+        if (!output) throw std::runtime_error(std::string(label) + "不可写");
+        output << payload;
+        output.flush();
+        if (!output) throw std::runtime_error(std::string(label) + "写入失败");
+    }
+#ifdef _WIN32
+    if (!MoveFileExW(tmp_path.c_str(), target.c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        std::error_code ec;
+        std::filesystem::remove(tmp_path, ec);
+        throw std::runtime_error(std::string(label) + "原子替换失败");
+    }
+#else
+    std::error_code ec;
+    std::filesystem::rename(tmp_path, target, ec);
+    if (ec) {
+        std::filesystem::remove(tmp_path, ec);
+        throw std::runtime_error(std::string(label) + "原子替换失败");
+    }
+#endif
+}
+} // namespace
+
 std::vector<std::string> local_urls(const Config& config, std::uint16_t port) {
     const auto url = [port](const std::string& address) { return "http://" + address + ":" + std::to_string(port) + "/"; };
     if (config.bind_address != "0.0.0.0") return {url(config.bind_address)};
@@ -216,10 +245,7 @@ std::string Server::Impl::set_mark(const Json& body) {
     if (mark.empty()) document["marks"].erase(plan_id);
     else document["marks"][plan_id] = {{"mark",mark},{"updated_at",now},
         {"name",name},{"name_zh",name_zh},{"map",map},{"team",team}};
-    std::ofstream output(marks_path(),std::ios::binary | std::ios::trunc);
-    if (!output) throw std::runtime_error("复核标记文件不可写");
-    output << document.dump(2) << '\n';
-    if (!output) throw std::runtime_error("复核标记文件写入失败");
+    write_json_atomic(marks_path(), document.dump(2) + '\n', "复核标记文件");
     return document.dump();
 }
 
@@ -272,10 +298,7 @@ std::string Server::Impl::set_name_fix(const Json& body) {
         {"group_key",group_key},{"label",label},{"updated_at",utc_timestamp()}};
     document["schema_version"] = 1;
     document["updated_at"] = utc_timestamp();
-    std::ofstream output(name_fixes_path(),std::ios::binary | std::ios::trunc);
-    if (!output) throw std::runtime_error("中文名纠错文件不可写");
-    output << document.dump(2) << '\n';
-    if (!output) throw std::runtime_error("中文名纠错文件写入失败");
+    write_json_atomic(name_fixes_path(), document.dump(2) + '\n', "中文名纠错文件");
     return document.dump();
 }
 

@@ -357,12 +357,14 @@ GrenadeAutoWalkOutcome run_grenade_auto_walk(
 
     const auto cleanup = [&]() noexcept -> bool {
         if (!keyboard_debt) return true;
+        bool shift_ok = true;
         if (active_shift) {
-            (void)kb_ack(device.set_left_shift_key(false));
-            active_shift = false;
+            shift_ok = kb_ack(device.set_left_shift_key(false));
+            if (shift_ok) active_shift = false;
         }
         active_mask = 0;
-        const bool ok = kb_ack(device.cleanup_wasd_keyboard());
+        const bool wasd_ok = kb_ack(device.cleanup_wasd_keyboard());
+        const bool ok = wasd_ok && shift_ok;
         if (ok) keyboard_debt = false;
         return ok;
     };
@@ -497,7 +499,11 @@ GrenadeAutoWalkOutcome run_grenade_auto_walk(
 
         // 反向急停刹车
         if (active_shift) {
-            (void)kb_ack(device.set_left_shift_key(false));
+            if (!kb_ack(device.set_left_shift_key(false))) {
+                out.message = "Shift 释放未确认";
+                out.cleanup_known = cleanup();
+                return out;
+            }
             active_shift = false;
         }
         const std::uint8_t brake_mask = opposite_wasd(active_mask);
@@ -536,11 +542,24 @@ GrenadeAutoWalkOutcome run_grenade_auto_walk(
             out.cleanup_known = cleanup();
             return out;
         }
-        const auto p = context.radar->latest_position();
+        auto p = context.radar->latest_position();
         if (!p || !p->valid) {
-            out.message = "精修期间雷达位置无效，已停止走位";
-            out.cleanup_known = cleanup();
-            return out;
+            const auto glitch_start = Clock::now();
+            while (!p || !p->valid) {
+                if (!permitted() || user_interrupt_pressed(device)) {
+                    out.canceled = true;
+                    out.message = "微调期间已取消道具自动走位";
+                    out.cleanup_known = cleanup();
+                    return out;
+                }
+                if (std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - glitch_start).count() > kGlitchGraceMs) {
+                    out.message = "精修期间雷达位置持续无效，已停止走位";
+                    out.cleanup_known = cleanup();
+                    return out;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                p = context.radar->latest_position();
+            }
         }
         const double dx = target_x - p->world_x;
         const double dy = target_y - p->world_y;
@@ -581,9 +600,17 @@ GrenadeAutoWalkOutcome run_grenade_auto_walk(
             out.cleanup_known = cleanup();
             return out;
         }
-        (void)kb_ack(device.set_wasd_keyboard(0));
+        if (!kb_ack(device.set_wasd_keyboard(0))) {
+            out.message = "精修方向键释放未确认";
+            out.cleanup_known = cleanup();
+            return out;
+        }
         active_mask = 0;
-        (void)kb_ack(device.set_left_shift_key(false));
+        if (!kb_ack(device.set_left_shift_key(false))) {
+            out.message = "精修 Shift 释放未确认";
+            out.cleanup_known = cleanup();
+            return out;
+        }
         active_shift = false;
         if (!sleep_check(95, permitted, device)) {
             out.canceled = true;

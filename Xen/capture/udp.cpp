@@ -165,7 +165,10 @@ public:
 
     void close() noexcept override {
         stop_requested_.store(true, std::memory_order_release);
-        frame_condition_.notify_all();
+        {
+            std::lock_guard<std::mutex> lock(condition_mutex_);
+            frame_condition_.notify_all();
+        }
         try {
             if (worker_.joinable()) worker_.join();
         } catch (...) {
@@ -304,7 +307,10 @@ private:
                 !resolve_udp_frame_geometry(config_, height, width, geometry)) {
                 fail(CaptureStatus::INVALID_CONFIG,
                      "UDP MJPEG 解码尺寸与几何配置不兼容");
-                frame_condition_.notify_all();
+                {
+                    std::lock_guard<std::mutex> lock(condition_mutex_);
+                    frame_condition_.notify_all();
+                }
                 return false;
             }
             const cv::Mat decoded = cv::imdecode(
@@ -318,7 +324,10 @@ private:
                     config_, decoded.cols, decoded.rows, geometry)) {
                 fail(CaptureStatus::INVALID_CONFIG,
                      "UDP MJPEG 解码尺寸与几何配置不兼容");
-                frame_condition_.notify_all();
+                {
+                    std::lock_guard<std::mutex> lock(condition_mutex_);
+                    frame_condition_.notify_all();
+                }
                 return false;
             }
 
@@ -353,7 +362,10 @@ private:
             frames_.publish(write_slot);
             published_sequence_.store(sequence_, std::memory_order_release);
             status_.store(CaptureStatus::FRAME, std::memory_order_release);
-            frame_condition_.notify_one();
+            {
+                std::lock_guard<std::mutex> lock(condition_mutex_);
+                frame_condition_.notify_one();
+            }
             return true;
         } catch (...) {
             frames_.record_drop();
@@ -434,7 +446,10 @@ private:
                         fail(CaptureStatus::FAILURE,
                              "UDP MJPEG 接收失败，Winsock 错误码: " +
                                  std::to_string(error));
-                        frame_condition_.notify_all();
+                        {
+                            std::lock_guard<std::mutex> lock(condition_mutex_);
+                            frame_condition_.notify_all();
+                        }
                         return;
                     }
                     const auto silent_ms =
@@ -443,7 +458,10 @@ private:
                     if (silent_ms >= config_.udp_disconnect_timeout_ms) {
                         fail(CaptureStatus::ACCESS_LOST,
                              "UDP MJPEG 数据流超时，采集会话已失效");
-                        frame_condition_.notify_all();
+                        {
+                            std::lock_guard<std::mutex> lock(condition_mutex_);
+                            frame_condition_.notify_all();
+                        }
                         return;
                     }
                     status_.store(CaptureStatus::NO_FRAME,
@@ -463,7 +481,10 @@ private:
                     if (silent_ms >= config_.udp_disconnect_timeout_ms) {
                         fail(CaptureStatus::ACCESS_LOST,
                              "UDP MJPEG 长时间未收到可解码帧，采集会话已失效");
-                        frame_condition_.notify_all();
+                        {
+                            std::lock_guard<std::mutex> lock(condition_mutex_);
+                            frame_condition_.notify_all();
+                        }
                         return;
                     }
                 }
@@ -475,7 +496,10 @@ private:
         } catch (...) {
             fail(CaptureStatus::FAILURE,
                  "UDP MJPEG 接收线程发生未知异常");
-            frame_condition_.notify_all();
+            {
+                std::lock_guard<std::mutex> lock(condition_mutex_);
+                frame_condition_.notify_all();
+            }
         }
     }
 

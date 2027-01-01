@@ -89,11 +89,28 @@ inline std::vector<Detection> enemy_detections(std::span<const Detection> origin
     const float ambiguous_friendly_min_confidence = radar_teammate_in_front_cone ? 0.28f : 0.34f;
     const float ambiguous_enemy_body_max_confidence = radar_teammate_in_front_cone ? 0.78f : 0.72f;
     const float ambiguous_friendly_enemy_ratio = radar_teammate_in_front_cone ? 0.55f : 0.65f;
+    // 先执行规则 A（同部位高重合且友军头置信度 >= 敌方头）过滤，再供规则 D 判定高可信敌方头，
+    // 防止已被友军头压制的误检敌头免疫 Rule D 导致重叠躯干穿透误锁队友。
+    std::vector<const Detection*> rule_a_enemy_heads;
+    rule_a_enemy_heads.reserve(enemy_heads.size());
+    for (const Detection* eh : enemy_heads) {
+        bool suppressed_by_rule_a = false;
+        for (const Detection* fh : friendly_heads) {
+            if (detection_iou(*eh, *fh) >= kSamePartConflictIou && fh->confidence >= eh->confidence) {
+                suppressed_by_rule_a = true;
+                break;
+            }
+        }
+        if (!suppressed_by_rule_a) {
+            rule_a_enemy_heads.push_back(eh);
+        }
+    }
+
     constexpr float kAmbiguousEnemyHeadHighConfidence = 0.72f;
     const auto has_high_conf_enemy_head = [&](const Detection& eb) noexcept {
         const float ebh = eb.y2 - eb.y1;
         if (!(ebh > 0.0f)) return false;
-        for (const Detection* eh : enemy_heads) {
+        for (const Detection* eh : rule_a_enemy_heads) {
             if (eh->confidence < kAmbiguousEnemyHeadHighConfidence) continue;
             const float ecx = (eh->x1 + eh->x2) * 0.5f;
             const float ecy = (eh->y1 + eh->y2) * 0.5f;
@@ -112,47 +129,38 @@ inline std::vector<Detection> enemy_detections(std::span<const Detection> origin
             !has_high_conf_enemy_head(eb);
     };
     std::vector<const Detection*> surviving_enemy_heads;
-    surviving_enemy_heads.reserve(enemy_heads.size());
+    surviving_enemy_heads.reserve(rule_a_enemy_heads.size());
     result.reserve(original.size());
 
-    // 先判定敌方头框：
-    // 规则 A：同部位高重合（IoU >= 0.45）且友军头置信度 >= 敌方头置信度 -> 抑制；
+    // 基于规则 A 存活敌方头框继续执行规则 B：
     // 规则 B：敌方头位于友军身体上部头区且无更高置信度的有效敌方身体包容（且该敌方身体未命中规则 D 歧义冲突）-> 抑制。
-    for (const Detection* eh : enemy_heads) {
+    for (const Detection* eh : rule_a_enemy_heads) {
         const float eh_h = eh->y2 - eh->y1;
         const float ecx = (eh->x1 + eh->x2) * 0.5f;
         const float ecy = (eh->y1 + eh->y2) * 0.5f;
         bool suppressed = false;
-        for (const Detection* fh : friendly_heads) {
-            if (detection_iou(*eh, *fh) >= kSamePartConflictIou && fh->confidence >= eh->confidence) {
-                suppressed = true;
-                break;
-            }
-        }
-        if (!suppressed) {
-            for (const Detection* fb : friendly_bodies) {
-                const float fbh = fb->y2 - fb->y1;
-                if (!(fbh > 0.0f)) continue;
-                const bool in_friendly_head_zone =
-                    ecx >= fb->x1 && ecx <= fb->x2 &&
-                    ecy >= fb->y1 - 0.10f * fbh && ecy <= fb->y1 + 0.35f * fbh &&
-                    eh_h <= 0.40f * fbh;
-                if (!in_friendly_head_zone) continue;
-                bool has_stronger_enemy_body = false;
-                for (const Detection* eb : enemy_bodies) {
-                    const float ebh = eb->y2 - eb->y1;
-                    if (ebh >= 0.50f * fbh && eb->confidence > fb->confidence &&
-                        !is_ambiguous_same_box_body(*eb, *fb) &&
-                        ecx >= eb->x1 && ecx <= eb->x2 &&
-                        ecy >= eb->y1 - 0.10f * ebh && ecy <= eb->y1 + 0.35f * ebh) {
-                        has_stronger_enemy_body = true;
-                        break;
-                    }
-                }
-                if (!has_stronger_enemy_body) {
-                    suppressed = true;
+        for (const Detection* fb : friendly_bodies) {
+            const float fbh = fb->y2 - fb->y1;
+            if (!(fbh > 0.0f)) continue;
+            const bool in_friendly_head_zone =
+                ecx >= fb->x1 && ecx <= fb->x2 &&
+                ecy >= fb->y1 - 0.10f * fbh && ecy <= fb->y1 + 0.35f * fbh &&
+                eh_h <= 0.40f * fbh;
+            if (!in_friendly_head_zone) continue;
+            bool has_stronger_enemy_body = false;
+            for (const Detection* eb : enemy_bodies) {
+                const float ebh = eb->y2 - eb->y1;
+                if (ebh >= 0.50f * fbh && eb->confidence > fb->confidence &&
+                    !is_ambiguous_same_box_body(*eb, *fb) &&
+                    ecx >= eb->x1 && ecx <= eb->x2 &&
+                    ecy >= eb->y1 - 0.10f * ebh && ecy <= eb->y1 + 0.35f * ebh) {
+                    has_stronger_enemy_body = true;
                     break;
                 }
+            }
+            if (!has_stronger_enemy_body) {
+                suppressed = true;
+                break;
             }
         }
         if (!suppressed) {

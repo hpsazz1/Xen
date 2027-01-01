@@ -107,8 +107,8 @@ Detection detect_self(const cv::Mat& bgr, const DetectOptions& options) {
     cv::Mat white_labels, color_labels;
     // 白尖的外沿会带一圈高饱和描边；先去掉细描边，避免它改变自身圆的可见质心。
     cv::morphologyEx(color,color,cv::MORPH_OPEN,denoise);
-    const auto whites = components(white,white_labels);
-    const auto colors = components(color,color_labels);
+    const auto whites = components(white,white_labels,4);
+    const auto colors = components(color,color_labels,20);
     std::vector<Blob> tips;
     for (const auto& blob : whites)
         if (blob.area >= 8 && blob.area <= 120 && blob.box.width >= 2 && blob.box.width <= 20 &&
@@ -200,7 +200,7 @@ Detection detect_self(const cv::Mat& bgr, const DetectOptions& options) {
     }
     const auto& pair = pairs.front();
     const auto center = pair.circle->enclosing_center;
-    const auto tip = farthest_point(white_labels,pair.tip->label,center);
+    const auto tip = farthest_point(white_labels,pair.tip->label,center,pair.tip->box);
     result.yaw_screen_deg = wrap_degrees(std::atan2(tip.x - center.x,
         -(tip.y - center.y)) * kDegreesPerRadian);
     cv::Point2d position = center;

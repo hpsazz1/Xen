@@ -634,6 +634,19 @@ void test_safety_gate() {
            "道具借用关闭所有生产输出，但保留用户武装与按键事实");
     gate.set_grenade_suspended(false);
     expect(gate.can_dispatch(), "正常归还恢复现有许可");
+    gate.set_movement_suspended(true);
+    expect(gate.movement_suspended() && gate.output_armed() && gate.hold_active() &&
+               !gate.can_dispatch() && !gate.can_dispatch_auxiliary() && !gate.can_dispatch_recoil(),
+           "身法借用挂起必须阻断 Aim/Trigger/AutoStop/Recoil 全部输出并保留武装事实");
+    gate.set_movement_suspended(false);
+    expect(!gate.movement_suspended() && gate.can_dispatch(),
+           "身法归还后必须恢复输出许可");
+    gate.set_movement_suspended(true);
+    gate.reset_session();
+    expect(!gate.movement_suspended(), "reset_session 必须清零身法挂起状态");
+    gate.set_input_health(true);
+    expect(gate.arm(), "重置后允许重新武装");
+    gate.set_hold(true);
     gate.block_visual_output();
     expect(gate.visual_output_blocked() && gate.output_armed() && !gate.emergency_stopped() &&
            gate.can_dispatch_recoil() && !gate.can_dispatch_auxiliary() && !gate.can_dispatch(),

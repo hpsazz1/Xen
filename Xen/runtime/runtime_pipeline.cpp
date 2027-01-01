@@ -380,12 +380,17 @@ void Runtime::Impl::pipeline_loop() noexcept {
     runtime::detail::CollectionFrameGate collection_frame_gate;
     runtime::detail::AimWeaponSessionGate aim_weapon_session;
     runtime::detail::AimPartGate aim_part_gate;
-    const auto sample_aim_weapon_session = [this, &aim_weapon_session] {
+    weapon::WeaponSnapshot last_sampled_weapon_snapshot;
+    weapon::Clock::time_point last_sampled_weapon_at{};
+    const auto sample_aim_weapon_session = [this, &aim_weapon_session, &last_sampled_weapon_snapshot, &last_sampled_weapon_at] {
         // 函数实参不保证从左到右求值；必须先读状态，再取用于有效期检查的时间。
         const auto current_weapon = config.gsi.enabled ? gsi_receiver->snapshot() : weapon::WeaponSnapshot{};
+        const auto now = weapon::Clock::now();
+        last_sampled_weapon_snapshot = current_weapon;
+        last_sampled_weapon_at = now;
         const auto source = source_context::disabled_focused_snapshot();
         return aim_weapon_session.update(current_weapon, config.gsi.enabled, source, false,
-            safety_gate.hold_active(), weapon::Clock::now(), config.team_filter.enabled);
+            safety_gate.hold_active(), now, config.team_filter.enabled);
     };
     const bool probes_enabled = config.runtime.enable_performance_probes;
     std::chrono::steady_clock::time_point last_phantom_head_log_at{};
@@ -605,11 +610,29 @@ void Runtime::Impl::pipeline_loop() noexcept {
                     scene_bgr = &whiteout_cpu_frame.bgr;
                 }
                 if (scene_bgr && !scene_bgr->empty()) {
+                    detector::detail::GsiSceneHints gsi_hints;
+                    if (config.gsi.enabled &&
+                        last_sampled_weapon_snapshot.identity_match &&
+                        last_sampled_weapon_snapshot.player_playing &&
+                        last_sampled_weapon_at < last_sampled_weapon_snapshot.valid_until) {
+                        gsi_hints.valid = true;
+                        if (last_sampled_weapon_snapshot.player_flashed) {
+                            gsi_hints.has_flashed = true;
+                            gsi_hints.flashed = *last_sampled_weapon_snapshot.player_flashed;
+                        }
+                        if (last_sampled_weapon_snapshot.player_smoked) {
+                            gsi_hints.has_smoked = true;
+                            gsi_hints.smoked = *last_sampled_weapon_snapshot.player_smoked;
+                        }
+                        if (last_sampled_weapon_snapshot.player_burning) {
+                            gsi_hints.burning = *last_sampled_weapon_snapshot.player_burning;
+                        }
+                    }
                     detector::detail::SceneStateMetrics scene_metrics;
                     const bool guarding_aim = !aim_frame.detections.empty();
                     auto& guard_target = guarding_aim ? aim_frame.detections : detections;
                     const bool guard_modified = runtime::detail::apply_scene_state_guard(
-                            *scene_bgr, guard_target, &scene_metrics);
+                            *scene_bgr, guard_target, &scene_metrics, gsi_hints);
                     const auto log_now = std::chrono::steady_clock::now();
                     if (guard_modified) {
                         if (scene_metrics.flashbang_whiteout) {
@@ -642,12 +665,13 @@ void Runtime::Impl::pipeline_loop() noexcept {
                         }
                     }
                     if (!scene_metrics.flashbang_whiteout &&
-                        scene_metrics.molotov_glare_ratio >= detector::detail::kMolotovGlareLogThreshold) {
+                        (scene_metrics.molotov_glare_ratio >= detector::detail::kMolotovGlareLogThreshold ||
+                         gsi_hints.burning > 0)) {
                         if (last_molotov_log_at == std::chrono::steady_clock::time_point{} ||
                             log_now - last_molotov_log_at >= std::chrono::seconds(2)) {
                             LOG_INFO("runtime",
-                                     "火焰强光诊断: molotov_glare_ratio={:.2f}, mean_luma={:.1f}, std={:.1f}",
-                                     scene_metrics.molotov_glare_ratio, scene_metrics.mean_luma,
+                                     "火焰强光诊断: molotov_glare_ratio={:.2f}, gsi_burning={}, mean_luma={:.1f}, std={:.1f}",
+                                     scene_metrics.molotov_glare_ratio, gsi_hints.burning, scene_metrics.mean_luma,
                                      scene_metrics.luma_stddev);
                             last_molotov_log_at = log_now;
                         }

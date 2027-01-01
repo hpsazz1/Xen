@@ -1,6 +1,7 @@
 #include "recoil/recoil_worker.h"
 #include "recoil/recoil_execution_events.h"
 #include "recoil/human_recoil_profile_internal.h"
+#include "common/timing.h"
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
@@ -47,7 +48,10 @@ public:
                 pending_tracking_items.push_back({aim_sequence, dx, dy});
             }
         }
-        wake.notify_one();
+        {
+            std::lock_guard<std::mutex> wake_lock(mutex);
+            wake.notify_one();
+        }
     }
     bool has_pending_tracking() noexcept {
         std::lock_guard<std::mutex> lock(tracking_mutex);
@@ -290,6 +294,7 @@ public:
         } else {records[(records_begin+records_count)%records.size()]=value;++records_count;}
     }
     void run() noexcept {
+        xen::common::timing::ScopedTimerResolution timer_resolution(true);
         try {
             while (!stopping.load()) {
                 if (canceled.exchange(false)) {
@@ -362,6 +367,7 @@ public:
                 const auto before_firing_id = sampled_firing_id;
                 const auto before_firing_uncertainty_ns = sampled_firing_uncertainty_ns;
                 auto decision = controller.advance(before, RecoilClock::now());
+                const auto next_deadline = decision.next_deadline;
                 arbiter->set_recoil_y_owned(!calibration_budget &&
                     (decision.snapshot.phase == RecoilPhase::FIRING || decision.snapshot.phase == RecoilPhase::PENDING));
                 if(!begin_if_started(before))decision.has_intent=false;
@@ -562,10 +568,17 @@ public:
                     std::unique_lock lock(mutex);
                     state = settled;
                     if(calibration_budget)calibration_state=calibration_budget->snapshot();
-                    wake.wait_for(lock, std::chrono::milliseconds(1), [&] {
-                        return stopping.load() || canceled.load() ||
-                            (config.mixed_aim && arbiter->recoil_y_owned() && has_pending_tracking());
-                    });
+                    const auto now_wait = RecoilClock::now();
+                    auto wakeup = now_wait + std::chrono::milliseconds(1);
+                    if (next_deadline != RecoilTime{} && next_deadline < wakeup) {
+                        wakeup = next_deadline > now_wait ? next_deadline : now_wait;
+                    }
+                    if (wakeup > now_wait) {
+                        wake.wait_until(lock, wakeup, [&] {
+                            return stopping.load() || canceled.load() ||
+                                (config.mixed_aim && arbiter->recoil_y_owned() && has_pending_tracking());
+                        });
+                    }
                 }
             }
             if (arbiter) arbiter->set_recoil_y_owned(false);
@@ -629,7 +642,13 @@ bool RecoilWorker::start_calibration(const RecoilConfig& config,std::shared_ptr<
         return start_impl(config);
     }catch(...){return false;}
 }
-void RecoilWorker::cancel() noexcept { impl_->canceled.store(true); impl_->wake.notify_one(); }
+void RecoilWorker::cancel() noexcept {
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->canceled.store(true);
+    }
+    impl_->wake.notify_one();
+}
 void RecoilWorker::submit_tracking_x(int dx_counts, std::uint64_t aim_sequence) noexcept {
     if (!impl_ || dx_counts == 0) return;
     impl_->submit_tracking(dx_counts, 0, aim_sequence);
@@ -643,7 +662,12 @@ std::vector<RecoilTrackingCompletion> RecoilWorker::consume_completed_tracking()
     return impl_->consume_completed_tracking();
 }
 void RecoilWorker::stop() noexcept {
-    impl_->stopping.store(true); impl_->wake.notify_one(); if (impl_->thread.joinable()) impl_->thread.join();
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->stopping.store(true);
+    }
+    impl_->wake.notify_one();
+    if (impl_->thread.joinable()) impl_->thread.join();
     // 输出线程已结束；在同一提交锁内归还Y，不能使在算的Aim帧跨过交接。
     if (impl_->arbiter) impl_->arbiter->release_recoil_y();
 }

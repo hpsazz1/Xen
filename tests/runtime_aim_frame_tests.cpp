@@ -1328,6 +1328,55 @@ int main() {
                    AimFrame::PreferredPart::BODY,
                "AWP/连狙保持 PreferredPart::BODY 瞄准上胸");
     }
+    {
+        // Rule D 回归：被更高分友军头（规则 A）压制的 >=0.72 假敌头不得免疫 Rule D。
+        TeamFilterConfig tf;
+        tf.enabled = true;
+        tf.ct_class_ids = {0, 1};
+        tf.t_class_ids = {2, 3};
+        const std::vector<int> person_ids{0, 2};
+        const std::vector<int> head_ids{1, 3};
+        const std::vector<Detection> boxes{
+            {100, 100, 160, 240, 0.50f, 0}, // 友军身体
+            {100, 100, 160, 240, 0.65f, 2}, // 敌方身体（IoU=1.0，友军>=0.34且>=0.65x）
+            {118, 102, 142, 130, 0.85f, 1}, // 友军头（更高分）
+            {118, 102, 142, 130, 0.78f, 3}, // 被规则 A 压制的假敌头（>=0.72）
+        };
+        const auto filtered = runtime::detail::enemy_detections(
+            boxes, tf, weapon::Team::CT, weapon::GamePhase::ACTIVE, true, person_ids, head_ids, false);
+        expect(filtered.empty(),
+               "Rule D 必须忽略已被规则 A 压制的假敌头并抑制重叠躯干误锁");
+    }
+    {
+        // GSI × 场景守卫融合回归
+        cv::Mat dark(320, 320, CV_8UC3, cv::Scalar(40, 40, 40));
+        cv::Mat white(320, 320, CV_8UC3, cv::Scalar(252, 252, 252));
+        cv::Mat gray_smoke(320, 320, CV_8UC3, cv::Scalar(140, 140, 140));
+        const Detection low_box{100, 100, 140, 180, 0.40f, 2};
+        const Detection high_box{180, 100, 220, 180, 0.82f, 2};
+
+        std::vector<Detection> d1{high_box};
+        detector::detail::GsiSceneHints flash_on{true, true, false, 220, 0, 0};
+        runtime::detail::apply_scene_state_guard(dark, d1, nullptr, flash_on);
+        expect(d1.empty(), "GSI flashed>=200 即使在暗画面下也必须清空检测框");
+
+        std::vector<Detection> d2{high_box};
+        detector::detail::GsiSceneHints flash_off{true, true, false, 0, 0, 0};
+        runtime::detail::apply_scene_state_guard(white, d2, nullptr, flash_off);
+        expect(d2.size() == 1, "GSI flashed==0 必须保护亮白墙/天空不被视觉白屏守卫误清");
+
+        std::vector<Detection> d3{low_box, high_box};
+        detector::detail::GsiSceneHints smoke_on{true, false, true, 0, 180, 0};
+        runtime::detail::apply_scene_state_guard(dark, d3, nullptr, smoke_on);
+        expect(d3.size() == 1 && d3[0].confidence == high_box.confidence,
+               "GSI smoked>=150 必须抑制 <0.55 低置信框并保留高置信敌人");
+
+        std::vector<Detection> d4{low_box, high_box};
+        detector::detail::GsiSceneHints smoke_zero{true, false, true, 0, 0, 0};
+        runtime::detail::apply_scene_state_guard(gray_smoke, d4, nullptr, smoke_zero);
+        expect(d4.size() == 1 && d4[0].confidence == high_box.confidence,
+               "GSI smoked==0 不得关闭烟外直视烟墙的视觉浓烟抑制");
+    }
     expect(failures == 0, "Runtime/Aim 组装合同失败");
     return failures ? 1 : 0;
 }

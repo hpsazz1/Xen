@@ -2,7 +2,7 @@
   "schema_version": 1,
   "task_id": "XEN-WEAPON-INTERVAL-20261222-001",
   "source": "cs2-dust2-kmbox-120fps-sweep-20261222",
-  "evidence_dir": "E:\\Xen\\docs\\evidence\\XEN-WEAPON-INTERVAL-20261222-001",
+  "evidence_dir": "docs/evidence/XEN-WEAPON-INTERVAL-20261222-001",
   "weapon_count": 9,
   "weapons": {
     "weapon_m4a1_silencer": {

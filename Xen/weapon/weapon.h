@@ -57,6 +57,13 @@ struct WeaponSnapshot {
     // 仅为普通压枪区分确认死亡与缺失/非游戏状态，不放宽 valid。
     bool player_playing = false;
     std::optional<int> player_health;
+    // 只读环境与战绩字段（不参与 fingerprint 去重，不影响控制/TTL 契约）。
+    std::optional<int> player_flashed;
+    std::optional<int> player_smoked;
+    std::optional<int> player_burning;
+    std::optional<int> round_kills;
+    std::optional<int> round_killhs;
+    std::string round_bomb;
     Team team = Team::UNKNOWN;
     GamePhase game_phase = GamePhase::UNKNOWN;
     RoundPhase round_phase = RoundPhase::UNKNOWN;

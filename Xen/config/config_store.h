@@ -45,7 +45,7 @@ public:
         }
         if (!validate_app_config(candidate, error)) return false;
         if (!save_app_config(path, candidate, error)) return false;
-        committed_ = draft_;
+        committed_ = candidate;
         committed_revision_ = draft_revision_;
         return true;
     }

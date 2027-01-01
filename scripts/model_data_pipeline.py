@@ -850,17 +850,12 @@ def load_embedded_onnx(path, *, contents=None):
 
 def onnx_contract(path, class_count, imgsz):
     graph = load_embedded_onnx(path)
-    import onnx
-    onnx.checker.check_model(graph)
-    dimensions = lambda value: [dim.dim_value for dim in value.type.tensor_type.shape.dim]
-    if len(graph.graph.input) != 1 or dimensions(graph.graph.input[0]) != [1, 3, imgsz, imgsz] or graph.graph.input[0].type.tensor_type.elem_type != onnx.TensorProto.FLOAT:
-        raise PipelineError("ONNX 输入不符合 batch=1 RGB FP32 静态尺寸合同")
-    if len(graph.graph.output) != 1:
-        raise PipelineError("ONNX 必须为单个原始检测输出")
-    shape = dimensions(graph.graph.output[0])
-    if len(shape) != 3 or shape[0] != 1 or shape[1] != 4+class_count or shape[2] <= shape[1] or any(node.op_type == "NonMaxSuppression" for node in graph.graph.node):
-        raise PipelineError("ONNX 输出不是 [1,4+nc,N] 外部 NMS 合同；候选不可部署")
-    return dict(input_shape=[1, 3, imgsz, imgsz], output_shape=shape, input_type="float32", nms="external", checker="passed", detector_runtime="NOT_EXECUTED", provider_performance="NOT_EXECUTED")
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    from lib.onnx_contract import inspect_onnx_contract
+
+    return inspect_onnx_contract(graph, class_count=class_count, imgsz=imgsz, error_cls=PipelineError)
 
 
 def resume_source(job, snapshot):

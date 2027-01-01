@@ -5,6 +5,8 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <Windows.h>
+#include <mmsystem.h>
+#include <immintrin.h>
 #include "common/timing.h"
 
 #include <algorithm>
@@ -53,6 +55,34 @@ private:
 void wait_high_resolution(std::chrono::microseconds duration) noexcept {
     static thread_local HighResolutionWaitableTimer timer;
     timer.wait(duration);
+}
+
+void sleep_until_high_resolution(std::chrono::steady_clock::time_point deadline) noexcept {
+    for (;;) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) return;
+        const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(deadline - now);
+        if (remaining.count() > 600) {
+            wait_high_resolution(std::chrono::microseconds(remaining.count() - 400));
+        } else {
+            _mm_pause();
+        }
+    }
+}
+
+ScopedTimerResolution::ScopedTimerResolution(bool enabled) noexcept {
+    if (!enabled) return;
+    TIMECAPS caps{};
+    constexpr UINT kPeriodMs = 1;
+    acquired_ = timeGetDevCaps(&caps, sizeof(caps)) == TIMERR_NOERROR &&
+        caps.wPeriodMin <= kPeriodMs && kPeriodMs <= caps.wPeriodMax &&
+        timeBeginPeriod(kPeriodMs) == TIMERR_NOERROR;
+}
+
+ScopedTimerResolution::~ScopedTimerResolution() noexcept {
+    if (acquired_) {
+        (void)timeEndPeriod(1);
+    }
 }
 
 std::int64_t steady_now_ns() noexcept {

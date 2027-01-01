@@ -511,6 +511,8 @@ public:
     void block_visual_output() noexcept;
     void set_grenade_suspended(bool suspended) noexcept;
     bool grenade_suspended() const noexcept;
+    void set_movement_suspended(bool suspended) noexcept;
+    bool movement_suspended() const noexcept;
     bool reset_emergency() noexcept;
     bool can_dispatch() const noexcept;
     // 辅助请求不依赖 Aim 按住键，但仍必须经过同一全局武装与输入门。
@@ -529,6 +531,7 @@ private:
     std::atomic<bool> emergency_stopped_{false};
     std::atomic<bool> visual_output_blocked_{false};
     std::atomic<bool> grenade_suspended_{false};
+    std::atomic<bool> movement_suspended_{false};
 };
 
 } // namespace runtime::detail

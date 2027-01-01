@@ -22,7 +22,10 @@ class Tensor:
 
 class ReferenceTests(unittest.TestCase):
     def run_comparison(self, task, mutation=None, value=float("nan"), threshold=None):
-        spec = importlib.util.spec_from_file_location(task, ROOT / "scripts" / f"compare_{task}_reference.py")
+        script_path = ROOT / "scripts" / f"compare_{task}_reference.py"
+        if not script_path.is_file():
+            script_path = ROOT / "scripts" / "archive" / f"compare_{task}_reference.py"
+        spec = importlib.util.spec_from_file_location(task, script_path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         instance = dict(class_id=0, x1=1., y1=2., x2=4., y2=6., confidence=.9,

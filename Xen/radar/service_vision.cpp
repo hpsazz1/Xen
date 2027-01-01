@@ -4,6 +4,15 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#endif
 
 namespace radar {
 namespace service_detail {
@@ -190,9 +199,15 @@ Json position_fields_json(const Position& position) {
         {"age_ms",position.age_ms}};
     return result;
 }
-// Windows 的 std::filesystem::rename 不覆盖已有目标；先尝试原子改名，
-// 目标存在时再删除旧文件后改名。雷达缓存是可重建数据，允许这个极小窗口。
+// Windows 的 std::filesystem::rename 不覆盖已有目标；优先使用 MoveFileExW
+// 原子替换并落盘，失败后再降级为删除旧文件并改名。
 bool replace_file(const std::filesystem::path& source, const std::filesystem::path& target) {
+#ifdef _WIN32
+    if (MoveFileExW(source.c_str(), target.c_str(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        return true;
+    }
+#endif
     std::error_code code;
     std::filesystem::rename(source,target,code);
     if (!code) return true;

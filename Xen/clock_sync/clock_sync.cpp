@@ -233,19 +233,98 @@ bool AffineMapper::add_sample(const Sample& sample) noexcept {
     reset_status_ = MappingStatus::WARMING;
 
     SamplePoint point;
-    point.source_midpoint_ns =
-        static_cast<double>(sample.source_receive_utc_ns) +
-        static_cast<double>(source_processing) * 0.5;
-    point.local_midpoint_ns =
-        static_cast<double>(sample.requester_send_steady_ns) +
-        static_cast<double>(local_round_trip) * 0.5;
-    point.round_trip_ns =
-        static_cast<double>(local_round_trip - source_processing);
+    point.source_midpoint_ns = sample.source_receive_utc_ns + source_processing / 2U;
+    point.local_midpoint_ns = sample.requester_send_steady_ns + local_round_trip / 2U;
+    point.round_trip_ns = local_round_trip - source_processing;
     point.local_received_ns = sample.requester_receive_steady_ns;
     samples_[next_sample_] = point;
     next_sample_ = (next_sample_ + 1U) % samples_.size();
     sample_count_ = std::min(sample_count_ + 1U, samples_.size());
+    recompute_fit();
     return true;
+}
+
+void AffineMapper::recompute_fit() noexcept {
+    cached_fit_ = {};
+    cached_fit_.status = reset_status_;
+    if (source_session_id_ == 0 || sample_count_ == 0) return;
+
+    const SamplePoint* newest = nullptr;
+    const SamplePoint* best = nullptr;
+    for (std::size_t index = 0; index < sample_count_; ++index) {
+        const SamplePoint& sample = samples_[index];
+        if (!newest || sample.local_received_ns > newest->local_received_ns) {
+            newest = &sample;
+        }
+        if (!best || sample.round_trip_ns < best->round_trip_ns) {
+            best = &sample;
+        }
+    }
+    if (!newest || !best) {
+        cached_fit_.status = MappingStatus::INVALID;
+        return;
+    }
+    cached_fit_.newest_local_received_ns = newest->local_received_ns;
+    if (sample_count_ < kMinimumValidSamples) {
+        cached_fit_.status = MappingStatus::WARMING;
+        return;
+    }
+
+    // 以最小 RTT 样本为整数锚点做差值 OLS，避免 ~1.77e18 Unix 纳秒直存 double 产生微秒级截断。
+    const std::uint64_t anchor_source = best->source_midpoint_ns;
+    const std::uint64_t anchor_local = best->local_midpoint_ns;
+    const auto signed_delta = [](std::uint64_t value, std::uint64_t anchor) noexcept -> double {
+        return value >= anchor
+            ? static_cast<double>(value - anchor)
+            : -static_cast<double>(anchor - value);
+    };
+
+    double source_mean = 0.0;
+    double local_mean = 0.0;
+    for (std::size_t index = 0; index < sample_count_; ++index) {
+        source_mean += signed_delta(samples_[index].source_midpoint_ns, anchor_source);
+        local_mean += signed_delta(samples_[index].local_midpoint_ns, anchor_local);
+    }
+    source_mean /= static_cast<double>(sample_count_);
+    local_mean /= static_cast<double>(sample_count_);
+    double covariance = 0.0;
+    double source_variance = 0.0;
+    for (std::size_t index = 0; index < sample_count_; ++index) {
+        const double source_delta =
+            signed_delta(samples_[index].source_midpoint_ns, anchor_source) - source_mean;
+        const double local_delta =
+            signed_delta(samples_[index].local_midpoint_ns, anchor_local) - local_mean;
+        covariance += source_delta * local_delta;
+        source_variance += source_delta * source_delta;
+    }
+    if (source_variance < 1.0e12) {
+        cached_fit_.status = MappingStatus::WARMING;
+        return;
+    }
+    const double clock_rate = covariance / source_variance;
+    // system_clock 与 steady_clock 都以纳秒归一化；百分之一以上的频率差
+    // 表示源 UTC 跳变、会话串线或损坏样本，不能继续外推。
+    if (!std::isfinite(clock_rate) || clock_rate < 0.99 ||
+        clock_rate > 1.01) {
+        cached_fit_.status = MappingStatus::INVALID;
+        return;
+    }
+    double maximum_residual_ns = 0.0;
+    for (std::size_t index = 0; index < sample_count_; ++index) {
+        const double src_off = signed_delta(samples_[index].source_midpoint_ns, anchor_source);
+        const double loc_off = signed_delta(samples_[index].local_midpoint_ns, anchor_local);
+        maximum_residual_ns = std::max(
+            maximum_residual_ns,
+            std::abs(loc_off - clock_rate * src_off));
+    }
+
+    cached_fit_.status = MappingStatus::VALID;
+    cached_fit_.fitted = true;
+    cached_fit_.anchor_source_ns = anchor_source;
+    cached_fit_.anchor_local_ns = anchor_local;
+    cached_fit_.clock_rate = clock_rate;
+    cached_fit_.best_rtt_ns = static_cast<double>(best->round_trip_ns);
+    cached_fit_.max_residual_ns = maximum_residual_ns;
 }
 
 MappingResult AffineMapper::map_utc_ns(
@@ -266,93 +345,63 @@ MappingResult AffineMapper::map_utc_ns(
     const auto maximum_age_count =
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             maximum_mapping_age).count();
-    if (local_now_count <= 0 || maximum_age_count <= 0) {
-        result.status = MappingStatus::INVALID;
-        return result;
-    }
-
-    const SamplePoint* newest = nullptr;
-    const SamplePoint* best = nullptr;
-    double source_mean = 0.0;
-    double local_mean = 0.0;
-    for (std::size_t index = 0; index < sample_count_; ++index) {
-        const SamplePoint& sample = samples_[index];
-        if (!newest || sample.local_received_ns > newest->local_received_ns) {
-            newest = &sample;
-        }
-        if (!best || sample.round_trip_ns < best->round_trip_ns) best = &sample;
-        source_mean += sample.source_midpoint_ns;
-        local_mean += sample.local_midpoint_ns;
-    }
-    if (!newest || !best ||
-        static_cast<std::uint64_t>(local_now_count) < newest->local_received_ns) {
+    if (local_now_count <= 0 || maximum_age_count <= 0 ||
+        static_cast<std::uint64_t>(local_now_count) < cached_fit_.newest_local_received_ns) {
         result.status = MappingStatus::INVALID;
         return result;
     }
     const std::uint64_t mapping_age_ns =
         static_cast<std::uint64_t>(local_now_count) -
-        newest->local_received_ns;
+        cached_fit_.newest_local_received_ns;
     result.mapping_age_ms = static_cast<double>(mapping_age_ns) / 1.0e6;
     if (mapping_age_ns > static_cast<std::uint64_t>(maximum_age_count)) {
         result.status = MappingStatus::STALE;
         return result;
     }
-    if (sample_count_ < kMinimumValidSamples) {
-        result.status = MappingStatus::WARMING;
+    result.status = cached_fit_.status;
+    if (!cached_fit_.fitted) {
         return result;
     }
 
-    source_mean /= static_cast<double>(sample_count_);
-    local_mean /= static_cast<double>(sample_count_);
-    double covariance = 0.0;
-    double source_variance = 0.0;
-    for (std::size_t index = 0; index < sample_count_; ++index) {
-        const double source_delta =
-            samples_[index].source_midpoint_ns - source_mean;
-        covariance += source_delta *
-            (samples_[index].local_midpoint_ns - local_mean);
-        source_variance += source_delta * source_delta;
-    }
-    if (source_variance < 1.0e12) {
-        result.status = MappingStatus::WARMING;
-        return result;
-    }
-    const double clock_rate = covariance / source_variance;
-    // system_clock 与 steady_clock 都以纳秒归一化；百分之一以上的频率差
-    // 表示源 UTC 跳变、会话串线或损坏样本，不能继续外推。
-    if (!std::isfinite(clock_rate) || clock_rate < 0.99 ||
-        clock_rate > 1.01) {
-        result.status = MappingStatus::INVALID;
-        return result;
-    }
-    const double mapped_ns = best->local_midpoint_ns + clock_rate *
-        (static_cast<double>(source_utc_ns) - best->source_midpoint_ns);
+    const double source_offset_ns = source_utc_ns >= cached_fit_.anchor_source_ns
+        ? static_cast<double>(source_utc_ns - cached_fit_.anchor_source_ns)
+        : -static_cast<double>(cached_fit_.anchor_source_ns - source_utc_ns);
+    const double local_offset_ns = cached_fit_.clock_rate * source_offset_ns;
+    const double mapped_ns = static_cast<double>(cached_fit_.anchor_local_ns) + local_offset_ns;
     // binary64 中 INT64_MAX 会舍入成 2^63；必须在 llround 前排除此不可表示值。
-    if (!std::isfinite(mapped_ns) || mapped_ns <= 0.0 ||
-        mapped_ns >= 0x1p63) {
+    if (!std::isfinite(local_offset_ns) || !std::isfinite(mapped_ns) ||
+        mapped_ns <= 0.0 || mapped_ns >= 0x1p63) {
         result.status = MappingStatus::INVALID;
         return result;
     }
-    double maximum_residual_ns = 0.0;
-    for (std::size_t index = 0; index < sample_count_; ++index) {
-        const double estimated = best->local_midpoint_ns + clock_rate *
-            (samples_[index].source_midpoint_ns -
-             best->source_midpoint_ns);
-        maximum_residual_ns = std::max(
-            maximum_residual_ns,
-            std::abs(samples_[index].local_midpoint_ns - estimated));
+    const auto rounded_offset = static_cast<std::int64_t>(std::llround(local_offset_ns));
+    std::int64_t exact_local_ns = 0;
+    if (rounded_offset >= 0) {
+        const auto off = static_cast<std::uint64_t>(rounded_offset);
+        if (cached_fit_.anchor_local_ns >
+            static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) - off) {
+            result.status = MappingStatus::INVALID;
+            return result;
+        }
+        exact_local_ns = static_cast<std::int64_t>(cached_fit_.anchor_local_ns + off);
+    } else {
+        const auto abs_off = static_cast<std::uint64_t>(-(rounded_offset + 1)) + 1U;
+        if (abs_off >= cached_fit_.anchor_local_ns) {
+            result.status = MappingStatus::INVALID;
+            return result;
+        }
+        exact_local_ns = static_cast<std::int64_t>(cached_fit_.anchor_local_ns - abs_off);
     }
 
     result.status = MappingStatus::VALID;
     result.valid = true;
     result.local_time = std::chrono::steady_clock::time_point(
         std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-            std::chrono::nanoseconds(
-                static_cast<std::int64_t>(std::llround(mapped_ns)))));
+            std::chrono::nanoseconds(exact_local_ns)));
     result.uncertainty_ms =
-        (best->round_trip_ns * 0.5 + maximum_residual_ns) / 1.0e6;
-    result.round_trip_ms = best->round_trip_ns / 1.0e6;
-    result.clock_rate = clock_rate;
+        (cached_fit_.best_rtt_ns * 0.5 + cached_fit_.max_residual_ns) / 1.0e6;
+    result.round_trip_ms = cached_fit_.best_rtt_ns / 1.0e6;
+    result.clock_rate = cached_fit_.clock_rate;
     return result;
 }
 
@@ -362,6 +411,8 @@ void AffineMapper::reset(MappingStatus status) noexcept {
     next_sample_ = 0;
     source_session_id_ = 0;
     reset_status_ = status;
+    cached_fit_ = {};
+    cached_fit_.status = status;
 }
 
 } // namespace detail
@@ -528,7 +579,10 @@ struct Client::Impl {
     }
 
     void close() noexcept {
-        stop_requested.store(true, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lock(wait_mutex);
+            stop_requested.store(true, std::memory_order_release);
+        }
         wake.notify_all();
         try {
             if (worker.joinable()) worker.join();

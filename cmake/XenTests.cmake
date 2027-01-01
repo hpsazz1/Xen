@@ -839,6 +839,14 @@
             COMMAND "${XEN_NODE_EXECUTABLE}"
             "${PROJECT_SOURCE_DIR}/tests/model_data_review_ui_tests.cjs")
         set_tests_properties(model_data_review_ui_tests PROPERTIES TIMEOUT 30)
+        add_test(NAME grenade_menu_tests
+            COMMAND "${XEN_NODE_EXECUTABLE}"
+            "${PROJECT_SOURCE_DIR}/tests/grenade_menu_tests.cjs")
+        set_tests_properties(grenade_menu_tests PROPERTIES TIMEOUT 30)
+        add_test(NAME auto_stop_debug_report_tests
+            COMMAND "${XEN_NODE_EXECUTABLE}"
+            "${PROJECT_SOURCE_DIR}/tests/auto_stop_debug_report_tests.js")
+        set_tests_properties(auto_stop_debug_report_tests PROPERTIES TIMEOUT 30)
         add_test(NAME model_data_review_integration_tests
             COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
             "${PROJECT_SOURCE_DIR}/tests/model_data_review_integration_tests.py"
@@ -1259,6 +1267,30 @@
     add_test(NAME analyze_session_timeline_tests COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
         "${PROJECT_SOURCE_DIR}/tests/analyze_session_timeline_tests.py")
     set_tests_properties(analyze_session_timeline_tests PROPERTIES TIMEOUT 30)
+    add_test(NAME post_match_pipeline_tests COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
+        "${PROJECT_SOURCE_DIR}/tests/post_match_pipeline_tests.py")
+    set_tests_properties(post_match_pipeline_tests PROPERTIES TIMEOUT 30)
+    add_test(NAME post_match_recoil_flywheel_tests COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
+        "${PROJECT_SOURCE_DIR}/tests/post_match_recoil_flywheel_tests.py")
+    set_tests_properties(post_match_recoil_flywheel_tests PROPERTIES TIMEOUT 30)
+    add_test(NAME golden_regression_scorecard_tests COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
+        "${PROJECT_SOURCE_DIR}/tests/test_golden_regression_scorecard.py")
+    set_tests_properties(golden_regression_scorecard_tests PROPERTIES TIMEOUT 30)
+    add_test(NAME recoil_capture_schema3_tests COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
+        "${PROJECT_SOURCE_DIR}/tests/recoil_capture_schema3_tests.py")
+    set_tests_properties(recoil_capture_schema3_tests PROPERTIES TIMEOUT 30)
+    add_test(NAME recoil_schema3_harness_tests COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
+        "${PROJECT_SOURCE_DIR}/tests/recoil_schema3_harness_tests.py")
+    set_tests_properties(recoil_schema3_harness_tests PROPERTIES TIMEOUT 30)
+    add_test(NAME recoil_scorecard_tests COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
+        "${PROJECT_SOURCE_DIR}/tests/recoil_scorecard_tests.py")
+    set_tests_properties(recoil_scorecard_tests PROPERTIES TIMEOUT 30)
+    add_test(NAME cs2_f8_bridge_tests COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
+        "${PROJECT_SOURCE_DIR}/tests/cs2_f8_bridge_tests.py")
+    set_tests_properties(cs2_f8_bridge_tests PROPERTIES TIMEOUT 30)
+    add_test(NAME auto_stop_host_guard_tests COMMAND "${XEN_PYTHON_EXECUTABLE}" -B -X utf8
+        "${PROJECT_SOURCE_DIR}/tests/auto_stop_host_guard_tests.py")
+    set_tests_properties(auto_stop_host_guard_tests PROPERTIES TIMEOUT 30)
     # 同一专项一次构建依赖图，避免逐目标重复运行运行库部署前置步骤。
     add_custom_target(debug_workspace_validation DEPENDS xen_app auto_stop_counterpulse
         debug_runner_tests debug_session_tests debug_panel_tests recoil_editor_job_tests

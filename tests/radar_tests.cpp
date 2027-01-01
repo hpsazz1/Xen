@@ -1,6 +1,7 @@
 #include "radar/anchors.h"
 #include "radar/calibration.h"
 #include "radar/detector.h"
+#include "radar/detector_internal.h"
 #include "radar/radar.h"
 #include "radar/service.h"
 #include "radar/yaw_assist.h"
@@ -599,6 +600,9 @@ void service_unit(const std::filesystem::path& root) {
     std::string verify_error;
     expect(service->set_spawn_verified("de_mirage","T",1,true,verify_error),
         "确认出生点必须写回spawns.json：" + verify_error);
+    expect(service->set_spawn_verified("de_mirage","T",1,false,verify_error) &&
+           service->set_spawn_verified("de_mirage","T",1,true,verify_error),
+        "set_spawn_verified 覆盖已存在 spawns.json 必须原子成功：" + verify_error);
     radar::SpawnPoint confirmed_point;
     expect(service->spawn_point("de_mirage","T",1,confirmed_point) &&
         confirmed_point.verified && confirmed_point.confidence == "high",
@@ -1885,6 +1889,53 @@ void teammate_front_cone_unit() {
         expect(!service.teammate_in_front_cone(),
                "本地玩家死亡后 teammate_in_front_cone 必须立即清零");
         std::filesystem::remove_all(std::filesystem::u8path(cfg.cache_root), ec);
+    }
+    {
+        // farthest_point 传入 ROI 与全图遍历结果必须完全一致
+        cv::Mat labels = cv::Mat::zeros(120, 120, CV_32S);
+        labels.at<int>(30, 40) = 3;
+        labels.at<int>(32, 48) = 3;
+        labels.at<int>(36, 45) = 3;
+        const cv::Point2d origin(30, 30);
+        const cv::Rect roi(38, 28, 14, 12);
+        expect(radar::detail::farthest_point(labels, 3, origin) ==
+                   radar::detail::farthest_point(labels, 3, origin, roi),
+               "farthest_point 带 ROI 裁剪结果必须与全图一致");
+    }
+    {
+        // 死亡观战未锁色期不得发布有效本人位置或前向视锥
+        radar::Config cfg;
+        cfg.enabled = true;
+        cfg.position_max_age_ms = 3000;
+        const auto root_dir = std::filesystem::temp_directory_path() / "xen-radar-spectator-test";
+        cfg.cache_root = root_dir.string();
+        std::error_code ec;
+        std::filesystem::remove_all(root_dir, ec);
+        std::filesystem::create_directories(root_dir / "backgrounds", ec);
+        write_json(root_dir / "anchors.json", {{"schema_version", 1}, {"anchors", Json::array()}});
+        write_json(root_dir / "spawns.json", {{"schema_version", 1}, {"maps", Json::object()}});
+        cv::Mat bg479(479, 479, CV_8U, cv::Scalar(55));
+        cv::imwrite((root_dir / "backgrounds" / "de_mirage.png").string(), bg479);
+        radar::Service service(cfg);
+        std::string err;
+        expect(service.load(err), "观战短路测试服务加载：" + err);
+        radar::Calibration cal;
+        expect(service.calibrate_points("de_mirage", {100, 100, -1000, 1000}, {300, 300, 1000, -1000},
+                                        std::nullopt, cal, err),
+               "观战短路测试标定失败：" + err);
+        expect(service.set_self_color("auto"), "观战短路测试切换 auto 失败");
+        service.update_game("de_mirage", "T", radar::RoundPhase::LIVE, Clock::now(), false, false, 1);
+        cv::Mat img(479, 479, CV_8UC3, cv::Scalar(55, 55, 55));
+        std::vector<cv::Point> cone{{240, 260}, {240 - 95, 260 - 77}, {240 + 95, 260 - 77}};
+        cv::fillConvexPoly(img, cone, cv::Scalar(92, 92, 92), cv::LINE_AA);
+        draw_player(img, {240, 260}, cv::Scalar(73, 230, 230), 0.0);
+        draw_player(img, {240, 185}, cv::Scalar(240, 170, 40), 0.0);
+        std::vector<std::uint8_t> jpg;
+        cv::imencode(".jpg", img, jpg, {cv::IMWRITE_JPEG_QUALITY, 90});
+        const auto pos = service.submit_frame(jpg, {0, "de_mirage", "T", 0}, Clock::now());
+        expect(!pos.valid && !service.teammate_in_front_cone(),
+               "死亡观战未锁色期不得输出有效本人位置或队友视锥");
+        std::filesystem::remove_all(root_dir, ec);
     }
 }
 }

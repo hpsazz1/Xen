@@ -570,7 +570,10 @@ public:
 
     void close() noexcept override {
         stop_requested_.store(true, std::memory_order_release);
-        frame_condition_.notify_all();
+        {
+            std::lock_guard<std::mutex> lock(condition_mutex_);
+            frame_condition_.notify_all();
+        }
         try {
             if (worker_.joinable()) worker_.join();
         } catch (...) {
@@ -642,7 +645,10 @@ private:
         } catch (...) {
         }
         LOG_ERROR("capture", "{}", message);
-        frame_condition_.notify_all();
+        {
+            std::lock_guard<std::mutex> lock(condition_mutex_);
+            frame_condition_.notify_all();
+        }
         return false;
     }
 
@@ -931,7 +937,10 @@ private:
             published_sequence_.store(
                 sequence_, std::memory_order_release);
             status_.store(CaptureStatus::FRAME, std::memory_order_release);
-            frame_condition_.notify_one();
+            {
+                std::lock_guard<std::mutex> lock(condition_mutex_);
+                frame_condition_.notify_one();
+            }
             return true;
         } catch (...) {
             frames_.record_drop();

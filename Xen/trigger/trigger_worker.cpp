@@ -1,4 +1,5 @@
 #include "trigger/trigger_worker.h"
+#include "common/timing.h"
 #include "log/log.h"
 #include <condition_variable>
 #include <mutex>
@@ -22,6 +23,7 @@ public:
     std::function<void(TriggerTime, TriggerTime, const TriggerContext&)> stationary_up;
     std::function<void()> on_left_button_released;
     bool stationary_down = false;
+    TriggerTime next_deadline{};
     // 只在本次LEFT UP确认后通知键盘owner归还；绝不由扳机线程直接操作WASD。
     std::function<void(std::uint64_t, TriggerTime)> resume_movement;
     std::function<bool(std::uint64_t)> retain_manual_stop;
@@ -134,7 +136,9 @@ public:
         return value->uncertainty < age_limit && now - value->observed_at < age_limit - value->uncertainty;
     }
     void execute(TriggerDecision decision) {
+        next_deadline = decision.next_deadline;
         for (int chain = 0; chain < 4; ++chain) {
+            next_deadline = decision.next_deadline;
             // 待发DOWN从未接触后端；撤销它不能伪造UP，也不能启动实际按钮清理预算。
             if (decision.button_action == TriggerButtonAction::UP && deferred_down &&
                 controller.withdraw_unsent(deferred_down->command_id, TriggerClock::now())) {
@@ -481,6 +485,7 @@ public:
         }
     }
     void run() noexcept {
+        xen::common::timing::ScopedTimerResolution timer_resolution(true);
         try {
             std::shared_ptr<const TriggerObservation> consumed;
             while (!stopping.load()) {
@@ -534,11 +539,18 @@ public:
                 // 复验期间换帧时旧命令仍按 NOT_SENT 收尾，下一轮完整重判最新帧。
                 // 没有新帧时保留轮询，以处理外部输入、冷却和清理期限。
                 std::unique_lock lock(wait_mutex);
-                wake.wait_for(lock, std::chrono::milliseconds(2), [&] {
-                    if (stopping.load() || canceled.load()) return true;
-                    const auto pending = latest.load();
-                    return pending && pending != consumed;
-                });
+                const auto wait_now = TriggerClock::now();
+                auto wakeup = wait_now + std::chrono::milliseconds(2);
+                if (next_deadline != TriggerTime{} && next_deadline < wakeup) {
+                    wakeup = next_deadline > wait_now ? next_deadline : wait_now;
+                }
+                if (wakeup > wait_now) {
+                    wake.wait_until(lock, wakeup, [&] {
+                        if (stopping.load() || canceled.load()) return true;
+                        const auto pending = latest.load();
+                        return pending && pending != consumed;
+                    });
+                }
             }
             finish_cleanup();
         } catch (...) {

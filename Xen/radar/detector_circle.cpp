@@ -55,17 +55,29 @@ double bilinear_score(const cv::Mat& score, double x, double y) {
 }
 } // namespace
 
-std::vector<Blob> components(const cv::Mat& mask, cv::Mat& labels) {
+std::vector<Blob> components(const cv::Mat& mask, cv::Mat& labels, int min_area) {
     cv::Mat stats, centroids;
     const int count = cv::connectedComponentsWithStats(mask,labels,stats,centroids,8,CV_32S);
     std::vector<Blob> result;
+    const int area_floor = std::max(1, min_area);
     std::vector<std::vector<cv::Point>> pixels(static_cast<std::size_t>(count));
+    std::vector<bool> keep(static_cast<std::size_t>(count), false);
+    for (int label = 1; label < count; ++label) {
+        if (stats.at<int>(label, cv::CC_STAT_AREA) >= area_floor) {
+            keep[static_cast<std::size_t>(label)] = true;
+        }
+    }
     for (int y = 0; y < labels.rows; ++y) {
         const auto* row = labels.ptr<int>(y);
-        for (int x = 0; x < labels.cols; ++x)
-            if (row[x] > 0) pixels[static_cast<std::size_t>(row[x])].push_back({x,y});
+        for (int x = 0; x < labels.cols; ++x) {
+            const int lbl = row[x];
+            if (lbl > 0 && keep[static_cast<std::size_t>(lbl)]) {
+                pixels[static_cast<std::size_t>(lbl)].push_back({x,y});
+            }
+        }
     }
     for (int label = 1; label < count; ++label) {
+        if (!keep[static_cast<std::size_t>(label)]) continue;
         cv::Point2f enclosing{};
         float radius = 0;
         if (!pixels[static_cast<std::size_t>(label)].empty())
@@ -537,12 +549,16 @@ bool fit_tip_soft_centroid(const cv::Mat& frame,const cv::Point2d& center,double
     yaw_deg = wrap_degrees(raw_yaw - kSelfWhiteTipYawOffsetScreenDeg);
     return std::isfinite(yaw_deg);
 }
-cv::Point2d farthest_point(const cv::Mat& labels, int label, const cv::Point2d& origin) {
+cv::Point2d farthest_point(const cv::Mat& labels, int label, const cv::Point2d& origin,
+                           const cv::Rect& roi) {
     cv::Point2d best = origin;
     double best_distance = -1;
-    for (int y = 0; y < labels.rows; ++y) {
+    const cv::Rect bounds(0, 0, labels.cols, labels.rows);
+    const cv::Rect scan = roi.empty() ? bounds : (roi & bounds);
+    if (scan.empty()) return best;
+    for (int y = scan.y; y < scan.y + scan.height; ++y) {
         const auto* row = labels.ptr<int>(y);
-        for (int x = 0; x < labels.cols; ++x) {
+        for (int x = scan.x; x < scan.x + scan.width; ++x) {
             if (row[x] != label) continue;
             const double dx = static_cast<double>(x) - origin.x, dy = static_cast<double>(y) - origin.y;
             const double distance = dx*dx + dy*dy;

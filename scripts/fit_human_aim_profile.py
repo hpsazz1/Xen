@@ -23,6 +23,7 @@ import csv
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 import math
 from pathlib import Path
 import shutil
@@ -535,7 +536,9 @@ def apply_to_config(config_path: Path, aim_cfg: dict) -> tuple[str, str, Path]:
     if missing:
         raise RuntimeError(f"config.ini 缺少必要键: {missing}")
     new_bytes = (b"\xef\xbb\xbf" if has_bom else b"") + "".join(out).encode("utf-8")
-    config_path.write_bytes(new_bytes)
+    tmp_path = config_path.with_name(config_path.name + ".tmp")
+    tmp_path.write_bytes(new_bytes)
+    os.replace(tmp_path, config_path)
     after_sha = hashlib.sha256(config_path.read_bytes()).hexdigest().lower()
     return before_sha, after_sha, backup
 

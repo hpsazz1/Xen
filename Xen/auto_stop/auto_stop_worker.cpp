@@ -43,6 +43,17 @@ bool AutoStopWorker::Impl::weapon_permission() noexcept {
     if (incoming.required && incoming.canonical_id.empty()) incoming.valid = false;
     std::lock_guard<std::mutex> lock(mutex);
     const auto previous = state.weapon_context;
+    // 并发读取可能晚归，拒绝明显倒退的代际快照覆盖已提交的新状态。
+    if (weapon_context_seen && incoming.required && previous.required) {
+        const bool trust_regressed = incoming.trust_generation != 0 && previous.trust_generation != 0 &&
+            incoming.trust_generation < previous.trust_generation;
+        const bool gen_regressed = incoming.trust_generation == previous.trust_generation &&
+            incoming.generation != 0 && previous.generation != 0 &&
+            incoming.generation < previous.generation;
+        if (trust_regressed || gen_regressed) {
+            return !previous.required || previous.valid;
+        }
+    }
     const bool changed = weapon_context_seen && (previous.required || incoming.required) &&
         (previous.required != incoming.required || previous.valid != incoming.valid ||
             previous.generation != incoming.generation || previous.canonical_id != incoming.canonical_id ||

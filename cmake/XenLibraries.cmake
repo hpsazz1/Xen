@@ -19,6 +19,9 @@ target_link_libraries(imgui PRIVATE d3d11 dxgi)
 add_library(xen_common STATIC
     Xen/common/timing.cpp)
 target_include_directories(xen_common PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
+if(WIN32)
+    target_link_libraries(xen_common PRIVATE winmm)
+endif()
 
 # ─── Log 模块 ───────────────────────────────────────────
 
@@ -192,7 +195,7 @@ target_link_libraries(auto_stop_worker PRIVATE hud_stop winmm)
 add_library(trigger STATIC Xen/trigger/trigger.cpp)
 target_include_directories(trigger PUBLIC ${PROJECT_SOURCE_DIR}/Xen ${OpenCV_INCLUDE_DIRS})
 add_library(trigger_worker STATIC Xen/trigger/trigger_worker.cpp)
-target_link_libraries(trigger_worker PUBLIC trigger auto_stop_worker mouse log PRIVATE Threads::Threads)
+target_link_libraries(trigger_worker PUBLIC trigger auto_stop_worker mouse log xen_common PRIVATE Threads::Threads)
 add_library(weapon STATIC Xen/weapon/weapon.cpp Xen/weapon/weapon_timing.cpp)
 target_include_directories(weapon PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
 target_link_libraries(weapon PUBLIC nlohmann_json::nlohmann_json PRIVATE ws2_32 advapi32 Threads::Threads)
@@ -200,7 +203,7 @@ add_library(recoil STATIC Xen/recoil/recoil.cpp Xen/recoil/recoil_store.cpp Xen/
 target_include_directories(recoil PUBLIC ${PROJECT_SOURCE_DIR}/Xen)
 target_link_libraries(recoil PUBLIC nlohmann_json::nlohmann_json PRIVATE bcrypt)
 add_library(recoil_worker STATIC Xen/recoil/recoil_worker.cpp)
-target_link_libraries(recoil_worker PUBLIC recoil trigger_worker mouse PRIVATE Threads::Threads)
+target_link_libraries(recoil_worker PUBLIC recoil trigger_worker mouse xen_common PRIVATE Threads::Threads)
 add_library(recoil_archive STATIC Xen/recoil/recoil_archive.cpp)
 target_link_libraries(recoil_archive PUBLIC recoil_worker xen_common PRIVATE Threads::Threads)
 add_library(keyboard STATIC

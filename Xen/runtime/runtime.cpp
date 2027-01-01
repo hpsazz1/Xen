@@ -532,7 +532,6 @@ bool Runtime::reload_detector(const DetectorConfig& config) noexcept {
                 std::string model_class_names = candidate->model_metadata("names");
                 const std::string loaded_provider = provider;
                 const std::string loaded_model_path = active_model_path;
-                state->config.detector = std::move(config);
                 std::unique_ptr<Detector> retired;
                 std::uint64_t generation = 0;
                 {
@@ -542,6 +541,7 @@ bool Runtime::reload_detector(const DetectorConfig& config) noexcept {
                             std::memory_order_acquire)) {
                         return;
                     }
+                    state->config.detector = std::move(config);
                     retired = std::move(state->detector);
                     state->detector = std::move(candidate);
                     state->active_model_sha256.swap(model_sha256);
@@ -708,8 +708,13 @@ void Runtime::cancel_auto_stop(std::uint64_t request_id) noexcept {
 RuntimeSnapshot Runtime::snapshot() const noexcept {
     if (!impl_) return {};
     try {
-        std::lock_guard<std::mutex> lock(impl_->snapshot_mutex);
-        auto result = impl_->current_snapshot;
+        RuntimeSnapshot result;
+        std::unordered_map<std::string, std::string> recoil_statuses;
+        {
+            std::lock_guard<std::mutex> lock(impl_->snapshot_mutex);
+            result = impl_->current_snapshot;
+            recoil_statuses = impl_->recoil_profile_statuses;
+        }
         if (auto worker = impl_->movement_worker.load()) {
             result.movement = worker->snapshot();
             result.movement_available = true;
@@ -726,9 +731,9 @@ RuntimeSnapshot Runtime::snapshot() const noexcept {
         if (auto recoil = impl_->recoil_worker.load()) {
             result.recoil = recoil->snapshot(); result.recoil_telemetry_available = true;
             const auto& weapon_id = result.weapon_snapshot.canonical_id;
-            const auto found = impl_->recoil_profile_statuses.find(weapon_id);
+            const auto found = recoil_statuses.find(weapon_id);
             result.recoil_profile_status = weapon_id.empty() ? "等待有效武器身份" :
-                found == impl_->recoil_profile_statuses.end() ? weapon_id + "：无匹配曲线" : found->second;
+                found == recoil_statuses.end() ? weapon_id + "：无匹配曲线" : found->second;
         }
         if (auto worker = impl_->auto_stop_worker.load()) {
             result.auto_stop = worker->snapshot();

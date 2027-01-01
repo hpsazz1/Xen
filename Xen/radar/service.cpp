@@ -699,6 +699,19 @@ UploadReply Service::process_frame(const std::vector<std::uint8_t>& jpeg, const 
         reply.reason = latest_.reason;
         return reply;
     }
+    if (!local_alive_ && !self_color_locked_) {
+        position.valid = false;
+        position.teammate_in_front_cone = false;
+        position.reason = "死亡观战期跳过未锁色定位";
+        latest_ = std::move(position);
+        latest_received_ = now;
+        latest_request_id_ = metadata.request_id;
+        has_latest_ = true;
+        publish_latest_snapshot_locked();
+        condition_.notify_all();
+        reply.reason = latest_.reason;
+        return reply;
+    }
     position.valid = true;
     position.world_x = radar_to_world_x(calibration->second,position.radar_x);
     position.world_y = radar_to_world_y(calibration->second,position.radar_y);

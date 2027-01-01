@@ -2598,6 +2598,21 @@ int main(int argc, char** argv) {
         expect(!store.has_uncommitted_changes() && store.draft().aim.smoothing == 0.65f,
                "revert_draft 必须恢复草稿至已提交状态");
 
+        // grenade_alignment.{max,comfort}_error_px 越界与倒挂校验
+        store.draft().grenade_alignment.max_error_px = 0.01;
+        expect(!validate_app_config(store.draft(), error), "max_error_px < 0.05 必须被拒绝");
+        store.draft().grenade_alignment.max_error_px = 0.35;
+        store.draft().grenade_alignment.comfort_error_px = 0.50;
+        expect(!validate_app_config(store.draft(), error), "comfort_error_px > max_error_px 必须被拒绝");
+        store.draft().grenade_alignment.comfort_error_px = 0.28;
+
+        // commit_draft 覆写 diagnostics_enabled 时 committed_ 必须与落盘一致
+        store.draft().runtime.diagnostics_enabled = true;
+        store.mark_draft_modified();
+        expect(store.commit_draft(path.string(), error, true, false) &&
+                   !store.committed().runtime.diagnostics_enabled,
+               "commit_draft 覆写诊断偏好后 committed_ 必须与落盘值一致");
+
         std::filesystem::remove(path, ec);
     }
     if (failures != 0) {

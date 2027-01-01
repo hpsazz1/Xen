@@ -662,6 +662,37 @@ class PipelineTests(unittest.TestCase):
                         load_model.assert_not_called()
         self.assertEqual(observed, [{"load_external_data": False}] * 4)
 
+    def test_onnx_contract_supports_end_to_end_and_rejects_unmarked_6col(self):
+        def make_graph(output_shape, props):
+            dim = lambda v: types.SimpleNamespace(dim_value=v)
+            in_t = types.SimpleNamespace(type=types.SimpleNamespace(tensor_type=types.SimpleNamespace(
+                elem_type=1, shape=types.SimpleNamespace(dim=[dim(1), dim(3), dim(320), dim(320)]))))
+            out_t = types.SimpleNamespace(type=types.SimpleNamespace(tensor_type=types.SimpleNamespace(
+                elem_type=1, shape=types.SimpleNamespace(dim=[dim(v) for v in output_shape]))))
+            meta = [types.SimpleNamespace(key=k, value=v) for k, v in props.items()]
+            return types.SimpleNamespace(
+                graph=types.SimpleNamespace(input=[in_t], output=[out_t], node=[]),
+                metadata_props=meta)
+
+        fake_onnx = types.SimpleNamespace(
+            TensorProto=types.SimpleNamespace(FLOAT=1),
+            checker=types.SimpleNamespace(check_model=lambda g: None))
+        e2e_graph = make_graph([1, 300, 6], {"end2end": "true"})
+        unmarked_6col = make_graph([1, 300, 6], {})
+        cf_graph = make_graph([1, 8, 2100], {})
+        with patch.dict(sys.modules, {"onnx": fake_onnx}):
+            with patch.object(pipeline, "load_embedded_onnx", return_value=e2e_graph):
+                res = pipeline.onnx_contract(self.base / "e2e.onnx", 4, 320)
+                self.assertEqual(res["output_format"], "end_to_end")
+                self.assertEqual(res["nms"], "embedded")
+            with patch.object(pipeline, "load_embedded_onnx", return_value=cf_graph):
+                res = pipeline.onnx_contract(self.base / "cf.onnx", 4, 320)
+                self.assertEqual(res["output_format"], "channel_first")
+                self.assertEqual(res["nms"], "external")
+            with patch.object(pipeline, "load_embedded_onnx", return_value=unmarked_6col):
+                with self.assertRaisesRegex(pipeline.PipelineError, "元数据"):
+                    pipeline.onnx_contract(self.base / "bad.onnx", 4, 320)
+
     def test_evaluation_metrics_reject_nonfinite_and_unknown_objects(self):
         for value in (float("nan"), float("inf"), np.float32("nan"), np.float64("-inf"),
                       np.complex64(1+2j), np.array([1]), object(), {1: "invalid key"}):

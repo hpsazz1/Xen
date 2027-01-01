@@ -65,11 +65,24 @@ public:
 
 private:
     struct SamplePoint {
-        double source_midpoint_ns = 0.0;
-        double local_midpoint_ns = 0.0;
-        double round_trip_ns = 0.0;
+        std::uint64_t source_midpoint_ns = 0;
+        std::uint64_t local_midpoint_ns = 0;
+        std::uint64_t round_trip_ns = 0;
         std::uint64_t local_received_ns = 0;
     };
+
+    struct CachedFit {
+        MappingStatus status = MappingStatus::UNSYNCHRONIZED;
+        bool fitted = false;
+        std::uint64_t newest_local_received_ns = 0;
+        std::uint64_t anchor_source_ns = 0;
+        std::uint64_t anchor_local_ns = 0;
+        double clock_rate = 1.0;
+        double best_rtt_ns = 0.0;
+        double max_residual_ns = 0.0;
+    };
+
+    void recompute_fit() noexcept;
 
     static constexpr std::size_t kSampleCapacity = 8;
     static constexpr std::size_t kMinimumValidSamples = 3;
@@ -78,6 +91,7 @@ private:
     std::size_t next_sample_ = 0;
     std::uint64_t source_session_id_ = 0;
     MappingStatus reset_status_ = MappingStatus::UNSYNCHRONIZED;
+    CachedFit cached_fit_{};
 };
 
 } // namespace clock_sync::detail

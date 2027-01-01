@@ -383,7 +383,8 @@ MultiCandidateSelection select_multi_candidate(
         if (has_bg && !candidates.empty()) {
             for (std::size_t i = 0; i < candidates.size(); ++i) {
                 const auto far_tip = farthest_point(
-                    white_labels, candidates[i].tip.label, candidates[i].circle.enclosing_center);
+                    white_labels, candidates[i].tip.label, candidates[i].circle.enclosing_center,
+                    candidates[i].tip.box);
                 candidates[i].fov_score = compute_diff_fov_cone_score(
                     frame, *options.background_gray, candidates[i].circle.enclosing_center, far_tip);
                 candidates[i].cone_edge_score = detail::spawn_cone_score(
@@ -537,7 +538,7 @@ MultiCandidateSelection select_multi_candidate(
             sel.pair_dist = candidates[chosen_idx].pair_dist;
 
             const auto self_center = sel.circle.enclosing_center;
-            const auto self_tip = farthest_point(white_labels, sel.tip.label, self_center);
+            const auto self_tip = farthest_point(white_labels, sel.tip.label, self_center, sel.tip.box);
             const double self_yaw_deg = wrap_degrees(
                 std::atan2(self_tip.x - self_center.x, -(self_tip.y - self_center.y)) *
                 kDegreesPerRadian);

@@ -116,9 +116,10 @@ public:
             output_endpoint_ = config.kmbox_ip + ":" + std::to_string(config.kmbox_port) +
                 ":" + std::to_string(canonical_uuid);
         std::lock_guard<std::mutex> lock(button_debt_mutex);
-        button_faulted_ = button_debt_endpoints.contains(output_endpoint_);
-        dirty_buttons_ = button_faulted_ ? button_debt_endpoints.at(output_endpoint_) : 0;
-        button_dirty_ = dirty_buttons_ != 0;
+        const bool debt_present = button_debt_endpoints.contains(output_endpoint_);
+        button_faulted_.store(debt_present, std::memory_order_release);
+        dirty_buttons_ = debt_present ? button_debt_endpoints.at(output_endpoint_) : 0;
+        button_dirty_.store(dirty_buttons_ != 0, std::memory_order_release);
     }
 
     ~KmboxNetMouseController() override {
@@ -134,8 +135,8 @@ public:
             std::lock_guard<std::mutex> lock(button_debt_mutex);
             if (button_debt_endpoints.contains(output_endpoint_)) {
                 dirty_buttons_ |= button_debt_endpoints.at(output_endpoint_);
-                button_dirty_ = true;
-                button_faulted_ = true;
+                button_dirty_.store(true, std::memory_order_release);
+                button_faulted_.store(true, std::memory_order_release);
             }
         }
 
@@ -345,7 +346,7 @@ private:
                 return {};
             }
 
-            if (button_faulted_) {
+            if (button_faulted_.load(std::memory_order_acquire)) {
                 set_error("KMBOX NET 左键状态未知，移动等待明确释放确认");
                 return {};
             }
@@ -426,12 +427,10 @@ public:
         return keyboard_locked(software_wasd_, software_space_, software_left_ctrl_, down, software_digit3_);
     }
     bool left_button_faulted() const noexcept override {
-        std::lock_guard<std::mutex> lock(io_mutex_);
-        return button_faulted_;
+        return button_faulted_.load(std::memory_order_acquire);
     }
     bool left_button_cleanup_required() const noexcept override {
-        std::lock_guard<std::mutex> lock(io_mutex_);
-        return button_dirty_;
+        return button_dirty_.load(std::memory_order_acquire);
     }
     ButtonReceipt set_left_button(bool down) noexcept override {
         std::lock_guard<std::mutex> lock(io_mutex_);
@@ -533,7 +532,8 @@ public:
         if ((device_status != MouseStatus::READY && device_status != MouseStatus::DISABLED) ||
             monitor_stop_.load(std::memory_order_acquire) || monitor_failed_ ||
             keyboard_dirty_ || owned_masks_ || software_wasd_ || software_space_ ||
-            software_left_ctrl_ || software_left_shift_ || software_digit3_ || button_dirty_) return false;
+            software_left_ctrl_ || software_left_shift_ || software_digit3_ ||
+            button_dirty_.load(std::memory_order_acquire)) return false;
         if (!movement_trace_.begin()) return false;
         if (monitor_received_ && latest_trace_input_.state_valid) {
             MovementTraceEvent trace;
@@ -600,19 +600,20 @@ public:
 
 private:
     void mark_button_debt_locked(bool fault) noexcept {
-        button_dirty_ = true;
-        button_faulted_ = button_faulted_ || fault;
+        button_dirty_.store(true, std::memory_order_release);
+        button_faulted_.store(button_faulted_.load(std::memory_order_relaxed) || fault,
+                              std::memory_order_release);
         // 分配失败时仍保留实例债务并关闭后续 down；不能因记账异常终止清理。
         try {
             std::lock_guard<std::mutex> lock(button_debt_mutex);
             button_debt_endpoints.insert_or_assign(output_endpoint_, dirty_buttons_);
-        } catch (...) { button_faulted_ = true; }
+        } catch (...) { button_faulted_.store(true, std::memory_order_release); }
     }
     ButtonReceipt button_locked(bool down, std::uint8_t bit = 1) noexcept {
         ButtonReceipt result{ButtonDisposition::REJECTED};
-        result.cleanup_required = button_dirty_;
+        result.cleanup_required = button_dirty_.load(std::memory_order_acquire);
         if (!config_.allow_send_input || socket_ == INVALID_SOCKET || !winsock_started_ ||
-            (down && button_faulted_)) return result;
+            (down && button_faulted_.load(std::memory_order_acquire))) return result;
         // 幂等 down 不重发，不生成第二个射击边沿；up 必须真实确认才能消债。
         if (down && (software_buttons_ & bit)) {
             result.disposition = ButtonDisposition::ACKNOWLEDGED;
@@ -626,7 +627,7 @@ private:
         write_u32_le(packet.data() + kHeaderBytes, buttons);
         // 先登记可能按下的责任，任何退出路径都不能遗忘。未发出也允许保守 up。
         if (down) { dirty_buttons_ |= bit; mark_button_debt_locked(false); }
-        if (down && button_faulted_) { result.cleanup_required = true; return result; }
+        if (down && button_faulted_.load(std::memory_order_acquire)) { result.cleanup_required = true; return result; }
         const bool acknowledged = send_and_wait_ack(packet.data(), packet.size(),
             command, sequence_, config_.kmbox_command_timeout_ms,
             &result.protocol_ack_received_at, &result.datagram_sent);
@@ -637,16 +638,16 @@ private:
             software_buttons_ = buttons;
             if (!down) dirty_buttons_ &= ~bit;
             if (!dirty_buttons_) {
-                button_dirty_ = false;
-                button_faulted_ = false;
+                button_dirty_.store(false, std::memory_order_release);
+                button_faulted_.store(false, std::memory_order_release);
                 std::lock_guard<std::mutex> lock(button_debt_mutex);
                 button_debt_endpoints.erase(output_endpoint_);
             } else mark_button_debt_locked(false);
-        } else if (button_dirty_ || result.datagram_sent) {
+        } else if (button_dirty_.load(std::memory_order_acquire) || result.datagram_sent) {
             dirty_buttons_ |= bit;
             mark_button_debt_locked(true);
         }
-        result.cleanup_required = button_dirty_;
+        result.cleanup_required = button_dirty_.load(std::memory_order_acquire);
         return result;
     }
     void restore_keyboard_debt_locked() {
@@ -1179,8 +1180,8 @@ private:
     bool software_left_ctrl_ = false;
     bool software_left_shift_ = false;
     bool software_digit3_ = false;
-    bool button_dirty_ = false;
-    bool button_faulted_ = false;
+    std::atomic<bool> button_dirty_{false};
+    std::atomic<bool> button_faulted_{false};
     SOCKET socket_ = INVALID_SOCKET;
     SOCKET monitor_socket_ = INVALID_SOCKET;
     bool winsock_started_ = false;

@@ -430,12 +430,45 @@ void test_server_recovers_after_invalid_exchange() {
            "尚未打开的Server仍须返回失败，不能吞掉真正的生命周期错误");
 }
 
+void test_integer_anchor_high_epoch_precision() {
+    clock_sync::detail::AffineMapper mapper;
+    constexpr std::uint64_t kEpochBase = 1'770'000'000'000'000'000ULL;
+    constexpr std::uint64_t kLocalBase = 50'000'000'000ULL;
+    for (int i = 0; i < 6; ++i) {
+        const std::uint64_t delta = static_cast<std::uint64_t>(i) * 250'000'000ULL;
+        const std::uint64_t half_rtt = (i == 2) ? 100'000ULL : 200'000ULL + static_cast<std::uint64_t>(i) * 10'000ULL;
+        clock_sync::detail::Sample sample;
+        sample.source_session_id = 42;
+        sample.requester_send_steady_ns = kLocalBase + delta - half_rtt;
+        sample.requester_receive_steady_ns = kLocalBase + delta + half_rtt;
+        sample.source_receive_utc_ns = kEpochBase + delta;
+        sample.source_send_utc_ns = kEpochBase + delta + 1'000ULL;
+        expect(mapper.add_sample(sample), "高纪元纳秒样本必须被接受");
+    }
+    const auto now = std::chrono::steady_clock::time_point(
+        std::chrono::nanoseconds(static_cast<std::int64_t>(kLocalBase + 1'300'000'000ULL)));
+    const auto zero_query = mapper.map_utc_ns(0, now, std::chrono::seconds(2));
+    expect(!zero_query.valid && zero_query.status != clock_sync::MappingStatus::VALID,
+           "已拟合状态下 source_utc_ns==0 不得返回 VALID");
+    const std::uint64_t query_src = kEpochBase + 750'000'123ULL;
+    const auto m1 = mapper.map_utc_ns(query_src, now, std::chrono::seconds(2));
+    const auto m2 = mapper.map_utc_ns(query_src, now, std::chrono::seconds(2));
+    expect(m1.valid && m2.valid && m1.local_time == m2.local_time,
+           "缓存拟合参数多次映射必须返回完全一致结果");
+    const auto mapped_ns = static_cast<std::int64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(m1.local_time.time_since_epoch()).count());
+    const std::int64_t expected_ns = static_cast<std::int64_t>(kLocalBase + 750'000'123ULL - 500ULL);
+    expect(std::llabs(mapped_ns - expected_ns) < 50,
+           "整数锚点映射在 1.77e18 Unix 纳秒下误差必须 < 50 ns");
+}
+
 } // namespace
 
 int main() {
     test_protocol_round_trip();
     test_affine_mapping_and_expiry();
     test_mapping_signed_nanosecond_boundary();
+    test_integer_anchor_high_epoch_precision();
     test_client_server_loopback();
     test_server_recovers_after_invalid_exchange();
     if (failures != 0) {

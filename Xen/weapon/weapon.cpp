@@ -238,7 +238,28 @@ WeaponSnapshot parse_payload(std::string_view body, const GsiConfig& config, std
             }
         }
         result.player_playing = player.contains("activity") && player["activity"].is_string() && player["activity"] == "playing";
-        if (player.contains("state") && player["state"].is_object()) result.player_health = integer(player["state"], "health");
+        if (player.contains("state") && player["state"].is_object()) {
+            const auto& state = player["state"];
+            result.player_health = integer(state, "health");
+            const auto byte_range = [&](const char* key) -> std::optional<int> {
+                const auto v = integer(state, key);
+                return (v && *v >= 0 && *v <= 255) ? v : std::nullopt;
+            };
+            result.player_flashed = byte_range("flashed");
+            result.player_smoked = byte_range("smoked");
+            result.player_burning = byte_range("burning");
+            result.round_kills = integer(state, "round_kills");
+            result.round_killhs = integer(state, "round_killhs");
+        }
+        if (json.contains("round") && json["round"].is_object()) {
+            const auto& round = json["round"];
+            if (round.contains("bomb") && round["bomb"].is_string()) {
+                const auto& bomb = round["bomb"].get_ref<const std::string&>();
+                if (bomb == "planted" || bomb == "defused" || bomb == "exploded") {
+                    result.round_bomb = bomb;
+                }
+            }
+        }
         if (!result.player_playing || !result.player_health || *result.player_health == 0) {
             result.status = Status::PLAYER_INACTIVE; return result;
         }
@@ -358,6 +379,12 @@ Status GsiState::ingest(std::string_view body, const GsiConfig& config,
                     current_.grenades = std::move(incoming.grenades);
                     current_.carries_c4 = incoming.carries_c4;
                     current_.round_number = incoming.round_number;
+                    current_.player_flashed = incoming.player_flashed;
+                    current_.player_smoked = incoming.player_smoked;
+                    current_.player_burning = incoming.player_burning;
+                    current_.round_kills = incoming.round_kills;
+                    current_.round_killhs = incoming.round_killhs;
+                    current_.round_bomb = std::move(incoming.round_bomb);
                 }
                 // 同秒策略回退既可能是真实变化也可能是旧包；不再沿用中间阵营或准备态。
                 // 仅撤销策略，不修改旧武器快照/去重/TTL契约。
@@ -482,6 +509,12 @@ WeaponSnapshot GsiState::snapshot(Clock::time_point now) const {
         result.status = Status::EXPIRED;
         result.player_playing = false;
         result.player_health.reset();
+        result.player_flashed.reset();
+        result.player_smoked.reset();
+        result.player_burning.reset();
+        result.round_kills.reset();
+        result.round_killhs.reset();
+        result.round_bomb.clear();
     } else if (result.valid && (now < result.received_at || now >= result.valid_until)) {
         result.valid = false;
         result.status = Status::EXPIRED;
@@ -493,6 +526,12 @@ WeaponSnapshot GsiState::snapshot(Clock::time_point now) const {
         result.carries_c4 = false;
         result.grenades.clear();
         result.round_number.reset();
+        result.player_flashed.reset();
+        result.player_smoked.reset();
+        result.player_burning.reset();
+        result.round_kills.reset();
+        result.round_killhs.reset();
+        result.round_bomb.clear();
     }
     return result;
 }

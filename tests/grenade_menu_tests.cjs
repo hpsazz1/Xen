@@ -588,7 +588,7 @@ check('手动状态写入localStorage并在页面重载后恢复',()=>{
     s.plans=[manual,other];s.map='de_mirage';s.team='T';s.deadline=10000;s.mode='station';
     s.group=null;s.selected=null;s.autoSelect=true;s.autoHold=false;reloaded.menu.updateAutoButton();
     assert.equal(reloaded.menu.restoreSelection(),true);
-    assert.equal(s.group,'T1');assert.equal(s.selected,'m');
+    assert.equal(s.group,'T1');assert.equal(s.plan?.id,'m');assert.equal(s.selected,null);
     assert.equal(s.autoSelect,false);assert.equal(s.autoHold,true);
     const button=reloaded.context.document.getElementById('auto-select');
     assert.equal(button.classList.contains('active'),false);
@@ -601,7 +601,7 @@ check('旧选择记录缺少自动开关时按自动开启兼容',()=>{
     storage.setItem(SELECTION_KEY,JSON.stringify({map:'de_mirage',team:'T',mode:'station',group:'T1',plan:'m'}));
     state.group=null;state.selected=null;state.autoSelect=false;state.autoHold=true;updateAutoButton();
     assert.equal(restoreSelection(),true);
-    assert.equal(state.selected,'m');assert.equal(state.autoSelect,true);assert.equal(state.autoHold,false);
+    assert.equal(state.plan?.id,'m');assert.equal(state.selected,null);assert.equal(state.autoSelect,true);assert.equal(state.autoHold,false);
     const button=page.context.document.getElementById('auto-select');
     assert.equal(button.classList.contains('active'),true);
     assert.equal(button.getAttribute('aria-pressed'),'true');

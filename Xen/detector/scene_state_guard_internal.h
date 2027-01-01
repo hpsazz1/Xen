@@ -34,6 +34,19 @@ inline constexpr int kMolotovMinRBDelta = 75;
 inline constexpr std::uint8_t kMolotovMinG = 60;
 inline constexpr float kMolotovGlareLogThreshold = 0.25f;
 
+inline constexpr int kGsiFlashWhiteoutMin = 200;
+inline constexpr int kGsiSmokeOccludedMin = 150;
+
+// 可选 GSI 本地玩家环境提示（仅当快照身份匹配、玩家存活且未过期时 valid=true）。
+struct GsiSceneHints {
+    bool valid = false;
+    bool has_flashed = false;
+    bool has_smoked = false;
+    int flashed = 0;
+    int smoked = 0;
+    int burning = 0;
+};
+
 struct SceneStateMetrics {
     bool evaluated = false;
     bool flashbang_whiteout = false;
@@ -137,8 +150,23 @@ inline bool suppress_flashbang_whiteout_detections(
 inline bool apply_scene_state_guard(
         const cv::Mat& bgr_image,
         std::vector<Detection>& detections,
-        SceneStateMetrics* metrics_out = nullptr) noexcept {
+        SceneStateMetrics* metrics_out = nullptr,
+        const GsiSceneHints& gsi_hints = {}) noexcept {
     SceneStateMetrics metrics = evaluate_scene_state(bgr_image);
+    if (gsi_hints.valid) {
+        if (gsi_hints.has_flashed) {
+            if (gsi_hints.flashed >= kGsiFlashWhiteoutMin) {
+                metrics.flashbang_whiteout = true;
+            } else if (gsi_hints.flashed == 0) {
+                // GSI 明确确认未致盲时防止亮白墙/天空误触发视觉白屏清框。
+                metrics.flashbang_whiteout = false;
+            }
+        }
+        // 仅在身处烟内时增强抑制；smoked == 0 不关闭视觉浓烟守卫（站在烟外直视烟墙时 GSI 仍为 0）。
+        if (!metrics.flashbang_whiteout && gsi_hints.has_smoked && gsi_hints.smoked >= kGsiSmokeOccludedMin) {
+            metrics.dense_smoke_occluded = true;
+        }
+    }
     bool modified = false;
     if (metrics.flashbang_whiteout) {
         if (!detections.empty()) {

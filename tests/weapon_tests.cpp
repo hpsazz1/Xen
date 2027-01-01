@@ -658,6 +658,39 @@ int main() {
                !expired_knife.player_health.has_value() && expired_knife.team == Team::UNKNOWN,
                "持非枪械状态下超过 TTL 断流必须转为 EXPIRED 并清除存活标记");
     }
+    {
+        // 富状态解析（flashed/smoked/burning/round_kills/round_killhs/round.bomb）、越界忽略、同秒 DUPLICATE 刷新与过期清零
+        GsiState rich;
+        auto payload = full;
+        payload["provider"]["timestamp"] = 1700000100;
+        payload["player"]["state"]["flashed"] = 210;
+        payload["player"]["state"]["smoked"] = 160;
+        payload["player"]["state"]["burning"] = 30;
+        payload["player"]["state"]["round_kills"] = 2;
+        payload["player"]["state"]["round_killhs"] = 1;
+        payload["round"]["bomb"] = "planted";
+        rich.ingest(payload.dump(), config, start, utc + 100000);
+        const auto s1 = rich.snapshot(start);
+        expect(s1.player_flashed == 210 && s1.player_smoked == 160 && s1.player_burning == 30 &&
+                   s1.round_kills == 2 && s1.round_killhs == 1 && s1.round_bomb == "planted",
+               "GSI 应正确解析 flashed/smoked/burning/round_kills/round_killhs/round.bomb");
+        payload["player"]["state"]["flashed"] = 0;
+        payload["player"]["state"]["smoked"] = 300; // 越界 (>255) 应忽略
+        payload["player"]["state"]["round_kills"] = 3;
+        payload["round"]["bomb"] = "defused";
+        const auto dup_status = rich.ingest(payload.dump(), config, start + 200ms, utc + 100200);
+        const auto s2 = rich.snapshot(start + 200ms);
+        expect(dup_status == Status::DUPLICATE && s2.control_safety_epoch == s1.control_safety_epoch &&
+                   s2.player_flashed == 0 && !s2.player_smoked.has_value() &&
+                   s2.round_kills == 3 && s2.round_bomb == "defused",
+               "同秒 DUPLICATE 应刷新富状态、忽略 >255 越界且不推进 control_safety_epoch");
+        const auto s3 = rich.snapshot(start + 3s);
+        expect(s3.status == Status::EXPIRED && !s3.player_flashed.has_value() &&
+                   !s3.player_smoked.has_value() && !s3.player_burning.has_value() &&
+                   !s3.round_kills.has_value() && !s3.round_killhs.has_value() &&
+                   s3.round_bomb.empty(),
+               "TTL 到期后必须清空全部 GSI 富状态字段");
+    }
     // 只测试纯解码/时间状态，不start接收器、不监听、不访问游戏或设备。
     return failures == 0 ? 0 : 1;
 }
