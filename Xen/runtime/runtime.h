@@ -502,6 +502,8 @@ public:
         std::vector<RuntimePipelineSample>& samples) noexcept;
     // 切断逐帧诊断生产，保留基本快照与控制；不访问磁盘。
     void set_diagnostics_enabled(bool enabled) noexcept;
+    // 注入雷达视锥内队友先验查询回调（无锁零耦合联动 team_filter Rule D）。
+    void set_radar_teammate_in_front_cone_provider(std::function<bool()> provider);
     // 冷路径切换自动压枪归档；关闭按固定事件边界封尾，调用方放在后台执行。
     bool set_recoil_archive(std::optional<RecoilArchiveConfig> archive) noexcept;
 

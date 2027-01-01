@@ -535,6 +535,39 @@ MultiCandidateSelection select_multi_candidate(
             sel.labels = std::move(candidates[chosen_idx].labels);
             sel.primary = candidates[chosen_idx].primary;
             sel.pair_dist = candidates[chosen_idx].pair_dist;
+
+            const auto self_center = sel.circle.enclosing_center;
+            const auto self_tip = farthest_point(white_labels, sel.tip.label, self_center);
+            const double self_yaw_deg = wrap_degrees(
+                std::atan2(self_tip.x - self_center.x, -(self_tip.y - self_center.y)) *
+                kDegreesPerRadian);
+            result.teammates.clear();
+            result.teammate_in_front_cone = false;
+            constexpr double kFrontConeMaxDistPx = 95.0;
+            constexpr double kFrontConeHalfAngleDeg = 22.0;
+            for (int i = 0; i < static_cast<int>(candidates.size()); ++i) {
+                if (i == chosen_idx) continue;
+                const auto& other = candidates[i];
+                const double dx = other.circle.enclosing_center.x - self_center.x;
+                const double dy = other.circle.enclosing_center.y - self_center.y;
+                const double dist = std::hypot(dx, dy);
+                const double bearing_deg = wrap_degrees(std::atan2(dx, -dy) * kDegreesPerRadian);
+                double rel_deg = bearing_deg - self_yaw_deg;
+                while (rel_deg > 180.0) rel_deg -= 360.0;
+                while (rel_deg <= -180.0) rel_deg += 360.0;
+                TeammateMarker marker;
+                marker.radar_x = other.circle.enclosing_center.x;
+                marker.radar_y = other.circle.enclosing_center.y;
+                marker.distance_px = dist;
+                marker.relative_bearing_deg = rel_deg;
+                marker.marker_b = static_cast<int>(std::lround(other.color[0]));
+                marker.marker_g = static_cast<int>(std::lround(other.color[1]));
+                marker.marker_r = static_cast<int>(std::lround(other.color[2]));
+                result.teammates.push_back(marker);
+                if (dist <= kFrontConeMaxDistPx && std::fabs(rel_deg) <= kFrontConeHalfAngleDeg) {
+                    result.teammate_in_front_cone = true;
+                }
+            }
         }
 
     return sel;

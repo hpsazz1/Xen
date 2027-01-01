@@ -56,6 +56,29 @@ int main() {
         check(!load_app_config(path.string(), loaded, error), "坏类型不能默默转换");
         { std::ofstream old(path); old << "[ui]\nwidth=900\n"; }
         check(load_app_config(path.string(), loaded, error) && !loaded.recoil.enabled && !loaded.gsi.enabled, "旧配置关闭新模块");
+        // 蹲姿自适应缩放：解析/保存/越界拦截/关闭态放行
+        {
+            AppConfig crouch_cfg;
+            crouch_cfg.recoil.enabled = false;
+            crouch_cfg.recoil.crouch_scale_enabled = true;
+            crouch_cfg.recoil.crouch_scale = 0.80;
+            crouch_cfg.recoil.crouch_virtual_key = 0xA2;
+            check(validate_app_config(crouch_cfg, error), "压枪总开关关闭时合法蹲姿参数必须放行");
+            check(save_app_config(path.string(), crouch_cfg, error), error.c_str());
+            AppConfig crouch_loaded;
+            check(load_app_config(path.string(), crouch_loaded, error), error.c_str());
+            check(crouch_loaded.recoil.crouch_scale_enabled &&
+                  std::abs(crouch_loaded.recoil.crouch_scale - 0.80) < 1e-6 &&
+                  crouch_loaded.recoil.crouch_virtual_key == 0xA2,
+                  "蹲姿缩放参数必须完整往返");
+            crouch_cfg.recoil.crouch_scale = 0.49;
+            check(!validate_app_config(crouch_cfg, error), "蹲姿缩放低于0.50必须拦截");
+            crouch_cfg.recoil.crouch_scale = 1.05;
+            check(!validate_app_config(crouch_cfg, error), "蹲姿缩放高于1.00必须拦截");
+            crouch_cfg.recoil.crouch_scale = 0.85;
+            crouch_cfg.recoil.crouch_virtual_key = 0;
+            check(!validate_app_config(crouch_cfg, error), "蹲姿键码0必须拦截");
+        }
         std::filesystem::remove(path);
         std::cout << "recoil_config_tests passed\n";
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }

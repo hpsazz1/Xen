@@ -573,9 +573,11 @@ void Runtime::Impl::pipeline_loop() noexcept {
             if (config.team_filter.enabled) {
                 // 背景运动先使用完整检测掩码；控制过滤不污染采集预标注。
                 detections = std::move(aim_frame.detections);
+                const auto cone_provider = radar_teammate_in_front_cone_provider.load(std::memory_order_acquire);
+                const bool teammate_in_front = cone_provider && *cone_provider ? (*cone_provider)() : false;
                 aim_frame.detections = runtime::detail::enemy_detections(detections, config.team_filter,
                     frame_weapon_session.team, frame_weapon_session.game_phase, frame_weapon_session.team_valid,
-                    config.aim.person_class_ids, config.aim.head_class_ids);
+                    config.aim.person_class_ids, config.aim.head_class_ids, teammate_in_front);
             }
             filtered_phantom_heads = runtime::detail::filter_giant_phantom_heads(
                 aim_frame.detections, config.aim, config.team_filter,
@@ -603,18 +605,36 @@ void Runtime::Impl::pipeline_loop() noexcept {
                 if (scene_bgr && !scene_bgr->empty()) {
                     detector::detail::SceneStateMetrics scene_metrics;
                     auto& guard_target = !aim_frame.detections.empty() ? aim_frame.detections : detections;
-                    if (runtime::detail::suppress_flashbang_whiteout(
+                    if (runtime::detail::apply_scene_state_guard(
                             *scene_bgr, guard_target, &scene_metrics)) {
-                        aim_frame.detections.clear();
-                        detections.clear();
-                        const auto log_now = std::chrono::steady_clock::now();
-                        if (last_whiteout_log_at == std::chrono::steady_clock::time_point{} ||
-                            log_now - last_whiteout_log_at >= std::chrono::seconds(1)) {
-                            LOG_INFO("runtime",
-                                     "闪光白屏态已抑制检测输出: mean_luma={:.1f}, std={:.1f}, bright_ratio={:.2f}",
-                                     scene_metrics.mean_luma, scene_metrics.luma_stddev,
-                                     scene_metrics.bright_pixel_ratio);
-                            last_whiteout_log_at = log_now;
+                        if (scene_metrics.flashbang_whiteout) {
+                            aim_frame.detections.clear();
+                            detections.clear();
+                            const auto log_now = std::chrono::steady_clock::now();
+                            if (last_whiteout_log_at == std::chrono::steady_clock::time_point{} ||
+                                log_now - last_whiteout_log_at >= std::chrono::seconds(1)) {
+                                LOG_INFO("runtime",
+                                         "闪光白屏态已抑制检测输出: mean_luma={:.1f}, std={:.1f}, bright_ratio={:.2f}",
+                                         scene_metrics.mean_luma, scene_metrics.luma_stddev,
+                                         scene_metrics.bright_pixel_ratio);
+                                last_whiteout_log_at = log_now;
+                            }
+                        } else if (scene_metrics.dense_smoke_occluded &&
+                                   scene_metrics.smoke_suppressed_count > 0) {
+                            if (!aim_frame.detections.empty() && !detections.empty()) {
+                                std::erase_if(detections, [](const Detection& d) noexcept {
+                                    return d.confidence < detector::detail::kSmokeLowConfSuppressThreshold;
+                                });
+                            }
+                            const auto log_now = std::chrono::steady_clock::now();
+                            if (last_whiteout_log_at == std::chrono::steady_clock::time_point{} ||
+                                log_now - last_whiteout_log_at >= std::chrono::seconds(1)) {
+                                LOG_INFO("runtime",
+                                         "浓烟盲区态已抑制低置信框: suppressed={}, mean_luma={:.1f}, std={:.1f}, low_sat={:.2f}",
+                                         scene_metrics.smoke_suppressed_count, scene_metrics.mean_luma,
+                                         scene_metrics.luma_stddev, scene_metrics.low_sat_gray_ratio);
+                                last_whiteout_log_at = log_now;
+                            }
                         }
                     }
                 }

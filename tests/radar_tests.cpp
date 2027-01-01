@@ -1781,6 +1781,46 @@ void color_drift_and_cone_edge_regression() {
                "粗转在最后一步进入容差时必须置 aligned=true 而非报步数上限");
     }
 }
+void teammate_front_cone_unit() {
+    auto draw_player = [](cv::Mat& img, cv::Point center, cv::Scalar color, double yaw_screen_deg) {
+        cv::circle(img, center, 9, color, cv::FILLED, cv::LINE_AA);
+        const double rad = yaw_screen_deg / radar::kDegreesPerRadian;
+        const cv::Point2d dir(std::sin(rad), -std::cos(rad));
+        const cv::Point2d perp(-dir.y, dir.x);
+        const cv::Point tip_pt(static_cast<int>(std::lround(center.x + dir.x * 16.0)),
+                               static_cast<int>(std::lround(center.y + dir.y * 16.0)));
+        const cv::Point b1(static_cast<int>(std::lround(center.x + dir.x * 9.0 + perp.x * 5.0)),
+                           static_cast<int>(std::lround(center.y + dir.y * 9.0 + perp.y * 5.0)));
+        const cv::Point b2(static_cast<int>(std::lround(center.x + dir.x * 9.0 - perp.x * 5.0)),
+                           static_cast<int>(std::lround(center.y + dir.y * 9.0 - perp.y * 5.0)));
+        std::vector<cv::Point> tri{tip_pt, b1, b2};
+        cv::fillConvexPoly(img, tri, cv::Scalar(255, 255, 255), cv::LINE_AA);
+    };
+    cv::Mat bg_gray(320, 320, CV_8U, cv::Scalar(40));
+    cv::Mat frame_front(320, 320, CV_8UC3, cv::Scalar(40, 40, 40));
+    // 自身朝正上 (0°)，黄色；队友在正前方 60px (<=95px, 0°<=22°)，蓝色。
+    draw_player(frame_front, {160, 200}, cv::Scalar(40, 220, 250), 0.0);
+    draw_player(frame_front, {160, 140}, cv::Scalar(240, 170, 40), 0.0);
+    radar::DetectOptions opts;
+    opts.allow_multi_candidate = true;
+    opts.background_gray = &bg_gray;
+    opts.has_self_color = true;
+    opts.self_color_b = 40; opts.self_color_g = 220; opts.self_color_r = 250;
+    const auto d_front = radar::detect_self(frame_front, opts);
+    expect(d_front.valid && d_front.teammates.size() == 1 && d_front.teammate_in_front_cone &&
+               std::abs(d_front.teammates[0].relative_bearing_deg) <= 10.0 &&
+               std::abs(d_front.teammates[0].distance_px - 60.0) <= 5.0,
+           "队友位于自身正前方60px时必须检出 teammate_in_front_cone=true 且方位角接近0度");
+
+    // 队友移至自身右侧 60px (+90° > 22°)：teammate_in_front_cone 必须为 false。
+    cv::Mat frame_side(320, 320, CV_8UC3, cv::Scalar(40, 40, 40));
+    draw_player(frame_side, {160, 200}, cv::Scalar(40, 220, 250), 0.0);
+    draw_player(frame_side, {220, 200}, cv::Scalar(240, 170, 40), 0.0);
+    const auto d_side = radar::detect_self(frame_side, opts);
+    expect(d_side.valid && d_side.teammates.size() == 1 && !d_side.teammate_in_front_cone &&
+               std::abs(d_side.teammates[0].relative_bearing_deg - 90.0) <= 10.0,
+           "队友位于自身右侧90度时不得误置 teammate_in_front_cone");
+}
 }
 int main(int argc,char** argv) {
     try {
@@ -1805,6 +1845,7 @@ int main(int argc,char** argv) {
         request_id_monotonic_unit();
         async_latest_frame_pipeline_unit();
         roi_tracking_unit(root);
+        teammate_front_cone_unit();
         real_cache_evidence(root);
     } catch (const std::exception& exception) { ++failures; std::cerr << "[异常] " << exception.what() << '\n'; }
     if (!failures) std::cout << "radar tests passed\n";

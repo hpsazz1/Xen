@@ -35,7 +35,7 @@ Xen 将**低延迟画面采集、ONNX 模型推理、类人瞄准（Schema 3）�
 | 模块 | 核心能力 |
 | :-- | :-- |
 | **画面采集** | 本机 DXGI 桌面采集，以及 UDP MJPEG、XUDP JPEG（`XenSender`）、NDI 双机低延迟视频输入；支持固定直连网口地址。 |
-| **模型推理与场景守卫** | ONNX Runtime 支持检测/分割/姿态/旋转框与原生无 NMS `END_TO_END`（`[B, N, 6]`）；按模型 SHA-256 前缀隔离 TensorRT Engine 缓存；集成闪光白屏守卫、开镜十字修补与清晰态识别。现役权重 `90K-v11n-0.3.onnx`（Test mAP50 `0.9947`）。 |
+| **模型推理与场景守卫** | ONNX Runtime 支持检测/分割/姿态/旋转框与原生无 NMS `END_TO_END`（`[B, N, 6]`）；按模型 SHA-256 前缀隔离 TensorRT Engine 缓存；集成闪光白屏守卫、浓烟盲区低置信抑制、火焰强光诊断比例、开镜十字修补与清晰态识别。现役权重 `95K-v11n-0.4.onnx`（离线 Test mAP50 `0.9910` / 133 HN@0.45 `3.01%`，待下一轮 CS2 实局复测）。 |
 | **类人瞄准（Schema 3）** | 4×3 背景光流 + IMM 目标追踪；接入 Fitts 非对称钟形包络、Smith 预测在途制动、单侧浅 C 弧 / 直拉混合、生理微波动、沙鹰三段式重瞄、狙击胸部瞄点与肩空护栏。 |
 | **急停与自动扳机** | 接入 9 把核心武器实测周期表（`assets/weapon_fire_intervals.json`）与阶段二六段纠正循环目录（`assets/p3-cycle-profiles.json` `r6`，AK-47 `300 ms` / M4A1-S `260 ms` / Deagle `600 ms`）；通过 HUD 速度影子模型与 `Aim → Trigger` 观测联动控制开火。 |
 | **自动压枪（ILC+PCHIP）** | 7 把主力全自动武器（`AK-47`、`M4A4`、`M4A1-S`、`FAMAS`、`Galil AR` `r4`；`MP9`、`MAC-10` `r3`）经双机靶场阻尼 ILC + 10 ms PCHIP 保形样条 + 相位扫频重训；落地零均值守恒微拟人整形与压枪期自瞄 X 双态转火 / 可选 Y 纠偏。 |
@@ -263,7 +263,7 @@ flowchart LR
 
 | 目录 | 用途 |
 | :-- | :-- |
-| `models/` | ONNX 推理模型（如 `90K-v11n-0.3.onnx`） |
+| `models/` | ONNX 推理模型（现役 `95K-v11n-0.4.onnx`，保留 `90K-v11n-0.3.onnx` 回滚） |
 | `cache/tensorrt/` | 按模型 SHA-256 前缀隔离的 TensorRT Engine 缓存 |
 | `cache/recoil/` | 弹道档案（ILC+PCHIP / Schema 3）、武器实测周期、`active.json` 与回滚备份 |
 | `cache/human-motion/` | 个人手感与运动学画像（`profile.json`，供 Aim 与道具精对共用） |

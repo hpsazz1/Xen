@@ -8,6 +8,7 @@
 #include <array>
 #include <limits>
 #include <algorithm>
+#include <cmath>
 
 class RecoilWorker::Impl {
 public:
@@ -107,7 +108,9 @@ public:
     std::uint64_t event_sequence = 0, events_dropped = 0, last_begun_session = 0;
     bool event_sequence_exhausted = false;
     std::optional<RecoilExecutionEvent> active_batch;
-    bool physical_previous = false, source_blocked = false;
+    bool physical_previous = false, physical_crouch_down = false, source_blocked = false;
+    double crouch_residual_x = 0.0, crouch_residual_y = 0.0;
+    std::uint64_t crouch_residual_session = 0;
     bool manual_restart_pending = false, manual_takeover = false, automatic_firing_seen = false;
     int last_source = 0;
     std::uint64_t last_synthetic_id = 0;
@@ -122,6 +125,18 @@ public:
         result.healthy = mouse->poll_input(raw) && raw.state_valid && raw.status == InputMonitorStatus::READY &&
             !mouse->left_button_faulted();
         const bool physical = result.healthy && raw.virtual_keys[1];
+        if (result.healthy) {
+            const int crouch_vk = config.crouch_virtual_key;
+            if (crouch_vk == 0x11) {
+                physical_crouch_down = raw.virtual_keys[0x11] || raw.virtual_keys[0xA2] || raw.virtual_keys[0xA3];
+            } else if (crouch_vk >= 1 && crouch_vk <= 254) {
+                physical_crouch_down = raw.virtual_keys[crouch_vk];
+            } else {
+                physical_crouch_down = false;
+            }
+        } else {
+            physical_crouch_down = false;
+        }
         auto synthetic = firing();
         bool source_provisional = false;
         if (mouse->left_button_cleanup_required() && !synthetic.confirmed_down && !automated_debug_firing) {
@@ -219,6 +234,9 @@ public:
         } else {events[(events_begin+events_count)%events.size()]=std::move(event);++events_count;}
     }
     void end_batch(RecoilBatchEndReason reason) {
+        crouch_residual_x = 0.0;
+        crouch_residual_y = 0.0;
+        crouch_residual_session = 0;
         if(!active_batch)return;
         auto event=*active_batch;event.kind=RecoilExecutionEventKind::END;
         event.event_at=RecoilClock::now();event.final=controller.snapshot();event.end_reason=reason;
@@ -275,6 +293,9 @@ public:
         try {
             while (!stopping.load()) {
                 if (canceled.exchange(false)) {
+                    crouch_residual_x = 0.0;
+                    crouch_residual_y = 0.0;
+                    crouch_residual_session = 0;
                     manual_restart_pending = false;
                     source_blocked = true; manual_takeover = false; automatic_firing_seen = false;
                     if(calibration_budget)calibration_budget->finish(RecoilCalibrationEnd::CANCELED);
@@ -395,6 +416,24 @@ public:
                                     intent.planned_at - controller.snapshot().firing_started_at).count();
                                 const bool is_last = cur_ms + 1.0 >= last_planned;
                                 humanizer.apply(intent.session_id, base_dx, base_dy, is_last);
+                            }
+                            if (config.crouch_scale_enabled && !calibration_budget && physical_crouch_down) {
+                                if (intent.session_id != crouch_residual_session) {
+                                    crouch_residual_x = 0.0;
+                                    crouch_residual_y = 0.0;
+                                    crouch_residual_session = intent.session_id;
+                                }
+                                const double sx = static_cast<double>(base_dx) * config.crouch_scale + crouch_residual_x;
+                                const double sy = static_cast<double>(base_dy) * config.crouch_scale + crouch_residual_y;
+                                const int ix = static_cast<int>(std::llround(sx));
+                                const int iy = static_cast<int>(std::llround(sy));
+                                crouch_residual_x = sx - static_cast<double>(ix);
+                                crouch_residual_y = sy - static_cast<double>(iy);
+                                base_dx = ix;
+                                base_dy = iy;
+                            } else {
+                                crouch_residual_x = 0.0;
+                                crouch_residual_y = 0.0;
                             }
                             const MouseMoveCommand actual_recipe{
                                 std::clamp(base_dx, -32767, 32767), std::clamp(base_dy, -32767, 32767)};

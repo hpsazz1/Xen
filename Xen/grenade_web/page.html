@@ -29,7 +29,7 @@
 .mark-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 10px;font-size:12px}.mark-bar .mark-label{color:var(--muted)}.mark-bar button{padding:4px 10px;border:1px solid #46566d;border-radius:6px;background:#242428;color:#dceaff;font-size:12px}.mark-bar button:disabled{opacity:.45;cursor:default}.mark-bar button[data-mark=keep].active{border-color:#4f9b6b;background:#1f3a2a;color:#c6f2d3}.mark-bar button[data-mark=remove].active{border-color:#a15454;background:#3a2224;color:#ffd6d6}.mark-bar button[data-mark=inaccurate].active{border-color:#b58a3b;background:#3b3120;color:#ffe2a1}.mark-bar button#pin-default.active{border-color:#c79736;background:#3b3120;color:#ffe2a1}.mark-bar .hint{margin:0}
 .reference{position:relative;overflow:hidden;border-radius:7px;background:#242428;min-height:48px}.reference img,.reference>svg{display:block;width:100%;height:auto}.reference img+svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}#standing{cursor:zoom-in}#standing-lightbox{position:fixed;inset:0;z-index:20;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:16px;background:rgba(12,12,15,.94);cursor:zoom-out}#standing-lightbox .zoom-stage{position:relative;max-width:100%;max-height:calc(100vh - 54px);display:flex;align-items:center;justify-content:center}#standing-lightbox img{display:block;max-width:100%;max-height:calc(100vh - 54px);width:auto;height:auto;border-radius:8px;box-shadow:0 8px 32px rgba(0,0,0,.6)}#standing-lightbox span{font-size:12px;color:#d0d4dc}.placeholder{display:flex;align-items:center;justify-content:center;min-height:100px;height:100%;padding:12px;font-size:12px;line-height:1.5;text-align:center;overflow-wrap:anywhere;color:var(--muted)}
 .cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.card{padding:0;background:#242428;border:1px solid var(--line);border-radius:8px;overflow:hidden;text-align:left;min-width:0}.card:hover{border-color:#7b7e87}.card.selected{background:#243653;border-color:var(--accent)}.card.pending{border-color:#7ca9e8}.card .reference{border-radius:0;aspect-ratio:1;min-height:80px}.card-copy{display:flex;flex-direction:column;align-items:stretch;gap:5px;padding:10px}.card-title{font-size:14px;font-weight:600;line-height:1.45;white-space:normal;overflow-wrap:anywhere}.card-meta{font-size:10px;line-height:1.35;color:#8fa3bf;overflow-wrap:anywhere}.card-meta.common{color:#ffdf90}.card-state{font-size:11px;line-height:1.4;color:var(--muted);white-space:normal;overflow-wrap:anywhere}.card.selected .card-state{color:#c9dfff}
-.card-mark{display:inline-block;align-self:flex-start;padding:2px 6px;border:1px solid #4b5d76;border-radius:4px;background:#1b2330;color:#b4c4dc;font-size:10px;line-height:1.4}.card-mark[hidden]{display:none!important}.card-mark.keep{border-color:#4f9b6b;background:#1f3a2a;color:#c6f2d3}.card-mark.remove{border-color:#a15454;background:#3a2224;color:#ffd6d6}.card-mark.inaccurate{border-color:#b58a3b;background:#3b3120;color:#ffe2a1}.card-default{display:inline-block;align-self:flex-start;padding:2px 6px;border:1px solid #c79736;border-radius:4px;background:#3b3120;color:#ffe2a1;font-size:10px;line-height:1.4}.card-default[hidden]{display:none!important}
+.card-mark{display:inline-block;align-self:flex-start;padding:2px 6px;border:1px solid #4b5d76;border-radius:4px;background:#1b2330;color:#b4c4dc;font-size:10px;line-height:1.4}.card-mark[hidden]{display:none!important}.card-mark.keep{border-color:#4f9b6b;background:#1f3a2a;color:#c6f2d3}.card-mark.remove{border-color:#a15454;background:#3a2224;color:#ffd6d6}.card-mark.inaccurate{border-color:#b58a3b;background:#3b3120;color:#ffe2a1}.card-default{display:inline-block;align-self:flex-start;padding:2px 6px;border:1px solid #c79736;border-radius:4px;background:#3b3120;color:#ffe2a1;font-size:10px;line-height:1.4}.card-default[hidden]{display:none!important}.card-inv{display:inline-block;align-self:flex-start;padding:2px 6px;border:1px solid #4f9b6b;border-radius:4px;background:#1f3a2a;color:#c6f2d3;font-size:10px;line-height:1.4}.card-inv.held{border-color:#d89c3a;background:#3b2f1c;color:#ffe2a1}.card-inv[hidden]{display:none!important}
 .empty{padding:24px 8px;text-align:center;font-size:12px;line-height:1.7;overflow-wrap:anywhere;color:var(--muted)}.welcome{flex:1;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:14px;padding:16px}.actions{flex:none;width:100%;min-height:42px;display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:6px 16px;padding:9px 16px;background:#181818;border-top:1px solid var(--line);border-radius:0 0 12px 12px;font-size:12px}.actions #action-note{flex:1 1 300px;line-height:1.45;overflow-wrap:anywhere;white-space:normal;min-width:0}.actions small{font-size:11px;line-height:1.6;color:var(--muted);overflow-wrap:anywhere}
 @media(max-width:900px){.workspace #catalog,.workspace #catalog.hidden{width:clamp(176px,24vw,224px)}.detail-body{grid-template-columns:minmax(0,1fr);gap:14px}}
 @media(max-width:680px){.game-state span{display:none}.workspace #catalog,.workspace #catalog.hidden{width:clamp(140px,28vw,188px)}.detail{padding:8px 10px}.section span{display:none}.card-copy{padding:8px}.actions{padding:8px 10px}.list-label #group-hint{display:none}}
@@ -53,6 +53,7 @@
         <span id="radar-color-status" aria-live="polite"></span>
       </fieldset>
 <button id="only-common" class="filter-toggle" type="button" aria-pressed="true" title="隐藏 sybz=0 和已移除；保留 sybz=1 与现役">仅常用</button>
+      <button id="only-inventory" class="filter-toggle" type="button" aria-pressed="false" title="仅显示当前背包实际持有的投掷物方案（GSI 同步后生效）">仅背包已有</button>
       <button id="auto-select" class="filter-toggle active" type="button" aria-pressed="true" title="雷达位置和手持道具自动选择瞄点">自动选择</button>
       <button id="debug-open" class="debug-open" type="button" aria-expanded="false" aria-controls="debug-backdrop">调试</button>
       <span class="tag">右键 / Esc 收起</span>
@@ -106,7 +107,8 @@
 <script>
 const state={plans:[],catalogLoaded:false,catalogError:false,map:'',team:'',contextKey:'',serviceGeneration:'',deadline:0,generation:0,
 radarColor:'auto',colorGeneration:'',colorSaving:false,radarColorGeneration:'',
-mode:'station',group:null,plan:null,selected:null,pending:null,refs:new Map(),marks:new Map(),nameFixes:new Map(),referenceLoading:false,groupSignature:'',radar:null,debugOpen:false,onlyCommon:true,stationRadar:null,heldItem:'',inventory:[],autoSelect:true,autoHold:false,roundPhase:'',autoSwitchGeneration:null,cycleStationGeneration:null,preferredByStation:{},stationCyclePick:null,lastAutoHud:null,lastAutoAt:0};
+mode:'station',group:null,plan:null,selected:null,pending:null,refs:new Map(),marks:new Map(),nameFixes:new Map(),referenceLoading:false,groupSignature:'',radar:null,debugOpen:false,onlyCommon:true,onlyInventory:false,stationRadar:null,heldItem:'',inventory:[],autoSelect:true,autoHold:false,roundPhase:'',autoSwitchGeneration:null,cycleStationGeneration:null,preferredByStation:{},stationCyclePick:null,lastAutoHud:null,lastAutoAt:0};
+try{state.onlyInventory=localStorage.getItem('xen.menu.onlyInventory.v1')==='1';}catch{}
 const $=id=>document.getElementById(id);
 const radarColors=['auto','yellow','blue','green','orange','purple'];
 let colorRequest=0;
@@ -234,7 +236,16 @@ function stationZh(plan){
 }
 function targetZh(plan){return localizeCallouts(withoutMapPrefix(plan,planName(plan)),plan.map);}
 function ready(){return Boolean(state.map&&state.team&&performance.now()<state.deadline);}
-function visiblePlans(){return ready()?state.plans.filter(plan=>plan.map===state.map&&plan.team===state.team&&(!state.onlyCommon||plan.sybz!==0)&&state.marks.get(plan.id)?.mark!=='remove').sort((a,b)=>(Number(b.sybz===1)-Number(a.sybz===1))||a.name.localeCompare(b.name,'zh-CN',{numeric:true})):[];}
+function planUtility(plan){
+  const entry=state.stationRadar?.plans?.[plan?.id];
+  return entry?.utility||plan?.utility_type||inferredUtility(plan);
+}
+function hasInInventory(plan){
+  if(!Array.isArray(state.inventory)||!state.inventory.length)return true;
+  const u=planUtility(plan);
+  return !u||state.inventory.includes(u);
+}
+function visiblePlans(){return ready()?state.plans.filter(plan=>plan.map===state.map&&plan.team===state.team&&(!state.onlyCommon||plan.sybz!==0)&&(!state.onlyInventory||!Array.isArray(state.inventory)||!state.inventory.length||hasInInventory(plan))&&state.marks.get(plan.id)?.mark!=='remove').sort((a,b)=>(Number(b.sybz===1)-Number(a.sybz===1))||a.name.localeCompare(b.name,'zh-CN',{numeric:true})):[];}
 function findPlan(id){return visiblePlans().find(plan=>plan.id===id)||null;}
 function groupKey(plan){return stationPositionKey(plan);}
 function groupPlans(){return state.group?visiblePlans().filter(plan=>groupKey(plan)===state.group):[];}
@@ -392,6 +403,7 @@ function render(){
   $('game-state').textContent=state.map?(mapNames[state.map]||state.map)+(state.team?' · '+state.team:''):'等待游戏状态';
   $('sync-state').textContent=!state.map?'GSI 未同步':state.team?'GSI 已同步':'等待本地阵营';
   $('only-common').classList.toggle('active',state.onlyCommon);$('only-common').setAttribute('aria-pressed',state.onlyCommon?'true':'false');
+  const invBtn=$('only-inventory');if(invBtn){invBtn.classList.toggle('active',state.onlyInventory);invBtn.setAttribute('aria-pressed',state.onlyInventory?'true':'false');}
   updateAutoButton();
   $('group-hint').textContent='先选站位';
   const values=groups();
@@ -409,7 +421,7 @@ function render(){
   if(signature!==state.groupSignature){state.groupSignature=signature;$('standing').replaceChildren();$('standing').dataset.revision='';
     $('cards').innerHTML=plans.map(plan=>{
       const meta=plan.sybz===1?'sybz=1 常用':plan.sybz===0?'sybz=0':'';
-      return `<button class="card" data-id="${escapeText(plan.id)}" title="${escapeText(plan.name+(plan.name_zh?' / '+plan.name_zh:''))}"><div class="reference" data-image="${escapeText(plan.id)}"><span class="placeholder">正在读取瞄点…</span></div><div class="card-copy"><span class="card-title">${escapeText(planName(plan))}</span>${meta?`<span class="card-meta${plan.sybz===1?' common':''}">${meta}</span>`:''}<span class="card-default" hidden>★ 默认推荐</span><span class="card-mark" hidden></span><span class="card-state">点选</span></div></button>`;
+      return `<button class="card" data-id="${escapeText(plan.id)}" title="${escapeText(plan.name+(plan.name_zh?' / '+plan.name_zh:''))}"><div class="reference" data-image="${escapeText(plan.id)}"><span class="placeholder">正在读取瞄点…</span></div><div class="card-copy"><span class="card-title">${escapeText(planName(plan))}</span>${meta?`<span class="card-meta${plan.sybz===1?' common':''}">${meta}</span>`:''}<span class="card-inv" hidden></span><span class="card-default" hidden>★ 默认推荐</span><span class="card-mark" hidden></span><span class="card-state">点选</span></div></button>`;
     }).join('');}
   updateChoice();renderImages();
 }
@@ -504,6 +516,18 @@ function updateCardMarks(){
     if(defBadge){
       const p=findPlan(card.dataset.id);
       defBadge.hidden=!(p&&preferredPlanIdFor(p)===card.dataset.id);
+    }
+    const invBadge=card.querySelector('.card-inv');
+    if(invBadge){
+      const p=findPlan(card.dataset.id);
+      const u=p?planUtility(p):'';
+      if(u&&state.heldItem&&u===state.heldItem){
+        invBadge.hidden=false;invBadge.className='card-inv held';invBadge.textContent='当前手持';
+      }else if(u&&Array.isArray(state.inventory)&&state.inventory.includes(u)){
+        invBadge.hidden=false;invBadge.className='card-inv';invBadge.textContent='已持有';
+      }else{
+        invBadge.hidden=true;invBadge.className='card-inv';invBadge.textContent='';
+      }
     }
   }
 }
@@ -742,7 +766,10 @@ function applyContext(value,started){
   if(value.map!==state.map||value.team!==state.team){state.lastAutoHud=null;state.lastAutoAt=0;state.stationCyclePick=null;lastAutoHudSignature='';}
  if(changed){resetSelection();state.spawnImageFailed='';state.radarPaintedFor='';}state.map=value.map;state.team=value.team;state.roundPhase=roundPhase;state.contextKey=key;state.serviceGeneration=String(value.generation);state.deadline=deadline;
   updateRadarColor();
-  clearTimeout(expiryTimer);expiryTimer=setTimeout(clearContext,deadline-now);if(changed&&!restoreSelection())render();state.heldItem=value.held_item?.utility||'';state.inventory=Array.isArray(value.inventory)?value.inventory:[];if(switchToAuto)resumeAutoSelection();if(doCycleStation)cycleStationPlan();else maybeAutoSelect();
+  const nextInv=Array.isArray(value.inventory)?value.inventory:[];
+  const invChanged=JSON.stringify(nextInv)!==JSON.stringify(state.inventory);
+  const heldChanged=(value.held_item?.utility||'')!==state.heldItem;
+  clearTimeout(expiryTimer);expiryTimer=setTimeout(clearContext,deadline-now);state.heldItem=value.held_item?.utility||'';state.inventory=nextInv;if((changed&&!restoreSelection())||(state.onlyInventory&&invChanged))render();else if(invChanged||heldChanged)updateCardMarks();if(switchToAuto)resumeAutoSelection();if(doCycleStation)cycleStationPlan();else maybeAutoSelect();
 }
 $('list').addEventListener('click',event=>{const row=event.target.closest('[data-group]');if(row){stopAutoForManual();showGroup(row.dataset.group);selectDefaultStationPoint();}});
 $('cards').addEventListener('click',event=>{const card=event.target.closest('[data-id]');if(card){stopAutoForManual();selectPlan(card.dataset.id);}});
@@ -757,6 +784,7 @@ $('standing').addEventListener('click',()=>{const img=$('standing').querySelecto
 $('standing-lightbox').addEventListener('click',()=>{$('standing-lightbox').classList.toggle('hidden',true);});
 $('back').addEventListener('click',()=>history.back());
 $('only-common').addEventListener('click',()=>{state.onlyCommon=!state.onlyCommon;state.group=null;state.groupSignature='';history.replaceState(null,'',location.pathname);render();});
+$('only-inventory').addEventListener('click',()=>{state.onlyInventory=!state.onlyInventory;try{localStorage.setItem('xen.menu.onlyInventory.v1',state.onlyInventory?'1':'0');}catch{}state.group=null;state.groupSignature='';history.replaceState(null,'',location.pathname);render();});
 $('auto-select').addEventListener('click',toggleAutoSelection);
 window.addEventListener('popstate',event=>{if(event.state?.group&&event.state.generation===state.generation){showGroup(event.state.group,false);}else{state.group=null;render();history.replaceState(null,'',location.pathname);}});
 function selectDefaultStationPoint(){

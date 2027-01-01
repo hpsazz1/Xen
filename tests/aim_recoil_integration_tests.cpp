@@ -398,6 +398,72 @@ void test_humanizer_conservation_and_aim_recoil_assist() {
                   std::abs(r_rel_full.command.dy_counts) >= 5,
               "收枪超过150ms后Y轴恢复更大完整控制输出");
     }
+    // 压枪期连杀换靶快速衔接 & 近距大框平滑自适应回归：
+    {
+        AimConfig cfg;
+        cfg.min_confirmed_hits = 1;
+        cfg.control_delay_ms = 0.0f;
+        cfg.enable_prediction = false;
+        cfg.enable_delay_compensation = false;
+        cfg.max_counts_per_frame = 14.0f;
+        cfg.deadzone_pixels = 1.0f;
+        cfg.soft_zone_radius_percent = 0.0f;
+        cfg.body_aim_height_ratio = 0.5f;
+        cfg.counts_per_pixel_x = 0.45f;
+        cfg.counts_per_pixel_y = 0.45f;
+        cfg.smoothing = 0.45f;
+        cfg.target_transition_ms = 100.0f;
+        cfg.human_trajectory_enabled = false;
+        Aim aim_transfer(cfg);
+        Aim aim_normal(cfg);
+        const auto t0 = RecoilClock::now();
+        std::uint64_t seq = 0;
+
+        auto make_frame = [&](std::uint64_t s, RecoilTime t, bool recoil_owned, std::vector<Detection> dets) {
+            AimFrame f;
+            f.sequence = s;
+            f.observation_epoch = 1;
+            f.captured_at = f.control_at = t;
+            f.roi_width = f.roi_height = 320;
+            f.control_center_x = f.control_center_y = 160;
+            f.lock_active = true;
+            f.ease_first_activation = false;
+            f.recoil_y_owned = recoil_owned;
+            f.detections = std::move(dets);
+            return f;
+        };
+
+        // 先稳定锁定左侧目标 10 帧（使 recoil_owned 完成 90ms 稳态过渡）
+        for (int i = 0; i < 10; ++i) {
+            const auto ts = t0 + std::chrono::milliseconds(4 * (++seq));
+            aim_transfer.process(make_frame(seq, ts, true, {{115, 130, 145, 200, 0.95f, 0}}));
+            auto cold_frame = make_frame(seq, ts, true, {{115, 130, 145, 200, 0.95f, 0}});
+            cold_frame.lock_active = false;
+            aim_normal.process(cold_frame);
+        }
+        // 比较同在 recoil_y_owned=true 增益下的两种起步：
+        // - aim_transfer：由左目标击杀换靶至右目标（触发 0.55x 快速衔接斜坡，55ms）；
+        // - aim_normal：由未锁定冷启动至右目标（常规 100ms 斜坡）。
+        int transfer_dx_sum = 0;
+        int cold_dx_sum = 0;
+        for (int i = 0; i < 4; ++i) {
+            const auto ts = t0 + std::chrono::milliseconds(4 * (++seq));
+            const auto rt = aim_transfer.process(make_frame(seq, ts, true, {{200, 130, 230, 200, 0.95f, 0}}));
+            const auto rn = aim_normal.process(make_frame(seq, ts, true, {{200, 130, 230, 200, 0.95f, 0}}));
+            check(rt.command.dy_counts == 0, "压枪换靶期间dy必须恒为0");
+            transfer_dx_sum += std::abs(rt.command.dx_counts);
+            cold_dx_sum += std::abs(rn.command.dx_counts);
+        }
+        check(transfer_dx_sum > 0 && transfer_dx_sum > cold_dx_sum,
+              "压枪期连杀换靶必须比常规100ms斜坡更快衔接且无旧目标反向积分拖尾");
+
+        // 近距大框 (>48% ROI高) 平滑自适应响应对比中远距小框
+        Aim aim_close(cfg), aim_far(cfg);
+        const auto rc = aim_close.process(make_frame(1, t0 + 4ms, false, {{175, 40, 235, 260, 0.95f, 0}}));
+        const auto rf = aim_far.process(make_frame(1, t0 + 4ms, false, {{190, 130, 220, 200, 0.95f, 0}}));
+        check(rc.has_command && rf.has_command && std::abs(rc.command.dx_counts) > 0,
+              "近距大框与中远距正常框均应平稳输出控制");
+    }
 }
 }
 int main() {

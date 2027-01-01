@@ -1139,6 +1139,31 @@ int main() {
         expect(kept_high_conf.size() == 2 && kept_high_conf[0].class_id == 0 && kept_high_conf[1].class_id == 1,
                "高置信真实敌方即使出现友军重框噪声也不得被规则D误过滤");
 
+        // 5b) 雷达视锥队友先验联动规则 D：
+        //     - 逆光重框 (enemy=0.74, friendly=0.42, fb/eb=0.568>=0.55) 与中低分重框 (enemy=0.50, friendly=0.30)
+        //       在 radar_teammate_in_front_cone=false 时放行真敌，在 true 时保守拦截保护队友。
+        const std::vector<Detection> radar_borderline_high{
+            {142.1f, 144.2f, 160.8f, 195.5f, 0.74f, 0},
+            {141.9f, 144.0f, 160.6f, 195.3f, 0.42f, 2},
+        };
+        expect(runtime::detail::enemy_detections(
+                   radar_borderline_high, policy, weapon::Team::T, weapon::GamePhase::ACTIVE, true, persons, heads, false).size() == 1,
+               "无雷达视锥队友先验时，0.74 vs 0.42 应放行真敌");
+        expect(runtime::detail::enemy_detections(
+                   radar_borderline_high, policy, weapon::Team::T, weapon::GamePhase::ACTIVE, true, persons, heads, true).empty(),
+               "雷达视锥内存在队友时，0.74 vs 0.42 应联动规则D保守拦截");
+
+        const std::vector<Detection> radar_borderline_mid{
+            {142.1f, 144.2f, 160.8f, 195.5f, 0.50f, 0},
+            {141.9f, 144.0f, 160.6f, 195.3f, 0.30f, 2},
+        };
+        expect(runtime::detail::enemy_detections(
+                   radar_borderline_mid, policy, weapon::Team::T, weapon::GamePhase::ACTIVE, true, persons, heads, false).size() == 1,
+               "无雷达视锥队友先验时，0.50 vs 0.30 应放行");
+        expect(runtime::detail::enemy_detections(
+                   radar_borderline_mid, policy, weapon::Team::T, weapon::GamePhase::ACTIVE, true, persons, heads, true).empty(),
+               "雷达视锥内存在队友时，0.50 vs 0.30 应联动规则D保守拦截");
+
         // 6) 规则 E（第 25 轮 M07 AIM#08 深色皮肤 T 队友蹲姿）：CT-body(0.69) 头区含更高分 T-head(0.56)
         //    压掉同位 CT-head(0.53) 且无其他存活敌方头 -> 保守抑制该歧义 CT-body。
         const std::vector<Detection> dark_skin_teammate{
@@ -1185,6 +1210,40 @@ int main() {
         expect(!runtime::detail::suppress_flashbang_whiteout(empty_img, gpu_dets) &&
                    gpu_dets.size() == 1,
                "空 CPU 图像帧必须安全放行不得误清空");
+
+        // 5) 浓烟盲区态：低置信噪声框(<0.55)被滤除，高置信清晰敌人(>=0.55)保留。
+        cv::Mat smoke_scene(320, 320, CV_8UC3, cv::Scalar(132, 134, 136));
+        std::vector<Detection> smoke_dets{
+            {120.0f, 120.0f, 150.0f, 180.0f, 0.42f, 0},
+            {170.0f, 110.0f, 200.0f, 185.0f, 0.78f, 2},
+        };
+        detector::detail::SceneStateMetrics m_smoke{};
+        const bool smoke_modified = runtime::detail::apply_scene_state_guard(
+            smoke_scene, smoke_dets, &m_smoke);
+        expect(smoke_modified && m_smoke.dense_smoke_occluded && !m_smoke.flashbang_whiteout &&
+                   m_smoke.smoke_suppressed_count == 1 && smoke_dets.size() == 1 &&
+                   smoke_dets[0].confidence == 0.78f,
+               "浓烟盲区态必须抑制低置信框并完整保留高置信清晰敌人");
+
+        // 6) 高方差灰墙场景（stddev > 16）：不得误触发浓烟守卫。
+        cv::Mat high_var_gray(320, 320, CV_8UC3, cv::Scalar(100, 100, 100));
+        cv::rectangle(high_var_gray, cv::Rect(0, 0, 160, 320), cv::Scalar(170, 170, 170), cv::FILLED);
+        std::vector<Detection> wall_dets{{120.0f, 120.0f, 150.0f, 180.0f, 0.42f, 0}};
+        detector::detail::SceneStateMetrics m_wall{};
+        const bool wall_modified = runtime::detail::apply_scene_state_guard(
+            high_var_gray, wall_dets, &m_wall);
+        expect(!wall_modified && !m_wall.dense_smoke_occluded && wall_dets.size() == 1,
+               "高方差正常灰墙场景不得误触发浓烟守卫");
+
+        // 7) 火焰强光诊断比例统计（不误清空高置信检测）。
+        cv::Mat molotov_scene(320, 320, CV_8UC3, cv::Scalar(30, 120, 235));
+        std::vector<Detection> fire_dets{{140.0f, 140.0f, 180.0f, 210.0f, 0.75f, 0}};
+        detector::detail::SceneStateMetrics m_fire{};
+        const bool fire_modified = runtime::detail::apply_scene_state_guard(
+            molotov_scene, fire_dets, &m_fire);
+        expect(!fire_modified && !m_fire.flashbang_whiteout && !m_fire.dense_smoke_occluded &&
+                   m_fire.molotov_glare_ratio > 0.90f && fire_dets.size() == 1,
+               "火焰强光像素必须正确统计 molotov_glare_ratio 且不误抑制清晰目标");
     }
     // 开镜十字线预处理修补与 SSG08/AWP 部位分流回归：
     {

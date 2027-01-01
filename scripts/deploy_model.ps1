@@ -1,10 +1,10 @@
 ﻿param(
     [Parameter(Mandatory = $true)][string]$SourceModel,
     [string]$TargetFileName = '',
-    [string]$HostPackageRoot = (Join-Path (Split-Path -Parent $PSScriptRoot) 'cache\releases\Xen-current'),
+    [string]$HostPackageRoot = '',
     [string]$AuxDestinationRoot = '\\192.168.3.20\XenLab$\releases\Xen-current',
     [string]$RemotePackageRoot = 'C:\XenLab\releases\Xen-current',
-    [string]$HostBackupRoot = (Join-Path (Split-Path -Parent $PSScriptRoot) 'temp\model-deploy-backups'),
+    [string]$HostBackupRoot = '',
     [string]$RemoteBackupRoot = 'C:\XenLab\temp',
     [string]$PythonExecutable = '',
     [int]$InputSize = 320,
@@ -20,7 +20,22 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-Import-Module (Join-Path $PSScriptRoot 'path_safety.psm1') -Force
+$XenScriptDir = if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
+    $PSScriptRoot
+} elseif ($MyInvocation.MyCommand.Path) {
+    Split-Path -Parent $MyInvocation.MyCommand.Path
+} else {
+    (Get-Location).Path
+}
+$XenRepoRoot = Split-Path -Parent $XenScriptDir
+if ([string]::IsNullOrWhiteSpace($HostPackageRoot)) {
+    $HostPackageRoot = Join-Path $XenRepoRoot 'cache\releases\Xen-current'
+}
+if ([string]::IsNullOrWhiteSpace($HostBackupRoot)) {
+    $HostBackupRoot = Join-Path $XenRepoRoot 'temp\model-deploy-backups'
+}
+
+Import-Module (Join-Path $XenScriptDir 'path_safety.psm1') -Force
 
 function Get-LowerSha256([string]$Path) {
     Assert-XenNoReparsePathChain $Path '哈希校验目标' -RequireExistingLeaf
@@ -103,10 +118,13 @@ if len(graph.graph.output) != 1:
     raise ValueError(f"ONNX 必须为单输出，实际 {len(graph.graph.output)}")
 out = graph.graph.output[0]
 out_dims = [d.dim_value for d in out.type.tensor_type.shape.dim]
-if len(out_dims) != 3 or out_dims[0] != 1 or out_dims[1] != 8 or out_dims[2] <= 8:
-    raise ValueError(f"ONNX 输出不是 [1,8,N] 四类检测契约：shape={out_dims}")
-if any(node.op_type == "NonMaxSuppression" for node in graph.graph.node):
-    raise ValueError("ONNX 包含内置 NonMaxSuppression 节点，不符合外部 NMS 契约")
+is_channel_first = (len(out_dims) == 3 and out_dims[0] == 1 and out_dims[1] == 8 and out_dims[2] > 8)
+is_end_to_end = (len(out_dims) == 3 and out_dims[0] == 1 and out_dims[2] == 6 and out_dims[1] > 0)
+if not (is_channel_first or is_end_to_end):
+    raise ValueError(f"ONNX 输出不是 [1,8,N] 或 END_TO_END [1,N,6] 四类检测契约：shape={out_dims}")
+output_contract = "END_TO_END" if is_end_to_end else "CHANNEL_FIRST"
+if is_channel_first and any(node.op_type == "NonMaxSuppression" for node in graph.graph.node):
+    raise ValueError("CHANNEL_FIRST ONNX 包含内置 NonMaxSuppression 节点，不符合外部 NMS 契约")
 
 session = ort.InferenceSession(raw, providers=["CPUExecutionProvider"])
 meta = session.get_modelmeta().custom_metadata_map
@@ -140,6 +158,7 @@ print(json.dumps({
     "sha256": sha,
     "input_shape": inp_dims,
     "output_shape": out_dims,
+    "output_contract": output_contract,
     "names": names,
     "raw_names": encoded,
 }, ensure_ascii=False))
@@ -305,6 +324,26 @@ function Update-WorkspaceSettings([string]$SettingsPath, [string]$FullModelPath,
     Write-BytesAtomically $SettingsPath $bytes
 }
 
+function Extract-XenJsonFromSshOutput([string]$RawOutput) {
+    if ([string]::IsNullOrWhiteSpace($RawOutput)) {
+        throw 'SSH 回读输出为空。'
+    }
+    $clean = $RawOutput.TrimStart([char]0xFEFF)
+    $clean = [regex]::Replace($clean, '[\x00-\x08\x0B\x0C\x0E-\x1F]', '')
+    $m = [regex]::Match($clean, 'XEN_READBACK_JSON_BEGIN\s*(\{[\s\S]*?\})\s*XEN_READBACK_JSON_END')
+    if ($m.Success) {
+        return $m.Groups[1].Value.Trim()
+    }
+    $lines = $clean -split "\r?\n"
+    for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+        $t = $lines[$i].Trim()
+        if ($t.StartsWith('{') -and $t.EndsWith('}')) {
+            return $t
+        }
+    }
+    throw "未能在 SSH 回读输出中提取有效 JSON：$clean"
+}
+
 function Invoke-AuxSsh([string]$Command) {
     $wrapped = "`$ProgressPreference = 'SilentlyContinue'`n$Command"
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($wrapped))
@@ -351,7 +390,7 @@ Write-Host "ONNX 契约校验通过："
 Write-Host "  源模型: $resolvedSource"
 Write-Host "  目标名: $TargetFileName"
 Write-Host "  SHA-256: $sourceSha256"
-Write-Host "  输入/输出: [$($contract.input_shape -join ',')] -> [$($contract.output_shape -join ',')] (external NMS)"
+Write-Host "  输入/输出: [$($contract.input_shape -join ',')] -> [$($contract.output_shape -join ',')] ($($contract.output_contract))"
 Write-Host "  类别(0..3): $classNamesCsv"
 
 if ($DryRun) {
@@ -578,7 +617,7 @@ foreach (`$line in (Get-Content -LiteralPath `$configPath -Encoding UTF8)) {
     if (`$inDet -and `$line -match '^\s*model_path\s*=\s*(.*)$') { `$cfgModel = `$Matches[1].Trim(); break }
 }
 `$settings = Get-Content -LiteralPath `$settingsPath -Raw -Encoding UTF8 | ConvertFrom-Json
-[ordered]@{
+`$jsonPayload = [ordered]@{
     model_path = `$modelPath
     model_sha256 = `$modelSha
     config_model_path = `$cfgModel
@@ -587,8 +626,12 @@ foreach (`$line in (Get-Content -LiteralPath `$configPath -Encoding UTF8)) {
     class_names = [string]`$settings.class_names
     class_schema_confirmed = [bool]`$settings.class_schema_confirmed
 } | ConvertTo-Json -Compress
+Write-Output 'XEN_READBACK_JSON_BEGIN'
+Write-Output `$jsonPayload
+Write-Output 'XEN_READBACK_JSON_END'
 "@
-$readbackJson = (Invoke-AuxSsh $readbackCmd).Trim()
+$readbackRaw = Invoke-AuxSsh $readbackCmd
+$readbackJson = Extract-XenJsonFromSshOutput $readbackRaw
 $rb = $readbackJson | ConvertFrom-Json
 $expectedRemoteModelPath = Join-Path (Join-Path $RemotePackageRoot.TrimEnd('\') 'models') $TargetFileName
 if ($rb.model_sha256 -cne $sourceSha256 -or

@@ -591,6 +591,7 @@ struct Aim::Impl {
     std::chrono::steady_clock::time_point recoil_owned_started_at{};
     std::chrono::steady_clock::time_point recoil_released_at{};
     bool recoil_release_ramp_active = false;
+    bool recoil_spray_transfer_transition = false;
     aim::detail::HumanTrajectoryGenerator human_trajectory{};
     std::chrono::steady_clock::time_point last_pistol_shot_at{};
     bool pistol_shot_seen = false;

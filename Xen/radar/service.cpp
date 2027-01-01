@@ -597,6 +597,8 @@ UploadReply Service::process_frame(const std::vector<std::uint8_t>& jpeg, const 
     }
     position.candidate_players = detection.candidate_players;
     position.fov_cone_score = detection.fov_cone_score;
+    position.teammates = std::move(detection.teammates);
+    position.teammate_in_front_cone = detection.teammate_in_front_cone;
     position.self_color_locked = self_color_locked_;
     position.self_color_b = static_cast<int>(std::lround(self_color_b_));
     position.self_color_g = static_cast<int>(std::lround(self_color_g_));
@@ -735,6 +737,12 @@ void Service::publish_latest_snapshot_locked() noexcept {
         snap->has_latest = has_latest_;
         snap->map = map_;
         snap->team = team_;
+        teammate_in_front_cone_.store(
+            has_latest_ && latest_.valid && latest_.teammate_in_front_cone,
+            std::memory_order_release);
+        teammate_cone_updated_ns_.store(
+            has_latest_ ? latest_received_.time_since_epoch().count() : 0,
+            std::memory_order_release);
         latest_snapshot_.store(std::move(snap), std::memory_order_release);
     } catch (...) {}
 }
@@ -872,6 +880,14 @@ bool Service::requires_spawn_confirmation() {
 bool Service::in_freezetime() const noexcept {
     std::lock_guard lock(mutex_);
     return phase_ == RoundPhase::FREEZETIME;
+}
+bool Service::teammate_in_front_cone() const noexcept {
+    if (!teammate_in_front_cone_.load(std::memory_order_acquire)) return false;
+    const std::int64_t updated_ns = teammate_cone_updated_ns_.load(std::memory_order_acquire);
+    if (updated_ns <= 0) return false;
+    const std::int64_t age_ns = Clock::now().time_since_epoch().count() - updated_ns;
+    const std::int64_t max_age_ns = static_cast<std::int64_t>(std::max(1, config_.position_max_age_ms)) * 1'000'000LL;
+    return age_ns >= 0 && age_ns <= max_age_ns;
 }
 std::vector<MovementAnchor> Service::movement_anchors() const {
     std::lock_guard lock(mutex_);

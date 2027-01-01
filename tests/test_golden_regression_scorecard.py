@@ -120,6 +120,82 @@ class GoldenRegressionScorecardTests(unittest.TestCase):
         )
         self.assertFalse(bad_6col["cpp_detector_compatible"])
 
+    def test_small_head_and_head_only_metrics_and_gates(self) -> None:
+        all_gts = {
+            "full_body_small_head": [
+                {"x1": 100.0, "y1": 100.0, "x2": 140.0, "y2": 200.0, "cls": 0},
+                {"x1": 110.0, "y1": 100.0, "x2": 128.0, "y2": 120.0, "cls": 1},  # <=28px
+            ],
+            "head_peek_only": [
+                {"x1": 50.0, "y1": 50.0, "x2": 72.0, "y2": 74.0, "cls": 3},  # <=28px & head-only image
+            ],
+        }
+        good_preds = [
+            ("full_body_small_head", [
+                {"x1": 100.0, "y1": 100.0, "x2": 140.0, "y2": 200.0, "conf": 0.90, "cls": 0},
+                {"x1": 110.0, "y1": 100.0, "x2": 128.0, "y2": 120.0, "conf": 0.85, "cls": 1},
+            ]),
+            ("head_peek_only", [
+                {"x1": 50.0, "y1": 50.0, "x2": 72.0, "y2": 74.0, "conf": 0.80, "cls": 3},
+            ]),
+        ]
+        missed_peek_preds = [
+            good_preds[0],
+            ("head_peek_only", []),
+        ]
+        m_good = grs.compute_detection_metrics(good_preds, all_gts, iou_thresh=0.50, op_conf=0.45)
+        m_bad = grs.compute_detection_metrics(missed_peek_preds, all_gts, iou_thresh=0.50, op_conf=0.45)
+        self.assertEqual(m_good["small_head_le28px_at_045"]["gt"], 2)
+        self.assertAlmostEqual(m_good["small_head_le28px_at_045"]["recall"], 1.0, places=3)
+        self.assertEqual(m_good["head_only_at_045"]["images"], 1)
+        self.assertAlmostEqual(m_good["head_only_at_045"]["recall"], 1.0, places=3)
+        self.assertAlmostEqual(m_bad["small_head_le28px_at_045"]["recall"], 0.5, places=3)
+
+        base = {
+            "generated_at_utc": "2027-01-01T00:00:00+00:00",
+            "detector": {
+                "model_name": "base.onnx",
+                "model_sha256": "0" * 64,
+                "output_contract": "CHANNEL_FIRST",
+                "output_shape": [1, 8, 2100],
+                "total_images": 2,
+                "positive_images": 2,
+                "hard_negative_images": 0,
+                "metrics": m_good,
+                "hard_negatives": {
+                    "at_025": {"fp_images": 0, "hard_neg_images": 0, "fp_rate_pct": 0.0, "total_fp_boxes": 0},
+                    "at_045": {"fp_images": 0, "hard_neg_images": 0, "fp_rate_pct": 0.0, "total_fp_boxes": 0},
+                    "at_055": {"fp_images": 0, "hard_neg_images": 0, "fp_rate_pct": 0.0, "total_fp_boxes": 0},
+                    "giant_phantom_heads_at_025": 0,
+                },
+                "ort_latency_ms": {"inference_p50": 3.0, "inference_p95": 3.5, "postprocess_p50": 0.1, "postprocess_p95": 0.2},
+            },
+            "head_only_subset": {
+                "dataset_dir": "head_only_test",
+                "total_images": 1,
+                "metrics": {"head_at_conf_045": {"precision": 1.0, "recall": 1.0, "f1": 1.0, "gt": 1}},
+            },
+        }
+        cand = {
+            **base,
+            "detector": {**base["detector"], "metrics": m_bad},
+            "head_only_subset": {
+                "dataset_dir": "head_only_test",
+                "total_images": 1,
+                "metrics": {"head_at_conf_045": {"precision": 0.0, "recall": 0.0, "f1": 0.0, "gt": 1}},
+            },
+        }
+        gate = grs.compare_against_baseline(cand, base)
+        self.assertEqual(gate["verdict"], "REGRESSION")
+        failed_metrics = {c["metric"] for c in gate["checks"] if not c["passed"]}
+        self.assertIn("small_head_le28px_recall@0.45", failed_metrics)
+        self.assertIn("head_only_subset_recall@0.45", failed_metrics)
+
+        md = grs.render_markdown_scorecard(base)
+        self.assertIn("小头框 (<=28px)", md)
+        self.assertIn("纯头框样本 (head-only)", md)
+        self.assertIn("独立半墙探头 (head-only) 专项子集", md)
+
 
 if __name__ == "__main__":
     unittest.main()

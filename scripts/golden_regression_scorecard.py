@@ -440,15 +440,25 @@ def compute_detection_metrics(
         prec = tp_cum / np.maximum(tp_cum + fp_cum, 1e-9)
         per_class_ap50[name] = round(compute_ap(rec, prec), 4)
 
-    # Operational metrics at op_conf (all classes + head-only)
-    def eval_at_conf(conf_min: float, class_filter: set[int] | None = None) -> dict[str, float]:
+    # Operational metrics at op_conf (all classes, head-only, small heads, head-only images)
+    def eval_at_conf(
+        conf_min: float,
+        class_filter: set[int] | None = None,
+        gt_predicate: Any = None,
+        image_filter: set[str] | None = None,
+    ) -> dict[str, Any]:
         tp_sum = 0
         fp_sum = 0
         gt_sum = 0
+        matched_images = 0
         for img_id, dets in all_preds:
+            if image_filter is not None and img_id not in image_filter:
+                continue
+            matched_images += 1
             gts = [
                 g for g in all_gts.get(img_id, [])
-                if class_filter is None or g["cls"] in class_filter
+                if (class_filter is None or g["cls"] in class_filter)
+                and (gt_predicate is None or gt_predicate(g))
             ]
             preds = [
                 d for d in dets
@@ -477,7 +487,7 @@ def compute_detection_metrics(
         prec = tp_sum / max(1, tp_sum + fp_sum)
         rec = tp_sum / max(1, gt_sum)
         f1 = (2 * prec * rec) / max(1e-9, prec + rec)
-        return {
+        res: dict[str, Any] = {
             "precision": round(prec, 4),
             "recall": round(rec, 4),
             "f1": round(f1, 4),
@@ -485,6 +495,18 @@ def compute_detection_metrics(
             "fp": fp_sum,
             "gt": gt_sum,
         }
+        if image_filter is not None:
+            res["images"] = matched_images
+        return res
+
+    def is_small_head(g: dict[str, Any]) -> bool:
+        return max(g["x2"] - g["x1"], g["y2"] - g["y1"]) <= 28.0
+
+    head_only_ids = {
+        img_id
+        for img_id, gts in all_gts.items()
+        if gts and all(g["cls"] in HEAD_CLASS_IDS for g in gts)
+    }
 
     valid_aps = [v for k, v in per_class_ap50.items() if gt_counts[[c for c, n in CLASS_NAMES.items() if n == k][0]] > 0]
     return {
@@ -493,7 +515,18 @@ def compute_detection_metrics(
         "at_conf_025": eval_at_conf(0.25),
         "at_conf_045": eval_at_conf(op_conf),
         "head_at_conf_045": eval_at_conf(op_conf, HEAD_CLASS_IDS),
+        "small_head_le28px_at_045": eval_at_conf(op_conf, HEAD_CLASS_IDS, is_small_head),
+        "head_only_at_045": eval_at_conf(op_conf, HEAD_CLASS_IDS, None, head_only_ids),
     }
+
+
+def resolve_subset_dirs(subset_dir: Path, split: str = "test") -> tuple[Path, Path]:
+    """Support <dir>/images/<split>, <dir>/images, or flat <dir> layouts."""
+    if (subset_dir / "images" / split).is_dir():
+        return subset_dir / "images" / split, subset_dir / "labels" / split
+    if (subset_dir / "images").is_dir():
+        return subset_dir / "images", subset_dir / "labels"
+    return subset_dir, subset_dir
 
 
 def evaluate_onnx_on_golden_set(
@@ -501,12 +534,17 @@ def evaluate_onnx_on_golden_set(
     dataset_dir: Path,
     split: str = "test",
     max_images: int = 0,
+    images_dir_override: Path | None = None,
+    labels_dir_override: Path | None = None,
 ) -> dict[str, Any]:
     import cv2
     import onnxruntime as ort
 
-    images_dir = dataset_dir / "images" / split
-    labels_dir = dataset_dir / "labels" / split
+    if images_dir_override is not None:
+        images_dir = images_dir_override
+        labels_dir = labels_dir_override if labels_dir_override is not None else images_dir_override
+    else:
+        images_dir, labels_dir = resolve_subset_dirs(dataset_dir, split=split)
     if not images_dir.exists():
         raise FileNotFoundError(f"黄金评测图像目录不存在: {images_dir}")
 
@@ -765,6 +803,41 @@ def compare_against_baseline(
                 "passed": ok_compat,
             })
 
+        cur_sh = cur_d["metrics"].get("small_head_le28px_at_045")
+        base_sh = base_d["metrics"].get("small_head_le28px_at_045")
+        if cur_sh and base_sh and int(cur_sh.get("gt", 0)) > 0 and int(base_sh.get("gt", 0)) > 0:
+            cur_shr = float(cur_sh["recall"])
+            base_shr = float(base_sh["recall"])
+            delta_shr = round(cur_shr - base_shr, 4)
+            ok_shr = delta_shr >= -0.02
+            checks.append({
+                "metric": "small_head_le28px_recall@0.45",
+                "baseline": base_shr,
+                "current": cur_shr,
+                "delta": delta_shr,
+                "threshold": ">= -0.02",
+                "passed": ok_shr,
+            })
+
+    cur_ho = current.get("head_only_subset") or {}
+    base_ho = baseline.get("head_only_subset") or {}
+    if cur_ho and base_ho:
+        cur_ho_m = (cur_ho.get("metrics") or {}).get("head_at_conf_045") or {}
+        base_ho_m = (base_ho.get("metrics") or {}).get("head_at_conf_045") or {}
+        if int(cur_ho_m.get("gt", 0)) > 0 and int(base_ho_m.get("gt", 0)) > 0:
+            cur_hor = float(cur_ho_m["recall"])
+            base_hor = float(base_ho_m["recall"])
+            delta_hor = round(cur_hor - base_hor, 4)
+            ok_hor = delta_hor >= -0.02
+            checks.append({
+                "metric": "head_only_subset_recall@0.45",
+                "baseline": base_hor,
+                "current": cur_hor,
+                "delta": delta_hor,
+                "threshold": ">= -0.02",
+                "passed": ok_hor,
+            })
+
     mod = current.get("module_regression")
     if mod is not None:
         ok_mod = bool(mod.get("all_passed", False))
@@ -804,12 +877,31 @@ def render_markdown_scorecard(scorecard: dict[str, Any]) -> str:
             f"| mAP50 | `{m['mAP50']:.4f}` |",
             f"| Precision / Recall @ 0.45 | `{m['at_conf_045']['precision']:.4f}` / `{m['at_conf_045']['recall']:.4f}` (F1 `{m['at_conf_045']['f1']:.4f}`) |",
             f"| 头框 Precision / Recall @ 0.45 | `{m['head_at_conf_045']['precision']:.4f}` / `{m['head_at_conf_045']['recall']:.4f}` |",
+        ])
+        if "small_head_le28px_at_045" in m:
+            sh = m["small_head_le28px_at_045"]
+            lines.append(f"| 小头框 (<=28px) R@0.45 | `{sh['recall']:.4f}` (`{sh['tp']}/{sh['gt']}`) |")
+        if "head_only_at_045" in m:
+            ho = m["head_only_at_045"]
+            lines.append(f"| 纯头框样本 (head-only) R@0.45 | `{ho['recall']:.4f}` (`{ho['images']}` 图 / `{ho['gt']}` 框) |")
+        lines.extend([
             f"| 133 硬负误报 @ 0.25 | `{hn['at_025']['fp_images']}/{hn['at_025']['hard_neg_images']}` (`{hn['at_025']['fp_rate_pct']:.2f}%`, `{hn['at_025']['total_fp_boxes']}` 框) |",
             f"| 133 硬负误报 @ 0.45 | `{hn['at_045']['fp_images']}/{hn['at_045']['hard_neg_images']}` (`{hn['at_045']['fp_rate_pct']:.2f}%`, `{hn['at_045']['total_fp_boxes']}` 框) |",
             f"| 133 硬负误报 @ 0.55 | `{hn['at_055']['fp_images']}/{hn['at_055']['hard_neg_images']}` (`{hn['at_055']['fp_rate_pct']:.2f}%`, `{hn['at_055']['total_fp_boxes']}` 框) |",
             f"| 巨型幻影头框 @ 0.25 | `{hn['giant_phantom_heads_at_025']}` |",
             f"| ORT 推理 / 后处理 P50 (ms) | `{lat['inference_p50']:.3f}` / `{lat['postprocess_p50']:.3f}` |",
             f"| ORT 推理 / 后处理 P95 (ms) | `{lat['inference_p95']:.3f}` / `{lat['postprocess_p95']:.3f}` |",
+        ])
+
+    ho_sub = scorecard.get("head_only_subset")
+    if ho_sub:
+        hm = (ho_sub.get("metrics") or {}).get("head_at_conf_045") or {}
+        lines.extend([
+            "",
+            "## 1.1 独立半墙探头 (head-only) 专项子集",
+            "",
+            f"- **目录**：`{ho_sub.get('dataset_dir', '')}`（`{ho_sub.get('total_images', 0)}` 图 / `{hm.get('gt', 0)}` 头框）",
+            f"- **Head P / R / F1 @ 0.45**：`{hm.get('precision', 0.0):.4f}` / `{hm.get('recall', 0.0):.4f}` / `{hm.get('f1', 0.0):.4f}`",
         ])
 
     mod = scorecard.get("module_regression")
@@ -845,6 +937,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Xen 黄金难例离线回归评分卡")
     parser.add_argument("--model", type=Path, help="待评测 ONNX 模型路径")
     parser.add_argument("--dataset-dir", type=Path, default=DEFAULT_DATASET_DIR, help="黄金评测集根目录")
+    parser.add_argument("--head-only-dir", type=Path, help="可选独立半墙探头 head-only 评测集目录")
     parser.add_argument("--split", default="test", help="数据集 split（默认 test）")
     parser.add_argument("--max-images", type=int, default=0, help="限制最多评测张数（0=全量）")
     parser.add_argument("--run-module-tests", action="store_true", help="同时运行全模块离线 CTest 与 Python 单测")
@@ -862,6 +955,19 @@ def main() -> int:
         scorecard["detector"] = evaluate_onnx_on_golden_set(
             args.model, args.dataset_dir, split=args.split, max_images=args.max_images
         )
+        if args.head_only_dir:
+            ho_imgs, ho_lbls = resolve_subset_dirs(args.head_only_dir, split=args.split)
+            if ho_imgs.is_dir() and any(
+                p.suffix.lower() in {".jpg", ".jpeg", ".png", ".bmp", ".webp"} for p in ho_imgs.iterdir()
+            ):
+                scorecard["head_only_subset"] = evaluate_onnx_on_golden_set(
+                    args.model,
+                    args.head_only_dir,
+                    split=args.split,
+                    max_images=args.max_images,
+                    images_dir_override=ho_imgs,
+                    labels_dir_override=ho_lbls,
+                )
     if args.run_module_tests:
         scorecard["module_regression"] = run_module_regression_suite(args.build_dir)
 

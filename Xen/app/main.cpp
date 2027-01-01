@@ -279,6 +279,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         radar_config.coarse_tolerance_deg = config.radar.coarse_tolerance_deg;
         radar_config.coarse_frame_timeout_ms = config.radar.coarse_frame_timeout_ms;
         radar_service = std::make_shared<radar::Service>(radar_config);
+        runtime.set_radar_teammate_in_front_cone_provider(
+            [radar_service]() noexcept { return radar_service->teammate_in_front_cone(); });
         std::string radar_error;
         if (!radar_service->load(radar_error))
             append_message(app_message,"雷达索引未就绪：" + radar_error);

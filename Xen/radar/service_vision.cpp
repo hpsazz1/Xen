@@ -159,6 +159,8 @@ Json position_fields_json(const Position& position) {
         {"marker_g",position.marker_g},
         {"marker_r",position.marker_r},
         {"candidate_players",position.candidate_players},
+        {"teammate_count",static_cast<int>(position.teammates.size())},
+        {"teammate_in_front_cone",position.teammate_in_front_cone},
         {"fov_cone_score",position.fov_cone_score},
         {"self_color_locked",position.self_color_locked},
         {"self_color_bgr",position.self_color_locked

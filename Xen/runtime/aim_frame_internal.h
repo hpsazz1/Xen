@@ -39,6 +39,14 @@ inline bool suppress_flashbang_whiteout(
         bgr_image, detections, metrics_out);
 }
 
+inline bool apply_scene_state_guard(
+        const cv::Mat& bgr_image,
+        std::vector<Detection>& detections,
+        detector::detail::SceneStateMetrics* metrics_out = nullptr) noexcept {
+    return detector::detail::apply_scene_state_guard(
+        bgr_image, detections, metrics_out);
+}
+
 struct AimWeaponSessionDecision {
     bool allowed = false;
     bool reset_aim = false;

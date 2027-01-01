@@ -2,6 +2,7 @@
 #define RADAR_POSITION_H
 
 #include "radar/anchors.h"
+#include "radar/radar.h"
 
 #include <cstdint>
 #include <string>
@@ -52,6 +53,8 @@ struct Position {
     // 每次 submit_frame 单调递增，用于身法闭环确认已收到松键后的全新雷达帧。
     std::uint64_t frame_seq = 0;
     std::vector<Nearby> nearby;
+    std::vector<TeammateMarker> teammates;
+    bool teammate_in_front_cone = false;
 };
 }
 

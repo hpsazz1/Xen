@@ -421,6 +421,9 @@ ConfigWriteResult save_config_file(const std::string& path,
         ini.SetBoolValue("recoil", "mixed_aim", config.recoil.mixed_aim);
         ini.SetBoolValue("recoil", "archive_enabled", config.recoil.archive_enabled);
         ini.SetBoolValue("recoil", "humanize_enabled", config.recoil.humanize_enabled);
+        ini.SetBoolValue("recoil", "crouch_scale_enabled", config.recoil.crouch_scale_enabled);
+        ini.SetDoubleValue("recoil", "crouch_scale", config.recoil.crouch_scale);
+        ini.SetLongValue("recoil", "crouch_virtual_key", config.recoil.crouch_virtual_key);
         ini.SetValue("recoil", "archive_directory", config.recoil.archive_directory.c_str());
         ini.SetBoolValue("gsi", "enabled", config.gsi.enabled);
         ini.SetBoolValue("team_filter", "enabled", config.team_filter.enabled);

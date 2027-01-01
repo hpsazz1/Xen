@@ -9,6 +9,16 @@ namespace radar {
 inline constexpr double kPi = 3.14159265358979323846;
 inline constexpr double kDegreesPerRadian = 180.0 / kPi;
 
+struct TeammateMarker {
+    double radar_x = 0;
+    double radar_y = 0;
+    double relative_bearing_deg = 0;
+    double distance_px = 0;
+    int marker_b = 0;
+    int marker_g = 0;
+    int marker_r = 0;
+};
+
 // 归一化到 [0,360)。方向定义：0°=屏幕上方，顺时针为正。
 double wrap_degrees(double value) noexcept;
 

@@ -71,6 +71,7 @@ struct Runtime::Impl {
     std::unique_ptr<ICapture> capture;
     std::unique_ptr<Detector> detector;
     std::shared_ptr<data_collection::Collector> data_collector;
+    std::atomic<std::shared_ptr<const std::function<bool()>>> radar_teammate_in_front_cone_provider;
     std::uint64_t active_detector_generation = 1;
     std::string active_model_sha256; // 与current_snapshot模型代次共用snapshot_mutex。
     std::unique_ptr<Aim> aim;

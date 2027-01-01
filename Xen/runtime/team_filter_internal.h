@@ -40,7 +40,8 @@ inline float detection_iou(const Detection& a, const Detection& b) noexcept {
 // 顶部的孤立异阵营头框/局部肩框穿透友军过滤导致误锁队友。
 inline std::vector<Detection> enemy_detections(std::span<const Detection> original,
         const TeamFilterConfig& policy, weapon::Team team, weapon::GamePhase phase, bool valid,
-        std::span<const int> person_class_ids = {}, std::span<const int> head_class_ids = {}) {
+        std::span<const int> person_class_ids = {}, std::span<const int> head_class_ids = {},
+        bool radar_teammate_in_front_cone = false) {
     if (!policy.enabled) return {original.begin(), original.end()};
     std::vector<Detection> result;
     if (!valid) return result;
@@ -84,8 +85,9 @@ inline std::vector<Detection> enemy_detections(std::span<const Detection> origin
     // 友军置信度明确（>= 0.26）、敌方身体置信度未达高可信（< 0.80）且无高可信敌方头框（>= 0.72）
     // 时，视为背光/暗角/特殊探员队友阵营误判，宁保守抑制以免误锁队友。
     constexpr float kAmbiguousSameBoxIou = 0.70f;
-    constexpr float kAmbiguousFriendlyMinConfidence = 0.34f;
-    constexpr float kAmbiguousEnemyBodyMaxConfidence = 0.72f;
+    const float ambiguous_friendly_min_confidence = radar_teammate_in_front_cone ? 0.28f : 0.34f;
+    const float ambiguous_enemy_body_max_confidence = radar_teammate_in_front_cone ? 0.78f : 0.72f;
+    const float ambiguous_friendly_enemy_ratio = radar_teammate_in_front_cone ? 0.55f : 0.65f;
     constexpr float kAmbiguousEnemyHeadHighConfidence = 0.72f;
     const auto has_high_conf_enemy_head = [&](const Detection& eb) noexcept {
         const float ebh = eb.y2 - eb.y1;
@@ -103,9 +105,9 @@ inline std::vector<Detection> enemy_detections(std::span<const Detection> origin
     };
     const auto is_ambiguous_same_box_body = [&](const Detection& eb, const Detection& fb) noexcept {
         return detection_iou(eb, fb) >= kAmbiguousSameBoxIou &&
-            fb.confidence >= kAmbiguousFriendlyMinConfidence &&
-            fb.confidence >= eb.confidence * 0.65f &&
-            eb.confidence < kAmbiguousEnemyBodyMaxConfidence &&
+            fb.confidence >= ambiguous_friendly_min_confidence &&
+            fb.confidence >= eb.confidence * ambiguous_friendly_enemy_ratio &&
+            eb.confidence < ambiguous_enemy_body_max_confidence &&
             !has_high_conf_enemy_head(eb);
     };
     std::vector<const Detection*> surviving_enemy_heads;
@@ -186,7 +188,7 @@ inline std::vector<Detection> enemy_detections(std::span<const Detection> origin
                     fcx >= eb->x1 && fcx <= eb->x2 &&
                     fcy >= eb->y1 - 0.10f * ebh && fcy <= eb->y1 + 0.65f * ebh;
                 const bool in_ambiguous_head_zone =
-                    fh_h > 0.0f && eb->confidence < kAmbiguousEnemyBodyMaxConfidence &&
+                    fh_h > 0.0f && eb->confidence < ambiguous_enemy_body_max_confidence &&
                     fh->confidence >= kFriendlyHeadOverrideMinConfidence &&
                     fh->confidence >= eb->confidence * 0.60f &&
                     fcx >= eb->x1 && fcx <= eb->x2 &&

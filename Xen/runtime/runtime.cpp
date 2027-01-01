@@ -846,6 +846,17 @@ void Runtime::set_diagnostics_enabled(bool enabled) noexcept {
     if (auto worker = impl_->auto_stop_worker.load()) worker->set_diagnostics_enabled(enabled);
 }
 
+void Runtime::set_radar_teammate_in_front_cone_provider(std::function<bool()> provider) {
+    if (!impl_) return;
+    if (provider) {
+        impl_->radar_teammate_in_front_cone_provider.store(
+            std::make_shared<const std::function<bool()>>(std::move(provider)),
+            std::memory_order_release);
+    } else {
+        impl_->radar_teammate_in_front_cone_provider.store({}, std::memory_order_release);
+    }
+}
+
 bool Runtime::set_recoil_archive(std::optional<RecoilArchiveConfig> config) noexcept {
     if (!impl_) return false;
     try {

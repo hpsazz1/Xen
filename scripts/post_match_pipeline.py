@@ -13,6 +13,7 @@ import argparse
 import collections
 import csv
 import datetime
+import html
 import json
 import pathlib
 import re
@@ -844,6 +845,95 @@ def run_cleanup(
     }
 
 
+def render_markdown_report(summary: dict, tag: str = "") -> str:
+    title = f"Xen 实局综合战报{f' · {tag}' if tag else ''}"
+    lines = [f"# {title}", ""]
+    audit = summary.get("audit")
+    if isinstance(audit, dict):
+        lines.extend(["## 1. 审计总览与告警", ""])
+        for k in sorted(audit.keys()):
+            if k == "recoil_flywheel":
+                continue
+            v = audit[k]
+            if isinstance(v, (dict, list)):
+                lines.append(f"- **{k}**：`{json.dumps(v, ensure_ascii=False)}`")
+            else:
+                lines.append(f"- **{k}**：`{v}`")
+        rf = audit.get("recoil_flywheel")
+        if isinstance(rf, dict) and rf:
+            lines.extend(["", "### 压枪漂移飞轮", "", "| 武器 | 统计摘要 |", "|---|---|"])
+            for wk, wv in sorted(rf.items()):
+                lines.append(f"| `{wk}` | `{json.dumps(wv, ensure_ascii=False)}` |")
+        lines.append("")
+    harvest = summary.get("harvest")
+    if isinstance(harvest, dict):
+        lines.extend(["## 2. 双强教师素材归集", ""])
+        for k, v in sorted(harvest.items()):
+            lines.append(f"- **{k}**：`{v}`")
+        lines.append("")
+    hm = summary.get("human_motion")
+    if isinstance(hm, dict):
+        lines.extend(["## 3. 人手运动学画像摘要", ""])
+        for k, v in sorted(hm.items()):
+            lines.append(f"- **{k}**：`{json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v}`")
+        lines.append("")
+    cleanup = summary.get("cleanup")
+    if isinstance(cleanup, dict):
+        lines.extend([
+            "## 4. 清理与空间释放",
+            "",
+            f"- **主机释放 (GB)**：`{cleanup.get('freed_host_gb', 0)}`",
+            f"- **辅机释放 (GB)**：`{cleanup.get('freed_aux_gb', 0)}`",
+            f"- **移除已同步辅机数据集**：`{cleanup.get('removed_synced_aux_datasets', 0)}`",
+            f"- **预演模式**：`{cleanup.get('dry_run', False)}`",
+            "",
+        ])
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def render_html_report(summary: dict, tag: str = "") -> str:
+    esc = html.escape
+    title = f"Xen 实局综合战报{f' · {tag}' if tag else ''}"
+    sections: list[str] = []
+
+    def kv_table(mapping: dict) -> str:
+        rows = []
+        for k, v in sorted(mapping.items()):
+            vs = json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else str(v)
+            rows.append(f"<tr><th>{esc(str(k))}</th><td><code>{esc(vs)}</code></td></tr>")
+        return "<table>" + "".join(rows) + "</table>"
+
+    audit = summary.get("audit")
+    if isinstance(audit, dict):
+        flat = {k: v for k, v in audit.items() if k != "recoil_flywheel"}
+        body = kv_table(flat)
+        rf = audit.get("recoil_flywheel")
+        if isinstance(rf, dict) and rf:
+            body += "<h3>压枪漂移飞轮</h3>" + kv_table(rf)
+        sections.append(f"<section><h2>1. 审计总览与告警</h2>{body}</section>")
+    harvest = summary.get("harvest")
+    if isinstance(harvest, dict):
+        sections.append(f"<section><h2>2. 双强教师素材归集</h2>{kv_table(harvest)}</section>")
+    hm = summary.get("human_motion")
+    if isinstance(hm, dict):
+        sections.append(f"<section><h2>3. 人手运动学画像摘要</h2>{kv_table(hm)}</section>")
+    cleanup = summary.get("cleanup")
+    if isinstance(cleanup, dict):
+        sections.append(f"<section><h2>4. 清理与空间释放</h2>{kv_table(cleanup)}</section>")
+
+    content = "\n".join(sections) if sections else "<section><p>暂无模块数据。</p></section>"
+    return (
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+        f"<title>{esc(title)}</title>"
+        "<style>body{font-family:'Segoe UI','Microsoft YaHei UI',sans-serif;background:#14171c;color:#e6edf3;margin:24px;line-height:1.5}"
+        "h1{font-size:20px;margin:0 0 16px}h2{font-size:15px;color:#8cc8ff;margin:0 0 10px}h3{font-size:13px;color:#c9d1d9;margin:12px 0 6px}"
+        "section{background:#1c2129;border:1px solid #2e3642;border-radius:8px;padding:14px 16px;margin-bottom:14px}"
+        "table{width:100%;border-collapse:collapse;font-size:12px}th,td{border-top:1px solid #2b323d;padding:6px 8px;text-align:left;vertical-align:top}"
+        "th{width:260px;color:#9fb0c3}code{color:#e6edf3;word-break:break-all}</style></head><body>"
+        f"<h1>{esc(title)}</h1>{content}</body></html>\n"
+    )
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Xen 实局三档复盘、训练素材归集与自动清理工具")
     ap.add_argument("--audit", action="store_true", help="执行 Tier 1 必扫 + Tier 3 零告警快检")
@@ -860,6 +950,8 @@ def main() -> int:
     ap.add_argument("--no-dual-teacher", action="store_true", help="显式关闭辅机素材双强教师自动清洗分流")
     ap.add_argument("--aux-root", type=pathlib.Path, default=AUX_ROOT_DEFAULT)
     ap.add_argument("--host-rec", type=pathlib.Path, default=HOST_REC_DEFAULT)
+    ap.add_argument("--report-md", type=pathlib.Path, default=None, help="可选：输出综合战报 Markdown 路径")
+    ap.add_argument("--report-html", type=pathlib.Path, default=None, help="可选：输出单文件综合战报 HTML 路径")
     ap.add_argument("--dry-run", action="store_true", help="仅预演，不写盘不删除")
     args = ap.parse_args()
 
@@ -910,6 +1002,13 @@ def main() -> int:
             args.dry_run,
             harvest_base=HARVEST_BASE_DEFAULT,
         )
+
+    if args.report_md:
+        args.report_md.parent.mkdir(parents=True, exist_ok=True)
+        args.report_md.write_text(render_markdown_report(out, tag=args.tag), encoding="utf-8")
+    if args.report_html:
+        args.report_html.parent.mkdir(parents=True, exist_ok=True)
+        args.report_html.write_text(render_html_report(out, tag=args.tag), encoding="utf-8")
 
     print(json.dumps(out, indent=2, ensure_ascii=False))
     return 0

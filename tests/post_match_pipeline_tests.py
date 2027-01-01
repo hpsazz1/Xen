@@ -166,6 +166,32 @@ class PostMatchPipelineTests(unittest.TestCase):
         self.assertEqual(verdict_miss_head, "clean_positive")
         self.assertEqual([b[0] for b in boxes_full], [0, 1])
 
+    def test_report_markdown_and_html_rendering_and_escaping(self) -> None:
+        summary = {
+            "audit": {
+                "alert": "<script>alert(1)</script>",
+                "recoil_flywheel": {"ak47": {"drift_px": 1.2}},
+            },
+            "harvest": {"clean_positives": 42, "teacher_disagreed_hn": 11},
+            "human_motion": {"valid_strokes": 1000},
+            "cleanup": {"freed_host_gb": 12.5, "freed_aux_gb": 3.2, "removed_synced_aux_datasets": 2, "dry_run": True},
+        }
+        md = pmp.render_markdown_report(summary, tag="20270101-test")
+        self.assertIn("20270101-test", md)
+        self.assertIn("ak47", md)
+        self.assertIn("12.5", md)
+
+        html_out = pmp.render_html_report(summary, tag="<tag>")
+        self.assertIn("&lt;tag&gt;", html_out)
+        self.assertNotIn("<script>alert(1)</script>", html_out)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html_out)
+        self.assertIn("双强教师素材归集", html_out)
+
+        empty_md = pmp.render_markdown_report({})
+        empty_html = pmp.render_html_report({})
+        self.assertIn("Xen 实局综合战报", empty_md)
+        self.assertIn("暂无模块数据", empty_html)
+
 
 if __name__ == "__main__":
     unittest.main()

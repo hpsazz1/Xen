@@ -1,7 +1,10 @@
 #ifndef RADAR_DETECTOR_H
 #define RADAR_DETECTOR_H
 
+#include "radar/radar.h"
+
 #include <string>
+#include <vector>
 
 #include <opencv2/core.hpp>
 
@@ -49,6 +52,8 @@ struct Detection {
     bool fov_cone_confident = false;
     bool alt_cone_detected = false;
     int alt_cone_b = 0, alt_cone_g = 0, alt_cone_r = 0;
+    std::vector<TeammateMarker> teammates;
+    bool teammate_in_front_cone = false;
     // 亚像素中心/白尖估计诊断。refined=true 表示抗锯齿边缘圆拟合和固定图标
     // 几何偏移得到了一组可用估计，且已提升为正式 circle_x/y 位置。
     bool refined = false;

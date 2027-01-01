@@ -20,6 +20,7 @@ public:
     std::atomic<bool> held{false}, unknown{false}, healthy{true}, block{false}, proceed{false}, entered{false},dirty{false},missing_time{false};
     std::atomic<bool> cancel_key{false};
     std::atomic<bool> calibration_key{true};
+    std::atomic<bool> crouch_key{false};
     std::atomic<bool> trigger_key{false}, block_up{false}, up_entered{false}, release_up{false};
     std::atomic<bool> block_down{false}, release_down{false}, unknown_down{false};
     mutable std::atomic<std::uint64_t> pending_down_debt_reads{0};
@@ -52,7 +53,7 @@ public:
         if(on_poll)on_poll();
         last_poll_at=RecoilClock::now();++polls;
         out={};out.state_valid = healthy; out.status = healthy?InputMonitorStatus::READY:InputMonitorStatus::STALE;
-        out.virtual_keys[1] = held;out.virtual_keys[5]=trigger_key;out.virtual_keys[18]=calibration_key;out.virtual_keys[27]=cancel_key; out.sequence = ++sequence; return true;
+        out.virtual_keys[1] = held;out.virtual_keys[5]=trigger_key;out.virtual_keys[18]=calibration_key;out.virtual_keys[27]=cancel_key; out.virtual_keys[0xA2]=crouch_key; out.sequence = ++sequence; return true;
     }
     void close() noexcept override {}
     bool left_button_cleanup_required() const noexcept override {
@@ -911,6 +912,43 @@ int main() {
                 }
                 return saw_seq77_failed;
             }), "失焦取消时必须通知 Aim 账本该 tracking_x 未发出");
+            worker.stop();
+        }
+        // 蹲姿自适应缩放：按住 VK_LCONTROL 时按 0.85 缩放且小数残差守恒，关闭时零缩放。
+        {
+            auto mouse = std::make_shared<Mouse>();
+            auto arbiter = std::make_shared<AutoStopOutputArbiter>();
+            auto ledger = std::make_shared<MotionLedger>();
+            auto profile = std::make_shared<RecoilProfile>();
+            std::string error;
+            check(load_recoil_profile(R"({"schema_version":3,"id":"synthetic_crouch","revision":1,
+                "weapon_id":"ak47","sensitivity":1.4,"verified":false,"sample_semantics":"discrete_delta",
+                "events":[[10,0,10],[20,0,10],[30,0,10],[40,0,10]]})", *profile, error),
+                "蹲姿测试曲线加载");
+            check(confirm_recoil_profile(*profile, error), "蹲姿测试曲线确认");
+            ledger->reset(40, 16, RecoilClock::now());
+            RecoilWorker worker(mouse, arbiter, ledger, [&] {
+                RecoilInput input;
+                input.permission = true; input.focused = true; input.profile = profile;
+                input.weapon_block = RecoilWeaponBlock::NONE; input.profile_conditions_match = true;
+                input.device_epoch = 1; input.weapon_generation = 1; input.weapon_trust_generation = 1;
+                return input;
+            }, [] { return TriggerFiringSignal{}; });
+            RecoilConfig cfg;
+            cfg.enabled = true;
+            cfg.crouch_scale_enabled = true;
+            cfg.crouch_scale = 0.85;
+            cfg.crouch_virtual_key = 0xA2;
+            check(worker.start(cfg), "蹲姿缩放Worker启动");
+            check(until([&]{ return worker.snapshot().phase == RecoilPhase::READY; }), "蹲姿缩放就绪");
+            mouse->crouch_key = true;
+            mouse->held = true;
+            check(until([&]{ return worker.snapshot().phase == RecoilPhase::EXHAUSTED; }), "蹲姿弹序完成");
+            const auto calls = mouse->recorded_calls();
+            check(calls.size() == 4, "蹲姿弹序4步完整下发");
+            int sum_dy = 0;
+            for (const auto& c : calls) sum_dy += c.command.dy_counts;
+            check(sum_dy == 34, "蹲姿0.85缩放4x10总位移必须严格守恒为34（8+9+8+9）");
             worker.stop();
         }
         std::cout << "recoil_worker_tests passed\n";

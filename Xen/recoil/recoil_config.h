@@ -3,6 +3,10 @@
 #include <string>
 #include "recoil/recoil.h"
 
+inline constexpr double kRecoilCrouchScaleMin = 0.50;
+inline constexpr double kRecoilCrouchScaleMax = 1.00;
+inline constexpr int kRecoilCrouchVirtualKeyDefault = 0xA2; // VK_LCONTROL
+
 // 常用强度属于编辑草稿；Runtime只读取活动索引中武器、输入路径与灵敏度匹配的已校准版本。
 struct RecoilConfig {
     bool enabled = false;
@@ -23,5 +27,9 @@ struct RecoilConfig {
     std::string archive_directory = "logs/recoil";
     // Schema 2 人手画像零均值位移守恒微拟人整形（仅作用于普通运行的高密度曲线，校准模式自动关闭）。
     bool humanize_enabled = false;
+    // 蹲姿感知自适应缩放（基于物理键态读回与小数残差守恒，校准模式自动关闭）。
+    bool crouch_scale_enabled = false;
+    double crouch_scale = 0.85;
+    int crouch_virtual_key = kRecoilCrouchVirtualKeyDefault;
 };
 #endif

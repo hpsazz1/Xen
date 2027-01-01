@@ -212,6 +212,9 @@ bool load_app_config(const std::string& path,
         candidate.recoil.mixed_aim = static_cast<decltype(candidate.recoil.mixed_aim)>(ini.GetBoolValue("recoil", "mixed_aim", candidate.recoil.mixed_aim));
         candidate.recoil.archive_enabled = ini.GetBoolValue("recoil", "archive_enabled", candidate.recoil.archive_enabled);
         candidate.recoil.humanize_enabled = ini.GetBoolValue("recoil", "humanize_enabled", candidate.recoil.humanize_enabled);
+        candidate.recoil.crouch_scale_enabled = ini.GetBoolValue("recoil", "crouch_scale_enabled", candidate.recoil.crouch_scale_enabled);
+        candidate.recoil.crouch_scale = ini.GetDoubleValue("recoil", "crouch_scale", candidate.recoil.crouch_scale);
+        candidate.recoil.crouch_virtual_key = static_cast<int>(ini.GetLongValue("recoil", "crouch_virtual_key", candidate.recoil.crouch_virtual_key));
         candidate.recoil.archive_directory = ini.GetValue("recoil", "archive_directory", candidate.recoil.archive_directory.c_str());
         candidate.gsi.enabled = static_cast<decltype(candidate.gsi.enabled)>(ini.GetBoolValue("gsi", "enabled", candidate.gsi.enabled));
         candidate.recoil.profile_directory = ini.GetValue("recoil", "profile_directory", candidate.recoil.profile_directory.c_str());

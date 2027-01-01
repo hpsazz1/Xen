@@ -61,6 +61,7 @@ void Aim::Impl::reset_all() noexcept {
     recoil_owned_started_at = {};
     recoil_released_at = {};
     recoil_release_ramp_active = false;
+    recoil_spray_transfer_transition = false;
     human_trajectory.reset();
     last_pistol_shot_at = {};
     pistol_shot_seen = false;
@@ -287,6 +288,7 @@ AimResult Aim::process(const AimFrame& frame) noexcept {
             impl_->held_control_track_id = 0;
             impl_->target_transition_seconds = impl_->target_transition_duration_seconds();
             impl_->target_transition_gap = false;
+            impl_->recoil_spray_transfer_transition = false;
             impl_->vertical_takeover = {};
         }
         if (activation_edge) {

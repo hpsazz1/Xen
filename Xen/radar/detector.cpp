@@ -77,6 +77,10 @@ Detection detect_self(const cv::Mat& bgr, const DetectOptions& options) {
             if (roi_res.fit_tip_valid) {
                 roi_res.fit_tip_x += ox; roi_res.fit_tip_y += oy;
             }
+            for (auto& tm : roi_res.teammates) {
+                tm.radar_x += ox;
+                tm.radar_y += oy;
+            }
             return roi_res;
         }
     }

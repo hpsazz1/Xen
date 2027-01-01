@@ -132,6 +132,7 @@ public:
     std::optional<ConfirmedSpawn> confirmed_spawn() override;
     bool requires_spawn_confirmation() override;
     bool in_freezetime() const noexcept override;
+    bool teammate_in_front_cone() const noexcept;
     std::vector<MovementAnchor> movement_anchors() const;
     bool reload_movement_anchors(std::string& error);
 
@@ -203,6 +204,8 @@ private:
         std::string team;
     };
     std::atomic<std::shared_ptr<const LatestSnapshot>> latest_snapshot_;
+    std::atomic<bool> teammate_in_front_cone_{false};
+    std::atomic<std::int64_t> teammate_cone_updated_ns_{0};
 
     // 多玩家局内静态底图（按地图独立维护）与自身颜色自动锁定状态。
     struct ColorVoteCluster {

@@ -554,13 +554,24 @@ void Aim::Impl::filter_and_shape_tracking(
     const float effective_max_counts = frame.is_sniper
         ? std::max(config.max_counts_per_frame, 11.5f)
         : config.max_counts_per_frame;
-    const float effective_smoothing = frame.is_sniper
+    float effective_smoothing = frame.is_sniper
         ? std::max(config.smoothing, 0.48f)
         : config.smoothing;
+    if (!frame.is_sniper && frame.roi_height > 0 && track.y2 > track.y1) {
+        const float box_h_ratio = (track.y2 - track.y1) / static_cast<float>(frame.roi_height);
+        if (box_h_ratio > 0.48f) {
+            const float boost = std::clamp((box_h_ratio - 0.48f) / 0.30f, 0.0f, 1.0f) * 0.08f;
+            effective_smoothing = std::min(std::min(0.78f, config.smoothing + 0.08f),
+                                           effective_smoothing + boost);
+        }
+    }
     const float vertical_allowance = vertical_takeover_limit(frame,
         feedback_target_y - frame.control_center_y, current_controller_at);
-    const float transition_duration = target_transition_duration_seconds() *
+    float transition_duration = target_transition_duration_seconds() *
         (frame.is_sniper ? 0.72f : 1.0f);
+    if (frame.recoil_y_owned && recoil_spray_transfer_transition && transition_duration > 0.0f) {
+        transition_duration = std::max(0.015f, transition_duration * 0.55f);
+    }
     const bool target_transition_active = frame.lock_active &&
         transition_duration > 0.0f &&
         target_transition_seconds < transition_duration;
@@ -574,6 +585,9 @@ void Aim::Impl::filter_and_shape_tracking(
         target_transition_seconds = std::min(transition_duration,
             target_transition_seconds + active_dt);
         target_transition_weight = target_transition_seconds / transition_duration;
+        if (target_transition_seconds >= transition_duration) {
+            recoil_spray_transfer_transition = false;
+        }
         const float original_x = stage.desired_x;
         const float original_y = stage.desired_y;
         stage.desired_x *= target_transition_weight;
@@ -1468,6 +1482,12 @@ bool Aim::Impl::control(const AimFrame& frame, const Track& track,
             target_transition_at = current_controller_at;
             target_transition_gap = true;
             recoil_release_ramp_active = false;
+            if (frame.recoil_y_owned) {
+                recoil_spray_transfer_transition = true;
+                tracking_filtered_integral_x = 0.0f;
+            } else {
+                recoil_spray_transfer_transition = false;
+            }
         }
         held_control_track_id = track.id;
     }

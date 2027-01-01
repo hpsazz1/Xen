@@ -452,7 +452,7 @@ bool validate_typed_config_values(const CSimpleIniA& ini,
         {"auto_stop", "cycle_d_counter_ms"}, {"auto_stop", "cycle_d_delay_ms"},
         {"trigger", "hold_virtual_key"},
         {"trigger", "max_observation_age_ms"},
-        {"recoil", "budget_window_ms"}, {"recoil", "max_observation_age_ms"},
+        {"recoil", "budget_window_ms"}, {"recoil", "max_observation_age_ms"}, {"recoil", "crouch_virtual_key"},
         {"gsi", "port"}, {"gsi", "ttl_ms"}, {"gsi", "request_timeout_ms"},
         {"keyboard", "aim_hold_virtual_key"},
         {"keyboard", "emergency_virtual_key"},
@@ -512,7 +512,7 @@ bool validate_typed_config_values(const CSimpleIniA& ini,
         {"trigger", "sniper_body_aim_height_ratio"},
         {"trigger", "lead_gate_ms"},
         {"grenade_alignment", "auto_walk_radius_units"},
-        {"recoil", "sensitivity"},
+        {"recoil", "sensitivity"}, {"recoil", "crouch_scale"},
     };
     for (const auto& key : kNumberKeys) {
         if (has_strict_number(ini, key)) continue;
@@ -557,6 +557,7 @@ bool validate_typed_config_values(const CSimpleIniA& ini,
         {"grenade_alignment", "relax_spawn_station_check"},
         {"radar", "enabled"},
         {"recoil", "enabled"}, {"recoil", "mixed_aim"}, {"recoil", "archive_enabled"}, {"recoil", "humanize_enabled"},
+        {"recoil", "crouch_scale_enabled"},
         {"aim", "recoil_y_assist_enabled"},
         {"aim", "human_trajectory_enabled"},
         {"aim", "pistol_three_stage_reaim_enabled"},
@@ -987,6 +988,13 @@ bool validate_app_config(const AppConfig& config,
         }
         if (config.auto_stop_cycle_file.size() > 1024) {
             error = "每武器急停循环时序资料路径非法"; return false;
+        }
+        if (!std::isfinite(recoil.crouch_scale) ||
+            recoil.crouch_scale < kRecoilCrouchScaleMin ||
+            recoil.crouch_scale > kRecoilCrouchScaleMax ||
+            recoil.crouch_virtual_key < 1 || recoil.crouch_virtual_key > 254) {
+            error = "压枪蹲姿缩放参数非法：crouch_scale 必须在 [0.50, 1.00] 且 crouch_virtual_key 在 [1, 254]";
+            return false;
         }
         if (recoil.enabled && (recoil.budget_window_ms < 1 || recoil.budget_window_ms > 100 ||
             recoil.max_observation_age_ms < 1 || recoil.max_observation_age_ms > 500 || recoil.input_path != "kmbox_net" ||
