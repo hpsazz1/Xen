@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory)][string]$ConfigPath,
     [Parameter(Mandatory)][string]$OutputPath,
-    [Parameter(Mandatory)][ValidateSet('tap','strafe_fire','spray','cycle_fire','calibrate_move')][string]$Mode,
+    [Parameter(Mandatory)][ValidateSet('tap','strafe_fire','spray','cycle_fire','calibrate_move','grenade_throw')][string]$Mode,
     [int]$Shots = 8,
     [int]$IntervalMs = 300,
     [int]$HoldMs = 35,
@@ -28,7 +28,7 @@ if ($Shots -lt 1 -or $Shots -gt 32 -or $IntervalMs -lt 50 -or $IntervalMs -gt 20
     $HoldMs -lt 5 -or $HoldMs -gt 120 -or $HoldMs -ge $IntervalMs -or
     $MoveMs -lt 0 -or $MoveMs -gt 800 -or $CounterHoldMs -lt 0 -or $CounterHoldMs -gt 250 -or
     $ShotDelayMs -lt 0 -or $ShotDelayMs -gt 400 -or $DurationMs -lt 10 -or $DurationMs -gt 4500 -or
-    ($Mode -notin @('spray','calibrate_move') -and (($Shots-1)*$IntervalMs + $HoldMs + $MoveMs + $CounterHoldMs + $ShotDelayMs) -gt 8500)) {
+    ($Mode -notin @('spray','calibrate_move','grenade_throw') -and (($Shots-1)*$IntervalMs + $HoldMs + $MoveMs + $CounterHoldMs + $ShotDelayMs) -gt 8500)) {
     throw '超出训练批次上限'
 }
 if ((Test-Path -LiteralPath $OutputPath) -or (Get-Process -Name Xen -ErrorAction SilentlyContinue)) {
@@ -99,6 +99,7 @@ $script:Rng = New-Object Random
 $CMD_CONNECT      = [Convert]::ToUInt32('AF3C2828', 16)
 $CMD_MOUSE_MOVE   = [Convert]::ToUInt32('AEDE7345', 16)
 $CMD_MOUSE_LEFT   = [Convert]::ToUInt32('9823AE8D', 16)
+$CMD_MOUSE_RIGHT  = [Convert]::ToUInt32('238D8212', 16)
 $CMD_KEYBOARD_ALL = [Convert]::ToUInt32('123C2C2F', 16)
 
 $WASD_HID = @{ 1 = [byte]0x1A; 2 = [byte]0x04; 4 = [byte]0x16; 8 = [byte]0x07 }
@@ -184,15 +185,33 @@ function Set-Left([bool]$Down) {
     $r = Send-WaitAck $pkt $CMD_MOUSE_LEFT $script:Seq
     return [ordered]@{ kind='left_button'; value=$(if ($Down) {1} else {0}); ack_ok=$r.ack_ok; submit_ns=$r.submit_ns; ack_received_ns=$r.ack_received_ns; returned_ns=$r.returned_ns }
 }
-function Set-Wasd([int]$Mask) {
+$script:RightPacket = [byte[]]::new(72)
+function Set-Right([bool]$Down) {
+    if ($Down) { $script:Buttons = $script:Buttons -bor 2 }
+    else { $script:Buttons = $script:Buttons -band (-bnot 2) }
+    $pkt = $script:RightPacket
+    Write-Header $pkt $CMD_MOUSE_RIGHT
+    Write-U32LE $pkt 16 $script:Buttons
+    $r = Send-WaitAck $pkt $CMD_MOUSE_RIGHT $script:Seq
+    return [ordered]@{ kind='right_button'; value=$(if ($Down) {1} else {0}); ack_ok=$r.ack_ok; submit_ns=$r.submit_ns; ack_received_ns=$r.ack_received_ns; returned_ns=$r.returned_ns }
+}
+function Set-Keys([int]$WasdMask, [bool]$Space, [bool]$Ctrl, [bool]$Shift) {
     $pkt = New-Object byte[] 28
     Write-Header $pkt $CMD_KEYBOARD_ALL
+    $mod = 0
+    if ($Ctrl) { $mod = $mod -bor 1 }
+    if ($Shift) { $mod = $mod -bor 2 }
+    $pkt[16] = [byte]$mod
     $idx = 18
     foreach ($bit in @(1,2,4,8)) {
-        if ($Mask -band $bit) { $pkt[$idx] = $WASD_HID[$bit]; $idx++ }
+        if ($WasdMask -band $bit) { $pkt[$idx] = $WASD_HID[$bit]; $idx++ }
     }
+    if ($Space) { $pkt[$idx] = [byte]0x2C }
     $r = Send-WaitAck $pkt $CMD_KEYBOARD_ALL $script:Seq
-    return [ordered]@{ kind='wasd'; value=$Mask; ack_ok=$r.ack_ok; submit_ns=$r.submit_ns; ack_received_ns=$r.ack_received_ns; returned_ns=$r.returned_ns }
+    return [ordered]@{ kind='keys'; wasd=$WasdMask; space=$Space; ctrl=$Ctrl; shift=$Shift; ack_ok=$r.ack_ok; submit_ns=$r.submit_ns; ack_received_ns=$r.ack_received_ns; returned_ns=$r.returned_ns }
+}
+function Set-Wasd([int]$Mask) {
+    return Set-Keys $Mask $false $false $false
 }
 function Move-Rel([int]$Dx, [int]$Dy) {
     $pkt = New-Object byte[] 72
@@ -389,6 +408,56 @@ try {
             $null = $cmds.Add($mv)
         }
         Wait-UntilNs ($t0 + ([int64]$DurationMs * 1000000))
+    } elseif ($Mode -eq 'grenade_throw') {
+        if (-not $EventsJson) { throw 'grenade_throw 需要 EventsJson' }
+        if ($DurationMs -gt 3500) { throw 'grenade_throw DurationMs 越界' }
+        $eventsPath = if ([IO.Path]::IsPathRooted($EventsJson)) { $EventsJson } else {
+            if ([IO.Path]::GetFileName($EventsJson) -ne $EventsJson) { throw 'EventsJson 相对文件名非法' }
+            Join-Path (Split-Path -Parent $OutputPath) $EventsJson
+        }
+        $doc = Get-Content -LiteralPath $eventsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $events = @($doc.events)
+        if ($events.Count -lt 1 -or $events.Count -gt 32) { throw '无效道具事件条数' }
+        $prev = -1.0
+        foreach ($ev in $events) {
+            $at = [double]$ev.at_ms
+            $wasdVal = [int]$ev.wasd
+            if ($null -eq $ev.at_ms -or -not ($at -ge 0 -and $at -ge $prev -and $at -le $DurationMs) -or
+                $wasdVal -lt 0 -or $wasdVal -gt 15) {
+                throw '道具事件时序或键位越界'
+            }
+            $prev = $at
+        }
+        $curLeft = $false
+        $curRight = $false
+        $curWasd = 0
+        $curSpace = $false
+        $curCtrl = $false
+        $curShift = $false
+        $t0 = Get-NowNs
+        foreach ($ev in $events) {
+            $atMs = [double]$ev.at_ms
+            Wait-UntilNs ($t0 + [int64]([Math]::Round($atMs * 1000000.0)))
+            $nLeft = [bool]$ev.left
+            $nRight = [bool]$ev.right
+            $nWasd = [int]$ev.wasd
+            $nSpace = [bool]$ev.space
+            $nCtrl = [bool]$ev.ctrl
+            $nShift = [bool]$ev.shift
+            if ($nWasd -ne $curWasd -or $nSpace -ne $curSpace -or $nCtrl -ne $curCtrl -or $nShift -ne $curShift) {
+                $null = $cmds.Add((Set-Keys $nWasd $nSpace $nCtrl $nShift))
+                $curWasd = $nWasd; $curSpace = $nSpace; $curCtrl = $nCtrl; $curShift = $nShift
+            }
+            if ($nLeft -ne $curLeft) {
+                $null = $cmds.Add((Set-Left $nLeft))
+                $curLeft = $nLeft
+            }
+            if ($nRight -ne $curRight) {
+                $null = $cmds.Add((Set-Right $nRight))
+                $curRight = $nRight
+            }
+        }
+        Wait-UntilNs ($t0 + [int64]($DurationMs * 1000000))
     }
     $report.commands = $cmds
     $report.success = $true
@@ -397,12 +466,19 @@ try {
 } finally {
     try {
         $script:cleanupMode = $true
-        $cl = $ck = $null
+        $cl = $cr = $ck = $null
         try { $cl = Set-Left $false } catch {}
-        try { $ck = Set-Wasd 0 } catch {}
-        $report.cleanup_unknown = -not ($cl.ack_ok -and $ck.ack_ok)
+        if ($Mode -eq 'grenade_throw') {
+            try { $cr = Set-Right $false } catch {}
+            try { $ck = Set-Keys 0 $false $false $false } catch {}
+            $report.cleanup_unknown = -not ($cl.ack_ok -and $cr.ack_ok -and $ck.ack_ok)
+            $report.cleanup = [ordered]@{ left=$cl; right=$cr; keys=$ck }
+        } else {
+            try { $ck = Set-Wasd 0 } catch {}
+            $report.cleanup_unknown = -not ($cl.ack_ok -and $ck.ack_ok)
+            $report.cleanup = [ordered]@{ left=$cl; wasd=$ck }
+        }
         if ($report.cleanup_unknown) { $report.success = $false }
-        $report.cleanup = [ordered]@{ left=$cl; wasd=$ck }
     } finally {
         $udp.Close()
     }
